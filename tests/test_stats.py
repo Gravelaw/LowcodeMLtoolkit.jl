@@ -188,8 +188,8 @@ def test_pairs_are_counted_and_checked_as_differences(tmp_path):
     assert r["differences"]["mean"] == pytest.approx(r["estimate"])
     assert "differences within pairs (9)" in r["checks"][-1]["detail"]
     ranks = table(tmp_path / "b", SLEEP).compare_groups("t", "extra", "group", pair="person", method="rank")
-    assert "'1' is" in ranks["sentence"]
-    assert "lower than '2'" in ranks["sentence"]
+    assert "group = 1 is" in ranks["sentence"]
+    assert "lower than group = 2" in ranks["sentence"]
 
 
 def test_smallest_effect_with_three_groups_and_with_ranks(tmp_path):

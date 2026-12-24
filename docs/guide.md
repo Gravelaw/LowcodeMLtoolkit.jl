@@ -50,12 +50,15 @@ This shows where a change happened. It does not prove the cause.
 **Clean up with table steps.** Steps run before anything else and are saved in the project.
 
 ```python
-p.steps("passengers", [
-    {"op": "filter", "formula": "Fare > 0"},
-    {"op": "derive", "name": "family", "formula": "SibSp + Parch + 1"},
-    {"op": "replace", "column": "Embarked", "values": {"S": "Southampton", "C": "Cherbourg"}},
-    {"op": "dedupe", "columns": ["PassengerId"]},
-])
+p.steps(
+    "passengers",
+    [
+        {"op": "filter", "formula": "Fare > 0"},
+        {"op": "derive", "name": "family", "formula": "SibSp + Parch + 1"},
+        {"op": "replace", "column": "Embarked", "values": {"S": "Southampton", "C": "Cherbourg"}},
+        {"op": "dedupe", "columns": ["PassengerId"]},
+    ],
+)
 ```
 
 Write a column name with spaces as `[Total due]`.
@@ -105,9 +108,9 @@ p.compare(a, b)
 **Look closer.**
 
 ```python
-p.slices(a, "Sex")       # scores per group
-p.out_of_fold(a)         # a polars table with every validation prediction
-a["explanation"]         # permutation importance, coefficients or gain
+p.slices(a, "Sex")  # scores per group
+p.out_of_fold(a)  # a polars table with every validation prediction
+a["explanation"]  # permutation importance, coefficients or gain
 ```
 
 **Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second model on the same split gets a warning.

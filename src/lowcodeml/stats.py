@@ -137,7 +137,7 @@ def _shape_checks(groups: dict[str, np.ndarray]) -> list[dict]:
             _check(
                 "skew",
                 False,
-                f"Strongly skewed: {', '.join(skewed)}. Look at the plot; the rank test compares ranks instead of means.",
+                f"The values are strongly skewed in {' and '.join(skewed)}. The rank test compares ranks instead of averages.",
             )
         )
     flat = [g for g, v in groups.items() if v.std() == 0]
@@ -310,6 +310,10 @@ def compare_groups(
         "verdict": verdict,
         "scope": scope,
     }
+    if all(name in ("yes", "no") or not any(c.isalpha() for c in name) for name in names):
+        # 'yes' or '1' says nothing on its own: "Survived = 1" does.
+        for name in names:
+            result["sentence"] = result["sentence"].replace(f"'{name}'", f"{group} = {name}")
     variables = {"value": value, "group": group, "groups": chosen, "pair": pair, "where": where}
     return _record(store, table, result, variables, family)
 

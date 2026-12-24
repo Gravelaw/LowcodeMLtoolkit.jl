@@ -24,7 +24,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const tip = h("div", { class: "tip", hidden: true });
   const view = h("div", null, legend, svg, tip);
   const numbers = table(data.columns, data.rows, { label: `Numbers behind ${title}` });
-  const figure = h("figure", { "aria-label": title }, view, numbers);
+  const figure = h("figure", { class: "chart", "aria-label": title }, view, numbers);
   numbers.hidden = !tableFirst;
   view.hidden = tableFirst;
   const show = (event) => {
@@ -39,16 +39,16 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   };
   for (const kind of ["pointerover", "focusin"]) svg.addEventListener(kind, show);
   for (const kind of ["pointerleave", "focusout"]) svg.addEventListener(kind, () => (tip.hidden = true));
-  const toggle = button(tableFirst ? "View chart" : "View data table", () => {
+  const toggle = button(tableFirst ? "Chart" : "Table", () => {
     numbers.hidden = !numbers.hidden;
     view.hidden = !view.hidden;
-    toggle.textContent = view.hidden ? "View chart" : "View data table";
-  }, "plain");
+    toggle.textContent = view.hidden ? "Chart" : "Table";
+  }, "text");
   const tools = h("div", { class: "tools" }, toggle,
-    button("Copy data", () => copyTable(data.columns, data.rows), "plain"),
-    button("Save image", () => png(svg, legend, title), "plain"),
-    keep && button("Add to report", () => keep({ image: picture(svg, legend), ...data }), "plain"));
-  return h("div", null, figure, note && h("p", { class: "soft small" }, note), tools);
+    button("Copy", () => copyTable(data.columns, data.rows), "text"),
+    button("Image", () => png(svg, legend, title), "text"),
+    keep && button("Add to report", () => keep({ image: picture(svg, legend), ...data }), "text"));
+  return h("div", { class: "form" }, figure, note && h("p", null, h("small", null, note)), tools);
 }
 
 /** A self-contained copy of the drawing in light colours, for slides, documents and the report. */
@@ -74,7 +74,7 @@ export function picture(svg, legend) {
   let x = 8;
   for (const name of names) {
     const color = inkOf.getPropertyValue(name.dataset.series);
-    copy.append(s("circle", { cx: x + 4, cy: -10, r: 4, fill: color }), s("text", { x: x + 13, y: -6, fill: "#161d2a", "font-size": 12, "font-family": "sans-serif" }, name.textContent));
+    copy.append(s("circle", { cx: x + 4, cy: -10, r: 4, fill: color }), s("text", { x: x + 13, y: -6, fill: "#152024", "font-size": 12, "font-family": "sans-serif" }, name.textContent));
     x += 30 + name.textContent.length * 7;
   }
   copy.prepend(s("rect", { x: 0, y: -top, width: W, height: height + top, fill: "#ffffff" }));
@@ -110,23 +110,21 @@ function barPath(x, y, width, height, side) {
 }
 
 /** Horizontal bars. rows: [{label, value, tip, tone}]. Negative values go left of zero. */
-export function bars(title, rows, { format = (v) => num(v), error } = {}) {
+export function bars(title, rows, { format = (v) => num(v) } = {}) {
   const longest = Math.max(...rows.map((r) => Math.min(String(r.label).length, 26)));
   const left = Math.min(200, 16 + longest * 6.8), step = 28;
-  const ends = rows.flatMap((r) => [r.value, ...(error?.(r) ?? [])]).filter((v) => v != null);
+  const ends = rows.map((r) => r.value).filter((v) => v != null);
   const low = Math.min(0, ...ends), high = Math.max(0, ...ends);
   const x = scale(low, high, left + (low < 0 ? 62 : 0), W - 74);
   const height = rows.length * step + 8;
   return drawing(height, title,
     rows.map((r, i) => {
       const y = i * step + 6, size = Math.abs(x(r.value ?? 0) - x(0));
-      const interval = error?.(r);
-      const end = Math.max(x(r.value ?? 0), interval ? x(interval[1]) : 0, x(0));
+      const end = Math.max(x(r.value ?? 0), x(0));
       return s("g", mark(`${r.label}\n${r.tip ?? format(r.value)}`),
         s("rect", { x: 0, y: y - 4, width: W, height: step, fill: "transparent" }),
         s("text", { x: left - 8, y: y + 13, "text-anchor": "end" }, clip(String(r.label), 26)),
-        size > 0 && s("path", { d: barPath(Math.min(x(0), x(r.value)), y, Math.max(size, 1), 18, r.value < 0 ? "left" : "right"), style: color(r.tone ?? (r.value < 0 ? "--neg" : "--c1")) }),
-        interval && s("path", { d: `M${x(interval[0])},${y + 9}H${x(interval[1])}`, style: { stroke: "var(--ink)" }, "stroke-width": 1.5 }),
+        size > 0 && s("path", { d: barPath(Math.min(x(0), x(r.value)), y, Math.max(size, 1), 18, r.value < 0 ? "left" : "right"), style: color(r.tone ?? (r.value < 0 ? "--c2" : "--c1")) }),
         s("text", { class: "value", x: r.value < 0 ? x(r.value) - 6 : end + 6, y: y + 13, "text-anchor": r.value < 0 ? "end" : "start" }, r.value == null ? "–" : format(r.value)));
     }),
     s("path", { class: "axis", d: `M${x(0)},0V${height}` }));
@@ -134,10 +132,10 @@ export function bars(title, rows, { format = (v) => num(v), error } = {}) {
 
 function frame(xs, ys, height, labels) {
   // Axes, grid and scales for charts with two numeric axes.
-  const x = scale(xs[0], xs[1], 58, W - 16), y = scale(ys[0], ys[1], height - 44, 14);
+  const x = scale(xs[0], xs[1], 58, W - 16), y = scale(ys[0], ys[1], height - 44, 24);
   const parts = [
     ticks(...ys).map((t) => [s("path", { class: "grid", d: `M58,${y(t)}H${W - 16}` }), s("text", { x: 51, y: y(t) + 4, "text-anchor": "end" }, short(t))]),
-    (labels.xTicks ?? ticks(...xs, 6).map((t) => [t, short(t)])).map(([t, text]) => s("text", { x: x(t), y: height - 27, "text-anchor": "middle" }, text)),
+    (labels.xTicks ?? ticks(...xs, 6).map((t) => [t, short(t)])).map(([t, text]) => s("text", { x: x(t), y: height - 27, "text-anchor": x(t) + String(text).length * 3.4 > W ? "end" : "middle" }, text)),
     s("path", { class: "axis", d: `M58,${height - 44}H${W - 16}` }),
     s("text", { x: (58 + W - 16) / 2, y: height - 8, "text-anchor": "middle" }, labels.x),
     s("text", { x: 4, y: 9 }, labels.y),
@@ -166,12 +164,12 @@ export function scatterPlot(title, points, labels, { diagonal, zero } = {}) {
     zero && s("path", { class: "ref", d: `M58,${y(0)}H${W - 16}` }),
     points.map((p) => s("circle", {
       ...(few ? mark(p.tip ?? `${num(p.x)}, ${num(p.y)}`) : { "data-tip": p.tip ?? `${num(p.x)}, ${num(p.y)}` }),
-      cx: x(p.x), cy: y(p.y), r: few ? 5 : 3.5, style: { ...color(p.tone ?? "--c2"), stroke: "var(--card)" }, "stroke-width": few ? 2 : 0.7, "fill-opacity": few ? 1 : 0.75,
+      cx: x(p.x), cy: y(p.y), r: few ? 5 : 3.5, style: { ...color(p.tone ?? "--c1"), stroke: "var(--bg)" }, "stroke-width": few ? 2 : 0.7, "fill-opacity": few ? 1 : 0.75,
     })));
 }
 
 /** One line through ordered labels, such as months. points: [{label, value, tip}] */
-export function line(title, points, labels, { dots } = {}) {
+export function line(title, points, labels) {
   const height = 300, usable = points.filter((p) => p.value != null);
   const every = Math.ceil(points.length / 7);
   const xTicks = points.map((p, i) => [i, p.label]).filter((_, i) => i % every === 0);
@@ -191,7 +189,7 @@ export function line(title, points, labels, { dots } = {}) {
     s("path", { d: path, fill: "none", style: { stroke: "var(--c1)" }, "stroke-width": 2, "stroke-linejoin": "round" }),
     points.map((p, i) => p.value != null && s("g", mark(`${p.label}\n${p.tip ?? num(p.value)}`),
       s("circle", { cx: x(i), cy: y(p.value), r: 12, fill: "transparent" }),
-      (dots ?? points.length <= 40) && s("circle", { cx: x(i), cy: y(p.value), r: 4, style: { ...color("--c1"), stroke: "var(--card)" }, "stroke-width": 2 }))));
+      points.length <= 40 && s("circle", { cx: x(i), cy: y(p.value), r: 4, style: { ...color("--c1"), stroke: "var(--bg)" }, "stroke-width": 2 }))));
 }
 
 /** A curve through numeric points with a dashed diagonal, for ROC and calibration. */
@@ -238,7 +236,16 @@ export function intervals(title, rows, { zero = 0, label = "" } = {}) {
         s("rect", { x: 0, y: y - 15, width: W, height: step, fill: "transparent" }),
         s("text", { x: left - 10, y: y + 4, "text-anchor": "end" }, clip(r.label, 30)),
         r.interval && s("path", { d: `M${x(r.interval[0])},${y}H${x(r.interval[1])}`, style: { stroke: "var(--c1)" }, "stroke-width": 2 }),
-        s("circle", { cx: x(r.estimate), cy: y, r: 5, style: { ...color("--c1"), stroke: "var(--card)" }, "stroke-width": 2 }));
+        s("circle", { cx: x(r.estimate), cy: y, r: 5, style: { ...color("--c1"), stroke: "var(--bg)" }, "stroke-width": 2 }));
     }),
     s("text", { x: (left + W - 20) / 2, y: height - 6, "text-anchor": "middle" }, label));
+}
+
+/** A small estimate with its range for a table cell. All cells of a column share `ends` = [low, high]. */
+export function rangeMark(estimate, interval, ends) {
+  const x = scale(Math.min(0, ends[0]), Math.max(0, ends[1]), 6, 114);
+  return s("svg", { class: "plot", viewBox: "0 0 120 18", style: { width: "120px" }, "aria-hidden": "true" },
+    s("path", { class: "ref", d: `M${x(0)},0V18` }),
+    s("path", { d: `M${x(interval[0])},9H${x(interval[1])}`, style: { stroke: "var(--c1)" }, "stroke-width": 2 }),
+    s("circle", { cx: x(estimate), cy: 9, r: 4, style: color("--c1") }));
 }
