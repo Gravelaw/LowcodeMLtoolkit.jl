@@ -1,0 +1,170 @@
+"""The list of things the browser can ask for. Background actions run as jobs in their own process."""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import shutil
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from . import check, data, explore, export, registry, stats, training
+from .portable import PipelineError
+from .profile import profile
+from .project import TASKS, Store
+from .scoring import Scorer, open_source
+
+Progress = Callable[[str, float | None], None]
+
+
+@functools.wraps(data.import_table)
+def import_table(store: Store, path: str | Path, *args: Any, **options: Any) -> dict:
+    """Import a file. An upload from the browser is removed once its rows are in the project."""
+    result = data.import_table(store, path, *args, **options)
+    folder = Path(path).parent
+    if folder.parent == store.path / ".tmp" and folder.name.startswith("upload-"):
+        shutil.rmtree(folder, ignore_errors=True)
+    return result
+
+
+def set_task(store: Store, task: str) -> dict:
+    if task not in TASKS:
+        raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
+
+    def change(manifest: dict) -> None:
+        if manifest["task"] != task:
+            manifest["task"] = task
+            manifest.pop("active_split", None)
+
+    store.update(change)
+    return {"task": task}
+
+
+def set_types(
+    store: Store, table: str, types: dict, accept_blanks: bool = False, revision: int | None = None
+) -> dict:
+    return {"blanks": data.set_types(store, table, types, accept_blanks=accept_blanks, revision=revision)}
+
+
+def set_roles(store: Store, table: str, roles: dict, revision: int | None = None) -> dict:
+    data.set_roles(store, table, roles, revision)
+    return {"roles": store.table_entry(table)["roles"]}
+
+
+def set_steps(store: Store, table: str, steps: list, revision: int | None = None) -> dict:
+    return {"steps": data.set_steps(store, table, steps, revision)}
+
+
+def remove_table(store: Store, table: str) -> dict:
+    """Take a table out of the project. Its files stay, because runs may refer to them."""
+    store.table_entry(table)
+
+    def change(manifest: dict) -> None:
+        del manifest["tables"][table]
+        if manifest.get("active_split", {}).get("table") == table:
+            del manifest["active_split"]
+
+    store.update(change)
+    store.audit("table removed", table=table)
+    return {"removed": table}
+
+
+def score(
+    store: Store,
+    source: str,
+    model: str | None = None,
+    run: str | None = None,
+    output: str = "label",
+    contract: str | None = None,
+    name: str = "predictions.csv",
+) -> dict:
+    """Score a table of the project into its exports folder."""
+    if Path(name).name != name or name.startswith("."):
+        raise PipelineError("The output needs a plain file name.")
+    out = store.path / "exports" / name
+    example = None
+    if contract:
+        meta = data.table_meta(store, contract)
+        example = store.path / "data" / meta["id"] / meta["file"]
+    if run:
+        run_id = training.get_run(store, run)["id"]
+        scorer = Scorer(store.path / "runs" / run_id, f"run {run_id}")
+    elif model:
+        folder = registry.resolve(store, model)
+        registry.verify(folder)
+        scorer = Scorer(folder, model)
+    else:
+        raise PipelineError("Choose a run or a registered model.")
+    return export.score_table_file(store, scorer, source, out, output=output, contract=example)
+
+
+def drift_check(
+    store: Store,
+    model: str,
+    source: str,
+    warn: float = 0.1,
+    alert: float = 0.25,
+    min_rows: int = 1000,
+    options: dict | None = None,
+) -> dict:
+    """`source` is a table of the project or a file; `options` say how to read a file, as in an import."""
+    folder = registry.resolve(store, model)
+    scorer, baseline = Scorer(folder, model), registry.read_json(folder / "baseline.json")
+    limits = {"warn": warn, "alert": alert, "min_rows": min_rows}
+    if source in store.manifest()["tables"]:
+        return registry.drift(scorer, baseline, data.source_scan(store, source), **limits)
+    with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
+        lf, _ = open_source(Path(source), Path(work), options or {})
+        return registry.drift(scorer, baseline, lf, **limits)
+
+
+BACKGROUND: dict[str, Callable] = {
+    "import": import_table,
+    "profile": profile,
+    "split": training.make_split,
+    "train": training.train,
+    "final_evaluation": training.final_evaluation,
+    "export": export.export_run,
+    "register": registry.register,
+    "score": score,
+    "drift": drift_check,
+}
+IMMEDIATE: dict[str, Callable] = {
+    "task": set_task,
+    "types": set_types,
+    "roles": set_roles,
+    "steps": set_steps,
+    "remove_table": remove_table,
+    "summarize": explore.summarize,
+    "scatter": explore.scatter,
+    "last_periods": explore.last_periods,
+    "explain_change": explore.explain_change,
+    "compare_groups": stats.compare_groups,
+    "relate_categories": stats.relate_categories,
+    "relate_numbers": stats.relate_numbers,
+    "regression": stats.regression,
+    "test_log": stats.test_log,
+    "compare": training.compare,
+    "slices": training.slices,
+    "gates": registry.gates,
+    "promote": registry.promote,
+    "rollback": registry.rollback,
+    "contract": check.draft_contract,
+}
+
+
+def run_action(store: Store, name: str, params: dict, progress: Progress | None = None) -> Any:
+    function = BACKGROUND.get(name) or IMMEDIATE.get(name)
+    if function is None:
+        raise PipelineError(f"Unknown action '{name}'.", "not_found")
+    try:
+        inspect.signature(function).bind(store, **params)
+    except TypeError as error:
+        raise PipelineError(f"{name}: {error}.", "usage") from error
+    if name == "train":
+        return function(store, progress=progress or training.silent, **params)
+    if progress:
+        progress("Working", None)
+    return function(store, **params)

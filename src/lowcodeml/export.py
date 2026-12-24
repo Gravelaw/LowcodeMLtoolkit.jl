@@ -1,0 +1,220 @@
+"""Export a run as a small Python project that reproduces it without lowcodeml installed."""
+
+from __future__ import annotations
+
+import shutil
+import uuid
+from pathlib import Path
+
+from . import data as tables
+from . import portable as core
+from .portable import PipelineError
+from .project import Store, read_json, replace, write_json
+from .scoring import Scorer, score_file
+from .training import get_run, get_split
+
+RUN_SCRIPT = '''\
+"""Reproduce {label} (run {run}) of project "{project}" from the data files.
+
+    uv run run.py        or: pip install . && python run.py
+
+Everything the pipeline does is in portable.py. The settings are in pipeline.json.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+plan = json.loads((HERE / "pipeline.json").read_text(encoding="utf-8"))
+for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):  # before numpy is loaded
+    os.environ[name] = str(plan["spec"]["threads"])
+
+import portable as pipeline  # noqa: E402
+
+spec, expected = plan["spec"], plan["expected"]
+code = HERE / "steps.py"
+
+# 1. The data must be the data the run was trained on.
+train_file = HERE / "data" / plan["train"]["file"]
+if pipeline.sha256_file(train_file) != plan["train"]["sha256"]:
+    sys.exit(f"{{train_file}} is not the file this run was trained on.")
+
+# 2. Read every row, apply the chosen types and the table steps.
+rows = pipeline.scan(train_file, plan["train"]["dialect"])
+table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], spec["target"], code)
+
+# 3. Recreate the split: the same rows are set aside for the test.
+folds = pipeline.assign_folds(table, spec["split"], spec["target"])
+if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), folds) != expected["split_checksum"]:
+    sys.exit("The split differs from the original run.")
+table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
+    pipeline.pl.col(pipeline.FOLD) != pipeline.TEST
+)
+
+# 4. Cross-validate. Preparation is learned from the training rows of each fold.
+scores, *_ = pipeline.cross_validate(table, spec)
+problems = 0
+for metric, value in pipeline.summarize(scores).items():
+    before = expected["validation"][metric]["mean"]
+    same = abs(value["mean"] - before) <= 1e-9 * max(1.0, abs(before))
+    problems += not same
+    print(f"{{metric:10}} {{value['mean']:.6f}}  {{'matches the run' if same else f'DIFFERS from {{before:.6f}}'}}")
+
+# 5. Refit on all development rows and predict.
+fitted = pipeline.fit_pipeline(table, spec)
+if plan["score"]:
+    new_rows = pipeline.load_for_scoring(HERE / "data" / plan["score"]["file"], plan["score"]["dialect"], spec, code)
+    predictions, _ = pipeline.predictions_table(fitted, new_rows, plan["score"]["output"])
+    names = plan["score"]["columns"]
+    predictions = predictions.rename(names["rename"]).select(names["order"])
+    checksum = pipeline.write_csv(predictions, HERE / "predictions.csv")
+    same = checksum == expected["predictions_sha256"]
+    print(f"predictions.csv: {{predictions.height}} rows, {{'identical to the original' if same else 'NOT identical'}}")
+    problems += not same
+
+if problems:
+    print("Byte-identical results are promised for the same package versions, operating system and processor type:")
+    print(json.dumps(expected["environment"], indent=2))
+sys.exit(1 if problems else 0)
+'''
+
+README = """\
+# {label}
+
+Exported from the lowcodeml project "{project}", run {run}. It does not need lowcodeml.
+
+    uv run run.py
+
+The script reads `data/`, repeats the split, validation and training, and {what}.
+It ends with exit code 0 only if everything matches the original run.
+
+| File | What it is |
+| --- | --- |
+| `run.py` | the steps, in order |
+| `portable.py` | the functions they use, exactly as they were when the run was trained |
+| `pipeline.json` | types, steps, features, settings and expected results |
+| `checksums.json` | SHA-256 of every file in this folder |
+"""
+
+
+def export_run(
+    store: Store,
+    run_id: str | int,
+    out: str | Path | None = None,
+    *,
+    score_table: str | None = None,
+    output="label",
+    contract: str | Path | None = None,
+) -> dict:
+    """Write the project folder. With `score_table`, it also reproduces the predictions for that table.
+
+    Without `out` the folder is exports/run-0001, then run-0001-2 and so on. It appears only when complete.
+    """
+    run = get_run(store, run_id)
+    if out:
+        final = Path(out)
+        if final.exists() and (not final.is_dir() or any(final.iterdir())):
+            raise PipelineError(f"{final} already exists and is not empty.", "exists")
+        final.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        final = store.path / "exports" / f"run-{run['id']}"
+    work = (final.parent if out else store.path / ".tmp") / f".export-{uuid.uuid4().hex}"
+    try:
+        result = _build(store, run, work, score_table, output, contract)
+        if out and final.exists():
+            final.rmdir()  # empty, checked above
+        copy, base = 1, final.name
+        while not out and final.exists():
+            copy += 1
+            final = final.with_name(f"{base}-{copy}")
+        final.parent.mkdir(exist_ok=True)
+        replace(work, final)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    store.audit("run exported", run=run["id"], files=len(result))
+    return {"run": run["id"], "path": str(final), "files": result}
+
+
+def _build(store: Store, run: dict, out: Path, score_table: str | None, output: str, contract) -> list[str]:
+    split = get_split(store, run["split"])
+    source = store.path / "runs" / run["id"]
+    (out / "data").mkdir(parents=True)
+    spec = read_json(source / "model.json")["spec"]
+
+    snapshot = store.path / "data" / split["snapshot"]
+    meta = read_json(snapshot / "meta.json")
+    train_name = "train" + Path(meta["file"]).suffix
+    shutil.copyfile(snapshot / meta["file"], out / "data" / train_name)
+    plan = {
+        "spec": spec,
+        "types": split["types"],
+        "steps": split["steps"],
+        "train": {
+            "file": train_name,
+            "sha256": core.sha256_file(out / "data" / train_name),
+            "dialect": meta["dialect"],
+            "original": meta["source"],
+        },
+        "score": None,
+        "expected": {
+            "split_checksum": split["checksum"],
+            "validation": run["summary"],
+            "environment": run["environment"],
+        },
+    }
+    if score_table:
+        score_meta = tables.table_meta(store, score_table)
+        score_name = "score" + Path(score_meta["file"]).suffix
+        shutil.copyfile(
+            store.path / "data" / score_meta["id"] / score_meta["file"], out / "data" / score_name
+        )
+        scorer = Scorer(source, f"run {run['id']}")
+        result = score_table_file(
+            store, scorer, score_table, out / "predictions.csv", output=output, contract=contract
+        )
+        (out / "predictions.csv.manifest.json").unlink()
+        plan["score"] = {
+            "file": score_name,
+            "dialect": score_meta["dialect"],
+            "output": output,
+            "columns": {"rename": result["renamed"], "order": result["columns"]},
+        }
+        plan["expected"]["predictions_sha256"] = result["output_sha256"]
+        (out / "predictions.csv").replace(out / "expected-predictions.csv")
+
+    shutil.copyfile(source / "portable.py", out / "portable.py")
+    if (source / "steps.py").is_file():
+        shutil.copyfile(source / "steps.py", out / "steps.py")
+    write_json(out / "pipeline.json", plan)
+    names = {"label": run["label"], "run": run["id"], "project": store.manifest()["name"]}
+    what = "writes the same `predictions.csv`" if score_table else "checks the validation scores"
+    (out / "run.py").write_text(RUN_SCRIPT.format(**names), encoding="utf-8", newline="\n")
+    (out / "README.md").write_text(README.format(**names, what=what), encoding="utf-8", newline="\n")
+    (out / "pyproject.toml").write_text(_pyproject(run), encoding="utf-8", newline="\n")
+    files = sorted(p for p in out.rglob("*") if p.is_file())
+    write_json(out / "checksums.json", {p.relative_to(out).as_posix(): core.sha256_file(p) for p in files})
+    return [p.relative_to(out).as_posix() for p in files]
+
+
+def score_table_file(
+    store: Store, scorer: Scorer, table: str, out: Path, *, output="label", contract=None, run_key=None
+) -> dict:
+    """Score a table that is already in the project, reading its copy with the settings used at import."""
+    meta = tables.table_meta(store, table)
+    source = store.path / "data" / meta["id"] / meta["file"]
+    options = {"dialect": meta["dialect"]}
+    return score_file(scorer, source, out, output=output, contract=contract, run_key=run_key, options=options)
+
+
+def _pyproject(run: dict) -> str:
+    wanted = ["polars", "numpy", "scikit-learn", "scipy", "threadpoolctl"]
+    wanted += [run["model"]] if run["model"] in ("lightgbm", "xgboost") else []
+    packages = run["environment"]["packages"]
+    pins = "".join(f'  "{name}=={packages[name]}",\n' for name in wanted if name in packages)
+    python = ".".join(run["environment"]["python"].split(".")[:2])
+    return (
+        f'[project]\nname = "run-{run["id"]}"\nversion = "1.0.0"\nrequires-python = "=={python}.*"\n'
+        f"dependencies = [\n{pins}]\n\n[tool.uv]\npackage = false\n"
+    )

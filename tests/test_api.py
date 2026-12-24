@@ -1,0 +1,188 @@
+"""The local API answers only its own page, opens only approved folders and never runs browser input as code."""
+
+import os
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+import lowcodeml as lc
+from lowcodeml import PipelineError
+from lowcodeml.api import Workspace, create_app
+
+TOKEN = "t0ken"
+
+
+@pytest.fixture
+def home(tmp_path):
+    """A workspace with one project, and a second approved folder with data."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared" / "deep").mkdir(parents=True)
+    (tmp_path / "shared" / "a.csv").write_text("x,y\n1,2\n3,4\n5,6\n")
+    (tmp_path / "shared" / "notes.docx").write_text("x")
+    (tmp_path / "secret.csv").write_text("x\n1\n")
+    lc.create(tmp_path / "work" / "demo", task="classification")
+    return tmp_path
+
+
+@pytest.fixture
+def client(home):
+    app = create_app(Workspace(home / "work", [home / "shared"]), TOKEN, 8765)
+    with TestClient(app, base_url="http://127.0.0.1:8765", headers={"Authorization": f"Bearer {TOKEN}"}) as c:
+        yield c
+
+
+def finish(client, response) -> dict:
+    assert response.status_code == 202, response.text
+    url = f"/api/projects/demo/jobs/{response.json()['id']}"
+    for _ in range(1200):
+        job = client.get(url).json()
+        if job["state"] not in ("queued", "running"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError(job)
+
+
+def start(client, kind, **params):
+    return client.post("/api/projects/demo/jobs", json={"kind": kind, "params": params})
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({}, 200),
+        ({"Authorization": "Bearer wrong"}, 401),
+        ({"Authorization": ""}, 401),
+        ({"Host": "evil.example:8765"}, 403),
+        ({"Host": "127.0.0.1:9999"}, 403),
+        ({"Origin": "https://evil.example"}, 403),
+        ({"Origin": "null"}, 403),
+        ({"Origin": "http://127.0.0.1:8765"}, 200),
+    ],
+)
+def test_only_the_workbench_itself_is_answered(client, headers, status):
+    response = client.get("/api/app", headers=headers)
+    assert response.status_code == status
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_every_api_route_needs_the_token(client):
+    for route in client.app.routes:
+        for method in getattr(route, "methods", None) or []:
+            response = client.request(method, route.path, headers={"Authorization": ""})
+            assert response.status_code == 401, route.path
+
+
+def test_pages_cannot_be_framed_or_load_foreign_scripts(client):
+    policy = client.get("/api/app").headers["content-security-policy"]
+    assert "default-src 'self'" in policy
+    assert "frame-ancestors 'none'" in policy
+
+
+def test_files_stay_inside_the_approved_folders(client, home):
+    listed = client.get("/api/files", params={"root": "shared"}).json()["entries"]
+    assert [e["name"] for e in listed] == ["deep", "a.csv"]
+    (home / "shared" / "link").symlink_to(home)
+    (home / "shared" / "link.csv").symlink_to(home / "secret.csv")
+    for root, path in [("shared", ".."), ("shared", "link"), ("shared", str(home)), ("other", "")]:
+        assert client.get("/api/files", params={"root": root, "path": path}).status_code == 403
+    for file in ("../secret.csv", "link.csv", "link/secret.csv", str(home / "secret.csv")):
+        assert start(client, "import", root="shared", file=file).status_code == 403
+    for file in ("li*/secret.csv", "*.csv", ".", "deep", "[a].csv", "missing.csv"):
+        assert start(client, "import", root="shared", file=file).status_code == 404
+
+
+def test_the_browser_cannot_name_places_on_disk(client, home):
+    assert start(client, "import", path=str(home / "secret.csv")).status_code == 403
+    assert start(client, "export", run_id=1, out="/tmp/x").status_code == 403
+    assert start(client, "export", run_id=1, contract=str(home / "secret.csv")).status_code == 403
+    assert start(client, "drift", model="m@1", source=str(home / "secret.csv")).status_code == 422
+    assert start(client, "nope").status_code == 404
+    assert client.get("/api/projects/demo/exports/..%2Fproject.toml").status_code == 404
+    assert client.get("/api/projects/..").status_code == 404
+    job = finish(client, start(client, "score", source="t", run=1, name="../../x.csv"))
+    assert job["state"] == "failed"
+
+
+def test_import_from_an_approved_folder_and_change_types(client):
+    job = finish(client, start(client, "import", root="shared", file="a.csv", name="t"))
+    assert job["state"] == "succeeded", job
+    assert job["result"]["rows"] == 3
+    rows = client.get("/api/projects/demo/tables/t/rows", params={"limit": 2}).json()
+    assert [r["x"] for r in rows["rows"]] == [1, 3]
+    revision = client.get("/api/projects/demo").json()["revision"]
+    body = {"table": "t", "types": {"x": "number"}, "revision": revision}
+    act = "/api/projects/demo/actions/types"
+    assert client.post(act, json=body).status_code == 200
+    late = client.post(act, json={**body, "types": {"x": "text"}})
+    assert late.status_code == 409
+    assert late.json()["code"] == "stale"
+    assert client.get("/api/projects/demo").json()["tables"]["t"]["types"]["x"] == "number"
+
+
+def test_upload_then_import(client, home):
+    url = "/api/projects/demo/uploads"
+    for name in ("x.exe", "../x.csv", "a\\x.csv"):
+        assert client.post(url, params={"name": name}, content=b"a\n1\n").status_code == 422
+    sent = client.post(url, params={"name": "mine.csv"}, content=b"a,b\n1,2\n3,4\n")
+    assert sent.status_code == 201
+    job = finish(client, start(client, "import", upload=sent.json()["upload"]))
+    assert job["result"]["table"] == "mine"
+    assert list((home / "work" / "demo" / ".tmp").iterdir()) == []
+    assert start(client, "import", upload="../../demo").status_code == 404
+
+
+def test_errors_say_what_to_do_and_hide_the_code(client, monkeypatch):
+    refused = client.post("/api/projects/demo/actions/summarize", json={"table": "none", "by": ["x"]})
+    assert refused.status_code == 404
+    assert refused.headers["content-type"] == "application/problem+json"
+    assert "Tables: none yet" in refused.json()["title"]
+    wrong = client.post("/api/projects/demo/actions/summarize", json={"tabel": "t"})
+    assert wrong.status_code == 422
+    assert client.post("/api/projects/demo/actions/export", json={}).status_code == 404
+
+    def broken(*_):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr("lowcodeml.api.registry.list_models", broken)
+    with TestClient(client.app, base_url="http://127.0.0.1:8765", raise_server_exceptions=False) as quiet:
+        response = quiet.get("/api/projects/demo/models", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert response.status_code == 500
+    assert "secret detail" not in response.text
+
+
+def test_findings_are_kept_replaced_and_removed(client):
+    url = "/api/projects/demo/findings"
+    client.put(f"{url}/a", json={"title": "One"})
+    client.put(f"{url}/b", json={"title": "Two"})
+    client.put(f"{url}/a", json={"title": "Changed"})
+    assert [f["title"] for f in client.get(url).json()] == ["Changed", "Two"]
+    client.delete(f"{url}/a")
+    assert [f["id"] for f in client.get(url).json()] == ["b"]
+
+
+def test_create_project(client, home):
+    assert client.post("/api/projects", json={"name": "new one", "task": "analysis"}).status_code == 201
+    assert (home / "work" / "new one" / "project.toml").is_file()
+    assert client.post("/api/projects", json={"name": "../out"}).status_code == 422
+    assert client.post("/api/projects", json={"name": "demo"}).status_code == 409
+    assert {p["id"] for p in client.get("/api/app").json()["projects"]} == {"demo", "new one"}
+
+
+def test_a_missing_folder_is_refused(tmp_path):
+    with pytest.raises(PipelineError):
+        Workspace(tmp_path / "nothing")
+
+
+def test_old_leftovers_are_removed_at_start(home):
+    from lowcodeml.api import _tidy
+
+    left = home / "work" / "demo" / ".tmp"
+    (left / "abc").mkdir()
+    (left / "abc" / "source.csv").write_text("a")
+    (left / "view.parquet").write_text("a")
+    (left / "fresh").mkdir()
+    for name in ("abc", "view.parquet"):
+        os.utime(left / name, (1, 1))
+    _tidy(home / "work" / "demo")
+    assert [p.name for p in left.iterdir()] == ["fresh"]

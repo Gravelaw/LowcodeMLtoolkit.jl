@@ -1,0 +1,219 @@
+# Guide by role
+
+Every task below works from the command line, from Python, or both. Most also work in the browser: `lowcodeml ui folder`. The examples use the Titanic file from the [README](../README.md).
+
+Three ideas apply everywhere:
+
+- **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
+- **Your file is copied.** The original can move or change without breaking the project.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used.
+
+| Page | What you do there |
+| --- | --- |
+| Data | Import, clean up, set types and uses, set test rows aside |
+| Explore | Summaries, charts, statistical tests, why a number changed |
+| Model | Train, compare, score the test rows once, register, export |
+| Deploy | Predict, check drift, promote, roll back, copy commands |
+| Report | Collect findings and save them as one HTML file |
+
+The strip on top shows the rows to learn from and the locked test rows. Its "Next" link names the next step.
+
+Add `--json` to any command to get the full result for a script.
+
+## Data analyst
+
+Start with `lc.create("study")`. The task is then `analysis` and you never meet a model.
+
+```python
+import lowcodeml as lc
+
+p = lc.create("study")
+p.add("titanic.csv", "passengers")
+p.profile("passengers")
+```
+
+**Open a messy file.** The separator, the encoding and the column types are detected from every row. Results list what was guessed under `notes`.
+
+| Situation | Option |
+| --- | --- |
+| Title rows above the header | `header_row=3` |
+| One sheet of a workbook | `sheet="March"` |
+| Prices such as `$1,200.50` | column type `amount` |
+| Prices such as `1.200,50` | column type `amount_comma` |
+| Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
+| Next month's file with the same layout | `like="passengers"` reuses types, roles and steps |
+
+**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month.
+
+```python
+p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
+```
+
+**Explain why a number changed.** Give two filters. The change is split into *mix* (more rows in a group that differs from the average) and *rate* (the group itself changed). The parts add up to the total.
+
+Add `how="sum"` to explain a total: it is split into more or fewer rows and a different average. Dates in filters are plain text, such as `day >= "2024-03-01"`, or `date("2024-03-01")`. `p.last_periods("sales")` gives the filters for the last two full months.
+
+```python
+r = p.explain_change("passengers", "Survived", "Embarked == 'S'", "Embarked == 'C'", ["Pclass", "Sex"])
+print(r["sentence"])
+```
+
+This shows where a change happened. It does not prove the cause.
+
+**Clean up with table steps.** Steps run before anything else and are saved in the project.
+
+```python
+p.steps(
+    "passengers",
+    [
+        {"op": "filter", "formula": "Fare > 0"},
+        {"op": "derive", "name": "family", "formula": "SibSp + Parch + 1"},
+        {"op": "replace", "column": "Embarked", "values": {"S": "Southampton", "C": "Cherbourg"}},
+        {"op": "dedupe", "columns": ["PassengerId"]},
+    ],
+)
+```
+
+Write a column name with spaces as `[Total due]`.
+
+## Statistician
+
+Each result holds the question, the method, the estimate with a 95% interval, an effect size, the exact p-value, the row counts, the checks, one plain sentence and code to repeat it with SciPy or statsmodels.
+
+| Question | Call | Method |
+| --- | --- | --- |
+| Do two groups differ? | `p.compare_groups("passengers", "Fare", "Survived")` | Welch's t-test |
+| Do more than two groups differ? | `p.compare_groups("passengers", "Fare", "Pclass")` | Welch's ANOVA, Games-Howell pairs |
+| Same people measured twice? | add `pair="person"` | paired t-test, or Wilcoxon with `method="rank"` |
+| Skewed values, two groups? | add `method="rank"` | Brunner-Munzel |
+| Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared, or Fisher for small 2 by 2 tables |
+| Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
+| Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic |
+| Rows come in clusters? | add `cluster="ward"` to `regression` | cluster-robust errors |
+
+- **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
+- **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.
+- **Repeated ids are refused**, because the rows are not independent.
+- **Every test is logged.** `p.test_log()` shows all of them with Holm-adjusted p-values. Use `family="fares"` to group the tests that belong together.
+
+## Data scientist
+
+```python
+import lowcodeml as lc
+
+p = lc.create("model", task="classification")
+p.add("titanic.csv", "passengers")
+p.types("passengers", Pclass="category")
+p.roles("passengers", Survived="target", PassengerId="id")
+p.split("passengers")
+
+a = p.train("logistic")
+b = p.tune("lightgbm", {"max_depth": [2, 4]}, params={"n_estimators": 60})
+p.compare(a, b)
+```
+
+**Choose the split that matches real use.** Give a column the role `group` (patient, well, customer) and its rows stay together. Give a column the role `time` and validation rows always come after the training rows. The split then follows the role unless you name another strategy.
+
+**Check for leakage.** `lowcodeml profile passengers --scoring-table new` warns about columns that nearly equal the target, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
+
+**Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
+
+**Look closer.**
+
+```python
+p.slices(a, "Sex")  # scores per group
+p.out_of_fold(a)  # a polars table with every validation prediction
+a["explanation"]  # permutation importance, coefficients or gain
+```
+
+**Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second look at rows from the same file gets a warning, also after a new split.
+
+**Regression options.** `log_target=True` trains on the logarithm and reports scores in the original units. Use the metric `rmsle` for relative errors.
+
+**Your own code.** Put functions in `steps.py` in the project folder and call them with `{"op": "python", "function": "my_step"}`. A function gets a polars table and must return the same rows in the same order.
+
+**Hand it over.** `lowcodeml export 1 --out folder` writes a small Python project that repeats the run without lowcodeml. With `--score-table new` it also repeats the prediction file byte for byte. That promise holds for the same package versions, operating system and processor type. Elsewhere, scores agree within 1e-9.
+
+## MLOps engineer
+
+```
+lowcodeml evaluate 1 --by you
+lowcodeml model register 1 survival
+lowcodeml model check survival@1
+lowcodeml model promote survival@1 --by you --reason "first release"
+```
+
+`check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `lowcodeml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further.
+
+**Move a model.** `lowcodeml model package survival@production --out survival.lcml` writes one file. On the other machine, `lowcodeml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. A model with its own `steps.py` runs only with `--allow-code`.
+
+**Score in batch.**
+
+```
+lowcodeml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
+```
+
+A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. Repeating the same `--run-key` does no work twice. A `.manifest.json` file next to the output records the model and the checksums.
+
+**Serve over HTTP.**
+
+```
+lowcodeml serve --model survival.lcml --port 8080
+curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
+  -d '{"rows": [{"Pclass": "1", "Sex": "female", "Age": 30, "SibSp": 0, "Parch": 0, "Fare": 80, "Embarked": "C", "PassengerId": 1}]}'
+```
+
+There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `LOWCODEML_API_KEY`. `lowcodeml model dockerfile` prints a Dockerfile.
+
+**Check drift.** `lowcodeml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`.
+
+**Trace a prediction file.** `lowcodeml lineage scored.csv` goes back to the model, the approval, the split and the training file.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | done |
+| 1 | unexpected problem |
+| 2 | wrong usage |
+| 3 | the data does not fit |
+| 4 | a gate failed |
+| 5 | drift alert |
+| 6 | a model file was damaged or changed, or needs `--allow-code` |
+| 7 | out of memory |
+| 8 | project busy or changed, try again |
+
+## Data engineer
+
+**Read more than CSV.** Excel, Parquet, partitioned Parquet folders and SQLite work. For SQLite, give the query. This is also the place for joins.
+
+```
+lowcodeml add shop.db --name orders --sql "SELECT o.id, c.region, o.total FROM orders o JOIN customers c ON c.id = o.customer"
+lowcodeml add "sales/year=*/*.parquet" --name sales
+```
+
+**Guard a hand-over with a contract.**
+
+```
+lowcodeml contract passengers > passengers.toml
+lowcodeml check new.csv --contract passengers.toml
+```
+
+The draft holds the types and the share of missing values of the table you started from. Edit it before you use it. Under `[rows]` it only asks for one row: raise `min` to the size you expect, so a file that was cut short is refused. You can add a freshness rule:
+
+```toml
+[freshness]
+column = "updated_at"
+max_age = "26h"
+```
+
+`check` reports all problems at once and ends with code 3. It also points at columns that look renamed. Put `--data-contract passengers.toml` on `score` to refuse a bad file before scoring.
+
+**Score a stream.** Records are JSON, one per line, from a growing file or from standard input.
+
+```
+lowcodeml stream --model survival --in events.jsonl --out scored.jsonl
+```
+
+- From a file, delivery is *at least once*. After a crash the last batch may appear twice. Drop duplicates by `source` and `offset`.
+- From standard input there is no replay, so delivery is best effort.
+- Records that cannot be scored go to `scored.jsonl.rejects.jsonl` with the reason and the original bytes.
+- To read from Kafka or another broker, write a class with `poll` and `commit` like `FileSource` in `stream.py`. None is included.

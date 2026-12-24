@@ -1,0 +1,234 @@
+// The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
+import { button, closer, dialog, facts, field, fold, follow, form, get, h, input, jobs, notice, post, problem, put, section, select, split, start, table, toast, url, when } from "./core.js";
+import { strip } from "./strip.js";
+import { dataPage } from "./pages-data.js";
+import { explorePage } from "./pages-explore.js";
+import { modelPage } from "./pages-model.js";
+import { deployPage } from "./pages-deploy.js";
+import { reportPage } from "./pages-report.js";
+
+const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
+const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict one of two outcomes", regression: "Predict a number" };
+const app = { info: null, id: null, view: null, query: {}, page: null };
+
+// ---- moving around
+
+app.address = (page, query = {}, project = app.id) => {
+  const rest = Object.entries(query).filter(([, v]) => v != null && String(v) !== "");
+  return `#/${url(project)}/${page}${rest.length ? `?${new URLSearchParams(rest)}` : ""}`;
+};
+app.go = (page, query) => {
+  const next = app.address(page, query);
+  if (location.hash === next) return show(false);
+  location.hash = next;
+};
+app.reload = () => show(false);
+app.home = () => `projects/${url(app.id)}`;
+app.act = (action, params) => post(`${app.home()}/actions/${action}`, params);
+/**
+ * Run a job. Resolves with its result when the person is still on the same view, otherwise with undefined;
+ * then the message in the corner links to `at`. With `always`, the caller gets the result either way.
+ */
+app.run = async (kind, params, title, { say, at, always } = {}) => {
+  const mine = turn;
+  const link = at ?? location.hash;
+  try {
+    const { result } = await start(app.id, kind, params, title, say);
+    if (always || mine === turn) return result;
+    toast(result ? `Done: ${title}.` : `Cancelled: ${title}.`, false, result ? link : null);
+  } catch (error) {
+    if (always || mine === turn) throw error;
+    toast(`Failed: ${title}. ${error.message}`, true);
+  }
+  return undefined;
+};
+/** Keep a result for the report. */
+app.keep = async (finding) => {
+  const { count } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, finding);
+  app.view.findings = count;
+  bar();
+  toast("Added to the report.");
+};
+
+let turn = 0;
+async function show(moveFocus = true) {
+  const mine = ++turn;
+  const [path, search] = location.hash.slice(2).split("?");
+  const [id, page = "data"] = path.split("/").map(decodeURIComponent);
+  const main = document.getElementById("main");
+  try {
+    const home = `projects/${url(id)}`;
+    const [info, view, runs, models, findings] = await Promise.all([get("app"), ...(id ? [home, `${home}/runs`, `${home}/models`, `${home}/findings`].map(get) : [])]);
+    if (mine !== turn) return;
+    // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
+    Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs, models, findings: findings.length } : null });
+    bar();
+    if (id) resume(id);
+    const draw = !id ? projectsPage : page === "project" ? projectPage : PAGES[page]?.[1];
+    if (!draw) throw new Error("There is no such page.");
+    const shown = await draw(app);
+    if (mine !== turn) return;
+    const focused = moveFocus ? null : describe(document.activeElement);
+    const title = h("h1", { tabindex: -1, class: shown.quiet ? "unseen" : "" }, shown.title);
+    main.replaceChildren(...[shown.table && strip(app, shown.table), title, shown.body].flat().filter(Boolean));
+    document.title = `${shown.title} – lowcodeml`;
+    if (moveFocus) {
+      scrollTo(0, 0);
+      title.focus();
+    } else if (focused) ([...main.querySelectorAll(focused.tag)].find((n) => describe(n).name === focused.name) ?? title).focus({ preventScroll: true });
+  } catch (error) {
+    if (mine !== turn) return;
+    if (!app.info) app.info = { projects: [] };
+    main.replaceChildren(h("h1", { tabindex: -1 }, "This could not be opened"), problem(error), h("p", null, h("a", { href: "#/" }, "Go to your projects")));
+    if (moveFocus) main.querySelector("h1").focus();
+  }
+}
+/** Enough to find the same control again after the page is drawn anew. */
+const describe = (node) => (document.getElementById("main").contains(node) && node.tagName !== "H1" ? { tag: node.tagName, name: node.getAttribute("aria-label") ?? node.closest("label")?.textContent ?? node.textContent } : null);
+
+// ---- top bar
+
+const menu = (id, label, name, ...body) => [
+  h("button", { type: "button", popovertarget: id, "aria-label": name }, label),
+  h("div", { id, popover: "auto", class: "menu" }, body),
+];
+function bar() {
+  const top = document.getElementById("top");
+  const dark = document.documentElement.dataset.theme === "dark";
+  const link = (to, text, current) => h("a", { href: to, "aria-current": current ? "page" : null }, text);
+  const others = app.info.projects.filter((p) => p.id !== app.id && !p.error).slice(0, 8);
+  top.replaceChildren(
+    h("div", { class: "project" }, menu("projects", h("span", null, app.id ?? "lowcodeml", " ▾"), app.id ? `Project ${app.id}` : "Menu",
+      app.id && link(app.address("project"), "Project settings and log", app.page === "project"),
+      link("#/", "All projects", !app.id), others.map((p) => link(`#/${url(p.id)}/data`, p.id)),
+      button(dark ? "Light colours" : "Dark colours", () => {
+        const next = dark ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        localStorage.setItem("theme", next);
+        bar();
+        top.querySelector("button").focus();
+      }))),
+    h("nav", { "aria-label": "Pages" }, app.id && Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), key === "report" && app.view.findings ? `${text} (${app.view.findings})` : text, key === app.page))),
+    h("div", { id: "jobs" }),
+    h("div", { class: "search" }, app.id && button("Search", jump, "", { title: "Ctrl K" })),
+  );
+  working();
+}
+function working() {
+  const box = document.getElementById("jobs");
+  if (!box || !app.id) return;
+  const going = [...jobs.going.values()].find((j) => !j.quiet && j.project === app.id);
+  if (going) {
+    const words = `${going.title}: ${going.stage}`;
+    const old = box.querySelector(".going");
+    if (old) old.textContent = words;
+    else box.replaceChildren(h("span", { class: "going" }, words), button("Cancel", () => going.cancel(), "text"));
+  } else if (!box.querySelector("#recent")) box.replaceChildren(...menu("recent", "Jobs", "Recent jobs", recentJobs()));
+}
+jobs.changed = working;
+function recentJobs() {
+  const box = h("div", null, "Nothing yet.");
+  const load = async () => {
+    const found = (await get(`${app.home()}/jobs`)).filter((j) => j.kind !== "profile").slice(0, 10);
+    if (found.length) box.replaceChildren(table([
+      { key: "kind", label: "Job", render: (j) => j.kind.replaceAll("_", " ") }, { key: "created", label: "Started", render: (j) => when(j.created) },
+      { key: "state", label: "State", wrap: true, render: (j) => h("span", { class: j.state === "failed" || j.state === "interrupted" ? "bad" : "" }, j.error ? `${j.state}: ${j.error.message}` : j.state) },
+    ], found));
+  };
+  queueMicrotask(() => box.parentElement?.addEventListener("toggle", (e) => e.newState === "open" && load().catch((error) => box.replaceChildren(problem(error)))));
+  return box;
+}
+/** Pick up jobs that were already going when the page was opened. */
+const resumed = new Set();
+async function resume(id) {
+  if (resumed.has(id)) return;
+  resumed.add(id);
+  for (const job of await get(`projects/${url(id)}/jobs`)) {
+    if (["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) follow(id, job, job.kind.replaceAll("_", " ")).then(() => app.id === id && app.reload()).catch((e) => toast(e.message, true));
+  }
+}
+
+/** Find a page, table, column or run by typing part of its name. */
+function jump() {
+  if (!app.id || document.querySelector("dialog")) return;
+  const places = [
+    ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.address(key)]),
+    ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
+    ...app.view.runs.map((r) => ["run", `${r.id} ${r.label}`, app.address("model", { run: r.id })]),
+  ];
+  const found = h("ul", { class: "files" });
+  const refresh = () => {
+    const wanted = box.value.toLowerCase();
+    const hits = places.filter(([, name]) => name.toLowerCase().includes(wanted)).slice(0, 30);
+    found.replaceChildren(...(hits.length ? hits.map(([kind, name, to]) => h("li", null, button([name, h("small", null, ` ${kind}`)], () => {
+      close();
+      location.hash = to;
+    }))) : [h("li", null, "Nothing matches.")]));
+  };
+  const box = input("", { "aria-label": "Page, table, column or run", placeholder: "Page, table, column or run", oninput: refresh, onkeydown: (e) => e.key === "Enter" && found.querySelector("button")?.click() });
+  const { close } = dialog("Search", [box, found]);
+  refresh();
+  box.focus();
+}
+
+// ---- projects
+
+function projectsPage() {
+  const rows = app.info.projects;
+  return {
+    title: "Projects",
+    body: h("div", { class: "says" },
+      h("p", null, `Each project is a folder in ${app.info.workspace}. Nothing leaves this computer.`),
+      rows.length > 0 && table([
+        { key: "id", label: "Name", sort: true, render: (p) => (p.error ? p.id : h("a", { href: `#/${url(p.id)}/data` }, p.id)) },
+        { key: "task", label: "Purpose", wrap: true, render: (p) => p.error ?? TASK_WORDS[p.task] },
+        { key: "tables", label: "Tables", num: true }, { key: "created", label: "Created", sort: true, render: (p) => (p.created ? when(p.created) : "–") },
+      ], rows),
+      h("p", null, button("New project…", newProject, "main"))),
+  };
+}
+function newProject() {
+  const name = input("", { required: true, maxlength: 64, placeholder: "churn 2025" });
+  const task = select(Object.entries(TASK_WORDS), "analysis");
+  const { close } = dialog("New project", form("Create project", async () => {
+    const made = await post("projects", { name: name.value, task: task.value });
+    close();
+    location.hash = `#/${url(made.project)}/data`;
+  }, field("Name", name, "Used as the folder name."), field("What do you want to do?", task, "You can change this later.")), [closer("Cancel")]);
+}
+
+async function projectPage() {
+  const { machine, roots, version, workspace } = app.info;
+  const audit = await get(`${app.home()}/audit`);
+  const purpose = select(Object.entries(TASK_WORDS), app.view.task);
+  const gpu = h("span", null, button("Check", async () => {
+    gpu.textContent = "Checking…";
+    const found = await get("gpu");
+    gpu.textContent = found.usable ? "NVIDIA GPU works" : found.reason;
+  }, "text"));
+  const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k}: ${v}`).join(", ") }));
+  return {
+    title: "Project settings and log",
+    body: split([
+      form("Save purpose", async () => {
+        await app.act("task", { task: purpose.value });
+        toast("Saved.");
+        app.reload();
+      }, field("What do you want to do?", purpose, app.view.split && "Changing this clears the current split.")),
+      fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["lowcodeml", version]])),
+      fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
+        h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "lowcodeml ui --root FOLDER"), ".")),
+    ], section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
+      !audit.intact && notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
+      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true }], events))),
+  };
+}
+
+addEventListener("hashchange", () => show());
+addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    jump();
+  }
+});
+show();

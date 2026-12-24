@@ -1,0 +1,296 @@
+// Building blocks shared by every page: elements, requests, background jobs, tables and dialogs.
+// Text always goes in through textContent, so data can never become markup.
+
+export function h(tag, props, ...children) {
+  return fill(document.createElement(tag), props, children);
+}
+export function s(tag, props, ...children) {
+  return fill(document.createElementNS("http://www.w3.org/2000/svg", tag), props, children);
+}
+function fill(node, props, children) {
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (value == null || value === false) continue;
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "style") for (const [k, v] of Object.entries(value)) node.style.setProperty(k, v);
+    else if (key === "value") node.value = value;
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  node.append(...children.flat(9).flatMap((c) => (c instanceof NodeList ? [...c] : c)).filter((c) => c != null && c !== false));
+  return node;
+}
+
+// ---- requests
+
+const fromAddress = new URLSearchParams(location.hash.slice(1)).get("token");
+if (fromAddress) {
+  sessionStorage.setItem("token", fromAddress);
+  history.replaceState(null, "", location.pathname + "#/");
+}
+
+export class ApiError extends Error {
+  constructor(body) {
+    super(body.title);
+    this.code = body.code;
+    this.details = body.details ?? [];
+  }
+}
+
+async function send(method, path, body) {
+  const headers = { Authorization: `Bearer ${sessionStorage.getItem("token") ?? ""}` };
+  const raw = body instanceof Blob;
+  if (body !== undefined && !raw) headers["Content-Type"] = "application/json";
+  let response;
+  try {
+    response = await fetch(`/api/${path}`, { method, headers, body: raw || body === undefined ? body : JSON.stringify(body) });
+  } catch {
+    throw new ApiError({ title: "The app is not answering. Check that 'lowcodeml ui' is still running.", code: "offline" });
+  }
+  if (response.ok) return response;
+  let problem = { title: `The request failed (${response.status}).` };
+  try {
+    problem = { ...problem, ...(await response.json()) };
+  } catch {
+    // Not every failure has a JSON body; the status line above is enough.
+  }
+  throw new ApiError(problem);
+}
+export const get = async (path) => (await send("GET", path)).json();
+export const post = async (path, body = {}) => (await send("POST", path, body)).json();
+export const put = async (path, body) => (await send("PUT", path, body)).json();
+export const del = async (path) => (await send("DELETE", path)).json();
+export const blob = async (path) => (await send("GET", path)).blob();
+export const url = encodeURIComponent;
+
+// ---- numbers and words
+
+export function num(value, digits = 4) {
+  if (value == null || value === "") return "–";
+  if (typeof value !== "number") return String(value);
+  if (Number.isInteger(value)) return value.toLocaleString("en-US");
+  const size = Math.abs(value);
+  if (size !== 0 && (size < 1e-4 || size >= 1e9)) return value.toExponential(2);
+  if (size >= 1000) return value.toLocaleString("en-US", { maximumFractionDigits: size >= 1e5 ? 0 : 1 });
+  return value.toLocaleString("en-US", { maximumSignificantDigits: digits });
+}
+export const pct = (share, digits = 1) => (share == null ? "–" : `${(100 * share).toFixed(digits)}%`);
+export const pText = (p) => (p == null ? "–" : p < 0.0001 ? "< 0.0001" : p.toFixed(4));
+export const range = (pair) => (pair ? `${num(pair[0])} to ${num(pair[1])}` : "–");
+export const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+export const size = (bytes) =>
+  bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+
+// ---- small pieces
+
+/** A button that says so when its action fails. */
+export const button = (label, onclick, kind = "", more = {}) =>
+  h("button", {
+    type: "button", class: kind, ...more,
+    onclick: async (event) => {
+      try {
+        await onclick(event);
+      } catch (error) {
+        if (!(error instanceof ApiError)) console.error(error);
+        toast(error.message, true);
+      }
+    },
+  }, label);
+/** A part of the page: heading, tools on the right, content. */
+export const section = (title, tools, ...body) =>
+  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools)), body);
+/** Something is wrong or needs care. There is no "good" notice: success is the result itself. */
+export const notice = (kind, text, ...more) => h("div", { class: `notice ${kind}` }, h("p", null, text), more);
+export const list = (items) => h("ul", null, items.map((i) => h("li", null, i)));
+export const facts = (pairs) => h("dl", { class: "facts" }, pairs.filter(Boolean).map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
+export const fold = (title, ...body) => h("details", null, h("summary", null, title), h("div", { class: "folded" }, body));
+/** Left: what you decide. Right: what the data says. */
+export const split = (left, right) => h("div", { class: "split" }, h("aside", { class: "panel" }, left), h("div", { class: "says" }, right));
+
+export function field(label, control, hint) {
+  return h("label", { class: "field" }, h("span", null, label), control, hint && h("small", null, hint));
+}
+export const tick = (label, box) => h("label", { class: "check" }, box, h("span", null, label));
+export const checkbox = (checked = false, more = {}) => h("input", { type: "checkbox", checked, ...more });
+export function select(options, value, onchange, more = {}) {
+  const node = h("select", { ...more, onchange: onchange && (() => onchange(node.value)) });
+  for (const o of options) {
+    const [key, label] = Array.isArray(o) ? o : [o, o];
+    node.append(h("option", { value: key, selected: key === value }, label));
+  }
+  return node;
+}
+export const input = (value = "", more = {}) => h("input", { value: String(value ?? ""), ...more });
+export function checks(legend, options, chosen, hint) {
+  const boxes = options.map((o) => checkbox(chosen.includes(o), { value: o }));
+  const all = (on) => {
+    for (const b of boxes) b.checked = on && !b.closest("label").hidden;
+  };
+  const node = h("fieldset", null, h("legend", null, legend), hint && h("small", null, hint),
+    options.length > 8 && h("div", { class: "tools" }, button("All", () => all(true), "text"), button("None", () => all(false), "text")),
+    h("div", { class: "choices" }, boxes.map((b, i) => tick(options[i], b))));
+  Object.defineProperty(node, "chosen", { get: () => boxes.filter((b) => b.checked).map((b) => b.value) });
+  return node;
+}
+/** `submit(say)` may call say(text, cancel) to report on a job while the form waits. */
+export function form(label, submit, ...body) {
+  const go = h("button", { class: "main" }, label);
+  const said = h("div", { role: "alert" });
+  const stage = h("div", { class: "stage", role: "status" });
+  const say = (text, cancel) => stage.replaceChildren(...[text, cancel && button("Cancel", cancel, "text")].filter(Boolean));
+  return h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      said.replaceChildren();
+      go.disabled = true;
+      try {
+        await submit(say);
+      } catch (error) {
+        said.replaceChildren(problem(error));
+      } finally {
+        go.disabled = false;
+        say("");
+      }
+    },
+  }, body, h("div", { class: "row go" }, go, stage), said);
+}
+
+export function problem(error) {
+  if (!(error instanceof ApiError)) console.error(error);
+  const rows = error.details ?? [];
+  const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  return notice("bad", error.message, rows.length > 1 && fold(`Show ${plural(rows.length, "example")}`, table(keys.map((key) => ({ key })), rows)));
+}
+/** A short message in the corner. Errors and links stay longer. */
+export function toast(text, bad = false, link = null) {
+  const node = h("div", { class: `toast ${bad ? "bad" : ""}` }, text, link && [" ", h("a", { href: link }, "Open")]);
+  document.getElementById("toasts").replaceChildren(node);
+  setTimeout(() => node.remove(), bad || link ? 10000 : 4000);
+}
+
+export function dialog(title, body, actions = [closer()]) {
+  const box = h("dialog", { "aria-label": title }, h("h2", null, title), body);
+  const close = () => box.close();
+  const row = box.querySelector("form > .go"); // Cancel belongs beside the button that sends the form
+  if (row) row.append(...actions.map((a) => a(close)));
+  else box.append(h("div", { class: "actions" }, actions.map((a) => a(close))));
+  box.addEventListener("close", () => box.remove());
+  document.body.append(box);
+  box.showModal();
+  return { box, close };
+}
+export const closer = (label = "Close") => (close) => button(label, close);
+export const copyText = (text) => navigator.clipboard.writeText(text).then(() => toast("Copied."));
+
+// ---- tables
+
+/** One precision for a whole column, so digits line up. */
+function precision(values) {
+  const numbers = values.filter((v) => typeof v === "number");
+  if (numbers.every(Number.isInteger)) return (v) => num(v, 6);
+  let largest = 0;
+  for (const v of numbers) largest = Math.max(largest, Math.abs(v));
+  const digits = Math.min(6, Math.max(0, 3 - Math.floor(Math.log10(largest || 1))));
+  return (v) => (typeof v !== "number" || (v !== 0 && Math.abs(v) < 0.5 * 10 ** -digits) || largest >= 1e9 ? num(v)
+    : v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
+}
+const cell = (v) => (v == null ? h("i", null, "missing") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
+
+/** columns: [{key, label, num, render, wrap, sort}]; sort: a key or a function of the row. */
+export function table(columns, rows, { picked, label, more } = {}) {
+  const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : []) }));
+  const body = h("tbody");
+  const draw = (list) => body.replaceChildren(...list.flatMap((row) => {
+    const line = h("tr", { class: picked?.(row) ? "on" : "" }, shown.map((c) => {
+      const value = c.render ? c.render(row) : typeof row[c.key] === "number" ? c.words(row[c.key]) : cell(row[c.key]);
+      return h("td", { class: `${c.num ? "num" : ""} ${c.wrap ? "wrap" : ""}`, title: typeof value === "string" && value.length > 30 ? value : null }, value);
+    }));
+    const extra = more?.(row);
+    return extra ? [line, h("tr", { class: "more" }, h("td", { colspan: shown.length }, extra))] : [line];
+  }));
+  const heads = shown.map((c) => {
+    if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label ?? c.key);
+    const of = typeof c.sort === "function" ? c.sort : (r) => r[c.key];
+    const head = h("th", { scope: "col", class: c.num ? "num" : "" }, button(c.label ?? c.key, () => {
+      const down = head.getAttribute("aria-sort") === "ascending";
+      for (const other of heads) other.removeAttribute("aria-sort");
+      head.setAttribute("aria-sort", down ? "descending" : "ascending");
+      const value = (r) => of(r) ?? null;
+      draw([...rows].sort((a, b) => {
+        const [x, y] = [value(a), value(b)];
+        if (x === null || y === null) return (x === null) - (y === null);
+        return (down ? -1 : 1) * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y)));
+      }));
+    }));
+    return head;
+  });
+  draw(rows);
+  return h("div", { class: "scroll", tabindex: rows.length > 12 || shown.length > 7 ? 0 : null, role: "region", "aria-label": label ?? "Table" },
+    h("table", null, h("thead", null, h("tr", null, heads)), body));
+}
+const plain = (v) => (v == null ? "" : String(v));
+
+/** Copies as a real table for Word, Outlook and Excel, and as tab-separated text for everything else. */
+export async function copyTable(columns, rows) {
+  const names = columns.map((c) => c.label ?? c.key);
+  const values = rows.map((r) => columns.map((c) => plain(r[c.key])));
+  const text = [names, ...values].map((line) => line.map((v) => v.replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
+  const markup = h("table", null, h("tr", null, names.map((n) => h("th", null, n))), values.map((r) => h("tr", null, r.map((v) => h("td", null, v)))));
+  try {
+    await navigator.clipboard.write([new ClipboardItem({
+      "text/plain": new Blob([text], { type: "text/plain" }),
+      "text/html": new Blob([markup.outerHTML], { type: "text/html" }),
+    })]);
+    toast("Copied. Paste it into Excel, Word or a mail.");
+  } catch {
+    toast("The browser refused to copy. Select the table and press Ctrl+C.");
+  }
+}
+export function save(content, name) {
+  const link = h("a", { href: URL.createObjectURL(content), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+// ---- background jobs
+
+const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
+/** Jobs that are still going, by id. The top bar draws them; `changed` is set by app.js. */
+export const jobs = { going: new Map(), changed: () => {} };
+
+/**
+ * Follow a job to its end. Resolves with {result}, or with {} when it was cancelled.
+ * The page stays usable: progress goes to `say` and to the top bar.
+ */
+export async function follow(project, job, title, say = () => {}) {
+  const home = `projects/${url(project)}/jobs/${job.id}`;
+  const cancel = () => post(`${home}/cancel`);
+  const entry = { title, stage: "Waiting", share: null, cancel, quiet: job.kind === "profile", project };
+  jobs.going.set(job.id, entry);
+  let state = job, missed = 0;
+  try {
+    while (!FINISHED.has(state.state)) {
+      const words = state.stage ?? "Waiting";
+      Object.assign(entry, { stage: words, share: state.share });
+      say(words, cancel);
+      jobs.changed();
+      await new Promise((done) => setTimeout(done, 300));
+      try {
+        state = await get(home);
+        missed = 0;
+      } catch (error) {
+        if (++missed > 20) throw error; // a busy computer may miss a few answers; the job itself goes on
+      }
+    }
+  } finally {
+    jobs.going.delete(job.id);
+    jobs.changed();
+  }
+  if (state.state === "succeeded") return { result: state.result };
+  if (state.state === "cancelled") return {};
+  throw new ApiError({ title: state.error?.message ?? "The job stopped before it was done.", code: state.error?.code, details: state.error?.details });
+}
+export async function start(project, kind, params, title, say) {
+  // A profile only fills in numbers for reading, so it makes way for work the person asked for.
+  if (kind !== "profile") for (const j of jobs.going.values()) if (j.quiet) j.cancel().catch(() => {});
+  return follow(project, await post(`projects/${url(project)}/jobs`, { kind, params }), title, say);
+}

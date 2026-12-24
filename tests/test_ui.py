@@ -1,0 +1,96 @@
+"""One walk through the workbench in a real browser: import, test, split, train, final score, report.
+
+Without a browser this test is skipped. Install one with `uv run playwright install chromium`, or name
+one in LOWCODEML_TEST_BROWSER. CI sets LOWCODEML_NEED_BROWSER, so there it cannot be skipped by mistake.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+import pytest
+from playwright.sync_api import Error, expect, sync_playwright
+
+
+@pytest.fixture
+def page():
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(executable_path=os.environ.get("LOWCODEML_TEST_BROWSER"))
+        except Error as error:
+            if os.environ.get("LOWCODEML_NEED_BROWSER"):
+                raise
+            pytest.skip(f"no browser: {str(error).splitlines()[0]}")
+        page = browser.new_page(viewport={"width": 1360, "height": 860})
+        page.set_default_timeout(20_000)
+        yield page
+        browser.close()
+
+
+@pytest.fixture
+def workbench(tmp_path):
+    """The address of a running workbench with no projects."""
+    folder = tmp_path / "projects"
+    folder.mkdir()
+    command = [sys.executable, "-m", "lowcodeml.cli", "ui", str(folder), "--port", "0", "--no-browser"]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+    for line in process.stdout:
+        if found := re.search(r"http\S+token=\S+", line):
+            yield found[0]
+            break
+    process.terminate()
+    process.wait(10)
+
+
+def test_from_a_file_to_a_tested_model(page, workbench, csv):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+
+    def click(name):
+        page.get_by_role("button", name=name, exact=True).first.click()
+
+    def field(label):
+        return page.locator(f'label.field:has(> span:text-is("{label}")) > :nth-child(2)').first
+
+    def go(name):
+        page.get_by_role("navigation").get_by_role("link", name=name).click()
+
+    page.goto(workbench)
+    click("New project…")
+    field("Name").fill("demo")
+    field("What do you want to do?").select_option("classification")
+    click("Create project")
+
+    click("Add data…")
+    page.set_input_files("input[type=file]", csv)
+    click("Import")
+    page.get_by_label("left is used as", exact=True).select_option("target")
+    page.get_by_label("id is used as", exact=True).select_option("id")
+    page.locator(".savebar").get_by_role("button", name="Save").click()
+    expect(page.locator(".savebar")).to_have_count(0)
+
+    go("Explore")
+    page.get_by_label("Is a difference real?").check()
+    field("Number").select_option("income")
+    click("Test")
+    expect(page.locator(".lead")).to_contain_text("left = no averages")
+    click("Add to report")
+
+    go("Model")
+    click("Set aside")
+    expect(page.get_by_text("80 test rows, locked")).to_be_visible()
+    click("Train")
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    click("Score test rows…")
+    field("Your name").fill("Sam")
+    page.get_by_label("I am done choosing between models").check()
+    page.get_by_role("dialog").get_by_role("button", name=re.compile("^Score")).click()
+    expect(page.get_by_text("80 test rows, opened once")).to_be_visible(timeout=60_000)
+
+    go("Report")
+    with page.expect_download() as saved:
+        click("Save as HTML")
+    assert "income" in saved.value.path().read_text("utf-8")
+    assert not problems

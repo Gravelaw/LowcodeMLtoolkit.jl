@@ -1,174 +1,104 @@
-# JuliaFlow
+# lowcodeml
 
-JuliaFlow is a monorepo for a visual low-code analytics platform built in Julia. This repository now reflects the Phase 1 / Alpha core slice from the BRD execution plan:
+A local workbench for tabular data. You go from a data file to an answer, a tested model or a prediction file, on your own machine.
 
-- React frontend authoring workspace with draft editing, realtime status sync, dashboard v0 drilldown/export viewer, and Hub v0 controls
-- Shared workflow contracts, OpenAPI spec, and JSON-RPC protocol docs
-- Typed TypeScript gateway client for frontend and integration lanes
-- Julia node SDK, execution service with graph/dashboard/runtime models, and repository-backed HTTP gateway with realtime and Hub routes
-- CI workflow, checkpoint script, ADR, and local development scaffolding
+There is one Python package. The browser workbench, the command line and the Python API all use the same engine, so they give the same results. Nothing is sent anywhere.
 
-## Repository Layout
+It is for:
 
-The product spec is [docs/spec/PRODUCT.md](docs/spec/PRODUCT.md); tasks are
-tracked in GitHub Issues and the repository GitHub Project. Agent/tooling procedures are documented in
-[docs/agent-tooling.md](docs/agent-tooling.md). Superseded concept BRDs and
-historical control documents are preserved in indexed archives
-([2026-09-20](docs/archive/2026-09-20/README.md),
-[2026-11-11](docs/archive/2026-11-11-pre-product-spec/README.md)); their readiness statements
-refer to their recorded versions, not the current checkout.
+- **Data analysts** who want to summarize a file and explain why a number changed.
+- **Statistics teams** who want tests with effect sizes, intervals, checks and code to repeat them.
+- **Data scientists** who want models that cannot see the test rows by accident, and an export that runs without this tool.
+- **MLOps and data engineers** who want versioned models, data contracts, batch scoring, a small HTTP service, drift checks and lineage.
 
-- `apps/frontend/` React + Vite application shell
-- `packages/contracts/` shared TypeScript contracts and protocol specs
-- `packages/ui/` shared React UI primitives
-- `services/node-sdk/` Julia node SDK interfaces and helpers
-- `services/execution-service/` Julia execution planner and CPU-only runner
-- `services/worker-service/` worker-lane lifecycle service for streaming and GPU dispatch orchestration
-- `services/api-gateway/` Julia API gateway, repository abstraction, file store adapter, PostgreSQL adapter, and HTTP surface
-- `extensions/base/` official starter base node pack with 150 stable Tier-1 nodes plus local and remote-service Arrow/DataFrames materialization
-- `infra/` local compose and Kubernetes scaffolding
-- `docs/` ADRs, checkpoints, architecture notes
-- `tests/` contract and Julia test entry points
+## Install
 
-## Tooling
+You need [uv](https://docs.astral.sh/uv/). It installs Python 3.11 or newer if you do not have it.
 
-- Native Windows PowerShell or Debian-compatible Linux shell
-- Node.js via native Windows Node or native Linux/nvm Node; run `npm run doctor:windows` or `npm run doctor:debian` to verify
-- npm workspaces used for bootstrap because `pnpm` is not installed in current environment
-- Julia compatible with `Project.toml`, either on PATH or provided through `JULIAFLOW_JULIA_CMD`
-- Julia manifests are generated, not committed; use `npm run julia:instantiate` or `julia --project=. -e "using Pkg; Pkg.instantiate()"` from a fresh checkout
-
-## Commands
-
-```bash
-npm install
-npm run doctor:windows
-npm run doctor:debian
-npm run julia:instantiate
-npm run dev:frontend
-npm run build
-npm run test
-julia --project=. tests/julia/runtests.jl
-julia --project=. scripts/run-api-gateway.jl
-julia --project=. scripts/run-stream-worker.jl
-julia --project=. scripts/run-gpu-worker.jl
+```
+git clone https://github.com/Gravelaw/LowcodeMLtoolkit.jl
+uv tool install ./LowcodeMLtoolkit.jl
+lowcodeml --version
 ```
 
-Frontend can target a live Julia gateway during local dev:
+To train on an NVIDIA GPU with XGBoost, install the extra: `uv tool install "./LowcodeMLtoolkit.jl[gpu]"`. Then run `lowcodeml gpu`. It does a small real fit and tells you if the GPU was used.
 
-```bash
-VITE_JULIAFLOW_GATEWAY_BASE_URL=http://127.0.0.1:8088 npm run dev:frontend
+## Five-minute start: command line
+
+```
+curl -LO https://raw.githubusercontent.com/datasciencedojo/datasets/master/titanic.csv
+lowcodeml create titanic --task classification
+cd titanic
+
+lowcodeml add ../titanic.csv --name passengers
+lowcodeml types passengers Pclass=category
+lowcodeml roles passengers Survived=target PassengerId=id
+lowcodeml profile passengers
+
+lowcodeml split passengers
+lowcodeml train logistic
+lowcodeml train lightgbm --grid max_depth=2,4 --grid n_estimators=100,200
+lowcodeml compare 1 2
 ```
 
-To exercise the out-of-process streaming lane, start gateway in process mode and run the stream worker in a second shell:
+`split` sets 20% of the rows aside. Training and tuning never open them. `compare` tells you if the difference between two models is larger than the noise:
 
-```bash
-JULIAFLOW_STREAM_WORKER_MODE=process julia --project=. scripts/run-api-gateway.jl
-julia --project=. scripts/run-stream-worker.jl
+```
+0001  Logistic regression                  log_loss 0.4661 ± 0.068
+0002  Gradient-boosted trees (LightGBM)    log_loss 0.4251 ± 0.079  difference -0.041, better in 4 of 5, within noise
 ```
 
-GPU lane worker:
+Now use the test rows once, then score a file and export the run:
 
-```bash
-julia --project=. scripts/run-gpu-worker.jl
+```
+lowcodeml evaluate 1
+lowcodeml score --run 1 --in ../titanic.csv --out ../predictions.csv
+lowcodeml export 1 --out ../export-1
+cd ../export-1 && uv run run.py
 ```
 
-## Checkpoints
+The last command repeats the run in a clean environment without lowcodeml. It ends with exit code 0 only if every score matches.
 
-Use checkpoint script to capture tagged milestones with release note stubs:
+## Five-minute start: Python
 
-```bash
-./scripts/create-checkpoint.sh cp/00-foundation
+```python
+import lowcodeml as lc
+
+p = lc.create("titanic-py", task="classification")
+p.add("titanic.csv", "passengers")
+p.types("passengers", Pclass="category")
+p.roles("passengers", Survived="target", PassengerId="id")
+
+print(p.relate("passengers", "Sex", "Survived")["sentence"])
+
+p.split("passengers")
+run = p.train("logistic")
+print(run["summary"]["roc_auc"])
+print(p.final_evaluation(run)["scores"]["roc_auc"])
+p.predict(run, "titanic.csv", "predictions-py.csv")
 ```
 
-See [docs/spec/PRODUCT.md](docs/spec/PRODUCT.md) for the roadmap and next implementation items.
+## Browser workbench
 
-## Gateway
-
-Foundation gateway starts from local workflow fixture and persists workflows, checkpoints, and execution jobs under `tmp/gateway-store` by default.
-
-```bash
-julia --project=. scripts/run-api-gateway.jl
+```
+lowcodeml ui my-projects
 ```
 
-Gateway auth modes remain explicit for local and production-hardening paths:
+There are five pages: Data, Explore, Model, Deploy and Report. `my-projects` is an existing folder that holds your projects. The command prints an address with a private token and opens it. The workbench only listens on your own computer. To open data files from another folder, add `--root path/to/folder`.
 
-```bash
-# local/dev default: dev_token, or disabled for trusted local-only smoke tests
-JULIAFLOW_AUTH_MODE=dev_token JULIAFLOW_DEV_AUTH_TOKEN=dev-secret julia --project=. scripts/run-api-gateway.jl
+## Limits
 
-# production-hardening OIDC/JWKS path using discovery metadata + HS256 JWKS fixtures
-JULIAFLOW_AUTH_MODE=oidc \
-JULIAFLOW_OIDC_DISCOVERY_PATH=/path/to/openid-configuration.json \
-JULIAFLOW_OIDC_AUDIENCE=juliaflow-gateway \
-JULIAFLOW_OIDC_ALLOWED_ALGORITHMS=HS256 \
-julia --project=. scripts/run-api-gateway.jl
-```
+- Targets are a number or two classes. There is no support for three or more classes.
+- Data must fit in memory. The design size is 10 million rows by 50 columns.
+- There are no table joins. Do them in SQL and import the result.
+- There are no user accounts. One person uses one project at a time.
 
-OIDC discovery/JWKS support is mockable and tested for key rotation. Live IdP RSA/JWKS hardening and admin UI surfaces remain open; track them as GitHub issues.
+## More
 
-Live Keycloak + PostgreSQL auth smoke evidence:
+- [Guide by role](docs/guide.md)
+- [Specification and status](docs/spec.md)
+- [Design decisions](docs/decisions.md)
+- [State of the old issues](docs/issues.md)
+- [Contributing](CONTRIBUTING.md)
 
-```bash
-./scripts/smoke-keycloak-postgres-auth.sh
-```
-
-The smoke provisions Keycloak/PostgreSQL from `infra/docker/compose.dev.yml`, obtains a real RS256 token, starts the gateway with `JULIAFLOW_GATEWAY_BACKEND=postgres`, exercises protected auth directory/policy/audit routes, and prints JSON evidence.
-
-Backend selection:
-
-```bash
-JULIAFLOW_GATEWAY_BACKEND=file julia --project=. scripts/run-api-gateway.jl
-JULIAFLOW_GATEWAY_BACKEND=postgres \
-JULIAFLOW_DATABASE_URL='postgresql://user:pass@localhost:5432/juliaflow' \
-julia --project=. scripts/run-api-gateway.jl
-```
-
-Browser access for local frontend dev is enabled with permissive CORS by default. Override origin if needed:
-
-```bash
-JULIAFLOW_CORS_ALLOW_ORIGIN=http://127.0.0.1:5173 julia --project=. scripts/run-api-gateway.jl
-```
-
-Routes available now:
-
-- `GET /health`
-- `GET /api/v1/workflows`
-- `POST /api/v1/workflows`
-- `POST /api/v1/workflows/import`
-- `GET /api/v1/workflows/{workflowId}`
-- `PUT /api/v1/workflows/{workflowId}`
-- `POST /api/v1/workflows/{workflowId}/execute`
-- `GET /api/v1/executions`
-- `GET /api/v1/executions/{executionId}`
-- `POST /api/v1/executions/{executionId}/status`
-- `GET /api/v1/checkpoints`
-- `POST /api/v1/checkpoints`
-- `GET /api/v1/hub/extensions`
-- `POST /api/v1/hub/extensions/{extensionId}/install`
-- `WebSocket /api/v1/realtime`
-
-Streaming live Kafka smoke:
-
-```bash
-./scripts/smoke-kafka-streaming.sh
-```
-
-The smoke uses the dev Compose Kafka broker, captures consumed records into JSONL, then drives Julia committed-offset replay and fenced sink idempotency proof.
-
-GPU CUDA/KernelAbstractions smoke:
-
-```bash
-# one-device smoke; useful evidence, not enough for final multi-GPU closure
-JULIAFLOW_CUDA_SMOKE=1 JULIAFLOW_REQUIRE_MULTI_GPU=0 julia --project=. scripts/smoke-cuda-kernel.jl
-
-# final hardware-gated phase; requires >=2 visible CUDA devices
-JULIAFLOW_CUDA_SMOKE=1 JULIAFLOW_REQUIRE_MULTI_GPU=1 julia --project=. scripts/smoke-cuda-kernel.jl
-```
-
-Streaming note:
-
-- `JULIAFLOW_STREAM_WORKER_MODE=inline` keeps stream activation inside gateway for fast local dev
-- `JULIAFLOW_STREAM_WORKER_MODE=process` queues stream executions for `scripts/run-stream-worker.jl`
-- gateway durable event consumer now fans out worker-driven state changes over realtime when event backbone is enabled
-- queued GPU executions can be promoted by `scripts/run-gpu-worker.jl`, with gateway consuming worker durable events for realtime rebroadcast
+Licence: GPL-3.0. See [LICENSE](LICENSE).

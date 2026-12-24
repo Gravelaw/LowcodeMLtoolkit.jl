@@ -1,0 +1,103 @@
+# Product specification
+
+Version 2.0 · 2026-12-24 · Owner: Akshay
+
+This replaces version 1.1, which described a Julia and React application. Requirement ids are kept, so old issues still point to the right place. New requirements start at PR-17.
+
+## 1. Purpose
+
+A local, low-code workbench for tabular data. It must be hard to fool yourself with it: test rows stay locked, uncertainty is shown, and every result can be repeated without the tool.
+
+## 2. Users
+
+| User | What they need |
+| --- | --- |
+| Data analyst | Open a messy file, summarize it, explain a change, share a report. No model needed. |
+| Statistician | Correct tests with effect sizes, intervals, assumption checks, a record of every test, and code. |
+| Data scientist | Safe splits, tuning, fair comparison, diagnostics, and an export that runs elsewhere. |
+| MLOps engineer | Versioned models, promotion gates, rollback, scoring, serving, drift, lineage. |
+| Data engineer | Reliable import, data contracts, idempotent batch jobs, simple stream scoring. |
+
+Version 1.1 left out analysts, MLOps and data engineers. The owner added them, and statistics teams, on 2026-12-24.
+
+## 3. How to read the status
+
+- **Met**: works, and a test or a recorded run shows it.
+- **Partly**: a named part is missing or not proven.
+- **Not met**: not built or not measured.
+
+No requirement has been accepted on the reference machine yet. "Met" therefore means met on the Linux development machine (4 cores, 15 GB of memory).
+
+## 4. Functional requirements
+
+| Id | Requirement | Status | Evidence and gaps |
+| --- | --- | --- | --- |
+| PR-01 Project | A project is a folder with a readable `project.toml`. It opens again after a restart. | Met | `tests/test_project.py`, `tests/test_api.py`, `tests/test_ui.py` |
+| PR-02 Import | Every row of a CSV, Excel, Parquet or SQLite file is read. The SHA-256 checksum and row count are recorded. Over the workbench's HTTP API, a file must be inside an approved folder. The real path is checked, so a link cannot leave it. The command line and Python have no such limit, because their user already has the rights of a shell. | Met | `tests/test_data.py`; approved folders in `tests/test_api.py` |
+| PR-03 Roles and types | Roles are target, id, feature, group, time and ignore. Values that do not fit a new type are listed with their row. The target can never be a feature. | Met | `tests/test_data.py` |
+| PR-04 Profile | Count, missing share, unique values, range, mean, quantiles and a histogram or top values, from all rows in scope. Each chart has a table. | Met | `tests/test_data.py`. Every chart in the workbench has a Table link. |
+| PR-05 Leakage warnings | Columns that nearly equal the target, ids that go with it, and values found only in the scoring rows are reported with evidence. Nothing is removed automatically. | Met | `tests/test_data.py`; scoring-table check run on Titanic |
+| PR-06 Preparation | Imputing, encoding and scaling learn from training rows only and are reused unchanged on other rows. | Met | `tests/test_leakage.py` changes validation rows and shows that the fitted values stay the same |
+| PR-07 Splits | Random, stratified, group and time splits, fixed by a seed and a checksum. A group never spans two parts. Changed data makes the split stale. | Met | `tests/test_splits.py`, `tests/test_leakage.py` |
+| PR-08 Test lock | Test rows are in their own file. Only the final evaluation opens it, and that is recorded first. | Met | `tests/test_leakage.py` deletes the file and trains anyway |
+| PR-09 Training | A run records the data checksum, split, settings, seed, versions, time and peak memory. It can be cancelled. | Met | `tests/test_training.py`; cancelling in `tests/test_jobs.py` |
+| PR-10 Models | Baseline, linear, ridge, logistic and gradient-boosted trees (LightGBM). XGBoost is an optional extra. | Met | `tests/test_training.py`. Two classes or a number only. |
+| PR-11 Tuning | One setting or a grid. Each trial is scored on validation folds and listed. | Met | `tests/test_training.py`; at most 200 trials |
+| PR-12 Compare | Scores, settings and time side by side, with a corrected interval on the difference. Runs on different splits are not ranked. | Met | `tests/test_training.py` |
+| PR-13 Explain | Coefficients or gain, and permutation importance on validation rows. The target never appears. | Met | `tests/test_training.py` |
+| PR-14 Predict and export | A prediction file that matches an example output file: columns, one row per id, no missing ids. | Met | `tests/test_scoring.py` |
+| PR-15 Reproducible export | A small Python project that repeats the scores and the prediction file without lowcodeml. | Met | `tests/test_export.py` runs an export in a clean environment |
+| PR-16 Honest states | Loading, empty, error and unsupported states give a reason and a next action. No example data in a real project. | Met | `tests/test_api.py` checks that errors say what to do. The screens were checked by hand. |
+| PR-17 Statistics | Group comparisons, associations and regression with effect size, interval, checks, row counts and code. The method never changes without saying so. | Met | `tests/test_stats.py` compares with published R results |
+| PR-18 Test record | Every test is logged and p-values are adjusted within a family (Holm). | Met | `tests/test_stats.py` |
+| PR-19 Explain a change | A change in an average is split by segment into mix and rate. The parts add up to the total. | Met | `tests/test_stats.py` |
+| PR-20 Model versions | Versions never change. They carry checksums and rows with known answers. Models are not stored as pickle. | Met | `tests/test_registry.py` |
+| PR-21 Promotion | Gates must pass or be waived with a reason. Rollback returns to the earlier version. All of it is in the audit log. | Met | `tests/test_registry.py` |
+| PR-22 Batch scoring | Complete output or none. The same run key does not repeat work. | Met | `tests/test_scoring.py` |
+| PR-23 HTTP service | `/v1/predict`, `/v1/schema`, `/health`, `/metrics`. An API key is required beyond the local computer. | Met | `tests/test_scoring.py` covers the key, the limits and strange requests |
+| PR-24 Drift | New rows are compared with the training rows (PSI). Fewer than 1,000 rows give no verdict. | Met | `tests/test_registry.py` |
+| PR-25 Data contracts | Types, missing share, row counts, unique keys and freshness are checked in one pass. | Met | `tests/test_check.py` |
+| PR-26 Stream scoring | JSON lines from a growing file or standard input, in small batches, with the batch scoring code. At least once from a file, best effort from standard input. | Partly | `tests/test_scoring.py` covers resuming, rejects and strange records. Killing the process in the middle of a batch is not tested. No broker is included. |
+| PR-27 Lineage | From a prediction file back to model, approval, split and source file. | Met | `tests/test_registry.py` |
+| PR-28 Report | Saved findings become one HTML file that opens without the tool. | Met | `tests/test_ui.py` |
+
+## 5. Quality requirements
+
+Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 24.04. **Nothing has been measured on it yet.** The numbers below come from the development machine, which has fewer cores. Repeat them with `uv run scripts/benchmark.py`.
+
+| Id | Target | Status | Measured |
+| --- | --- | --- | --- |
+| NFR-01 Data size | 1 GB file, or 10 million rows by 50 columns | Partly | 10 million by 50 as Parquet (1.19 GB): import, profile, split, logistic regression and LightGBM all finish |
+| NFR-02 Import speed | 1 GB CSV in 60 s | Met | A 0.92 GB CSV of 2.5 million rows in 39 s, with other work running. The same 10 million rows as Parquet: 2 s. |
+| NFR-03 Profile speed | 10 million by 50 in 60 s | Partly | 59.8 s, with other work running. That is too close to the limit to promise. |
+| NFR-04 Interaction | Preview, role change and chart in 2 s on 10,000 rows | Met | 10,000 rows by 24 columns: preview, role change and first chart under 0.1 s each |
+| NFR-05 Cold start | Usable in 30 s | Met | 2.1 s from the command to a usable page, from an installed package |
+| NFR-06 Training speed | Logistic regression, 10 million by 50, in 5 minutes | Met | 101 s for 2 folds and the refit. The default is 5 folds, which was not measured at this size. LightGBM with 100 trees: 341 s. |
+| NFR-07 Reproducibility | Identical output for the same package versions, operating system and processor type. Elsewhere, scores within 1e-9. | Partly | Same machine: identical. Across machines: not tried. |
+| NFR-08 Memory | At most 12 GB for the NFR-01 work, and a clear message before the system stops the process | Partly | Peak memory: import 0.2 GB, profile 0.9 GB, split 1.1 GB, logistic regression 10.5 GB, LightGBM 6.6 GB. The limit for background jobs is tested (`tests/test_jobs.py`). The command line has no limit. |
+| NFR-09 Offline | No network after install, no telemetry | Met | No code opens an outside connection |
+| NFR-10 Accessibility | Keyboard only, WCAG 2.1 AA contrast, tables for charts | Partly | axe finds no WCAG 2.1 A or AA violation on the pages, light and dark. No full keyboard-only or screen reader run yet. |
+| NFR-11 Pinned dependencies | Builds use the versions in `uv.lock` | Met | CI runs `uv sync --locked`. CI keeps a download cache, so an unchanged lock file normally downloads nothing. |
+
+**GPU.** XGBoost can train on an NVIDIA GPU. The tool runs a small real fit first and records the device that was used, or the reason for using the CPU. The CPU path is tested. A real GPU fit has not been tried, because the development machine has no GPU.
+
+**Windows.** CI runs the whole test suite, with one walk through the browser, on Windows and Linux. Speed and memory have only been measured on Linux.
+
+## 6. Architecture rules
+
+- One Python package and one engine. The command line, the Python API, the HTTP API and the browser only call it.
+- `portable.py` holds all calculations of a run, imports nothing from the package and is copied into every run and export.
+- Heavy work from the browser runs in its own process, so it can be cancelled and limited.
+- `project.toml` is the only file that changes by editing. A change made on an old revision is refused.
+- The workbench listens on 127.0.0.1 only. Each call needs a random token, the exact host name and no foreign origin. The browser cannot add approved folders or write Python code.
+- The CPU is always enough. A GPU is an option.
+
+## 7. Not planned
+
+Cloud service, accounts and roles, Kubernetes, a hosted broker, an extension store, a drag-and-drop pipeline canvas, table joins, targets with three or more classes, custom GPU kernels.
+
+Possible later: data larger than memory, export to MLflow, an installer for Windows, a Kafka source.
+
+## 8. Acceptance
+
+The rewrite is accepted when Titanic and House Prices run end to end in the workbench, with no code typed, on the reference machine, within the targets above. Status: on the development machine, Titanic runs from import to predictions, drift check and report in the workbench, and House Prices runs from import to two compared models. The reference machine is open.

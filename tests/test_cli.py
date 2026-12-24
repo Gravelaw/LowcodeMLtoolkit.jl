@@ -1,0 +1,131 @@
+"""The command line, mostly its exit codes, because schedulers act on them."""
+
+import json
+
+import polars as pl
+import pytest
+from conftest import people
+
+from lowcodeml.cli import main
+
+
+@pytest.fixture
+def cli(split, monkeypatch, capsys):
+    """Run a command in the project folder; returns the exit code and what was printed as JSON."""
+    monkeypatch.chdir(split.store.path)
+    monkeypatch.setenv("USER", "dana")
+
+    def run(*words: str):
+        code = main([*words, "--json"])
+        text = capsys.readouterr().out
+        return code, json.loads(text) if text else None
+
+    return run
+
+
+def test_a_whole_project_from_the_command_line(tmp_path, csv, monkeypatch, capsys):
+    assert main(["create", str(tmp_path / "p"), "--task", "classification"]) == 0
+    monkeypatch.chdir(tmp_path / "p")
+    for words in (
+        ["add", str(csv), "--name", "t"],
+        ["roles", "t", "left=target", "id=id", "branch=ignore", "day=ignore"],
+        ["types", "t", "age=number"],
+        ["profile", "t"],
+        ["split", "t", "--folds", "3"],
+        ["train", "logistic", "--grid", "C=0.1,1", "--prep", "numeric_missing=mean"],
+        ["train", "baseline"],
+        ["runs"],
+        ["compare", "1", "2"],
+        ["evaluate", "1", "--by", "dana"],
+        ["score", "--run", "1", "--in", str(csv), "--out", "exports/out.csv"],
+        ["lineage", "exports/out.csv"],
+    ):
+        assert main(words) == 0, capsys.readouterr().err
+    printed = capsys.readouterr().out
+    assert "0001  Logistic regression" in printed
+    assert "better in" in printed
+
+
+def test_usage_and_data_errors(cli, tmp_path):
+    with pytest.raises(SystemExit) as wrong:
+        cli("train", "no-such-model")
+    assert wrong.value.code == 2
+    assert cli("add", "missing.csv")[0] == 3
+    (tmp_path / "bad.csv").write_text("id,age,income,city\n1,old,40,Rome\n")
+    cli("train", "logistic")
+    code, said = cli("score", "--run", "1", "--in", str(tmp_path / "bad.csv"), "--out", "x.csv")
+    assert (code, said["code"], said["details"][0]["row"]) == (3, "type_mismatch", 1)
+
+
+def test_gate_integrity_and_busy(cli, split, monkeypatch):
+    cli("train", "logistic")
+    cli("model", "register", "1", "m")
+    assert cli("model", "check", "m@1")[0] == 4
+    promote = ("model", "promote", "m@1", "--by", "dana", "--reason", "test")
+    assert cli(*promote)[0] == 4
+    assert cli("evaluate", "1")[0] == 0
+    assert cli(*promote)[0] == 0
+    bundle = split.store.path / "models" / "m" / "0001"
+    (bundle / "golden.json").write_text("{}")
+    assert cli("model", "verify", "m@1")[0] == 6
+
+    monkeypatch.setattr("lowcodeml.project.file_lock.__wrapped__.__defaults__", (0.2,))
+    (split.store.path / ".lock").touch()
+    assert cli("roles", "people", "city=ignore")[0] == 8
+
+
+def test_contract_and_drift(cli, split, csv, tmp_path, capsys):
+    main(["contract", "people"])
+    (tmp_path / "c.toml").write_text(capsys.readouterr().out)
+    assert cli("check", str(csv), "--contract", str(tmp_path / "c.toml"))[0] == 0
+    pl.read_csv(csv).drop("city").write_csv(csv)
+    assert cli("check", str(csv), "--contract", str(tmp_path / "c.toml"))[0] == 3
+    cli("train", "logistic")
+    out = ("--in", str(csv), "--out", "never.csv", "--data-contract", str(tmp_path / "c.toml"))
+    assert cli("score", "--run", "1", *out)[0] == 3
+    assert not (split.store.path / "never.csv").exists()
+
+    cli("model", "register", "1", "m")
+    people(2000, 4).with_columns(pl.col("income") * 3).write_csv(tmp_path / "moved.csv")
+    assert cli("drift", "--model", "m@1", "--in", str(tmp_path / "moved.csv"))[0] == 5
+    people(2000, 4).write_csv(tmp_path / "same.csv")
+    assert cli("drift", "--model", "m@1", "--in", str(tmp_path / "same.csv"))[0] == 0
+
+
+def test_out_of_memory(cli, monkeypatch):
+    def full(*_, **__):
+        raise MemoryError
+
+    monkeypatch.setattr("lowcodeml.training.train", full)
+    assert main(["train", "logistic"]) == 7
+
+
+def test_stream_from_standard_input(cli, monkeypatch, tmp_path):
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    cli("train", "logistic")
+    cli("model", "register", "1", "m")
+    line = b'{"id": 1, "age": 40, "income": 50, "city": "Rome"}\n'
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(line + b"oops\n")))
+    code, totals = cli("stream", "--model", "m@1", "--out", str(tmp_path / "s.jsonl"))
+    assert (code, totals["scored"], totals["rejected"]) == (0, 1, 1)
+
+
+def test_files_with_title_rows(cli, csv, tmp_path):
+    cli("train", "logistic")
+    titled = tmp_path / "titled.csv"
+    titled.write_text("My report\n" + csv.read_text())
+    score = ("score", "--run", "1", "--in", str(titled), "--out", "out.csv")
+    assert cli(*score)[0] == 3
+    assert cli(*score, "--header-row", "2")[0] == 0
+
+
+def test_a_stream_may_not_write_into_its_input(cli, tmp_path):
+    cli("train", "logistic")
+    cli("model", "register", "1", "m")
+    (tmp_path / "in.jsonl").write_text("half a line")
+    same = str(tmp_path / "in.jsonl")
+    assert cli("stream", "--model", "m@1", "--in", same, "--out", same, "--once")[0] == 2
+    assert (tmp_path / "in.jsonl").read_text() == "half a line"

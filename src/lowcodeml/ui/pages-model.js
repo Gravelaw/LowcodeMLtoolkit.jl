@@ -1,0 +1,219 @@
+// Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
+import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, range, section, select, split, table, tick, toast, when } from "./core.js";
+import { bars, chart, curve, rangeMark, scatterPlot } from "./charts.js";
+
+const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2"]);
+const METRIC = {
+  log_loss: ["Log loss", "how far the predicted chances are from what happened"], roc_auc: ["ROC AUC", "how often a yes is ranked above a no"], pr_auc: ["PR AUC", "precision over all thresholds, useful when yes is rare"],
+  brier: ["Brier score", "average squared error of the chances"], accuracy: ["Accuracy", "share of right answers"], f1: ["F1", "balance of precision and recall"], precision: ["Precision", "share of predicted yes that is right"], recall: ["Recall", "share of real yes that is found"],
+  rmse: ["RMSE", "typical error, large errors count more"], mae: ["MAE", "average error"], r2: ["R²", "share of variation explained"], rmsle: ["RMSLE", "typical relative error"],
+};
+export const metricName = (m) => METRIC[m]?.[0] ?? m;
+export const person = () => input(localStorage.getItem("person") ?? "", { required: true });
+export const remember = (box) => localStorage.setItem("person", box.value);
+
+export async function modelPage(app) {
+  const { view } = app, { runs } = view, now = view.split, page = { title: "Model", quiet: true };
+  if (view.task === "analysis") return { ...page, body: h("p", null, "This project answers questions about data. To train models, ", h("a", { href: app.address("project") }, "change its purpose"), " to predicting something.") };
+  const names = Object.keys(view.tables), target = (t) => Object.keys(view.tables[t].roles).find((c) => view.tables[t].roles[c] === "target");
+  const name = (now && view.tables[now.table] ? now.table : null) ?? names.find(target);
+  if (!name) return { ...page, body: h("p", null, names.length ? "First choose the column to predict: set it to Target on the " : "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), ".") };
+  const chosen = app.query.run && runs.some((r) => r.id === app.query.run) ? await get(`${app.home()}/runs/${app.query.run}`) : null;
+  const left = !now || now.stale || !view.tables[now.table]
+    ? [h("h2", null, now ? "Make a new split" : "Set test rows aside"), now && h("p", null, "The table changed after the split was made. Runs below stay valid for the rows they used."), splitForm(app, name, view.tables[name], app.reload)]
+    : trainForm(app, now, view.tables[now.table], app.query.reuse ? chosen : null);
+  return { ...page, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : h("p", null, now ? "No runs yet. Start with the simplest model; the average is always scored next to it." : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`)) };
+}
+
+// ---- splitting, also used on the Data page
+
+export function splitForm(app, name, info, done) {
+  const { task } = app.view, has = (role) => Object.values(info.roles).includes(role);
+  const strategy = select([
+    ["", "Recommended for these columns"], ["random", "Random rows"], ...(task === "classification" ? [["stratified", "Same share of each outcome in every fold"]] : []),
+    ...(has("group") ? [["group", "Keep groups together"]] : []), ...(has("time") ? [["time", "Learn from earlier rows, check on later rows"]] : []),
+  ], "");
+  const folds = input(5, { type: "number", min: 2, max: 50 }), test = input(20, { type: "number", min: 0, max: 80 }), seed = input(42, { type: "number" }), positive = input("");
+  return form("Set aside", async (say) => {
+    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: positive.value.trim() || null }, "Set test rows aside", { say });
+    if (made) done();
+  }, h("div", { class: "two" }, field("Test rows (%)", test), field("Folds", folds)), field("Method", strategy),
+  task === "classification" && field("Outcome to predict", positive, "Empty means the last one in alphabetical order."), field("Seed", seed, "The same seed gives the same rows."),
+  app.view.split && h("small", null, "Runs on different splits cannot be ranked against each other."));
+}
+
+// ---- training
+
+function trainForm(app, now, info, old) {
+  const { task } = app.view;
+  const models = Object.entries(app.info.models).filter(([, m]) => m.tasks.includes(task));
+  const usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== now.target);
+  const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && !(info.types[c] === "text" && !info.roles[c]));
+  const spec = old?.spec, prep = { numeric_missing: "median", missing_flag: true, scale: true, max_categories: 50, ...spec?.prep };
+  const holder = h("div", { class: "form" }), metrics = app.info.metrics[task];
+  const metric = select(metrics.map((m) => [m, metricName(m)]), old?.metric ?? metrics[0]);
+  const features = checks("Inputs", usable, spec?.features.filter((f) => usable.includes(f)) ?? usual), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" });
+  const missing = select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"], ["keep", "Leave missing (trees only)"]], prep.numeric_missing), flag = checkbox(prep.missing_flag), scaled = checkbox(prep.scale), rare = input(prep.max_categories, { type: "number", min: 2 });
+  const threshold = select([["0.5", "Say yes from 50%"], ["best_f1", "Choose the best F1 on validation rows"]], "0.5"), logTarget = checkbox(spec?.log_target);
+  const count = h("span"), counted = () => (count.textContent = `Inputs: ${features.chosen.length} of ${usable.length}`);
+  features.addEventListener("change", counted);
+  features.addEventListener("click", () => queueMicrotask(counted));
+  counted();
+  let read = () => ({});
+  const number = (text) => {
+    const v = Number(text);
+    if (text.trim() === "" || Number.isNaN(v)) throw new Error(`"${text}" is not a number.`);
+    return v;
+  };
+  const show = (key) => {
+    const boxes = Object.entries(app.info.models[key].params).map(([p, standard]) => {
+      const value = key === spec?.model ? spec.params[p] ?? standard : standard;
+      return [p, typeof standard === "string" ? select(p === "device" ? [["cpu", "CPU"], ["auto", "GPU if it works, else CPU"], ["cuda", "GPU"]] : [standard], value) : input(value), standard];
+    });
+    read = () => {
+      const params = {}, grid = {};
+      for (const [p, box, standard] of boxes) {
+        if (typeof standard === "string") params[p] = box.value;
+        else if (box.value.includes(",")) grid[p] = box.value.split(",").map(number);
+        else params[p] = number(box.value);
+      }
+      return { params, grid: Object.keys(grid).length ? grid : null };
+    };
+    holder.replaceChildren(...(boxes.length ? [h("div", { class: "two" }, boxes.map(([p, box]) => field(p, box))), h("small", null, "Several values, such as 0.03, 0.1, try every combination.")] : []));
+  };
+  const first = spec && app.info.models[spec.model] ? spec.model : task === "classification" ? "logistic" : "ridge";
+  const model = select(models.map(([k, m]) => [k, m.label]), first, show);
+  show(first);
+  return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}.`), form("Train", async (say) => {
+    const run = await app.run("train", {
+      model: model.value, ...read(), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      prep: { numeric_missing: missing.value, missing_flag: flag.checked, scale: scaled.checked, max_categories: Number(rare.value) },
+      ...(task === "classification" ? { threshold: threshold.value === "best_f1" ? "best_f1" : 0.5 } : { log_target: logTarget.checked }),
+    }, `Train ${app.info.models[model.value].label}`, { say, at: app.address("model") });
+    if (run) app.go("model", { run: run.id });
+  }, field("Model", model), holder, field("Choose by", metric), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
+  fold("Preparation", field("Fill missing numbers with", missing), tick("Also mark where a value was missing", flag), tick("Scale numbers (linear models)", scaled), field("Labels kept per column", rare, "Rarer labels are grouped together."), h("small", null, "Learned from the training folds only.")),
+  fold("More", field("Name of this run", name), task === "classification" ? field("Yes or no", threshold) : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)))];
+}
+
+// ---- ranking
+
+async function ranking(app, runs, now, chosen) {
+  const home = chosen?.split ?? (runs.some((r) => r.split === now?.id) ? now.id : runs.at(-1).split);
+  const here = runs.filter((r) => r.split === home), other = runs.filter((r) => r.split !== home);
+  const metrics = Object.keys(here.at(-1).summary), metric = metrics.includes(app.query.by) ? app.query.by : here.at(-1).metric;
+  const sign = HIGHER.has(metric) ? -1 : 1, score = (r) => r.summary[metric]?.mean;
+  const ranked = here.filter((r) => score(r) != null).sort((a, b) => sign * (score(a) - score(b)));
+  const against = ranked.find((r) => r.id === app.query.against) ?? ranked[0];
+  const current = chosen ?? (await get(`${app.home()}/runs/${ranked[0].id}`));
+  const base = ranked[0].baseline[metric]?.mean, others = ranked.filter((r) => r !== against).slice(0, 30);
+  const compared = others.length ? (await app.act("compare", { run_ids: [against.id, ...others.map((r) => r.id)], metric })).runs : [];
+  const difference = new Map(compared.map((c) => [c.run, c]));
+  const ends = compared.filter((c) => c.interval).reduce(([low, high], c) => [Math.min(low, c.interval[0]), Math.max(high, c.interval[1])], [0, 0]);
+  const looks = current.split_info.evaluations, tested = new Map(looks.filter((e) => e.scores).map((e) => [e.run, e.scores[metric]]));
+  const change = (query) => app.go("model", { run: app.query.run, by: app.query.by, against: app.query.against, ...query });
+  const verdict = (c) => {
+    if (!c.interval) return "";
+    if (!c.clear) return "could be chance";
+    return (c.difference > 0) === (sign > 0) ? "clearly worse" : "clearly better";
+  };
+  const rows = [...ranked, { id: "–", label: "Always the average", baseline: true, summary: ranked[0].baseline }];
+  return [
+    section("Runs on the same rows", [
+      h("label", null, "Score ", select(metrics.map((m) => [m, metricName(m)]), metric, (by) => change({ by }), { style: { width: "auto" } })),
+      ranked.length > 1 && h("label", null, "Compared with ", select([["", `the best (${ranked[0].id})`], ...ranked.map((r) => [r.id, r.id])], app.query.against ?? "", (id) => change({ against: id || null }), { style: { width: "auto" } })),
+      button("Copy", () => copyTable([{ key: "id" }, { key: "label" }, ...metrics.map((key) => ({ key }))], ranked.map((r) => ({ id: r.id, label: r.label, ...Object.fromEntries(Object.entries(r.summary).map(([k, v]) => [k, v.mean])) }))), "text"),
+    ], table([
+      { key: "id", label: "Run", render: (r) => (r.baseline === true ? "–" : h("a", { href: app.address("model", { ...app.query, reuse: null, run: r.id }), "aria-current": r.id === current.id ? "true" : null }, r.id)) },
+      { key: "label", label: "Model", wrap: true },
+      { key: "score", label: metricName(metric), num: true, render: (r) => [num(score(r)), r.baseline !== true && h("i", null, ` ±${num(r.summary[metric].sd, 2)}`)] },
+      ranked.length > 1 && { key: "difference", label: "Difference and 95% range", render: (r) => {
+        const c = difference.get(r.id);
+        if (r === against) return h("i", null, "compared with this one");
+        return c?.interval ? h("span", { class: "row", title: `${num(c.difference, 3)} (${range(c.interval)}), better in ${c.better_folds} folds` }, rangeMark(c.difference, c.interval, ends), verdict(c)) : c?.difference != null ? num(c.difference, 3) : "";
+      } },
+      { key: "gain", label: "Against the average", num: true, render: (r) => (r.baseline === true || base == null ? "" : sign > 0 && base ? `${(100 * (score(r) / base - 1)).toFixed(1)}%` : `${score(r) >= base ? "+" : ""}${num(score(r) - base, 3)}`) },
+      tested.size > 0 && { key: "test", label: "Test rows", num: true, render: (r) => num(tested.get(r.id)) },
+      { key: "seconds", label: "Time", num: true, render: (r) => (r.seconds == null ? "" : `${num(r.seconds, 3)} s`) },
+    ], rows, { label: "Runs", picked: (r) => r.id === current.id }),
+    h("p", null, h("small", null, `${metricName(metric)}: ${METRIC[metric]?.[1]}; ${sign > 0 ? "lower" : "higher"} is better. Measured on validation rows. When two runs cannot be told apart, prefer the simpler one.`))),
+    detail(app, current, metric),
+    other.length > 0 && fold(`${plural(other.length, "run")} on other rows, not comparable with these`, table([{ key: "id", label: "Run", render: (r) => h("a", { href: app.address("model", { run: r.id }) }, r.id) }, { key: "label", label: "Model" }, { key: "score", label: "Validation", render: (r) => `${metricName(r.metric)} ${num(r.summary[r.metric].mean)}` }], other)),
+  ].filter(Boolean);
+}
+
+// ---- one run
+
+function detail(app, run) {
+  const { split_info: rows, explanation: why, curves } = run, mine = rows.evaluations.find((e) => e.run === run.id && e.scores);
+  const keep = (title, text) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, text, scope: `Validation rows of split ${run.split.slice(0, 8)}`, method: `${run.label}, ${plural(run.folds.length, "fold")}`, ...extra });
+  const parts = [["What it relies on", {
+    keep: keep("What the model relies on", "How much the score worsens when a column is shuffled."), svg: bars("What the model relies on", why.permutation.slice(0, 15).map((p) => ({ label: p.feature, value: p.importance, tip: `${num(p.importance, 3)} ± ${num(p.sd, 2)}` })), { format: (v) => num(v, 3) }),
+    data: { columns: [{ key: "feature" }, { key: "importance", num: true }, { key: "sd", num: true }], rows: why.permutation }, note: `How much worse ${metricName(why.metric)} gets when a column is shuffled. Columns that say the same thing share their importance.`,
+  }]];
+  if (curves.calibration) {
+    const c = curves.calibration, yes = (run.spec.labels ?? run.spec.classes)[1], x = curves.confusion;
+    const points = c.predicted.map((p, i) => ({ x: p, y: c.observed[i], tip: `Said ${pct(p)}\nhappened ${pct(c.observed[i])}\n${num(c.rows[i])} rows` }));
+    const roc = curves.roc.false_positive_rate.map((f, i) => ({ x: f, y: curves.roc.true_positive_rate[i], tip: `False alarms ${pct(f)}\nfound ${pct(curves.roc.true_positive_rate[i])}` }));
+    parts.push(
+      ["Predicted against what happened", { keep: keep("Predicted chance against what happened", "On the dashed line, a predicted 30% happens 30% of the time."), svg: curve("Predicted against observed", points, { x: `Predicted chance of "${yes}"`, y: "Share that happened" }), data: { columns: [{ key: "predicted", num: true }, { key: "observed", num: true }, { key: "rows", num: true }], rows: c.predicted.map((p, i) => ({ predicted: p, observed: c.observed[i], rows: c.rows[i] })) }, note: "On the dashed line, a predicted 30% happens 30% of the time." }],
+      [`Right and wrong from ${pct(run.spec.threshold, 0)}`, [table([{ key: "a", label: "" }, { key: "yes", label: `Predicted ${yes}`, num: true }, { key: "no", label: `Predicted not ${yes}`, num: true }], [{ a: `Really ${yes}`, yes: x.true_positive, no: x.false_negative }, { a: `Really not ${yes}`, yes: x.false_positive, no: x.true_negative }]),
+        h("p", null, h("small", null, `${yes} makes up ${pct(curves.prevalence)} of the validation rows. The best F1 is at ${pct(run.suggested_threshold)}.`))]],
+      ["Finding yes without false alarms", { keep: keep("ROC curve", `AUC ${num(run.summary.roc_auc?.mean)}`), svg: curve("ROC curve", roc, { x: "False alarms", y: `Share of "${yes}" found` }), data: { columns: [{ key: "false_alarms", num: true }, { key: "found", num: true }], rows: roc.map((p) => ({ false_alarms: p.x, found: p.y })) }, note: `ROC curve, area ${num(run.summary.roc_auc?.mean, 3)}. The dashed line is guessing.` }]);
+  }
+  if (curves.residuals) {
+    const r = curves.residuals;
+    parts.push(["Where it is wrong", { keep: keep("Errors against predictions", "Actual minus predicted."), svg: scatterPlot("Errors against predictions", r.predicted.map((x, i) => ({ x, y: r.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.predicted.map((predicted, i) => ({ predicted, residual: r.residual[i] })) }, note: "A curve or a funnel shape means the model misses something." }]);
+  }
+  const names = [...Object.keys(app.view.tables[run.table]?.types ?? {}), ...(app.view.tables[run.table]?.derived ?? [])].filter((c) => c !== run.spec.target), groups = h("div", null);
+  const by = select([["-", "Choose a column"], ...names], "-", async (column) => {
+    if (column === "-") return groups.replaceChildren();
+    const r = await app.act("slices", { run_id: run.id, column });
+    return groups.replaceChildren(table([{ key: "value", label: r.column }, { key: "rows", num: true }, ...Object.keys(r.groups[0]).filter((k) => !["value", "rows"].includes(k)).map((m) => ({ key: m, label: metricName(m), num: true, sort: true }))], r.groups), h("p", null, h("small", null, "Validation rows. Scores of small groups vary a lot by chance.")));
+  }, { "aria-label": "Column", style: { width: "auto" } });
+  return h("section", null,
+    h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
+      !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), rows.evaluations.length ? "" : "main"), button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run)),
+      h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict"), h("a", { href: app.address("model", { run: run.id, reuse: 1 }) }, "Reuse settings"))),
+    run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)),
+    mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}. This is what to expect on new data.`), mine.warning && notice("warn", mine.warning),
+      table([{ key: "m", label: "Score" }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })))),
+    h("div", { class: "pair" }, parts.map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what })))),
+    names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups),
+    why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients), h("small", null, why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
+    run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([{ key: "trial", label: "#", num: true }, ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), { key: "mean", label: metricName(run.metric), num: true, sort: true }, { key: "sd", label: "±", num: true }], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
+    fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
+}
+
+function scoreTest(app, run, rows) {
+  const by = person(), sure = checkbox(false, { required: true }), looks = rows.evaluations.length;
+  const { close } = dialog("Score the test rows?", [
+    looks > 0 && notice("warn", `Test rows of this file were already used ${looks === 1 ? "once" : `${looks} times`}. Another look makes the score too optimistic.`),
+    form("Score test rows", async (say) => {
+      remember(by);
+      const done = await app.run("final_evaluation", { run_id: run.id, by: by.value }, `Score test rows with run ${run.id}`, { say });
+      close();
+      if (done) app.go("model", { run: run.id });
+    }, h("p", null, `Run ${run.id} (${run.label}) gets ${num(rows.rows.test)} rows it has never seen. This is written to the audit log and cannot be undone.`), field("Your name", by), tick("I am done choosing between models", sure)),
+  ], [closer("Cancel")]);
+}
+
+function register(app, run) {
+  const name = input(app.view.models[0]?.name ?? app.id.replace(/[^A-Za-z0-9 _-]/g, ""), { required: true });
+  const { close } = dialog(`Register run ${run.id}`, form("Register", async (say) => {
+    const made = await app.run("register", { run_id: run.id, name: name.value }, `Register ${name.value}`, { say, at: app.address("deploy") });
+    close();
+    if (!made) return;
+    toast(`Registered ${made.name}, version ${made.version}.`);
+    app.go("deploy", { model: `${made.name}@${made.version}` });
+  }, h("p", null, "Makes a numbered version that never changes, with checksums, known answers and a model card."), field("Model name", name)), [closer("Cancel")]);
+}
+
+function exportRun(app, run) {
+  const others = Object.keys(app.view.tables).filter((t) => t !== run.table), made = h("div");
+  const scored = select([["", "Only the validation scores"], ...others.map((t) => [t, `Also predictions for "${t}"`])], "");
+  dialog(`Export run ${run.id} as Python`, [form("Export", async (say) => {
+    const result = await app.run("export", { run_id: run.id, score_table: scored.value || null }, `Export run ${run.id}`, { say, always: true });
+    if (result) made.replaceChildren(h("p", null, "Written to ", h("code", null, result.path), ". In that folder, run ", h("code", null, "uv run run.py"), "."));
+  }, h("p", null, "A small project that repeats this run without lowcodeml and checks that the results match."), field("It reproduces", scored)), made]);
+}
