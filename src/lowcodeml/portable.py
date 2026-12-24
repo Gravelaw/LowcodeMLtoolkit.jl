@@ -18,6 +18,7 @@ import json
 import math
 import re
 import warnings
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -230,6 +231,15 @@ def _text(value: pl.Expr) -> pl.Expr:
     return value.cast(pl.String)
 
 
+def _date(text: str) -> pl.Expr:
+    """`date("2024-02-01")`, or with a time: `date("2024-02-01 08:30")`."""
+    try:
+        moment = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        raise PipelineError(f"Write dates as year-month-day, for example 2024-02-01, not {text!r}.") from None
+    return pl.lit(moment.replace(tzinfo=None) if len(text) > 10 else moment.date())
+
+
 # Every function works on one row at a time, so none of them can leak information between rows.
 FUNCTIONS = {
     "log": lambda a: a.log(),
@@ -248,6 +258,7 @@ FUNCTIONS = {
     "extract": lambda a, pattern: _text(a).str.extract(pattern, 1),
     "replace": lambda a, old, new: _text(a).str.replace_all(old, new, literal=True),
     "concat": lambda *a: pl.concat_str([_text(x) for x in a]),
+    "date": _date,
     "year": lambda a: a.dt.year(),
     "month": lambda a: a.dt.month(),
     "day": lambda a: a.dt.day(),
@@ -260,7 +271,7 @@ FUNCTIONS = {
     "number": lambda a: a.cast(pl.Float64, strict=False),
     "text": _text,
 }
-_PLAIN_ARGUMENTS = {"round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
+_PLAIN_ARGUMENTS = {"date": {0}, "round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
 
 
 # Text in quotes is left alone; [Column name] becomes col("Column name"); a list after `in` stays a list.
@@ -275,8 +286,8 @@ def _parse_formula(formula: str) -> ast.expr:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # a pattern such as "\." is fine here
             return ast.parse(source, mode="eval").body
-    except SyntaxError as error:
-        raise PipelineError(f"Cannot read the formula: {formula}") from error
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
+        raise PipelineError(f"Cannot read the formula: {formula[:200]}") from error
 
 
 def formula_columns(formula: str) -> set[str]:
@@ -284,14 +295,32 @@ def formula_columns(formula: str) -> set[str]:
     found = set()
     for node in ast.walk(_parse_formula(formula)):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "col":
-            found.add(ast.literal_eval(node.args[0]))
+            if len(node.args) != 1 or not isinstance(node.args[0], ast.Constant):
+                raise PipelineError('col(...) takes one column name in quotes, such as col("Total due").')
+            found.add(str(node.args[0].value))
         elif isinstance(node, ast.Name) and node.id not in FUNCTIONS and node.id != "col":
             found.add(node.id)
     return found
 
 
-def compile_formula(formula: str, columns: list[str]) -> pl.Expr:
-    """Compile a formula such as `if_else(age < 18, "child", "adult")` or `[Total due] / items`."""
+def compile_formula(formula: str, schema: pl.Schema) -> pl.Expr:
+    """Compile a formula such as `if_else(age < 18, "child", "adult")` or `[Total due] / items`.
+
+    Text next to a date column is read as a date, so `day >= "2024-02-01"` works as it does in SQL."""
+
+    def is_date(node: ast.expr) -> bool:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "col":
+            node = (
+                ast.Name(str(node.args[0].value))
+                if len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
+                else node
+            )
+        return isinstance(node, ast.Name) and node.id in schema and schema[node.id].is_temporal()
+
+    def side(node: ast.expr, other: ast.expr) -> pl.Expr:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and is_date(other):
+            return _date(node.value)
+        return walk(node)
 
     def literal(value: Any) -> pl.Expr:
         return pl.lit(value)
@@ -324,10 +353,11 @@ def compile_formula(formula: str, columns: list[str]) -> pl.Expr:
         parts, left = [], node.left
         for op, right in zip(node.ops, node.comparators, strict=True):
             if isinstance(op, ast.In | ast.NotIn) and isinstance(right, ast.List | ast.Tuple):
-                test = walk(left).is_in([ast.literal_eval(item) for item in right.elts])
+                tests = [walk(left) == side(item, left) for item in right.elts]
+                test = pl.any_horizontal(tests) if tests else pl.lit(False)
                 parts.append(~test if isinstance(op, ast.NotIn) else test)
             elif type(op) in _COMPARE:
-                parts.append(_COMPARE[type(op)](walk(left), walk(right)))
+                parts.append(_COMPARE[type(op)](side(left, right), side(right, left)))
             else:
                 raise PipelineError(f"Comparison not supported: {ast.unparse(node)}")
             left = right
@@ -349,11 +379,31 @@ def compile_formula(formula: str, columns: list[str]) -> pl.Expr:
             raise PipelineError(f"Wrong arguments for {name}(...) in: {formula}") from error
 
     def column(name: str) -> pl.Expr:
-        if name not in columns:
+        if name not in schema:
             raise PipelineError(f"The formula refers to '{name}', which is not a column.")
         return pl.col(name)
 
-    return walk(_parse_formula(formula))
+    try:
+        return walk(_parse_formula(formula))
+    except PipelineError:
+        raise
+    except (IndexError, TypeError, ValueError, OverflowError, RecursionError) as error:
+        raise PipelineError(f"Cannot read the formula: {formula[:200]}") from error
+
+
+def filter_rows(lf: pl.LazyFrame, formula: str) -> pl.LazyFrame:
+    """Rows where a formula is true. A formula that cannot work on this table is refused here, in words."""
+    schema = lf.collect_schema()
+    test = compile_formula(formula, schema)
+    try:
+        kind = pl.DataFrame(schema=schema).select(test.alias("test")).schema["test"]
+    except pl.exceptions.PolarsError as error:
+        raise PipelineError(
+            f"This filter mixes types that cannot be compared: {formula}. Text needs quotes, numbers do not."
+        ) from error
+    if kind != pl.Boolean:
+        raise PipelineError(f"A filter must be true or false for each row, such as age > 30. Got: {formula}")
+    return lf.filter(test)
 
 
 STEPS = {"derive", "filter", "replace", "dedupe", "python"}
@@ -382,9 +432,9 @@ def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, c
                 log.append({"step": number, "op": op, "before": before, "after": before, "skipped": True})
                 continue
             if op == "derive":
-                df = df.with_columns(compile_formula(step["formula"], df.columns).alias(step["name"]))
+                df = df.with_columns(compile_formula(step["formula"], df.schema).alias(step["name"]))
             elif op == "filter":
-                df = df.filter(compile_formula(step["formula"], df.columns))
+                df = filter_rows(df.lazy(), step["formula"]).collect()
             elif op == "replace":
                 old, new = list(step["values"]), list(step["values"].values())
                 column = pl.col(step["column"]).cast(pl.String)
