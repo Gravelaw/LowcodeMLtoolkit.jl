@@ -78,6 +78,17 @@ print(p.final_evaluation(run)["scores"]["roc_auc"])
 p.predict(run, "titanic.csv", "predictions-py.csv")
 ```
 
+## SQL
+
+Query the tables of a project with SQL. [DuckDB](https://duckdb.org) runs it inside the tool, so there is no database to set up.
+
+```
+lowcodeml query "SELECT Pclass, count(*) AS people, avg(Fare) AS fare FROM passengers GROUP BY ALL ORDER BY ALL"
+lowcodeml query "SELECT * FROM passengers WHERE Age < 18" --save children
+```
+
+`--save` keeps the result as a table you can chart, test and train on. In Python, use `p.query(...)` and `p.save_query(...)`. In the browser, open Data and then "Query with SQL". Test rows stay locked in SQL too.
+
 ## Browser workbench
 
 ```
@@ -90,7 +101,7 @@ There are five pages: Data, Explore, Model, Deploy and Report. `my-projects` is 
 
 - A target is a number or a label with 2 to 100 classes. A row belongs to exactly one class.
 - Data must fit in memory. The design size is 10 million rows by 50 columns.
-- There are no table joins. Do them in SQL and import the result.
+- Joins are done in SQL. There is no join editor.
 - There are no user accounts. One person uses one project at a time.
 
 ## More

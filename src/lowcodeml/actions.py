@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import check, data, explore, export, registry, stats, training
+from . import check, data, explore, export, registry, sql, stats, training
 from .portable import PipelineError
 from .profile import profile
 from .project import TASKS, Store
@@ -122,6 +122,8 @@ def drift_check(
 
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
+    "query": sql.query,
+    "save_query": sql.save_query,
     "profile": profile,
     "split": training.make_split,
     "train": training.train,

@@ -38,10 +38,22 @@ class Project:
     # ---- data
 
     def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
-        """Import a file. Options: like, sheet, header_row, separator, encoding, sql."""
+        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file."""
         from .data import import_table
 
         return import_table(self.store, path, name, **options)
+
+    def query(self, sql: str) -> pl.DataFrame:
+        """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""
+        from .sql import frame
+
+        return frame(self.store, sql)
+
+    def save_query(self, sql: str, name: str, like: str | None = None) -> dict:
+        """Keep the result of a query as a table. `like` reuses types, roles and steps of another table."""
+        from .sql import save_query
+
+        return save_query(self.store, sql, name, like)
 
     def types(self, table: str, accept_blanks: bool = False, **types: str) -> dict:
         from .data import set_types, table_types

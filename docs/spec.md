@@ -33,7 +33,7 @@ No requirement has been accepted on the reference machine yet. "Met" therefore m
 | Id | Requirement | Status | Evidence and gaps |
 | --- | --- | --- | --- |
 | PR-01 Project | A project is a folder with a readable `project.toml`. It opens again after a restart. | Met | `tests/test_project.py`, `tests/test_api.py`, `tests/test_ui.py` |
-| PR-02 Import | Every row of a CSV, Excel, Parquet or SQLite file is read. The SHA-256 checksum and row count are recorded. Over the workbench's HTTP API, a file must be inside an approved folder. The real path is checked, so a link cannot leave it. The command line and Python have no such limit, because their user already has the rights of a shell. | Met | `tests/test_data.py`; approved folders in `tests/test_api.py` |
+| PR-02 Import | Every row of a CSV, Excel, Parquet, SQLite or DuckDB file is read. The SHA-256 checksum and row count are recorded. Over the workbench's HTTP API, a file must be inside an approved folder. The real path is checked, so a link cannot leave it. The command line and Python have no such limit, because their user already has the rights of a shell. | Met | `tests/test_data.py`; approved folders in `tests/test_api.py` |
 | PR-03 Roles and types | Roles are target, id, feature, group, time and ignore. Values that do not fit a new type are listed with their row. The target can never be a feature. | Met | `tests/test_data.py` |
 | PR-04 Profile | Count, missing share, unique values, range, mean, quantiles and a histogram or top values, from all rows in scope. Each chart has a table. | Met | `tests/test_data.py`. Every chart in the workbench has a Table link. |
 | PR-05 Leakage warnings | Columns that nearly equal the target, ids that go with it, and values found only in the scoring rows are reported with evidence. Nothing is removed automatically. | Met | `tests/test_data.py`; scoring-table check run on Titanic |
@@ -60,6 +60,7 @@ No requirement has been accepted on the reference machine yet. "Met" therefore m
 | PR-26 Stream scoring | JSON lines from a growing file or standard input, in small batches, with the batch scoring code. At least once from a file, best effort from standard input. | Partly | `tests/test_scoring.py` covers resuming, rejects and strange records. Killing the process in the middle of a batch is not tested. No broker is included. |
 | PR-27 Lineage | From a prediction file back to model, approval, split and source file. | Met | `tests/test_registry.py` |
 | PR-28 Report | Saved findings become one HTML file that opens without the tool. | Met | `tests/test_ui.py` |
+| PR-29 SQL | A query over the tables of a project, joins included, shows its rows or becomes a table that remembers the query and its inputs. It sees typed rows after the steps, never the locked test rows, and cannot read files or change anything. | Met | `tests/test_sql.py` tries to get out in 15 ways and compares the checksums of all data files. Browser: `tests/test_ui.py`. 10 million rows by 12 columns: a join with totals in 0.1 s after a first use of 1.7 s, the whole join sorted and saved in 3.1 s with 1.9 GB. |
 
 ## 5. Quality requirements
 
@@ -88,13 +89,14 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 - One Python package and one engine. The command line, the Python API, the HTTP API and the browser only call it.
 - `portable.py` holds all calculations of a run, imports nothing from the package and is copied into every run and export.
 - Heavy work from the browser runs in its own process, so it can be cancelled and limited.
+- SQL runs in DuckDB, inside the process. Only the parsed forms on a short list are run, with file access off except for the tables in the query.
 - `project.toml` is the only file that changes by editing. A change made on an old revision is refused.
 - The workbench listens on 127.0.0.1 only. Each call needs a random token, the exact host name and no foreign origin. The browser cannot add approved folders or write Python code.
 - The CPU is always enough. A GPU is an option.
 
 ## 7. Not planned
 
-Cloud service, accounts and roles, Kubernetes, a hosted broker, an extension store, a drag-and-drop pipeline canvas, table joins, rows with several labels at once, custom GPU kernels.
+Cloud service, accounts and roles, Kubernetes, a hosted broker, an extension store, a drag-and-drop pipeline canvas, a join editor, rows with several labels at once, custom GPU kernels.
 
 Possible later: data larger than memory, export to MLflow, an installer for Windows, a Kafka source.
 

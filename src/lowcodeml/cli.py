@@ -63,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
         group.add_argument("--header-row", type=int, default=1, help="row with the column names")
         group.add_argument("--separator")
         group.add_argument("--encoding")
-        group.add_argument("--sql", help="query to read from a SQLite file")
+        group.add_argument("--sql", help="query to read from a SQLite or DuckDB file")
 
     p = command("ui", "Open the workbench in your browser", project=False)
     p.add_argument("workspace", nargs="?", default=".", help="folder that holds your projects")
@@ -75,11 +75,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--task", choices=TASKS, default="analysis")
 
-    p = command("add", "Import a CSV, Excel, Parquet or SQLite file")
+    p = command("add", "Import a CSV, Excel, Parquet, SQLite or DuckDB file")
     p.add_argument("file")
     p.add_argument("--name")
     p.add_argument("--like", help="reuse types, roles and steps of this table")
     file_options(p)
+
+    p = command("query", "Run SQL over the tables of the project")
+    p.add_argument("sql", help="a SELECT, or - to read it from standard input")
+    p.add_argument("--save", metavar="NAME", help="keep the result as a table")
+    p.add_argument("--like", help="with --save: reuse types, roles and steps of this table")
+    p.add_argument("--limit", type=int, default=20, help="rows to show, up to 1000 (default: 20)")
 
     p = command("types", "Show or change column types")
     p.add_argument("table")
@@ -293,6 +299,15 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     store = project.store
     if name == "add":
         return project.add(args.file, args.name, like=args.like, **_file_options(args)), 0
+    if name == "query":
+        from . import sql
+
+        text = sys.stdin.read() if args.sql == "-" else args.sql
+        if args.save:
+            return sql.save_query(store, text, args.save, args.like), 0
+        if args.like:
+            raise PipelineError("--like only works together with --save.", "usage")
+        return sql.query(store, text, args.limit), 0
     if name == "types":
         if args.types:
             data.set_types(store, args.table, dict(args.types), accept_blanks=args.accept_blanks)
@@ -470,6 +485,8 @@ def show(result: Any) -> str:
                 extra += ", clear" if r["clear"] else ", within noise"
             lines.append(f"{r['run']}  {r['label']:36} {result['metric']} {score}{extra}")
         return "\n".join(lines)
+    if "more" in result:
+        return show_rows(result)
     if "columns" in result and "prediction" in result:
         rows = [result["prediction"], *result["columns"]]
         return "\n".join(
@@ -486,6 +503,29 @@ def show(result: Any) -> str:
         for k, v in result.items()
         if k not in ("options", "dialect")
     )
+
+
+def show_rows(result: dict) -> str:
+    """A query result as aligned columns."""
+
+    def text(value: Any) -> str:
+        value = "" if value is None else " ".join(str(value).split())
+        return value if len(value) <= 40 else value[:39] + "…"
+
+    names, rows = result["columns"], result["rows"]
+    lines = [[text(n) for n in names], *([text(r[n]) for n in names] for r in rows)]
+    widths = [max(map(len, column)) for column in zip(*lines, strict=True)]
+    right = [all(isinstance(r[n], int | float) or r[n] is None for r in rows) for n in names]
+    out = [
+        "  ".join(
+            v.rjust(w) if r else v.ljust(w) for v, w, r in zip(line, widths, right, strict=True)
+        ).rstrip()
+        for line in lines
+    ]
+    shown = (
+        f"The first {len(rows):,} rows. Use --limit for more." if result["more"] else f"{len(rows):,} row(s)."
+    )
+    return "\n".join([*out, "", " ".join(filter(None, [shown, result["note"]])), *result["notes"]])
 
 
 def show_line(item: Any) -> str:
