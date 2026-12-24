@@ -30,6 +30,9 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 24 | Identical output is promised only for the same versions, system and processor type | Math libraries round differently elsewhere | A promise for every machine | Council |
 | 25 | Test looks are counted per source file | A new split of the same file does not make its rows unseen again | Counting per split | Data scientist review |
 | 26 | LightGBM model text is checked before LightGBM reads it | LightGBM up to 4.7.0 trusts positions in the file and can write outside its memory (CVE-2026-92786). No fixed version exists yet. | Trusting checksums, which the sender of a file also controls | Security alert after the merge |
+| 27 | Targets may have 3 to 100 classes. The task stays `classification`, and runs with two classes keep their exact form. | The owner asked for it on 2026-12-24. One task keeps one path through training, scoring and export. | A separate `multiclass` task; one yes/no model per class | Owner |
+| 28 | Scores for many classes have their own names (`f1_macro`, `roc_auc_macro`) | A macro average is not the two-class score, and one name for both would hide that | Reusing `f1` and `roc_auc` | Multiclass work |
+| 29 | A class that a fold never saw gets a probability of 0, with a warning at the split | Group and time splits cause this, and it also happens in real use | Refusing the split; an invented small probability | Multiclass work |
 
 ## Dropped from the old project
 

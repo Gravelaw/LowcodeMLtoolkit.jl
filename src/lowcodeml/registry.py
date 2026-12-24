@@ -472,9 +472,13 @@ def drift(
     ]
     frame = core.apply_steps(raw, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
     predicted, _ = core.predict_pipeline(scorer.fitted, frame)
-    prediction = _compare_shape(
-        "(prediction)", baseline["prediction"], pl.Series("p", predicted), warn, alert
+    # With three or more classes, the shares of the predicted classes are compared.
+    answers = (
+        core.predicted_labels(predicted, scorer.spec)
+        if core.is_multiclass(scorer.spec)
+        else pl.Series("p", predicted)
     )
+    prediction = _compare_shape("(prediction)", baseline["prediction"], answers, warn, alert)
     found = [*columns, prediction]
     status = (
         "alert"
