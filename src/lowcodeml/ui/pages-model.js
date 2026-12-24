@@ -208,12 +208,12 @@ function oneRow(app, run, keep) {
     if (rest.length) rows.push({ label: plural(rest.length, "other input"), value: rest.reduce((sum, c) => sum + c.contribution, 0) });
     const lead = `${answerName(run, r.outcome ?? undefined)} for ${name}: ${said(run, r.prediction)}`;
     result.replaceChildren(h("p", { class: "lead" }, lead),
-      h("p", null, `Every row starts at ${said(run, r.start_prediction)}. The columns push it up or down from there.`,
+      h("p", null, `Every row starts at ${said(run, r.start_prediction)}. ${several(run) ? `The columns push "${r.outcome}" up or down against the other classes.` : "The columns push it up or down from there."}`,
         r.actual != null && ` What really happened: ${text(r.actual)}.`, r.held_out != null && ` While this row was held out from training, the model said ${said(run, r.held_out)}.`),
       ...(r.notes.length ? [notice("warn", r.notes.join(" "))] : []),
       chart({ title: `Why ${name} got this prediction`, keep: keep(`Why ${name} got its prediction`, lead), svg: bars(`Why ${name} got this prediction`, rows.map((b) => ({ ...b, tip: signed(b.value) })), { format: signed }),
         data: { columns: [{ key: "feature", label: "Column" }, { key: "value", label: "Value" }, { key: "contribution", label: `Push (${unit})`, num: true }], rows: r.contributions },
-        note: `SHAP values, in ${{ "log-odds": "log-odds", score: "scores against the average of all classes", log: "units of the logarithm", target: `units of ${run.spec.target}` }[r.scale]}. They add up to the prediction. They explain the model, not the cause of the outcome.` }));
+        note: `SHAP values, in ${{ "log-odds": "log-odds", score: "scores against the average of all classes", log: "units of the logarithm", target: `units of ${run.spec.target}` }[r.scale]}. ${several(run) ? "The chance can still fall when they add up to a gain, if another class gains more." : "They add up to the prediction."} They explain the model, not the cause of the outcome.` }));
   };
   const errors = h("div");
   const largest = button("Show the largest errors", async () => {
@@ -248,6 +248,8 @@ function oneColumn(app, run, keep) {
   };
   const column = select([["-", "Choose a column"], ...usual], "-", draw), outcome = select(several(run) ? run.spec.classes : [], run.spec.classes?.[0], draw);
   return h("div", { class: "form" }, h("h3", null, "How does one column change the prediction?"), field("Column", column), several(run) && field("Class to follow", outcome), result);
+}
+
 /** Three or more classes: how each one does, what is mixed up, and whether the certainty can be trusted. */
 function classParts(run, keep) {
   const { classes, matrix, certainty: c } = run.curves, names = classes.map((k) => k.class);
