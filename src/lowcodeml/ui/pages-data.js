@@ -2,19 +2,24 @@
 import { button, checkbox, checks, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, post, problem, section, select, size, split, table, tick, toast, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { splitForm } from "./pages-model.js";
+import { sqlPage } from "./pages-sql.js";
 
 export async function dataPage(app) {
   const names = Object.keys(app.view.tables);
-  if (!names.length) return { title: "Data", body: h("div", { class: "says" }, h("p", null, "Add a CSV, Excel, Parquet or SQLite file. It is copied into the project, so the original is never changed."), h("p", null, button("Add data…", () => addData(app), "main"))) };
+  if (!names.length) return { title: "Data", body: h("div", { class: "says" }, h("p", null, "Add a CSV, Excel, Parquet, SQLite or DuckDB file. It is copied into the project, so the original is never changed."), h("p", null, button("Add data…", () => addData(app), "main"))) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
+  const asking = app.query.view === "sql";
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
+  const places = h("nav", { class: "places", "aria-label": "Tables" }, names.map((n) => to({ table: n, view: view === "rows" ? "rows" : null }, n, !asking && n === name)),
+    button("+ Add data…", () => addData(app), "text"), to({ view: "sql" }, "Query with SQL", asking));
+  if (asking) return { title: "Query with SQL", quiet: true, body: [places, sqlPage(app)] };
   return {
     title: name,
     quiet: true,
     table: name,
     body: [
-      h("nav", { class: "places", "aria-label": "Tables" }, names.map((n) => to({ table: n, view: view === "rows" ? "rows" : null }, n, n === name)), button("+ Add data…", () => addData(app), "text")),
+      places,
       split(made(app, name, info), [
         h("nav", { class: "places", "aria-label": "Show" }, to({ table: name }, plural(Object.keys(info.types).length + info.derived.length, "column"), view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows")),
         view === "rows" ? await rowsView(app, name) : columnsView(app, name, info),
@@ -47,7 +52,9 @@ function made(app, name, info) {
     }), [closer("Cancel")]);
   };
   return [
-    h("div", { class: "part" }, h("h2", null, "1 File"), h("p", null, info.source.name), h("small", null, `${plural(info.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => fileDetails(app, name, info), "text")),
+    h("div", { class: "part" }, h("h2", null, info.source.inputs ? "1 SQL query" : "1 File"), h("p", null, info.source.name),
+      info.outdated.length > 0 && notice("warn", `Changed since this query ran: ${info.outdated.join(", ")}. Run it again and save it to update this table.`),
+      info.source.inputs && h("a", { href: app.address("data", { view: "sql", from: name }) }, "Open the query"), h("small", null, `${plural(info.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => fileDetails(app, name, info), "text")),
     h("div", { class: "part" }, h("h2", null, "2 Steps"),
       info.steps.length ? h("ol", null, info.steps.map((step, i) => h("li", null, h("span", { class: "mono" }, describeStep(step)), h("div", { class: "tools" },
         i > 0 && button("Up", () => move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
@@ -68,7 +75,8 @@ function made(app, name, info) {
 async function fileDetails(app, name, info) {
   const audit = await get(`${app.home()}/audit`);
   const { close } = dialog(name, [
-    facts([["File", info.source.name], ["Size", size(info.source.bytes)], ["Added", when(info.imported)], ["SHA-256", h("code", null, info.source.sha256)], ["Snapshot", h("code", null, info.id)], Object.keys(info.options).length > 0 && ["Options", JSON.stringify(info.options)]]),
+    facts([[info.source.inputs ? "Made from" : "File", info.source.name], ["Size", size(info.source.bytes)], ["Added", when(info.imported)], ["SHA-256", h("code", null, info.source.sha256)], ["Snapshot", h("code", null, info.id)], !info.source.inputs && Object.keys(info.options).length > 0 && ["Options", JSON.stringify(info.options)]]),
+    info.source.inputs && [h("h3", null, "Query"), h("pre", null, info.options.sql)],
     info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes)],
     h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),
     fold("Remove this table", h("p", null, "It disappears from the project. Its files stay on disk, because runs may refer to them."), h("p", null, button("Remove table", async () => {
@@ -284,7 +292,7 @@ export function addData(app) {
     chosen.textContent = `Chosen: ${label}`;
     name.value = label.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9 _-]+/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64);
   };
-  const file = h("input", { type: "file", accept: ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db", "aria-label": "Choose a file", onchange: () => file.files[0] && choose({ upload: file.files[0] }, file.files[0].name) });
+  const file = h("input", { type: "file", accept: ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb", "aria-label": "Choose a file", onchange: () => file.files[0] && choose({ upload: file.files[0] }, file.files[0].name) });
   const drop = h("div", { class: "drop form" }, h("p", null, "Drop a file here, or choose one"), file,
     fold("Open from an approved folder (best for large files)", browser(app, choose)));
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
@@ -294,7 +302,7 @@ export function addData(app) {
     drop.classList.remove("over");
     if (e.dataTransfer.files[0]) choose({ upload: e.dataTransfer.files[0] }, e.dataTransfer.files[0].name);
   });
-  const options = fold("File options", field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table."), field("SQL query (SQLite only)", sql, "Use it to join tables or pick columns."));
+  const options = fold("File options", field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table."), field("SQL query (SQLite and DuckDB files only)", sql, "Needed when the file holds more than one table. For other files, import them first and then use Query with SQL."));
   const { close } = dialog("Add data", form("Import", async (say) => {
     if (!source) throw new Error("Choose a file first.");
     const params = { name: name.value, like: like.value || null, sheet: sheet.value || null, header_row: Number(header.value) || 1, sql: sql.value.trim() || null };

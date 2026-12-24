@@ -195,7 +195,7 @@ def open_source(source: Path, folder: Path, options: dict) -> tuple[pl.LazyFrame
             "name": source.name,
             "sha256": core.sha256_file(source),
         }
-    if source.suffix.lower() == ".parquet" and source.is_file():
+    if source.suffix.lower() == ".parquet" and source.is_file() and not options.get("sql"):
         return core.scan(source), {"name": source.name, "sha256": core.sha256_file(source)}
     defaults = {"sheet": None, "header_row": 1, "separator": None, "encoding": None, "sql": None}
     copy, meta = tables._copy_in(source, folder, {**defaults, **options})

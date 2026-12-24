@@ -26,14 +26,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, registry, training
+from . import __version__, data, registry, sql, training
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import FUNCTIONS, MODELS, TYPES, PipelineError
 from .project import ROLES, TASKS, Store, check_name, file_lock, now, read_json, write_json
 
 UI = Path(__file__).parent / "ui"
-DATA_FILES = data.TEXT_FILES | data.EXCEL_FILES | data.SQLITE_FILES | {".parquet"}
+DATA_FILES = data.TEXT_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
 MAX_UPLOAD = 4 << 30
 CONTENT_POLICY = "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 STATUS = {
@@ -263,7 +263,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     async def upload(project: str, name: str, request: Request) -> dict:
         store = workspace.store(project)
         if Path(name).suffix.lower() not in DATA_FILES or name != Path(name.replace("\\", "/")).name:
-            raise PipelineError("Use a CSV, TSV, Excel, Parquet or SQLite file.", "unsupported")
+            raise PipelineError("Use a CSV, TSV, Excel, Parquet, SQLite or DuckDB file.", "unsupported")
         key = uuid.uuid4().hex
         folder = store.path / ".tmp" / f"upload-{key}"
         folder.mkdir(parents=True)
@@ -360,6 +360,7 @@ def _table(store: Store, name: str) -> dict:
         "roles": entry["roles"],
         "steps": entry["steps"],
         "derived": data.derived_columns(store, name),
+        "outdated": sql.outdated(store, name),
     }
 
 

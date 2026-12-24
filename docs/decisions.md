@@ -21,7 +21,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 15 | Leakage warnings show evidence and remove nothing | Some strong columns are honest | Dropping suspicious columns | Council |
 | 16 | A small model registry in the project folder | Promote, gates and rollback must work offline | MLflow as a requirement. An MLflow export may come later. | MLOps engineer. The comparison thread preferred MLflow export only. |
 | 17 | Stream scoring is a thin loop over batch scoring, with "at least once" delivery | One scoring path. "Exactly once" could not be promised honestly. | A Kafka broker, a stream engine | Council and comparison thread |
-| 18 | No joins | SQLite does them already and people know SQL | A join editor | Council |
+| 18 | No join editor. Joins are written in SQL (see 30). | People know SQL | A join editor | Council |
 | 19 | Approved folders apply to the workbench's HTTP API only | A web page could reach a local port. A command line user already has a shell. | The same check on every door | Council |
 | 20 | Token, exact host name and origin check for the workbench | Any page in the same browser can call a local port | Trusting 127.0.0.1 | Council |
 | 21 | Plain JavaScript files, no build step | The package installs and runs without Node | React, bundlers | Council |
@@ -33,8 +33,12 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 27 | Targets may have 3 to 100 classes. The task stays `classification`, and runs with two classes keep their exact form. | The owner asked for it on 2026-12-24. One task keeps one path through training, scoring and export. | A separate `multiclass` task; one yes/no model per class | Owner |
 | 28 | Scores for many classes have their own names (`f1_macro`, `roc_auc_macro`) | A macro average is not the two-class score, and one name for both would hide that | Reusing `f1` and `roc_auc` | Multiclass work |
 | 29 | A class that a fold never saw gets a probability of 0, with a warning at the split | Group and time splits cause this, and it also happens in real use | Refusing the split; an invented small probability | Multiclass work |
-| 30 | SHAP values come from LightGBM and XGBoost themselves, and from the weights for linear models | They are fast, need no new dependency, and must add up to the prediction or the tool refuses to show them | The `shap` package, which brings numba and more | Owner asked for explanations of single predictions |
-| 31 | Pushes are shown in log-odds for two classes, in scores for more, and in logarithms for a log target | Only there do the parts add up. The starting point and the prediction are shown as chances or in units of the target. | Rescaling the parts to percentages, which gives numbers that depend on the order | Owner asked for explanations of single predictions |
+| 30 | SQL over the project's tables with DuckDB | The owner asked for it. It joins tables of any file type, without a server, and reads the Parquet files the project already has. | Queries only while importing a SQLite file | Owner |
+| 31 | A query is parsed and checked against a list of allowed forms before it runs | DuckDB 2.0 calls `WITH x AS (COPY ... TO file) SELECT` a SELECT. In a trial it overwrote a data file of the project. | Trusting the statement type; a list of forbidden words | Security check while building |
+| 32 | A saved query keeps the checksums of the files behind it | A look at test rows must also count for a table that SQL made from the same file | Treating it as a new, unseen file | Review while building |
+| 33 | SQLite files are still read by Python's own SQLite | DuckDB would have to download an extension, and the tool works offline | One reader for both | Review while building |
+| 34 | SHAP values come from LightGBM and XGBoost themselves, and from the weights for linear models | They are fast, need no new dependency, and must add up to the prediction or the tool refuses to show them | The `shap` package, which brings numba and more | Owner asked for explanations of single predictions |
+| 35 | Pushes are shown in log-odds for two classes, in scores for more, and in logarithms for a log target | Only there do the parts add up. The starting point and the prediction are shown as chances or in units of the target. | Rescaling the parts to percentages, which gives numbers that depend on the order | Owner asked for explanations of single predictions |
 
 ## Dropped from the old project
 
