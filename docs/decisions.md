@@ -29,6 +29,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 23 | An analyst can finish without meeting a model | The task `analysis` hides what is not needed | One flow for everyone | Council |
 | 24 | Identical output is promised only for the same versions, system and processor type | Math libraries round differently elsewhere | A promise for every machine | Council |
 | 25 | Test looks are counted per source file | A new split of the same file does not make its rows unseen again | Counting per split | Data scientist review |
+| 26 | LightGBM model text is checked before LightGBM reads it | LightGBM up to 4.7.0 trusts positions in the file and can write outside its memory (CVE-2026-92786). No fixed version exists yet. | Trusting checksums, which the sender of a file also controls | Security alert after the merge |
 
 ## Dropped from the old project
 
