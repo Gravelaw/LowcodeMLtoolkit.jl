@@ -145,7 +145,7 @@ lowcodeml model promote survival@1 --by you --reason "first release"
 
 `check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `lowcodeml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further.
 
-**Move a model.** `lowcodeml model package survival@production --out survival.lcml` writes one file. On the other machine, `lowcodeml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. A model with its own `steps.py` runs only with `--allow-code`.
+**Move a model.** `lowcodeml model package survival@production --out survival.lcml` writes one file. On the other machine, `lowcodeml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. LightGBM models are also checked line by line before LightGBM reads them. Still, open models only from people you trust: XGBoost models do not get that check. A model with its own `steps.py` runs only with `--allow-code`.
 
 **Score in batch.**
 

@@ -1,10 +1,12 @@
 """portable.py is copied into exported projects, so it may not depend on this package."""
 
 import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+import lightgbm as lgb
 import numpy as np
 import polars as pl
 import pytest
@@ -59,3 +61,40 @@ def test_unknown_and_rare_labels():
     assert x.tolist() == [[1, 0, 0], [0, 0, 1], [0, 0, 1]]
     _, unseen = core.apply_prep(pl.DataFrame({"c": ["a", "new"]}), core.fit_prep(df, ["c"], {}, "logistic"))
     assert unseen == {"c": 1}
+
+
+def test_a_crafted_lightgbm_model_is_refused_before_lightgbm_reads_it():
+    rng = np.random.default_rng(0)
+    x = np.c_[rng.normal(size=(500, 2)), rng.integers(0, 40, 500)]
+    data = lgb.Dataset(x, x[:, 0] + x[:, 2] % 3, categorical_feature=[2])
+    text = lgb.train({"num_leaves": 6, "verbosity": -1}, data, 3).model_to_string()
+    core.check_lightgbm_text(text, 3)
+
+    def change(key, value):
+        """Replace the last value of a list in the first tree and correct the recorded size of the tree."""
+        line = next(row for row in text.split("\n") if row.startswith(f"{key}="))
+        changed = re.sub(r"[^ =]+$", value, line)
+        size = int(re.search(r"tree_sizes=(\d+)", text)[1])
+        damaged = text.replace(f"tree_sizes={size}", f"tree_sizes={size + len(changed) - len(line)}")
+        return damaged.replace(line, changed, 1)
+
+    damaged = [
+        change("left_child", "99999"),
+        change("right_child", "-99999"),
+        change("right_child", "0"),  # back to the first node: an endless walk
+        change("split_feature", "3"),
+        change("leaf_value", "1 2"),
+        change("leaf_value", "0x"),  # LightGBM would end the whole process
+        change("num_leaves", "7"),
+        change("is_linear", "1"),
+        change("shrinkage", "1\n\nleaf_value=1"),
+        text.replace("tree_sizes=", "tree_sizes=1"),
+        text.replace("max_feature_idx=2", "max_feature_idx=9"),
+        text[:900],
+        "",
+    ]
+    for bad in damaged:
+        assert bad != text
+        with pytest.raises(core.PipelineError) as refused:
+            core.predict_model({"kind": "lightgbm", "text": bad}, x)
+        assert refused.value.code == "integrity"

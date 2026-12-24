@@ -931,6 +931,107 @@ def _fit_xgboost(params, classify, x, y, categorical, seed, threads):
 
 
 _BOOSTERS: dict[str, Any] = {}
+_LGB_HEADER = {
+    *("version", "num_class", "num_tree_per_iteration", "label_index", "max_feature_idx", "objective"),
+    *("feature_names", "monotone_constraints", "feature_infos", "tree_sizes"),
+}
+_LGB_NODES = {  # one value per split
+    *("split_feature", "split_gain", "threshold", "decision_type", "left_child", "right_child"),
+    *("internal_value", "internal_weight", "internal_count"),
+}
+_LGB_LEAVES = {"leaf_value", "leaf_weight", "leaf_count"}  # one value per leaf
+_LGB_OTHER = {"Tree", "num_leaves", "num_cat", "cat_boundaries", "cat_threshold", "is_linear", "shrinkage"}
+
+
+def _lgb_fields(block: str, allowed: set[str]) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in block.rstrip("\n").split("\n"):  # LightGBM stops at an empty line, so none may be inside
+        key, equals, value = line.partition("=")
+        if not equals or key not in allowed or key in fields:
+            raise ValueError(f"unexpected line {line[:40]!r}")
+        fields[key] = value
+    return fields
+
+
+_NUMBER = r"-?(?:[0-9]+(?:\.[0-9]+)?(?:e[-+]?[0-9]{1,3})?|inf|nan)"
+
+
+def _lgb_numbers(text: str, count: int) -> np.ndarray:
+    if not re.fullmatch(rf"{_NUMBER}( {_NUMBER})*", text) or text.count(" ") != count - 1:
+        raise ValueError("a list has the wrong length or a value that is not a number")
+    return np.array(text.split(" "), dtype=np.float64)
+
+
+def _lgb_whole(text: str) -> np.ndarray:
+    if not re.fullmatch(r"(-?[0-9]{1,18}( -?[0-9]{1,18})*)?", text):
+        raise ValueError("a whole number is not valid")
+    return np.array(text.split(), dtype=np.int64)
+
+
+def _lgb_tree(block: str, number: int, features: int) -> None:
+    tree = _lgb_fields(block, _LGB_NODES | _LGB_LEAVES | _LGB_OTHER)
+    leaves, cats = (int(_lgb_whole(tree[k])[0]) for k in ("num_leaves", "num_cat"))
+    if tree["Tree"] != str(number) or tree.get("is_linear", "0") != "0" or leaves < 1 or cats < 0:
+        raise ValueError("a tree has an unknown form")
+    _lgb_numbers(tree["shrinkage"], 1)
+    if leaves == 1:  # no split: LightGBM reads only the value of the leaf
+        _lgb_numbers(tree["leaf_value"], 1)
+        return
+    for keys, count in ((_LGB_NODES, leaves - 1), (_LGB_LEAVES, leaves)):
+        for key in keys:
+            _lgb_numbers(tree[key], count)
+    children = np.concatenate([_lgb_whole(tree["left_child"]), _lgb_whole(tree["right_child"])])
+    # Every node below the first has exactly one parent, so following the children always ends at a leaf.
+    if not np.array_equal(np.sort(children), np.r_[-leaves:0, 1 : leaves - 1]):
+        raise ValueError("a split points to a node that does not exist")
+    used, kinds = _lgb_whole(tree["split_feature"]), _lgb_whole(tree["decision_type"])
+    if used.min() < 0 or used.max() >= features or kinds.min() < 0 or kinds.max() > 15:
+        raise ValueError("a split uses a column that does not exist")
+    limits = _lgb_numbers(tree["threshold"], leaves - 1)[(kinds & 1) == 1]
+    if not np.isin(limits, np.arange(cats)).all():
+        raise ValueError("a split uses labels that do not exist")
+    if cats:
+        bounds, words = _lgb_whole(tree["cat_boundaries"]), _lgb_whole(tree["cat_threshold"])
+        whole = len(bounds) == cats + 1 and bounds[0] == 0 and bounds[-1] == len(words)
+        if not whole or (np.diff(bounds) < 1).any() or words.min() < 0 or words.max() >= 2**32:
+            raise ValueError("a list of labels is not valid")
+
+
+def check_lightgbm_text(text: str, features: int) -> None:
+    """Refuse a damaged or crafted model before LightGBM reads it.
+
+    LightGBM (up to 4.7.0, CVE-2026-92786) believes the positions written in a model file, so a crafted
+    file can make it touch memory outside its lists. The walk over `tree_sizes` below is the one LightGBM
+    does itself, so both read the same trees.
+    """
+    try:
+        if not text.isascii() or "\0" in text or "\r" in text:
+            raise ValueError("unexpected characters")
+        at = text.index("\nTree=") + 1
+        kind, _, lines = text[:at].partition("\n")
+        header = _lgb_fields(lines, _LGB_HEADER)
+        single = all(header[k] == "1" for k in ("num_class", "num_tree_per_iteration"))
+        names = header["feature_names"].split(" ")
+        if kind != "tree" or not single or header["max_feature_idx"] != str(features - 1):
+            raise ValueError("the header does not fit this pipeline")
+        column = rf"none|\[{_NUMBER}:{_NUMBER}\]|-?[0-9]+(?::-?[0-9]+)*"
+        infos = header["feature_infos"].split(" ")
+        if len(names) != features or len(infos) != features:
+            raise ValueError("the header does not fit this pipeline")
+        if not all(re.fullmatch(column, info) for info in infos):
+            raise ValueError("a column range is not valid")
+        if not re.fullmatch(r"regression|binary sigmoid:1", header["objective"]):
+            raise ValueError("unknown objective")
+        for number, size in enumerate(_lgb_whole(header["tree_sizes"]).tolist()):
+            block = text[at : at + size]
+            if size < 1 or not block.startswith("Tree=") or not block.endswith("\n"):
+                raise ValueError("the trees are not where the header says")
+            _lgb_tree(block, number, features)
+            at += size
+        if not text.startswith("end of trees\n", at) or "Tree=" in text[at:]:
+            raise ValueError("the trees are not where the header says")
+    except (ValueError, KeyError, IndexError, OverflowError) as error:
+        raise PipelineError(f"The LightGBM model is damaged or was changed: {error}.", "integrity") from error
 
 
 def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
@@ -948,6 +1049,7 @@ def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
         if model["kind"] == "lightgbm":
             import lightgbm as lgb
 
+            check_lightgbm_text(model["text"], x.shape[1])
             _BOOSTERS[key] = lgb.Booster(model_str=model["text"])
         else:
             import xgboost as xgb
