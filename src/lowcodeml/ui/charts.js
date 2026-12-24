@@ -142,7 +142,7 @@ function frame(xs, ys, height, labels) {
   ].flat(3);
   return { x, y, parts };
 }
-const padded = (values, share = 0.04) => {
+export const padded = (values, share = 0.04) => {
   let low = Infinity, high = -Infinity;
   for (const v of values) {
     if (v < low) low = v;
@@ -168,14 +168,14 @@ export function scatterPlot(title, points, labels, { diagonal, zero } = {}) {
     })));
 }
 
-/** One line through ordered labels, such as months. points: [{label, value, tip}] */
-export function line(title, points, labels) {
+/** One line through ordered labels, such as months. points: [{label, value, tip}]. `range` fixes the vertical axis. */
+export function line(title, points, labels, range) {
   const height = 300, usable = points.filter((p) => p.value != null);
   const every = Math.ceil(points.length / 7);
   const xTicks = points.map((p, i) => [i, p.label]).filter((_, i) => i % every === 0);
   const values = usable.map((p) => p.value);
-  const ys = padded(values, 0.08);
-  if (Math.min(...values) >= 0 && ys[0] < (ys[1] - ys[0]) * 0.6) ys[0] = 0;
+  const ys = range ?? padded(values, 0.08);
+  if (!range && Math.min(...values) >= 0 && ys[0] < (ys[1] - ys[0]) * 0.6) ys[0] = 0;
   const { x, y, parts } = frame([0, Math.max(points.length - 1, 1)], ys, height, { ...labels, xTicks });
   let path = "", pen = "M";
   points.forEach((p, i) => {
@@ -192,12 +192,12 @@ export function line(title, points, labels) {
       points.length <= 40 && s("circle", { cx: x(i), cy: y(p.value), r: 4, style: { ...color("--c1"), stroke: "var(--bg)" }, "stroke-width": 2 }))));
 }
 
-/** A curve through numeric points with a dashed diagonal, for ROC and calibration. */
-export function curve(title, points, labels) {
+/** A curve through numeric points. For ROC and calibration: from 0 to 1 with a dashed diagonal. With `ends` = {xs, ys}: those axes, no diagonal. */
+export function curve(title, points, labels, ends) {
   const height = 320;
-  const { x, y, parts } = frame([0, 1], [0, 1], height, labels);
+  const { x, y, parts } = frame(ends?.xs ?? [0, 1], ends?.ys ?? [0, 1], height, labels);
   return drawing(height, title, parts,
-    s("path", { class: "ref", d: `M${x(0)},${y(0)}L${x(1)},${y(1)}` }),
+    !ends && s("path", { class: "ref", d: `M${x(0)},${y(0)}L${x(1)},${y(1)}` }),
     s("path", { d: points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join(""), fill: "none", style: { stroke: "var(--c1)" }, "stroke-width": 2 }),
     points.map((p) => s("circle", { ...(points.length <= 20 ? mark(p.tip) : { "data-tip": p.tip }), cx: x(p.x), cy: y(p.y), r: points.length <= 20 ? 4 : 5, ...(points.length <= 20 ? { style: color("--c1") } : { fill: "transparent" }) })));
 }

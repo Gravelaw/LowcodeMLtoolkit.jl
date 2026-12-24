@@ -161,6 +161,24 @@ class Project:
 
         return slices(self.store, _run_id(run), column)
 
+    def explain_row(self, run: dict | str | int, **which: Any) -> dict:
+        """Why one row got its prediction (SHAP). Name the row with `id` or `row`; `table` for new rows."""
+        from .insight import explain_row
+
+        return explain_row(self.store, _run_id(run), **which)
+
+    def largest_errors(self, run: dict | str | int, limit: int = 10) -> list[dict]:
+        """The validation rows the run got most wrong."""
+        from .insight import largest_errors
+
+        return largest_errors(self.store, _run_id(run), limit)
+
+    def partial_dependence(self, run: dict | str | int, column: str, **options: Any) -> dict:
+        """The average prediction as one column changes and the others stay the same."""
+        from .insight import partial_dependence
+
+        return partial_dependence(self.store, _run_id(run), column, **options)
+
     def out_of_fold(self, run: dict | str | int) -> pl.DataFrame:
         """Row number, fold, actual value and out-of-fold prediction, for your own diagnostics."""
         import polars as pl

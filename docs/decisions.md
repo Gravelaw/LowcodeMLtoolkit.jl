@@ -37,6 +37,8 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 31 | A query is parsed and checked against a list of allowed forms before it runs | DuckDB 2.0 calls `WITH x AS (COPY ... TO file) SELECT` a SELECT. In a trial it overwrote a data file of the project. | Trusting the statement type; a list of forbidden words | Security check while building |
 | 32 | A saved query keeps the checksums of the files behind it | A look at test rows must also count for a table that SQL made from the same file | Treating it as a new, unseen file | Review while building |
 | 33 | SQLite files are still read by Python's own SQLite | DuckDB would have to download an extension, and the tool works offline | One reader for both | Review while building |
+| 34 | SHAP values come from LightGBM and XGBoost themselves, and from the weights for linear models | They are fast, need no new dependency, and must add up to the prediction or the tool refuses to show them | The `shap` package, which brings numba and more | Owner asked for explanations of single predictions |
+| 35 | Pushes are shown in log-odds for two classes, in scores for more, and in logarithms for a log target | Only there do the parts add up. The starting point and the prediction are shown as chances or in units of the target. | Rescaling the parts to percentages, which gives numbers that depend on the order | Owner asked for explanations of single predictions |
 
 ## Dropped from the old project
 

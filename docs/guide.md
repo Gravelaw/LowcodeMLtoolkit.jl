@@ -139,6 +139,16 @@ p.out_of_fold(a)  # a polars table with every validation prediction
 a["explanation"]  # permutation importance, coefficients or gain
 ```
 
+**Explain one prediction.** The result starts at the same value for every row and lists how much each column pushed the prediction up or down (SHAP values).
+
+```python
+p.largest_errors(a)  # the rows worth explaining first
+p.explain_row(a, id=12)  # or row=12, or table="new" for new rows
+p.partial_dependence(a, "Age")  # the average prediction as one column changes
+```
+
+For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Tree models use the values that LightGBM or XGBoost compute. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `lowcodeml explain 1 --id 12` and `lowcodeml effect 1 Age`.
+
 **Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second look at rows from the same file gets a warning, also after a new split.
 
 **More than two classes.** Nothing extra to set: a target with 3 to 100 labels trains the same models, and each class gets its own probability. The most likely class is the answer, so there is no threshold.
