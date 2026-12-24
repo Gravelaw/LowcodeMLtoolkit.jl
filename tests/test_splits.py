@@ -90,7 +90,7 @@ def test_missing_targets_are_counted(tmp_path, csv, project):
 
 def test_split_needs_a_usable_target(project):
     project.roles("people", income="target")
-    with pytest.raises(PipelineError, match="400 different"):
+    with pytest.raises(PipelineError, match="At most 100 classes"):
         project.split("people")
 
 
