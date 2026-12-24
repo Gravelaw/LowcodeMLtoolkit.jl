@@ -8,13 +8,16 @@ import glob
 import hashlib
 import io
 import sqlite3
+import tempfile
+import uuid
+from collections import Counter
 from pathlib import Path
 
 import polars as pl
 
 from . import portable as core
 from .portable import ROW, PipelineError
-from .project import ROLES, Store, check_name, digest, now, read_json, write_json
+from .project import ROLES, Store, check_name, digest, now, read_json, replace, write_json
 
 CHUNK = 8 << 20
 TEXT_FILES = {".csv", ".tsv", ".txt"}
@@ -54,7 +57,10 @@ def import_table(
         "encoding": encoding,
         "sql": sql,
     }
-    with staging(store) as work:
+    (store.path / ".tmp").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=store.path / ".tmp", ignore_cleanup_errors=True) as folder:
+        work = Path(folder) / "table"
+        work.mkdir()
         source, meta = _copy_in(path, work, options)
         meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
         try:
@@ -63,20 +69,28 @@ def import_table(
             schema = lf.collect_schema()
             columns = [c for c in schema if c != ROW]
             if not columns or not meta["rows"]:
-                raise PipelineError("The file has no data rows.", "empty")
+                raise _title_rows("The file has no data rows.", meta) or PipelineError(
+                    "The file has no data rows.", "empty"
+                )
             meta["columns"] = columns
-            meta["types"], notes = infer_types(lf, meta["rows"])
+            comma = meta["dialect"].get("separator") == ";"  # used where the comma is the decimal mark
+            meta["types"], notes = infer_types(lf, meta["rows"], prefer_comma=comma)
         except pl.exceptions.PolarsError as error:
-            raise PipelineError(f"The file could not be read: {_first_line(error)}", "unreadable") from error
+            message = f"The file could not be read: {_first_line(error)}."
+            raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
+        del meta["likely_header"]
         meta["notes"] += notes
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"]])
         meta["id"], meta["file"] = snapshot, source.name
         write_json(work / "meta.json", meta)
         target = store.path / "data" / snapshot
         if not target.exists():
-            from .project import replace
-
-            replace(work, target)
+            target.parent.mkdir(exist_ok=True)
+            try:
+                replace(work, target)
+            except OSError:
+                if not target.exists():  # otherwise another process just imported the same file
+                    raise
 
     def change(manifest: dict) -> None:
         entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
@@ -101,27 +115,38 @@ def import_table(
     return {"table": name, **meta}
 
 
-def staging(store: Store):
-    import contextlib
-    import shutil
-    import uuid
+def _title_rows(message: str, meta: dict) -> PipelineError | None:
+    """An error that points to the real header, when the table clearly starts further down."""
+    row = meta["likely_header"]
+    if row is None:
+        return None
+    hint = f"The column names seem to be in row {row}. Set 'Row with the column names' (header_row) to {row}."
+    return PipelineError(f"{message} {hint}", "title_rows", [{"header_row": row}])
 
-    @contextlib.contextmanager
-    def folder():
-        work = store.path / ".tmp" / uuid.uuid4().hex
-        work.mkdir(parents=True)
-        try:
-            yield work
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
 
-    return folder()
+def _title_note(header: list, likely: int | None) -> list[str]:
+    """For a title row that was read as the header without any error."""
+    if likely is None or (len(header) > 1 and sum(map(bool, header)) > len(header) / 2):
+        return []
+    return [
+        f"This does not look like one row of column names. The names seem to be in row {likely}: "
+        f"set 'Row with the column names' (header_row) to {likely}."
+    ]
+
+
+def _likely_header(widths: list[int], header_row: int) -> int | None:
+    """First row about as wide as most others, if that is below the chosen header. `widths`: filled cells per row."""
+    common = Counter(w for w in widths if w > 1).most_common(1)
+    if not common or common[0][1] < 2:
+        return None
+    row = next(i for i, w in enumerate(widths, 1) if w >= 0.7 * common[0][0])
+    return row if row > header_row else None
 
 
 def _copy_in(path: Path, work: Path, options: dict) -> tuple[Path, dict]:
     suffix = path.suffix.lower()
     pattern = str(path)
-    if "*" in pattern or path.is_dir():
+    if not path.is_file() and ("*" in pattern or path.is_dir()):
         return _copy_parquet_files(pattern if "*" in pattern else str(path / "**/*.parquet"), work)
     if not path.is_file():
         raise PipelineError(f"File not found: {path}", "not_found")
@@ -142,7 +167,8 @@ def _copy_in(path: Path, work: Path, options: dict) -> tuple[Path, dict]:
 
 
 def _meta(path: Path, sha: str, size: int, dialect: dict, notes: list[str]) -> dict:
-    return {"source": {"name": path.name, "sha256": sha, "bytes": size}, "dialect": dialect, "notes": notes}
+    source = {"name": path.name, "sha256": sha, "bytes": size}
+    return {"source": source, "dialect": dialect, "notes": notes, "likely_header": None}
 
 
 def _copy(source: Path, target: Path) -> tuple[str, int]:
@@ -167,17 +193,26 @@ def _copy_text(source: Path, work: Path, options: dict, original: Path) -> tuple
     with open(target, encoding="utf-8", newline="") as handle:
         head = handle.read(256 << 10)
     separator = options["separator"] or _detect_separator(head, options["header_row"])
-    return target, _meta(
-        original, sha, size, _csv_dialect(head, separator, options["header_row"], notes), notes
-    )
+    header_row = options["header_row"]
+    lines = head.splitlines()[:50]
+    # Line by line, so that a lone quote in a title cannot swallow the table.
+    by_separator = [
+        [sum(map(bool, row)) for line in lines for row in [next(csv.reader([line], delimiter=s), [])]]
+        for s in (",", ";", "\t", "|")
+    ]
+    best = max(by_separator, key=lambda widths: sorted(widths)[len(widths) // 2] if widths else 0)
+    likely = _likely_header(best, header_row)
+    meta = _meta(original, sha, size, _csv_dialect(head, separator, header_row, likely, notes), notes)
+    return target, {**meta, "likely_header": likely}
 
 
-def _csv_dialect(head: str, separator: str, header_row: int, notes: list[str]) -> dict:
+def _csv_dialect(head: str, separator: str, header_row: int, likely: int | None, notes: list[str]) -> dict:
     # Skip physical lines first: title rows above the header may contain unbalanced quotes.
     body = "".join(head.splitlines(keepends=True)[header_row - 1 :])
     header = next(csv.reader(io.StringIO(body), delimiter=separator), None)
     if not header:
         raise PipelineError(f"Row {header_row} is empty, so there are no column names.", "empty")
+    notes += _title_note(header, likely)
     return {"separator": separator, "skip_rows": header_row - 1, "columns": _column_names(header, notes)}
 
 
@@ -257,9 +292,18 @@ def _copy_excel(source: Path, work: Path, options: dict, original: Path) -> tupl
             raise PipelineError(
                 f"No sheet named '{sheet}'. Sheets: {', '.join(book.sheet_names)}.", "not_found"
             )
-        frame = book.load_sheet(
-            sheet, header_row=options["header_row"] - 1, dtypes="string", skip_whitespace_tail_rows=True
+        # The header is read as data, because the reader would silently rename repeated names.
+        cells = book.load_sheet(
+            sheet,
+            header_row=None,
+            skip_rows=options["header_row"] - 1,
+            dtypes="string",
+            skip_whitespace_tail_rows=True,
         ).to_polars()
+        if not cells.height:
+            raise PipelineError(
+                f"Row {options['header_row']} is empty, so there are no column names.", "empty"
+            )
     except fastexcel.FastExcelError as error:
         raise PipelineError(
             f"The Excel file could not be read: {_first_line(error)}", "unreadable"
@@ -267,7 +311,10 @@ def _copy_excel(source: Path, work: Path, options: dict, original: Path) -> tupl
     notes = [f"Read sheet '{sheet}'. Other sheets: {', '.join(s for s in book.sheet_names if s != sheet)}."]
     if len(book.sheet_names) == 1:
         notes = []
-    header = ["" if c.startswith("__UNNAMED__") else c for c in frame.columns]
+    header, frame = list(cells.row(0)), cells[1:]
+    filled = [sum(bool(v) for v in row) for row in cells.head(50).iter_rows()]
+    likely = _likely_header([0] * (options["header_row"] - 1) + filled, options["header_row"])
+    notes += _title_note(header, likely)
     dialect = {"separator": ",", "skip_rows": 0, "columns": _column_names(header, notes)}
     frame.write_csv(work / "source.csv")
     return work / "source.csv", _meta(original, sha, size, dialect, notes)
@@ -327,8 +374,13 @@ def _first_line(error: Exception) -> str:
 # ---- types
 
 
-def infer_types(lf: pl.LazyFrame, rows: int) -> tuple[dict[str, str], list[str]]:
-    """Pick the narrowest type that fits every value in the file, not just the first rows."""
+def infer_types(
+    lf: pl.LazyFrame, rows: int, *, prefer_comma: bool = False
+) -> tuple[dict[str, str], list[str]]:
+    """Pick the narrowest type that fits every value in the file, not just the first rows.
+
+    `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways.
+    """
     schema = lf.collect_schema()
     types, notes, to_check = {}, [], {}
     text_columns = []
@@ -351,11 +403,13 @@ def infer_types(lf: pl.LazyFrame, rows: int) -> tuple[dict[str, str], list[str]]
             raise PipelineError(f"Column '{column}' has type {dtype}, which is not supported.", "unsupported")
         else:
             types[column] = "text"
+    notes += _typed_losses(lf, schema, types)
     if not text_columns:
         return _in_order(types, schema), notes
 
     sample = lf.select(text_columns).head(5000).collect().lazy()
-    candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime", "amount"]
+    candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime"]
+    candidates += ["amount_comma", "amount"] if prefer_comma else ["amount", "amount_comma"]
     fits = sample.select(
         [
             core.cast_expr(c, k, pl.String()).is_not_null().sum().alias(f"{i}|{k}")
@@ -374,6 +428,8 @@ def infer_types(lf: pl.LazyFrame, rows: int) -> tuple[dict[str, str], list[str]]
         expressions += [
             value.is_not_null().sum().alias(f"{i}|any"),
             value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
+            value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
+            value.str.contains(",", literal=True).any().alias(f"{i}|commas"),
             value.approx_n_unique().alias(f"{i}|unique"),
         ]
         expressions += [
@@ -387,14 +443,26 @@ def infer_types(lf: pl.LazyFrame, rows: int) -> tuple[dict[str, str], list[str]]
         if full[f"{i}|zeros"]:
             if set(fitting) & {"integer", "number"}:
                 notes.append(f"'{column}' keeps its leading zeros, so it is treated as a code, not a number.")
-            fitting = [k for k in fitting if k not in ("integer", "number", "amount", "boolean")]
+            fitting = [k for k in fitting if k != "boolean" and k not in core.NUMERIC_TYPES]
+        elif present and full[f"{i}|digits"] and "integer" not in fitting:
+            notes.append(f"'{column}' has whole numbers too large to calculate with exactly. Kept as text.")
+            types[column] = "text"
+            continue
         if "integer" in fitting:
             fitting = [k for k in fitting if k != "boolean"]
+        if "date" in fitting:  # year first also fits the other two
+            fitting = [k for k in fitting if k not in ("date_dmy", "date_mdy")]
         if "date_dmy" in fitting and "date_mdy" in fitting:
             notes.append(f"'{column}' could be day-first or month-first dates. Choose date_dmy or date_mdy.")
             fitting = []
         if fitting:
             types[column] = fitting[0]
+            if fitting[0] in ("amount", "amount_comma") and full[f"{i}|commas"]:
+                mark = "the decimal mark" if fitting[0] == "amount_comma" else "a thousands separator"
+                other = [k for k in fitting[1:] if k in ("amount", "amount_comma")]
+                if other or fitting[0] == "amount_comma":
+                    change = f" If that is wrong, choose {other[0]}." if other else ""
+                    notes.append(f"'{column}': the comma is read as {mark}.{change}")
             continue
         types[column] = "category" if unique <= max(50, min(0.05 * rows, 1000)) else "text"
         nearly = [k for k in to_check[column] if full[f"{i}|{k}"] >= 0.95 * present] if present else []
@@ -402,6 +470,27 @@ def infer_types(lf: pl.LazyFrame, rows: int) -> tuple[dict[str, str], list[str]]
             bad = present - full[f"{i}|{nearly[0]}"]
             notes.append(f"'{column}' looks like {nearly[0]}, but {bad:,} value(s) do not fit. Kept as text.")
     return _in_order(types, schema), notes
+
+
+def _typed_losses(lf: pl.LazyFrame, schema: pl.Schema, types: dict[str, str]) -> list[str]:
+    """Values in typed (Parquet) columns that our types cannot hold. Large whole numbers become text."""
+    wide = [c for c, d in schema.items() if d in (pl.UInt64, pl.Int128)]
+    floats = [c for c, d in schema.items() if d.is_float()]
+    if not wide + floats:
+        return []
+    counts = lf.select(
+        [(pl.col(c).cast(pl.Int64, strict=False).is_null() & pl.col(c).is_not_null()).sum() for c in wide]
+        + [pl.col(c).is_infinite().sum() for c in floats]
+    )
+    found = {c: n for c, n in counts.collect(engine="streaming").row(0, named=True).items() if n}
+    notes = []
+    for column, count in found.items():
+        if column in wide:
+            types[column] = "text"
+            notes.append(f"'{column}' has whole numbers too large to calculate with exactly. Kept as text.")
+        else:
+            notes.append(f"'{column}' has {count:,} infinite value(s), which are read as missing.")
+    return notes
 
 
 def _in_order(types: dict[str, str], schema: pl.Schema) -> dict[str, str]:
@@ -447,11 +536,11 @@ def set_types(
     return failures
 
 
-def set_roles(store: Store, table: str, roles: dict[str, str], revision=None) -> None:
-    """Give columns a role. Only one target, id, group and time column; the target is never a feature."""
+def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=None) -> None:
+    """Give columns a role; None takes it away. Only one target, id, group and time column; the target is never a feature."""
     columns = {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")}
     _check_columns(roles, columns)
-    for role in roles.values():
+    for role in filter(None, roles.values()):
         if role not in ROLES:
             raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(ROLES)}.")
 
@@ -465,6 +554,8 @@ def set_roles(store: Store, table: str, roles: dict[str, str], revision=None) ->
                 for column in [c for c, r in current.items() if r == role]:
                     del current[column]
         current.update(roles)
+        for column in [c for c, r in current.items() if not r]:
+            del current[column]
         check_steps(manifest["tables"][table]["steps"], current)
 
     store.update(change, revision)
@@ -530,17 +621,21 @@ def _view(store: Store, table: str, steps: list[dict]) -> Path:
     path = store.path / "data" / meta["id"] / f"view-{key}.parquet"
     if path.with_suffix(".json").exists():
         return path
-    temporary = store.path / ".tmp" / f"{key}.parquet"
-    typed = core.cast_table(source_scan(store, table), types)
-    if steps:
-        df, log = core.apply_steps(typed.collect(), steps, code=code)
-        df.write_parquet(temporary)
-    else:
-        typed.sink_parquet(temporary)
-        log = []
-    from .project import replace
-
-    replace(temporary, path)
+    (store.path / ".tmp").mkdir(exist_ok=True)
+    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}.parquet"  # two processes may build the same view
+    typed, log = core.cast_table(source_scan(store, table), types), []
+    try:
+        if steps:
+            df, log = core.apply_steps(typed.collect(), steps, code=code)
+            df.write_parquet(temporary)
+        else:
+            typed.sink_parquet(temporary)
+        replace(temporary, path)
+    except PermissionError:  # Windows: the same view, finished by another process, is already being read
+        if not path.exists():
+            raise
+    finally:
+        temporary.unlink(missing_ok=True)
     write_json(path.with_suffix(".json"), log)
     return path
 

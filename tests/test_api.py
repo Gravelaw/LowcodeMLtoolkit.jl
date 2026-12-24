@@ -1,5 +1,6 @@
 """The local API answers only its own page, opens only approved folders and never runs browser input as code."""
 
+import os
 import time
 
 import pytest
@@ -87,6 +88,8 @@ def test_files_stay_inside_the_approved_folders(client, home):
         assert client.get("/api/files", params={"root": root, "path": path}).status_code == 403
     for file in ("../secret.csv", "link.csv", "link/secret.csv", str(home / "secret.csv")):
         assert start(client, "import", root="shared", file=file).status_code == 403
+    for file in ("li*/secret.csv", "*.csv", ".", "deep", "[a].csv", "missing.csv"):
+        assert start(client, "import", root="shared", file=file).status_code == 404
 
 
 def test_the_browser_cannot_name_places_on_disk(client, home):
@@ -117,7 +120,7 @@ def test_import_from_an_approved_folder_and_change_types(client):
     assert client.get("/api/projects/demo").json()["tables"]["t"]["types"]["x"] == "number"
 
 
-def test_upload_then_import(client):
+def test_upload_then_import(client, home):
     url = "/api/projects/demo/uploads"
     for name in ("x.exe", "../x.csv", "a\\x.csv"):
         assert client.post(url, params={"name": name}, content=b"a\n1\n").status_code == 422
@@ -125,6 +128,7 @@ def test_upload_then_import(client):
     assert sent.status_code == 201
     job = finish(client, start(client, "import", upload=sent.json()["upload"]))
     assert job["result"]["table"] == "mine"
+    assert list((home / "work" / "demo" / ".tmp").iterdir()) == []
     assert start(client, "import", upload="../../demo").status_code == 404
 
 
@@ -168,3 +172,17 @@ def test_create_project(client, home):
 def test_a_missing_folder_is_refused(tmp_path):
     with pytest.raises(PipelineError):
         Workspace(tmp_path / "nothing")
+
+
+def test_old_leftovers_are_removed_at_start(home):
+    from lowcodeml.api import _tidy
+
+    left = home / "work" / "demo" / ".tmp"
+    (left / "abc").mkdir()
+    (left / "abc" / "source.csv").write_text("a")
+    (left / "view.parquet").write_text("a")
+    (left / "fresh").mkdir()
+    for name in ("abc", "view.parquet"):
+        os.utime(left / name, (1, 1))
+    _tidy(home / "work" / "demo")
+    assert [p.name for p in left.iterdir()] == ["fresh"]

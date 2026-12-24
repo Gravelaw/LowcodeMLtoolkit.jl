@@ -111,3 +111,21 @@ def test_stream_from_standard_input(cli, monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(line + b"oops\n")))
     code, totals = cli("stream", "--model", "m@1", "--out", str(tmp_path / "s.jsonl"))
     assert (code, totals["scored"], totals["rejected"]) == (0, 1, 1)
+
+
+def test_files_with_title_rows(cli, csv, tmp_path):
+    cli("train", "logistic")
+    titled = tmp_path / "titled.csv"
+    titled.write_text("My report\n" + csv.read_text())
+    score = ("score", "--run", "1", "--in", str(titled), "--out", "out.csv")
+    assert cli(*score)[0] == 3
+    assert cli(*score, "--header-row", "2")[0] == 0
+
+
+def test_a_stream_may_not_write_into_its_input(cli, tmp_path):
+    cli("train", "logistic")
+    cli("model", "register", "1", "m")
+    (tmp_path / "in.jsonl").write_text("half a line")
+    same = str(tmp_path / "in.jsonl")
+    assert cli("stream", "--model", "m@1", "--in", same, "--out", same, "--once")[0] == 2
+    assert (tmp_path / "in.jsonl").read_text() == "half a line"

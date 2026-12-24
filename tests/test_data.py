@@ -249,3 +249,116 @@ def test_profile_warns_about_a_column_that_gives_the_answer(tmp_path, csv):
     age = next(c for c in result["columns"] if c["name"] == "age")
     assert age["missing"] == frame["age"].null_count()
     assert age["mean"] == pytest.approx(frame["age"].mean())
+
+
+TITLED = 'Report "Q1\nMade by Zoë\n\nid;price;city\n1;2;Oslo\n2;3;Rome\n3;4;Lima\n'
+
+
+def test_title_rows_are_explained(add):
+    with pytest.raises(PipelineError, match="names seem to be in row 4") as refused:
+        add(TITLED)
+    assert (refused.value.code, refused.value.details) == ("title_rows", [{"header_row": 4}])
+    assert add(TITLED, header_row=4)[1]["rows"] == 3
+
+
+@pytest.mark.parametrize("title", ["Report Q1;;", "Report Q1"])
+def test_a_title_row_read_as_the_header_gets_a_note(add, title):
+    notes = add(f"{title}\nid;price;city\n1;2;Oslo\n2;3;Rome\n")[1]["notes"]
+    assert any("names seem to be in row 2" in n for n in notes)
+
+
+def test_a_too_long_row_is_not_blamed_on_titles(add):
+    with pytest.raises(PipelineError) as refused:
+        add("a,b\n1,2\n1,2,3\n4,5\n")
+    assert refused.value.code == "unreadable"
+
+
+def test_excel_titles_and_repeated_names(tmp_path):
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    for row in (["Sales January"], ["id", "Amount", "Amount", None], [1, 5, 6, "x"], [2, 7, 8, "y"]):
+        book.active.append(row)
+    book.save(tmp_path / "b.xlsx")
+    p = lc.create(tmp_path / "p")
+    assert any("names seem to be in row 2" in n for n in p.add(tmp_path / "b.xlsx", "t")["notes"])
+    meta = p.add(tmp_path / "b.xlsx", "t", header_row=2)
+    assert meta["columns"] == ["id", "Amount", "Amount (2)", "column 4"]
+    assert any("'Amount (2)'" in n for n in meta["notes"])
+    assert p.frame("t")["Amount (2)"].to_list() == [6, 8]
+
+
+@pytest.mark.parametrize(
+    ("content", "kind", "values"),
+    [
+        ("a;b\n12,74;1\n5,4;1\n0,82;1\n1.234,5;1\n", "amount_comma", [12.74, 5.4, 0.82, 1234.5]),
+        ("a;b\n1,200;1\n2,300;1\n", "amount_comma", [1.2, 2.3]),
+        ('a,b\n"1,200",1\n"2,300",1\n', "amount", [1200, 2300]),
+        ('a,b\n"$1,200.50",1\n"(3)",1\n', "amount", [1200.5, -3]),
+        ('a,b\n"12,34,567",1\n1,1\n', "amount", [1234567, 1]),
+        ('a,b\n"1,2,3",1\n"2,3,4",1\n', "category", ["1,2,3", "2,3,4"]),
+    ],
+)
+def test_commas_in_numbers(add, content, kind, values):
+    p, meta = add(content)
+    assert (meta["types"]["a"], p.frame("t")["a"].to_list()) == (kind, values)
+    assert any("comma is read as the decimal mark" in n for n in meta["notes"]) == (kind == "amount_comma")
+
+
+def test_huge_whole_numbers_are_kept_exactly(add, tmp_path):
+    ids = ["12345678901234567890", "12345678901234567891"]
+    p, meta = add("id\n" + "\n".join(ids) + "\n")
+    assert p.frame("t")["id"].to_list() == ids
+    assert "too large" in meta["notes"][0]
+    frame = pl.DataFrame({"id": pl.Series([2**63 + 5, 2**64 - 1], dtype=pl.UInt64), "x": [1.0, float("inf")]})
+    frame.write_parquet(tmp_path / "big.parquet")
+    notes = p.add(tmp_path / "big.parquet", "big")["notes"]
+    assert p.frame("big")["id"].to_list() == [str(2**63 + 5), str(2**64 - 1)]
+    assert len(notes) == 2
+
+
+def test_iso_dates_fit_every_date_type(add):
+    p, meta = add("day,other\n2024-02-01,05/03/2024\n2024-02-02,2024-03-06\n")
+    assert meta["types"]["day"] == "date"
+    p.types("t", other="date_dmy")
+    assert [str(d) for d in p.frame("t")["other"]] == ["2024-03-05", "2024-03-06"]
+
+
+def test_the_same_view_built_at_the_same_time(add):
+    from concurrent.futures import ThreadPoolExecutor
+
+    p, _ = add("a,b\n" + "\n".join(f"{i},{i}" for i in range(20_000)) + "\n")
+    with ThreadPoolExecutor(8) as pool:
+        heights = list(pool.map(lambda _: p.frame("t").height, range(8)))
+    assert heights == [20_000] * 8
+    assert not list((p.store.path / ".tmp").iterdir())
+
+
+def test_a_star_in_an_existing_file_name_is_not_a_pattern(tmp_path):
+    from lowcodeml.data import _copy_in
+
+    (tmp_path / "a*.csv").write_text("x\n1\n")
+    options = {"header_row": 1, "separator": None, "encoding": None}
+    (tmp_path / "work").mkdir()
+    assert _copy_in(tmp_path / "a*.csv", tmp_path / "work", options)[1]["source"]["name"] == "a*.csv"
+
+
+def test_a_failing_python_step_is_named(add):
+    p, _ = add("a\n1\n")
+    (p.store.path / "steps.py").write_text("def f(df):\n    return 1 / 0\n")
+    with pytest.raises(PipelineError, match=r"Step 1: f in steps\.py failed: ZeroDivisionError"):
+        p.steps("t", [{"op": "python", "function": "f"}])
+
+
+def test_dates_in_filters_and_filters_that_make_no_sense(add):
+    p, _ = add("day,city,n\n2024-01-05,Oslo,1\n2024-02-05,Rome,2\n")
+    p.steps("t", [{"op": "filter", "formula": 'day >= "2024-02-01" and day < date("2024-03-01")'}])
+    assert p.frame("t")["n"].to_list() == [2]
+    for formula in ("city", "city > 3", 'n == "old"', "col()", "col(n)", 'n in [1, "a"]', "-" * 5000 + "n"):
+        with pytest.raises(PipelineError):
+            p.steps("t", [{"op": "filter", "formula": formula}])
+
+
+def test_a_role_can_be_taken_away(project):
+    assert project.roles("people", city="ignore")["city"] == "ignore"
+    assert "city" not in project.roles("people", city=None)

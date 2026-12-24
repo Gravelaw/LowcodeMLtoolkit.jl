@@ -1,8 +1,12 @@
 """Jobs run in their own process: they report, fail, stop and never take the app down."""
 
+import subprocess
+import sys
 import time
 
-from lowcodeml.jobs import FINISHED, JobRunner, get_job, list_jobs
+import psutil
+
+from lowcodeml.jobs import FINISHED, JobRunner, _memory, get_job, kill_tree, list_jobs
 from lowcodeml.project import read_json, write_json
 
 
@@ -61,3 +65,36 @@ def test_jobs_of_a_closed_app_are_marked(split):
     write_json(path, {**read_json(path), "state": "running", "process_started": 1.0})
     JobRunner().recover(split.store)
     assert get_job(split.store, job["id"])["state"] == "interrupted"
+
+
+def test_a_job_from_before_a_restart_can_be_cancelled(split):
+    """The process a new runner did not start is stopped too, with its children."""
+    code = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
+    process = subprocess.Popen([sys.executable, "-c", code])
+    children = psutil.Process(process.pid).children
+    while not children():
+        time.sleep(0.05)
+    family = [*children(), psutil.Process(process.pid)]
+    folder = split.store.path / "jobs" / "abc"
+    folder.mkdir()
+    write_json(folder / "request.json", {"kind": "train", "params": {}, "created": "2026"})
+    status = {"state": "running", "pid": process.pid, "process_started": family[-1].create_time()}
+    write_json(folder / "status.json", status)
+    runner = JobRunner()
+    runner.recover(split.store)
+    assert runner.cancel(split.store, "abc")["state"] == "cancelled"
+    assert psutil.wait_procs(family, timeout=5)[1] == []
+
+
+def test_memory_counts_child_processes():
+    code = (
+        "import subprocess, sys; subprocess.run([sys.executable, '-c', 'x = bytearray(200 << 20); input()'])"
+    )
+    process = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 20
+        while _memory(process.pid) < 200 << 20:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+    finally:
+        kill_tree(process.pid)

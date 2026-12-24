@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import inspect
+import shutil
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -15,6 +17,16 @@ from .project import TASKS, Store
 from .scoring import Scorer, open_source
 
 Progress = Callable[[str, float | None], None]
+
+
+@functools.wraps(data.import_table)
+def import_table(store: Store, path: str | Path, *args: Any, **options: Any) -> dict:
+    """Import a file. An upload from the browser is removed once its rows are in the project."""
+    result = data.import_table(store, path, *args, **options)
+    folder = Path(path).parent
+    if folder.parent == store.path / ".tmp" and folder.name.startswith("upload-"):
+        shutil.rmtree(folder, ignore_errors=True)
+    return result
 
 
 def set_task(store: Store, task: str) -> dict:
@@ -89,21 +101,27 @@ def score(
 
 
 def drift_check(
-    store: Store, model: str, source: str, warn: float = 0.1, alert: float = 0.25, min_rows: int = 1000
+    store: Store,
+    model: str,
+    source: str,
+    warn: float = 0.1,
+    alert: float = 0.25,
+    min_rows: int = 1000,
+    options: dict | None = None,
 ) -> dict:
-    """`source` is a table of the project or a file."""
+    """`source` is a table of the project or a file; `options` say how to read a file, as in an import."""
     folder = registry.resolve(store, model)
     scorer, baseline = Scorer(folder, model), registry.read_json(folder / "baseline.json")
     limits = {"warn": warn, "alert": alert, "min_rows": min_rows}
     if source in store.manifest()["tables"]:
         return registry.drift(scorer, baseline, data.source_scan(store, source), **limits)
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
-        lf, _ = open_source(Path(source), Path(work), {})
+        lf, _ = open_source(Path(source), Path(work), options or {})
         return registry.drift(scorer, baseline, lf, **limits)
 
 
 BACKGROUND: dict[str, Callable] = {
-    "import": data.import_table,
+    "import": import_table,
     "profile": profile,
     "split": training.make_split,
     "train": training.train,
@@ -121,6 +139,7 @@ IMMEDIATE: dict[str, Callable] = {
     "remove_table": remove_table,
     "summarize": explore.summarize,
     "scatter": explore.scatter,
+    "last_periods": explore.last_periods,
     "explain_change": explore.explain_change,
     "compare_groups": stats.compare_groups,
     "relate_categories": stats.relate_categories,

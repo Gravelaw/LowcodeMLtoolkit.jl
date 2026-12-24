@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import shutil
+import uuid
 from pathlib import Path
 
 from . import data as tables
 from . import portable as core
 from .portable import PipelineError
-from .project import Store, read_json, write_json
+from .project import Store, read_json, replace, write_json
 from .scoring import Scorer, score_file
 from .training import get_run, get_split
 
@@ -107,14 +108,39 @@ def export_run(
     output="label",
     contract: str | Path | None = None,
 ) -> dict:
-    """Write the project folder. With `score_table`, it also reproduces the predictions for that table."""
+    """Write the project folder. With `score_table`, it also reproduces the predictions for that table.
+
+    Without `out` the folder is exports/run-0001, then run-0001-2 and so on. It appears only when complete.
+    """
     run = get_run(store, run_id)
+    if out:
+        final = Path(out)
+        if final.exists() and (not final.is_dir() or any(final.iterdir())):
+            raise PipelineError(f"{final} already exists and is not empty.", "exists")
+        final.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        final = store.path / "exports" / f"run-{run['id']}"
+    work = (final.parent if out else store.path / ".tmp") / f".export-{uuid.uuid4().hex}"
+    try:
+        result = _build(store, run, work, score_table, output, contract)
+        if out and final.exists():
+            final.rmdir()  # empty, checked above
+        copy, base = 1, final.name
+        while not out and final.exists():
+            copy += 1
+            final = final.with_name(f"{base}-{copy}")
+        final.parent.mkdir(exist_ok=True)
+        replace(work, final)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    store.audit("run exported", run=run["id"], files=len(result))
+    return {"run": run["id"], "path": str(final), "files": result}
+
+
+def _build(store: Store, run: dict, out: Path, score_table: str | None, output: str, contract) -> list[str]:
     split = get_split(store, run["split"])
     source = store.path / "runs" / run["id"]
-    out = Path(out) if out else store.path / "exports" / f"run-{run['id']}"
-    if out.exists() and any(out.iterdir()):
-        raise PipelineError(f"{out} already exists and is not empty.", "exists")
-    (out / "data").mkdir(parents=True, exist_ok=True)
+    (out / "data").mkdir(parents=True)
     spec = read_json(source / "model.json")["spec"]
 
     snapshot = store.path / "data" / split["snapshot"]
@@ -169,8 +195,7 @@ def export_run(
     (out / "pyproject.toml").write_text(_pyproject(run), encoding="utf-8", newline="\n")
     files = sorted(p for p in out.rglob("*") if p.is_file())
     write_json(out / "checksums.json", {p.relative_to(out).as_posix(): core.sha256_file(p) for p in files})
-    store.audit("run exported", run=run["id"], files=len(files))
-    return {"run": run["id"], "path": str(out), "files": [p.relative_to(out).as_posix() for p in files]}
+    return [p.relative_to(out).as_posix() for p in files]
 
 
 def score_table_file(

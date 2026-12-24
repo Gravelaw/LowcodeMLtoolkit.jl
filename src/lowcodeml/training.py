@@ -5,8 +5,8 @@ from __future__ import annotations
 import itertools
 import os
 import platform
-import shutil
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -20,7 +20,7 @@ import psutil
 from . import data as tables
 from . import portable as core
 from .portable import FOLD, ROW, TEST, PipelineError
-from .project import Store, digest, now, read_json, write_json
+from .project import Store, digest, file_lock, now, read_json, write_json
 
 Progress = Callable[[str, float | None], None]
 DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse"}
@@ -66,11 +66,12 @@ def make_split(
     natural = "group" if "group" in by_role else "time" if "time" in by_role else default
     strategy = strategy or natural
     warnings = []
-    if strategy in ("random", "stratified") and natural in ("group", "time"):
-        warnings.append(
-            f"'{by_role[natural]}' is marked as the {natural} column, but the split ignores it. Scores can look too good."
-        )
     for role in ("group", "time"):
+        if role in by_role and role != strategy:
+            warnings.append(
+                f"'{by_role[role]}' is marked as the {role} column, but the split ignores it. "
+                "Scores can look too good."
+            )
         if strategy == role and role not in by_role:
             raise PipelineError(f"A {role} split needs a column with the role '{role}'.")
     if strategy == "stratified" and task != "classification":
@@ -114,6 +115,7 @@ def make_split(
         "view": view.name,
         "types": tables.table_types(store, table),
         "steps": entry["steps"],
+        "code_sha256": _code_sha(store, entry["steps"]),
         "target": target,
         "classes": classes,
         "labels": [labels[c] for c in classes] if classes and labels else None,
@@ -178,16 +180,29 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
     if not (path / "split.json").is_file():
         raise PipelineError(f"Split {split_id} not found.", "not_found")
     split = read_json(path / "split.json")
-    split["evaluations"] = _evaluations(path)
-    entry = store.manifest()["tables"].get(split["table"], {})
-    same = entry.get("snapshot") == split["snapshot"] and entry.get("steps") == split["steps"]
-    split["stale"] = not (same and tables.table_types(store, split["table"]) == split["types"])
+    split["evaluations"] = [e for e in _evaluations(store) if e["source_sha256"] == split["source_sha256"]]
+    entry = store.manifest()["tables"].get(split["table"])
+    split["stale"] = entry is None or not (
+        all(entry[k] == split[k] for k in ("snapshot", "steps"))
+        and entry["roles"].get(split["target"]) == "target"
+        and _code_sha(store, split["steps"]) == split["code_sha256"]
+        and tables.table_types(store, split["table"]) == split["types"]
+    )
     return split
 
 
-def _evaluations(folder: Path) -> list[dict]:
-    path = folder / "evaluations.json"
+def _evaluations(store: Store) -> list[dict]:
+    """Every look at test rows in this project. A look counts for the source file, not for one split:
+    another seed or fold count reuses rows that were already seen."""
+    path = store.path / "evaluations.json"
     return read_json(path) if path.exists() else []
+
+
+def _code_sha(store: Store, steps: list[dict]) -> str | None:
+    """Checksum of steps.py when a table step uses it."""
+    code = store.path / "steps.py"
+    uses_code = any(s["op"] == "python" for s in steps)
+    return core.sha256_file(code) if uses_code and code.is_file() else None
 
 
 # ---- features
@@ -221,18 +236,51 @@ def feature_choice(
     return chosen, notes
 
 
+def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
+    """Typed input columns of the chosen rows as they were imported, before table steps."""
+    snapshot = store.path / "data" / split["snapshot"]
+    meta = read_json(snapshot / "meta.json")
+    lf = core.cast_table(core.scan(snapshot / meta["file"], meta["dialect"]), inputs)
+    return lf.join(rows.to_frame().lazy(), on=ROW, how="semi").sort(ROW).collect(engine="streaming")
+
+
+def _check_scoring(store: Store, split: dict, df: pl.DataFrame, fitted: dict, code: bytes | None) -> None:
+    """Prove that raw rows get the predictions the model gives on the prepared rows it was trained on."""
+    sample = df[np.unique(np.linspace(0, df.height - 1, min(200, df.height)).astype(int))].sort(ROW)
+    spec = fitted["spec"]
+    problem = "the predictions differ"
+    with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
+        steps = Path(folder) / "steps.py"
+        steps.write_bytes(code or b"")
+        try:
+            raw = raw_inputs(store, split, spec["inputs"], sample[ROW])
+            frame = core.apply_steps(raw, spec["steps"], scoring=True, code=steps)[0]
+            again, expected = (core.predict_pipeline(fitted, f)[0] for f in (frame, sample))
+            if np.allclose(again, expected, rtol=1e-6, atol=1e-9):
+                return
+        except Exception as error:  # a python step is the user's own code
+            problem = str(error)
+    raise PipelineError(
+        f"This model could not score new rows: {problem.rstrip('.')}. A table step must work on each row alone and must "
+        "not use the target.",
+        "not_scorable",
+    )
+
+
 def scoring_plan(
     steps: list[dict], needed: set[str], types: dict[str, str], target: str
 ) -> tuple[dict, list[dict]]:
     """Only the raw columns and table steps that new rows really need."""
     kept: list[dict] = []
-    needed = set(needed)
+    needed, everything = set(needed), False
     for step in reversed(steps):
         reads = core.step_columns(step)
         if step["op"] in core.ROW_REMOVING:
             continue
-        if reads is None:  # a python step may read anything
+        if reads is None:  # a python step may read anything that exists before it
             needed |= {c for c in types if c != target}
+            everything = True
+        if everything:
             kept.append(step)
         elif step["op"] == "derive" and step["name"] in needed:
             needed = (needed - {step["name"]}) | reads
@@ -314,6 +362,7 @@ def train(
     }
     _check_metric(metric, task)
     folder = store.path / "splits" / split["id"]
+    code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     progress("Loading rows", None)
     df = pl.read_parquet(folder / "dev.parquet", columns=[ROW, FOLD, target, *chosen])
     k, total = split["settings"]["folds"], len(trials_params)
@@ -363,18 +412,20 @@ def train(
         suggestion = _best_f1(best["actual"][used], best["oof"][used]) if task == "classification" else None
         if threshold == "best_f1":
             spec = {**spec, "threshold": suggestion}
-            masks = core.fold_masks(df[FOLD].to_numpy(), spec["split"])
-            best["scores"] = [
-                core.score_metrics(best["actual"][v], best["oof"][v], task, suggestion) for _, v in masks
-            ]
+            best["scores"] = _rescore(df, spec, best["actual"], best["oof"])
+            notes.append(
+                "The threshold was chosen on the validation rows, so F1, precision, recall and accuracy are "
+                "slightly optimistic."
+            )
         progress("Explaining on validation rows", None)
         explanation = explain(df, best["last"], best["actual"], metric)
         progress("Refitting on all development rows", None)
         fitted = core.fit_pipeline(df, spec)
+    if spec["steps"]:
+        progress("Checking that raw rows can be scored", None)
+        _check_scoring(store, split, df, fitted, code)
 
-    baseline = core.summarize(
-        core.cross_validate(df, {**spec, "model": "baseline", "params": {}, "threshold": 0.5})[0]
-    )
+    baseline = core.summarize(_baseline_scores(df, spec, best_f1=threshold == "best_f1"))
     summary = core.summarize(best["scores"])
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
@@ -383,10 +434,10 @@ def train(
         notes.append("This model is not better than always predicting the average.")
 
     with store.new_folder("runs") as work:
-        code = Path(core.__file__).read_bytes()
-        (work / "portable.py").write_bytes(code)
-        if any(s["op"] == "python" for s in split["steps"]):
-            shutil.copyfile(store.path / "steps.py", work / "steps.py")
+        engine = Path(core.__file__).read_bytes()
+        (work / "portable.py").write_bytes(engine)
+        if code is not None:
+            (work / "steps.py").write_bytes(code)
         write_json(work / "model.json", fitted)
         pl.DataFrame(
             {ROW: df[ROW], FOLD: df[FOLD], "actual": best["actual"], "predicted": best["oof"]}
@@ -422,11 +473,26 @@ def train(
                 "seconds": round(time.perf_counter() - clock, 2),
                 "peak_memory_mb": round(memory.peak / 2**20),
                 "environment": environment(),
-                "portable_sha256": core.hashlib.sha256(code).hexdigest(),
+                "portable_sha256": core.hashlib.sha256(engine).hexdigest(),
                 "notes": notes,
             },
         )
     return get_run(store, store.last_folder)
+
+
+def _rescore(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray) -> list[dict]:
+    masks = core.fold_masks(df[FOLD].to_numpy(), spec["split"])
+    return [core.score_metrics(actual[v], oof[v], spec["task"], spec["threshold"]) for _, v in masks]
+
+
+def _baseline_scores(df: pl.DataFrame, spec: dict, best_f1: bool) -> list[dict]:
+    """The plain average on the same folds. It gets its own best threshold when the model got one."""
+    spec = {**spec, "model": "baseline", "params": {}, "log_target": False}
+    scores, oof, actual, _ = core.cross_validate(df, spec)
+    if best_f1:
+        used = ~np.isnan(oof)
+        scores = _rescore(df, {**spec, "threshold": _best_f1(actual[used], oof[used])}, actual, oof)
+    return scores
 
 
 def _combinations(base: dict, grid: dict[str, list] | None) -> list[dict]:
@@ -636,15 +702,20 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     """Score a run on the test rows. Recorded before the rows are opened, so it cannot happen unnoticed."""
     run = get_run(store, run_id)
     folder = store.path / "splits" / run["split"]
-    if get_split(store, run["split"])["rows"]["test"] == 0:
-        raise PipelineError("This split set no test rows aside.", "no_test")
-    earlier = _evaluations(folder)
-    for old in earlier:
-        if old["run"] == run["id"] and "scores" in old:
-            return {**old, "repeated": True}
-    entry = {"run": run["id"], "time": now(), "by": by, "number": len(earlier) + 1}
-    store.audit("test rows opened", run=run["id"], split=run["split"], by=by, number=entry["number"])
-    write_json(folder / "evaluations.json", [*earlier, entry])
+    path, lock = store.path / "evaluations.json", store.path / ".evaluations.lock"
+    with file_lock(lock):
+        split = get_split(store, run["split"])
+        if split["rows"]["test"] == 0:
+            raise PipelineError("This split set no test rows aside.", "no_test")
+        earlier = split["evaluations"]
+        for old in earlier:
+            if old["run"] == run["id"] and "scores" in old:
+                return {**old, "repeated": True}
+        entry = {"run": run["id"], "split": run["split"], "source_sha256": split["source_sha256"]}
+        entry |= {"time": now(), "by": by, "number": len(earlier) + 1}
+        store.audit("test rows opened", run=run["id"], split=run["split"], by=by, number=entry["number"])
+        write_json(path, [*_evaluations(store), entry])
+    opened = dict(entry)
     fitted = read_json(store.path / "runs" / run["id"] / "model.json")
     spec = fitted["spec"]
     test = pl.read_parquet(folder / "test.parquet")
@@ -657,10 +728,11 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     }
     if earlier:
         entry["warning"] = (
-            f"The test rows were already used {len(earlier)} time(s) on this split. "
+            f"Test rows from this file were already used {len(earlier)} time(s) in this project. "
             "Picking a model by its test score makes that score too optimistic."
         )
-    write_json(folder / "evaluations.json", [*earlier, entry])
+    with file_lock(lock):
+        write_json(path, [entry if e == opened else e for e in _evaluations(store)])
     return entry
 
 

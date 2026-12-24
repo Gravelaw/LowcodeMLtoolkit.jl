@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -54,21 +55,29 @@ def create_app(path: str | Path, *, api_key: str | None = None, allow_code: bool
             return problem(
                 413, PipelineError("Send at most 10 MB per request, with a Content-Length.", "too_large")
             )
-        started = time.perf_counter()
-        response = await call_next(request)
-        if request.url.path == "/v1/predict":
-            took = time.perf_counter() - started
-            with lock:
-                counts[f'requests_total{{status="{response.status_code}"}}'] += 1
-                counts["seconds_sum"] += took
-                counts["seconds_count"] += 1
-                for limit in SECONDS:
-                    counts[f'seconds_bucket{{le="{limit}"}}'] += took <= limit
-        return response
+        started, status = time.perf_counter(), 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:  # a crash counts too
+            if request.url.path == "/v1/predict":
+                took = time.perf_counter() - started
+                with lock:
+                    counts[f'requests_total{{status="{status}"}}'] += 1
+                    counts["seconds_sum"] += took
+                    counts["seconds_count"] += 1
+                    for limit in SECONDS:
+                        counts[f'seconds_bucket{{le="{limit}"}}'] += took <= limit
 
     @app.exception_handler(PipelineError)
     async def refused(_: Request, error: PipelineError):
         return problem(422, error)
+
+    @app.exception_handler(RequestValidationError)
+    async def malformed(_: Request, error: RequestValidationError):
+        details = [{"field": ".".join(map(str, e["loc"])), "message": e["msg"]} for e in error.errors()]
+        return problem(422, PipelineError("The request is not in the expected form.", "invalid", details))
 
     @app.post("/v1/predict")
     def predict(body: PredictRequest) -> dict:

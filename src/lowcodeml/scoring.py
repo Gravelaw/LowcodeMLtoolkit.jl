@@ -28,6 +28,11 @@ class Scorer:
         self.sha256 = core.sha256_file(self.folder / "model.json")
         code = self.folder / "steps.py"
         self.code = code if code.is_file() else None
+        manifest = self.folder / "manifest.json"  # only registered versions have one
+        self.manifest = read_json(manifest) if manifest.is_file() else {}
+        numbered = self.folder.name if self.folder.name.isdigit() else None
+        self.run = self.manifest.get("run", numbered)
+        self.version = int(numbered) if self.manifest and numbered else None
 
     @property
     def needs_code(self) -> bool:
@@ -41,7 +46,13 @@ class Scorer:
             raise PipelineError("output must be label, probability or both.")
         result, unseen = core.predictions_table(self.fitted, frame, output)
         notes = [
-            f"{c}: {n:,} value(s) never seen in training were treated as unknown." for c, n in unseen.items()
+            f"{c}: {n:,} value(s) never seen in training were treated as unknown."
+            + (
+                " That is every value: check that the column still holds the same labels."
+                if n > 1 and n == frame[c].count()
+                else ""
+            )
+            for c, n in unseen.items()
         ]
         return result, notes
 
@@ -69,7 +80,7 @@ def records_to_frame(rows: list[dict], inputs: dict[str, str]) -> tuple[pl.DataF
     ]
     if errors or nested:
         raise PipelineError("Some rows are incomplete.", "column_missing", (errors + nested)[:20])
-    extra = sorted({k for row in rows for k in row} - set(inputs))
+    extra = sorted({k.encode(errors="replace").decode() for row in rows for k in row} - set(inputs))
     notes = [f"Ignored columns the model does not use: {', '.join(extra)}."] if extra else []
 
     def as_text(value: object) -> str | None:
@@ -81,7 +92,18 @@ def records_to_frame(rows: list[dict], inputs: dict[str, str]) -> tuple[pl.DataF
             else str(value)
         )
 
-    columns = {c: pl.Series(c, [as_text(row[c]) for row in rows], dtype=pl.String) for c in inputs}
+    columns = {}
+    for c in inputs:
+        texts = [as_text(row[c]) for row in rows]
+        try:
+            columns[c] = pl.Series(c, texts, dtype=pl.String)
+        except UnicodeEncodeError as error:
+            broken = [
+                {"row": i, "column": c, "message": "is not valid text (half of a Unicode character)"}
+                for i, t in enumerate(texts, 1)
+                if t is not None and t != t.encode(errors="ignore").decode()
+            ]
+            raise PipelineError("Some values are not valid text.", "encoding", broken[:20]) from error
     frame = pl.DataFrame({ROW: pl.Series(range(len(rows)), dtype=pl.Int64), **columns})
     return frame, notes
 
@@ -104,6 +126,7 @@ def score_file(
     source, out = Path(source), Path(out)
     if out.suffix.lower() not in (".csv", ".parquet"):
         raise PipelineError("Write predictions to a .csv or .parquet file.")
+    refuse_same_file(out, source, *([contract] if contract else []))
     manifest_path = out.with_name(out.name + ".manifest.json")
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
         lf, origin = open_source(source, Path(folder), options or {})
@@ -123,15 +146,26 @@ def score_file(
         result, renamed = apply_contract(result, contract, id_column)
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_name(f".{out.name}.part")
-    if out.suffix.lower() == ".csv":
-        sha = core.write_csv(result, temporary)
-    else:
-        result.write_parquet(temporary)
-        sha = core.sha256_file(temporary)
-    replace(temporary, out)
+    try:
+        if out.suffix.lower() == ".csv":
+            sha = core.write_csv(result, temporary)
+        else:
+            result.write_parquet(temporary)
+            sha = core.sha256_file(temporary)
+        replace(temporary, out)
+    except PermissionError as error:
+        raise PipelineError(
+            f"{out.name} cannot be written. Close it in other programs, such as Excel, and try again.",
+            "file_open",
+        ) from error
+    finally:
+        temporary.unlink(missing_ok=True)
     manifest = {
         "created": now(),
         "model": scorer.name,
+        "model_name": scorer.manifest.get("name"),
+        "model_version": scorer.version,
+        "run_id": scorer.run,
         **request,
         "input": origin["name"],
         "rows": result.height,
@@ -143,6 +177,12 @@ def score_file(
     }
     write_json(manifest_path, manifest)
     return {**manifest, "path": str(out), "unchanged": False}
+
+
+def refuse_same_file(out: str | Path, *inputs: str | Path) -> None:
+    for path in map(Path, inputs):
+        if path.resolve() == Path(out).resolve():
+            raise PipelineError(f"{path.name} is also the input. Write to another file.", "usage")
 
 
 def open_source(source: Path, folder: Path, options: dict) -> tuple[pl.LazyFrame, dict]:

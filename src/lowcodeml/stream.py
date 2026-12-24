@@ -45,6 +45,7 @@ class FileSource:
         self.path, self.checkpoint = Path(path), Path(checkpoint)
         self.name = self.path.name
         self.position = 0
+        self.unfinished = 0  # bytes of a last line without its line end
         self._first = self._fingerprint()
         if self.checkpoint.is_file():
             saved = read_json(self.checkpoint)
@@ -68,6 +69,7 @@ class FileSource:
             while len(records) < max_rows:
                 start = handle.tell()
                 line = handle.readline()
+                self.unfinished = 0 if line.endswith(b"\n") else len(line)
                 if line.endswith(b"\n"):
                     records.append(Record(start, handle.tell(), line.rstrip(b"\r\n")))
                     continue
@@ -150,6 +152,8 @@ def score_batch(scorer: Scorer, source: str, batch: list[Record]) -> tuple[list[
             if not isinstance(row, dict):
                 raise ValueError("not an object")
             good.append((record, row))
+        except RecursionError:
+            reject(record, "not valid JSON: nested too deeply")
         except ValueError as error:
             reject(record, f"not valid JSON: {error}")
 
@@ -162,7 +166,9 @@ def score_batch(scorer: Scorer, source: str, batch: list[Record]) -> tuple[list[
         return [], rejected
     try:
         return list(answer(good)), rejected
-    except PipelineError:  # find the bad rows by scoring one at a time
+    except MemoryError:
+        raise
+    except Exception:  # find the bad rows by scoring one at a time
         results = []
         for item in good:
             try:
@@ -172,6 +178,10 @@ def score_batch(scorer: Scorer, source: str, batch: list[Record]) -> tuple[list[
                     item[0],
                     f"{error} {'; '.join(d['column'] for d in error.details if 'column' in d)}".strip(),
                 )
+            except MemoryError:
+                raise
+            except Exception as error:  # one strange record must not stop the stream for good
+                reject(item[0], f"{type(error).__name__}: {error}")
         return results, rejected
 
 
@@ -186,7 +196,10 @@ def run_stream(
     follow: bool = True,
     stop: threading.Event | None = None,
 ) -> dict:
-    """Write results first, then save the position. The order is what makes the guarantee true."""
+    """Write results first, then save the position. The order is what makes the guarantee true.
+
+    `unfinished_bytes` counts a last line without a line end. It is not scored, as it may still be growing.
+    """
     stop = stop or threading.Event()
     totals = {"scored": 0, "rejected": 0, "batches": 0}
     while not stop.is_set():
@@ -207,4 +220,4 @@ def run_stream(
             raise PipelineError(
                 f"More than half of the records are rejected ({totals['rejected']:,} of {seen:,})."
             )
-    return totals
+    return {**totals, "unfinished_bytes": getattr(source, "unfinished", 0)}

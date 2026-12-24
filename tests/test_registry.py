@@ -127,3 +127,57 @@ def test_lineage_from_predictions_to_source(model, csv, tmp_path):
     (tmp_path / "out.csv").write_text("id,left\n1,yes\n")
     with pytest.raises(PipelineError, match="changed after it was written"):
         reg.lineage(model.store, tmp_path / "out.csv")
+
+
+def test_a_bundle_cannot_lie_about_its_code(model, tmp_path):
+    path = folder(model)
+    ran = tmp_path / "ran"
+    (path / "steps.py").write_text(f"open({str(ran)!r}, 'w').close()\ndef f(df):\n    return df\n")
+    with pytest.raises(PipelineError) as unlisted:
+        reg.verify(path)
+    assert unlisted.value.code == "integrity"
+    fitted, manifest = (json.loads((path / n).read_text()) for n in ("model.json", "manifest.json"))
+    fitted["spec"]["steps"] = [{"op": "python", "function": "f"}]
+    (path / "model.json").write_text(json.dumps(fitted))
+    for name in ("model.json", "steps.py"):
+        manifest["files"][name] = reg.core.sha256_file(path / name)
+    manifest["runs_project_code"] = False
+    (path / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(PipelineError) as refused:
+        reg.OpenBundle(path)
+    assert refused.value.code == "code"
+    assert not ran.exists()
+
+
+def test_rolling_back_twice_goes_further_back(model):
+    for _ in range(3):
+        model.register(1, "churn")
+    for version in (1, 2, 3):
+        model.promote("churn", version, waive=True, **WHO)
+    assert model.rollback("churn", **WHO)["production"] == 2
+    assert model.rollback("churn", **WHO)["production"] == 1
+    with pytest.raises(PipelineError, match="no earlier"):
+        model.rollback("churn", **WHO)
+    with pytest.raises(PipelineError, match="never in production"):
+        model.rollback("churn", to=4, **WHO)
+    assert model.rollback("churn", to=3, **WHO)["production"] == 3
+
+
+def test_a_model_with_day_first_dates_can_be_registered(project):
+    project.store.path.parent.joinpath("d.csv").write_text(
+        people().with_columns(pl.col("day").dt.strftime("%d/%m/%Y")).write_csv()
+    )
+    project.add(project.store.path.parent / "d.csv")
+    project.types("d", day="date_dmy")
+    project.roles("d", left="target", id="id")
+    project.split("d")
+    assert project.register(project.train("logistic"), "m")["version"] == 1
+
+
+def test_lineage_uses_the_recorded_run(split, csv, tmp_path):
+    split.train("logistic")
+    split.predict(split.train("logistic"), csv, tmp_path / "out.csv")
+    sidecar = tmp_path / "out.csv.manifest.json"
+    sidecar.write_text(json.dumps({**json.loads(sidecar.read_text()), "run_id": "0002", "model_version": 1}))
+    found = reg.lineage(split.store, tmp_path / "out.csv")
+    assert (found["run"]["id"], found["model_version"]) == ("0002", 1)

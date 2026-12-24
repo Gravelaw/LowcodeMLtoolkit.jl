@@ -13,13 +13,14 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
-from .project import Store, check_name, now, read_json, write_json
+from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer
-from .training import get_run, get_split
+from .training import _beats, get_run, get_split, raw_inputs
 
 BUNDLE_FORMAT = 1
 GOLDEN_ROWS = 20
 MIN_DRIFT_ROWS = 1000
+ROLLED_BACK = "model rolled back"
 
 
 # ---- making a bundle
@@ -38,7 +39,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)
         dev = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet")
-        raw = _raw_inputs(store, split, scorer, dev[ROW])
+        raw = raw_inputs(store, split, scorer.spec["inputs"], dev[ROW])
         write_json(work / "golden.json", _golden(scorer, raw))
         oof = pl.read_parquet(source / "oof.parquet")["predicted"]
         write_json(work / "baseline.json", make_baseline(raw.drop(ROW), oof))
@@ -77,15 +78,6 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     version = int(store.last_folder)
     store.audit("model registered", model=name, version=version, run=run["id"])
     return {"version": version, **manifest}
-
-
-def _raw_inputs(store: Store, split: dict, scorer: Scorer, rows: pl.Series) -> pl.DataFrame:
-    """Typed input columns of the development rows, before table steps."""
-    inputs = scorer.spec["inputs"]
-    snapshot = store.path / "data" / split["snapshot"]
-    meta = read_json(snapshot / "meta.json")
-    lf = core.cast_table(core.scan(snapshot / meta["file"], meta["dialect"]), inputs)
-    return lf.join(rows.to_frame().lazy(), on=ROW, how="semi").sort(ROW).collect()
 
 
 def _golden(scorer: Scorer, raw: pl.DataFrame) -> dict:
@@ -150,6 +142,9 @@ def verify(folder: str | Path) -> dict:
     """Check every file's checksum and that the known rows still get their known answers."""
     folder = Path(folder)
     manifest = _read_manifest(folder)
+    strange = {p.name for p in folder.iterdir() if p.is_file()} - {*manifest["files"], "manifest.json"}
+    if strange:
+        raise PipelineError(f"Unexpected file in the bundle: {', '.join(sorted(strange))}.", "integrity")
     for name, sha in manifest["files"].items():
         if not (folder / name).is_file() or core.sha256_file(folder / name) != sha:
             raise PipelineError(
@@ -186,8 +181,8 @@ def package(folder: Path, out: str | Path) -> Path:
     verify(folder)
     out = Path(out)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(folder.iterdir()):
-            archive.write(path, path.name)
+        for name in sorted([*_read_manifest(folder)["files"], "manifest.json"]):
+            archive.write(folder / name, name)
     return out
 
 
@@ -211,14 +206,16 @@ class OpenBundle:
             path = folder
         self.folder = path
         self.manifest = _read_manifest(path)
-        if self.manifest["runs_project_code"] and not allow_code:
+        scorer = Scorer(path, self.manifest["name"])
+        # Judged by the files themselves: the manifest is written by the same author as the code.
+        if (scorer.needs_code or (path / "steps.py").exists()) and not allow_code:
             raise PipelineError(
                 "This model runs Python code from its author (steps.py). Read that file, then allow it with "
                 "--allow-code.",
                 "code",
             )
         verify(path)
-        self.scorer = Scorer(path, self.manifest["name"])
+        self.scorer = scorer
         self.baseline = read_json(path / "baseline.json")
 
 
@@ -249,7 +246,7 @@ def resolve(store: Store, reference: str) -> Path:
 
 def _pointer(home: Path) -> dict:
     path = home / "production.json"
-    return read_json(path) if path.is_file() else {"production": None, "history": []}
+    return read_json(path) if path.is_file() else {"production": None, "previous": [], "history": []}
 
 
 def list_models(store: Store) -> list[dict]:
@@ -296,8 +293,6 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         first = mine["number"] == 1
         check("final evaluation", first, "Scored once on untouched test rows." if first else mine["warning"])
     metric, run = manifest["metric"], get_run(store, manifest["run"])
-    from .training import _beats
-
     better = _beats(run["summary"], run["baseline"], metric)
     check("better than the average", better, f"{metric} {manifest['validation'][metric]:.4g}")
     current = _pointer(folder.parent)["production"]
@@ -341,26 +336,33 @@ def rollback(store: Store, name: str, *, by: str, reason: str, to: int | None = 
     if not by.strip() or not reason.strip():
         raise PipelineError("Say who is rolling back and why.")
     pointer = _pointer(version_folder(store, name, 1).parent)
-    earlier = [h["version"] for h in pointer["history"] if h["version"] != pointer["production"]]
-    target = to if to is not None else (earlier[-1] if earlier else None)
+    if to is not None and to not in {h["version"] for h in pointer["history"]}:
+        raise PipelineError(f"Version {to} was never in production. Promote it instead.", "gate")
+    target = to if to is not None else next(reversed(pointer["previous"]), None)
     if target is None:
         raise PipelineError(f"'{name}' has no earlier production version to return to.", "gate")
     verify(version_folder(store, name, target))
-    return _point(store, name, target, by=by, reason=reason, event="model rolled back", waived=[])
+    return _point(store, name, target, by=by, reason=reason, event=ROLLED_BACK, waived=[])
 
 
 def _point(
     store: Store, name: str, version: int, *, by: str, reason: str, event: str, waived: list[str]
 ) -> dict:
     home = version_folder(store, name, version).parent
-    pointer = _pointer(home)
-    before = pointer["production"]
-    pointer["production"] = version
-    pointer["history"].append(
-        {"version": version, "time": now(), "by": by, "reason": reason, "waived": waived}
-    )
-    store.audit(event, model=name, version=version, before=before, by=by, reason=reason, waived=waived)
-    write_json(home / "production.json", pointer)
+    with file_lock(home / ".lock"):
+        pointer = _pointer(home)
+        before, previous = pointer["production"], pointer["previous"]
+        # `previous` is a stack: promoting adds to it, rolling back removes from it. So a second rollback
+        # goes further back and never returns to the version that was just withdrawn.
+        if version in previous:
+            previous = previous[: previous.index(version)] if event == ROLLED_BACK else [*previous]
+        if event != ROLLED_BACK and before not in (None, version):
+            previous = [v for v in previous if v not in (before, version)] + [before]
+        pointer["production"], pointer["previous"] = version, previous
+        detail = {"version": version, "by": by, "reason": reason, "waived": waived}
+        pointer["history"].append({"event": event, "time": now(), **detail})
+        store.audit(event, model=name, before=before, **detail)
+        write_json(home / "production.json", pointer)
     return {"model": name, "production": version, "before": before, "waived": waived}
 
 
@@ -501,13 +503,14 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
     if core.sha256_file(path) != record["output_sha256"]:
         raise PipelineError("The prediction file was changed after it was written.", "integrity")
     runs = [
-        p.parent
-        for p in (store.path / "runs").glob("*/model.json")
+        p.parent.name
+        for p in sorted((store.path / "runs").glob("*/model.json"))
         if core.sha256_file(p) == record["model_sha256"]
     ]
     if not runs:
         raise PipelineError("The model that made this file is not in this project.", "not_found")
-    run = get_run(store, runs[0].name)
+    # Two runs with the same settings make identical models, so the recorded run decides.
+    run = get_run(store, record["run_id"] if record.get("run_id") in runs else runs[0])
     split = get_split(store, run["split"])
     versions = [
         {"model": m["name"], "version": v["version"], "production": v["production"]}
@@ -529,6 +532,7 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
         "steps": split["steps"],
         "split": {"id": split["id"], "checksum": split["checksum"], **split["settings"]},
         "test_evaluations": split["evaluations"],
+        "model_version": record.get("model_version"),
         "registered": versions,
         "approvals": approvals,
         "audit_log_intact": store.audit_intact(),

@@ -89,3 +89,14 @@ def test_an_existing_folder_is_not_overwritten(split, tmp_path):
     split.export(run, tmp_path / "out")
     with pytest.raises(PipelineError, match="already exists"):
         split.export(run, tmp_path / "out")
+
+
+def test_exports_are_numbered_and_failures_leave_nothing(split, csv):
+    run = split.train("baseline")
+    exports = split.store.path / "exports"
+    with pytest.raises(PipelineError):
+        split.export(run, score_table="missing")
+    assert not list(exports.iterdir())
+    split.export(run)
+    assert split.export(run, score_table="people")["path"] == str(exports / "run-0001-2")
+    assert sorted(p.name for p in exports.iterdir()) == ["run-0001", "run-0001-2"]

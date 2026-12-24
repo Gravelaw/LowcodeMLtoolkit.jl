@@ -1,5 +1,8 @@
 """Proofs that test rows and validation rows cannot influence a model."""
 
+import json
+from concurrent.futures import ThreadPoolExecutor
+
 import polars as pl
 import pytest
 
@@ -59,7 +62,7 @@ def test_opening_the_test_rows_is_recorded_first(split, monkeypatch):
         split.final_evaluation(run, by="dana")
     last = split.store.audit_log()[-1]
     assert (last["event"], last["by"], last["run"]) == ("test rows opened", "dana", run["id"])
-    assert len(read_json(split_folder(split) / "evaluations.json")) == 1
+    assert len(read_json(split.store.path / "evaluations.json")) == 1
 
 
 def test_a_second_model_on_the_test_rows_is_warned_about(split):
@@ -83,3 +86,40 @@ def test_changing_the_table_makes_the_split_stale(split):
     with pytest.raises(core.PipelineError) as refused:
         split.train("logistic")
     assert refused.value.code == "stale_split"
+
+
+def test_another_split_of_the_same_file_does_not_reset_the_lock(split):
+    split.final_evaluation(split.train("baseline"))
+    for change in ({"folds": 4}, {"seed": 7}):
+        fresh = split.split("people", **change)
+        assert len(fresh["evaluations"]) == 1
+        run = split.train("logistic")
+        assert run["test_exposed"]
+        assert "already used" in split.final_evaluation(run)["warning"]
+        split.store.path.joinpath("evaluations.json").write_text(
+            json.dumps(read_json(split.store.path / "evaluations.json")[:1])
+        )
+
+
+def test_two_looks_at_the_same_time_are_both_recorded(split):
+    runs = [split.train("baseline")["id"] for _ in range(4)]
+    with ThreadPoolExecutor(4) as pool:
+        numbers = [e["number"] for e in pool.map(split.final_evaluation, runs)]
+    assert sorted(numbers) == [1, 2, 3, 4]
+    saved = read_json(split.store.path / "evaluations.json")
+    assert len(saved) == 4
+    assert all("scores" in e for e in saved)
+
+
+def test_changing_the_code_or_the_target_makes_the_split_stale(project):
+    code = project.store.path / "steps.py"
+    code.write_text("import polars as pl\ndef f(df):\n    return df.with_columns(pl.col('income') * 2)\n")
+    project.steps("people", [{"op": "python", "function": "f"}])
+    assert not project.split("people")["stale"]
+    code.write_text(code.read_text().replace("* 2", "* -20"))
+    with pytest.raises(core.PipelineError) as refused:
+        project.train("logistic")
+    assert refused.value.code == "stale_split"
+    assert not project.split("people")["stale"]
+    project.roles("people", left="ignore", city="target")
+    assert training.get_split(project.store)["stale"]

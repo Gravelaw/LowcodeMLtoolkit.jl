@@ -4,6 +4,7 @@ import polars as pl
 import pytest
 from conftest import people
 
+from lowcodeml import PipelineError
 from lowcodeml.check import check_file, draft_contract
 
 
@@ -57,3 +58,37 @@ def test_freshness(csv, contract):
 
     people().with_columns(day=pl.lit(date.today())).write_csv(csv)
     assert "freshness" not in problems(csv, contract)
+
+
+def test_freshness_cannot_be_skipped_or_fooled(csv, contract):
+    with open(contract, "a") as handle:
+        handle.write('\n[freshness]\ncolumn = "day"\nmax_age = "2d"\n')
+    from datetime import date
+
+    people().rename({"day": "Day"}).write_csv(csv)
+    assert "is missing" in problems(csv, contract)["freshness"]["actual"]
+    days = pl.Series([date(2204, 1, 1), *[date(2001, 1, 1)] * 399])
+    people().with_columns(day=days).write_csv(csv)
+    assert "in the future" in problems(csv, contract)["freshness"]["actual"]
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("[row]\nmin = 1", "Did you mean 'rows'"),
+        ("[columns.age]\nmax_mising_pct = 0", "Did you mean 'max_missing_pct'"),
+        ('[freshness]\nmax_age = "2d"', "needs both"),
+        ("[rows]\nmax_drop_pct = 5", "also needs rows.expected"),
+        ("rows = 5", "must hold"),
+    ],
+)
+def test_contract_mistakes_are_refused(csv, tmp_path, text, said):
+    (tmp_path / "bad.toml").write_text(text)
+    with pytest.raises(PipelineError, match=said) as refused:
+        check_file(csv, tmp_path / "bad.toml")
+    assert refused.value.code == "usage"
+
+
+def test_a_file_with_title_rows(csv, contract):
+    csv.write_text("My report\n" + csv.read_text())
+    assert check_file(csv, contract, {"header_row": 2})["status"] == "pass"

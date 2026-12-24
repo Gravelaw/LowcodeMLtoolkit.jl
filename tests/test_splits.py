@@ -97,3 +97,9 @@ def test_split_needs_a_usable_target(project):
 def test_folds_are_balanced(project):
     dev, _ = parts(project, project.split("people", "random", folds=7))
     assert np.ptp(np.bincount(dev[FOLD].to_numpy())) <= 1
+
+
+def test_group_and_time_together_are_warned_about(project):
+    project.roles("people", branch="group", day="time")
+    assert "'day'" in project.split("people")["warnings"][0]
+    assert "'branch'" in project.split("people", "time")["warnings"][0]

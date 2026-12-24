@@ -67,6 +67,8 @@ class JobRunner:
         if process := self._running.get(job_id):
             kill_tree(process.pid)
         else:
+            if _same_process(job.get("pid"), job.get("process_started")):  # started before the app restarted
+                kill_tree(job["pid"])
             _finish(store, job_id, "cancelled")
         deadline = time.monotonic() + 5
         while get_job(store, job_id)["state"] not in FINISHED and time.monotonic() < deadline:
@@ -125,11 +127,10 @@ class JobRunner:
                 process.wait(0.2)
                 return False
             except subprocess.TimeoutExpired:
-                with contextlib.suppress(psutil.Error):
-                    if psutil.Process(process.pid).memory_info().rss > self.limit:
-                        kill_tree(process.pid)
-                        process.wait()
-                        return True
+                if _memory(process.pid) > self.limit:
+                    kill_tree(process.pid)
+                    process.wait()
+                    return True
 
 
 def _precise_now() -> str:
@@ -148,17 +149,38 @@ def _finish(store: Store, job_id: str, state: str, error: dict | None = None) ->
 
 def _same_process(pid: int | None, started: float | None) -> bool:
     try:
-        return pid is not None and abs(psutil.Process(pid).create_time() - (started or 0)) < 1
+        process = psutil.Process(pid) if pid else None
+        return (
+            process is not None
+            and process.status() != psutil.STATUS_ZOMBIE
+            and abs(process.create_time() - (started or 0)) < 1
+        )
     except psutil.Error:
         return False
 
 
-def kill_tree(pid: int) -> None:
+def _tree(pid: int) -> list[psutil.Process]:
+    """A process and its children. In a Windows venv the started process is only a launcher for the real one."""
     with contextlib.suppress(psutil.Error):
         parent = psutil.Process(pid)
-        for process in [*parent.children(recursive=True), parent]:
-            with contextlib.suppress(psutil.Error):
-                process.kill()
+        return [*parent.children(recursive=True), parent]
+    return []
+
+
+def _memory(pid: int) -> int:
+    total = 0
+    for process in _tree(pid):
+        with contextlib.suppress(psutil.Error):
+            total += process.memory_info().rss
+    return total
+
+
+def kill_tree(pid: int) -> None:
+    killed = _tree(pid)
+    for process in killed:
+        with contextlib.suppress(psutil.Error):
+            process.kill()
+    psutil.wait_procs(killed, timeout=3)
 
 
 def work(project: str, job_id: str) -> int:

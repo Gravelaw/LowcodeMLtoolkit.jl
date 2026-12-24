@@ -34,7 +34,8 @@ NULL_TOKENS = ["", "na", "n/a", "nan", "null", "none", "#n/a", "-", "?"]
 TYPES = {
     "integer": "whole numbers",
     "number": "decimal numbers",
-    "amount": "numbers written with symbols, such as $1,200 or 12%",
+    "amount": "numbers written with symbols, such as $1,200.50 or 12%",
+    "amount_comma": "numbers with a decimal comma, such as 1.200,50 or € 12,5",
     "boolean": "yes or no",
     "date": "dates written year first, or with month names",
     "date_dmy": "dates written day first, 31/12/2024",
@@ -43,7 +44,7 @@ TYPES = {
     "category": "labels with a limited set of values",
     "text": "free text or codes, kept exactly as written",
 }
-NUMERIC_TYPES = {"integer", "number", "amount"}
+NUMERIC_TYPES = {"integer", "number", "amount", "amount_comma"}
 DATE_TYPES = {"date", "date_dmy", "date_mdy", "datetime"}
 
 
@@ -89,6 +90,20 @@ def clean_text(name: str) -> pl.Expr:
     return pl.when(value.str.to_lowercase().is_in(NULL_TOKENS)).then(None).otherwise(value)
 
 
+def _plain_number(value: pl.Expr, comma: bool) -> pl.Expr:
+    """Text such as "$1,200.50" or "1.200,50" as "1200.50". Separators in odd places do not fit: null."""
+    value = value.str.replace_all(r"[$€£¥₹%\s]", "").str.replace(r"^\((.*)\)$", "-$1")
+    if comma:
+        fits = value.str.contains(r"^[+-]?(\d{1,3}(\.\d{3})+|\d+)(,\d+)?$")
+        plain = value.str.replace_all(".", "", literal=True).str.replace(",", ".", literal=True)
+    else:  # groups of two are Indian: 12,34,567
+        fits = ~value.str.contains(",", literal=True) | value.str.contains(
+            r"^[+-]?\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?$"
+        )
+        plain = value.str.replace_all(",", "", literal=True)
+    return pl.when(fits).then(plain)
+
+
 def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
     return pl.coalesce([value.str.to_date(f, strict=False) for f in formats])
 
@@ -116,11 +131,14 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
         return (stamp if kind == "datetime" else stamp.dt.date()).alias(name)
 
     value = clean_text(name)
+    if dtype.is_float():  # labels 1, 2, 3 become 1.0, 2.0, 3.0 in files where a blank forced decimals
+        whole = (source == source.floor()) & (source.abs() < 2**53)
+        value = pl.when(whole).then(source.cast(pl.Int64, strict=False).cast(pl.String)).otherwise(value)
     if kind == "integer":
         out = value.cast(pl.Int64, strict=False)
-    elif kind in ("number", "amount"):
-        if kind == "amount":
-            value = value.str.replace_all(r"[,$€£¥₹%\s]", "").str.replace(r"^\((.*)\)$", "-$1")
+    elif kind in NUMERIC_TYPES:
+        if kind != "number":
+            value = _plain_number(value, comma=kind == "amount_comma")
         out = value.cast(pl.Float64, strict=False)
         out = pl.when(out.is_finite()).then(out).otherwise(None)
     elif kind == "boolean":
@@ -135,9 +153,9 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
     elif kind == "date":
         out = _parse_dates(value, ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"])
     elif kind == "date_dmy":
-        out = _parse_dates(value, ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y"])
+        out = _parse_dates(value, ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d"])
     elif kind == "date_mdy":
-        out = _parse_dates(value, ["%m/%d/%Y", "%m-%d-%Y"])
+        out = _parse_dates(value, ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d"])
     elif kind == "datetime":
         plain = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
         zoned = value.str.replace(r"Z$", "+0000")
@@ -457,11 +475,18 @@ def _python_step(df: pl.DataFrame, step: dict, code: Path | None) -> pl.DataFram
         raise PipelineError("this step needs steps.py in the project folder.")
     spec = importlib.util.spec_from_file_location("project_steps", code)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    function = getattr(module, step["function"], None)
-    if function is None:
-        raise PipelineError(f"steps.py has no function '{step['function']}'.")
-    out = function(df)
+    try:
+        spec.loader.exec_module(module)
+        function = getattr(module, step["function"], None)
+        if function is None:
+            raise PipelineError(f"steps.py has no function '{step['function']}'.")
+        out = function(df)
+    except (PipelineError, MemoryError):
+        raise
+    except Exception as error:  # any mistake in the user's own code
+        raise PipelineError(
+            f"{step['function']} in steps.py failed: {type(error).__name__}: {error}"
+        ) from error
     if not isinstance(out, pl.DataFrame) or ROW not in out.columns or not out[ROW].equals(df[ROW]):
         raise PipelineError(
             f"{step['function']} must return a DataFrame with the same rows in the same order."

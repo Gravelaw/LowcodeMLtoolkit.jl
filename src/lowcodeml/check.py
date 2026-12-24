@@ -18,6 +18,12 @@ from .portable import ROW, PipelineError
 from .project import Store
 from .scoring import open_source
 
+KEYS = {
+    "table": {"name", "key", "extra_columns"},
+    "rows": {"min", "expected", "max_drop_pct"},
+    "columns": {"type", "max_missing_pct", "optional"},
+    "freshness": {"column", "max_age"},
+}
 _AGE = re.compile(r"(\d+)\s*(m|h|d)")
 
 
@@ -42,12 +48,41 @@ def draft_contract(store: Store, table: str) -> str:
     return "# Checked with: lowcodeml check FILE --contract this.toml\n" + tomli_w.dumps(contract)
 
 
-def check_file(source: str | Path, contract_path: str | Path) -> dict:
-    """Run every check and report all problems at once. Never changes or repairs the data."""
+def _read_contract(path: str | Path) -> dict:
+    """Read the rules, and refuse misspelled ones: a rule that is silently ignored protects nobody."""
     try:
-        contract = tomllib.loads(Path(contract_path).read_text(encoding="utf-8"))
+        contract = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise PipelineError(f"The contract cannot be read: {error}", "usage") from error
+    _known(contract, set(KEYS), "the contract")
+    for section, rules in contract.items():
+        if not isinstance(rules, dict) or (
+            section == "columns" and not all(isinstance(r, dict) for r in rules.values())
+        ):
+            raise PipelineError(f"[{section}] must hold name = value lines.", "usage")
+        for where, group in rules.items() if section == "columns" else [(section, rules)]:
+            _known(group, KEYS[section], f"[{section}.{where}]" if section == "columns" else f"[{section}]")
+    if "max_drop_pct" in contract.get("rows", {}) and "expected" not in contract["rows"]:
+        raise PipelineError("rows.max_drop_pct also needs rows.expected.", "usage")
+    if "freshness" in contract and set(contract["freshness"]) != KEYS["freshness"]:
+        raise PipelineError("[freshness] needs both column and max_age.", "usage")
+    return contract
+
+
+def _known(given: dict, allowed: set[str], where: str) -> None:
+    for key in given:
+        if key not in allowed:
+            near = difflib.get_close_matches(key, allowed, n=1)
+            hint = f"Did you mean '{near[0]}'?" if near else f"Known: {', '.join(sorted(allowed))}."
+            raise PipelineError(f"Unknown setting '{key}' in {where}. {hint}", "usage")
+
+
+def check_file(source: str | Path, contract_path: str | Path, options: dict | None = None) -> dict:
+    """Run every check and report all problems at once. Never changes or repairs the data.
+
+    `options` are the import options (sheet, header_row, separator, encoding, sql).
+    """
+    contract = _read_contract(contract_path)
     checks: list[dict] = []
 
     def add(check: str, passed: bool, expected, actual, *, level: str = "fail", **more) -> None:
@@ -62,7 +97,7 @@ def check_file(source: str | Path, contract_path: str | Path) -> dict:
         )
 
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
-        lf, origin = open_source(Path(source), Path(folder), {})
+        lf, origin = open_source(Path(source), Path(folder), options or {})
         schema = lf.collect_schema()
         present = [c for c in schema if c != ROW]
         wanted = contract.get("columns", {})
@@ -112,12 +147,14 @@ def check_file(source: str | Path, contract_path: str | Path) -> dict:
             limit = wanted[column]["max_missing_pct"]
             add(f"{column}.missing_pct", share <= limit, limit, share)
         key = contract.get("table", {}).get("key", [])
-        if key and all(k in present for k in key):
+        if absent := [k for k in key if k not in present]:
+            add("key.unique", False, 0, f"missing: {', '.join(absent)}")
+        elif key:
             duplicates = rows - lf.select(pl.struct(key).n_unique()).collect(engine="streaming").item()
             add("key.unique", duplicates == 0, 0, duplicates)
         fresh = contract.get("freshness")
-        if fresh and fresh["column"] in present:
-            _freshness(lf, schema, fresh, add)
+        if fresh:
+            _freshness(lf, schema, fresh, wanted.get(fresh["column"], {}).get("type"), add)
 
     failed = [c for c in checks if c["status"] == "fail"]
     warned = [c for c in checks if c["status"] == "warn"]
@@ -149,17 +186,23 @@ def _storage_fits(dtype: pl.DataType, kind: str) -> bool:
     return kind == "category"  # numbers stored as numbers may be used as labels, but not as free text
 
 
-def _freshness(lf: pl.LazyFrame, schema: pl.Schema, rule: dict, add) -> None:
+def _freshness(lf: pl.LazyFrame, schema: pl.Schema, rule: dict, kind: str | None, add) -> None:
     age = _AGE.fullmatch(str(rule.get("max_age", "")).strip())
     if not age:
         raise PipelineError("freshness.max_age must look like 90m, 26h or 7d.", "usage")
     limit = timedelta(**{{"m": "minutes", "h": "hours", "d": "days"}[age[2]]: int(age[1])})
     column = rule["column"]
-    newest = lf.select(core.cast_expr(column, "datetime", schema[column]).max()).collect().item()
-    old = datetime.now(UTC).replace(tzinfo=None) - newest if newest else None
-    add(
-        "freshness",
-        old is not None and old <= limit,
-        rule["max_age"],
-        f"newest is {newest} UTC" if newest else "no dates",
-    )
+    if column not in schema:
+        add("freshness", False, rule["max_age"], f"column '{column}' is missing")
+        return
+    stamp = core.cast_expr(column, kind if kind in core.DATE_TYPES else "datetime", schema[column])
+    newest = lf.select(stamp.cast(pl.Datetime("us")).max()).collect().item()
+    if newest is None:
+        add("freshness", False, rule["max_age"], "no dates")
+        return
+    old = datetime.now(UTC).replace(tzinfo=None) - newest
+    # A plain date can already be tomorrow in another time zone; a time may only differ by the clocks.
+    ahead = timedelta(hours=14) if newest.time() == datetime.min.time() else timedelta(minutes=5)
+    future = old < -ahead
+    text = f"newest is {newest} UTC{', which is in the future' if future else ''}"
+    add("freshness", old <= limit and not future, rule["max_age"], text)

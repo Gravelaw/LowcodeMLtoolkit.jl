@@ -202,7 +202,6 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "tables": {name: _table(store, name) for name in manifest["tables"]},
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
-            "tests": len(IMMEDIATE["test_log"](store)),
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")
@@ -372,7 +371,11 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
         return {**params, "path": str(files[0])}
     if "root" not in params or "file" not in params:
         raise PipelineError("Choose a file.")
-    path = workspace.resolve(params.pop("root"), params.pop("file"))
+    root, file = params.pop("root"), params.pop("file")
+    path = workspace.resolve(root, file)
+    # A folder or a pattern would be expanded later and could then follow a link out of the approved folder.
+    if any(c in file for c in "*?[") or not path.is_file():
+        raise PipelineError("Choose one file.", "not_found")
     return {**params, "path": str(path)}
 
 
@@ -389,10 +392,13 @@ def _change_findings(store: Store, change) -> dict:
 
 
 def _tidy(project: Path) -> None:
-    """Remove uploads that were left behind more than a day ago."""
-    for folder in (project / ".tmp").glob("upload-*"):
-        if time.time() - folder.stat().st_mtime > 86400:
-            shutil.rmtree(folder, ignore_errors=True)
+    """Remove what uploads and stopped jobs left behind more than a day ago."""
+    for path in (project / ".tmp").glob("*"):
+        if time.time() - path.stat().st_mtime > 86400:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
 
 
 def free_port(wanted: int) -> int:

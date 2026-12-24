@@ -25,6 +25,7 @@ EXIT = {
     "memory": 7,
     "locked": 8,
     "stale": 8,
+    "file_open": 8,
 }
 
 
@@ -56,6 +57,14 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--json", action="store_true", help="print the full result as JSON")
         return p
 
+    def file_options(p: argparse.ArgumentParser) -> None:
+        group = p.add_argument_group("how to read the file")
+        group.add_argument("--sheet", help="Excel sheet (default: the first)")
+        group.add_argument("--header-row", type=int, default=1, help="row with the column names")
+        group.add_argument("--separator")
+        group.add_argument("--encoding")
+        group.add_argument("--sql", help="query to read from a SQLite file")
+
     p = command("ui", "Open the workbench in your browser", project=False)
     p.add_argument("workspace", nargs="?", default=".", help="folder that holds your projects")
     p.add_argument("--root", action="append", default=[], help="another folder whose files the app may open")
@@ -70,11 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.add_argument("--name")
     p.add_argument("--like", help="reuse types, roles and steps of this table")
-    p.add_argument("--sheet")
-    p.add_argument("--header-row", type=int, default=1)
-    p.add_argument("--separator")
-    p.add_argument("--encoding")
-    p.add_argument("--sql", help="query to read from a SQLite file")
+    file_options(p)
 
     p = command("types", "Show or change column types")
     p.add_argument("table")
@@ -143,6 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--contract", help="example of the expected output file")
     p.add_argument("--data-contract", help="TOML contract the input must pass first")
     p.add_argument("--run-key", help="repeat the same key safely: finished work is not redone")
+    file_options(p)
     p.add_argument("--allow-code", action="store_true")
 
     p = command("stream", "Score JSON lines from a growing file or standard input")
@@ -157,6 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("check", "Check a file against a data contract", project=False)
     p.add_argument("file")
     p.add_argument("--contract", required=True)
+    file_options(p)
     p = command("contract", "Print a starting data contract for a table")
     p.add_argument("table")
 
@@ -166,6 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--warn", type=float, default=0.1)
     p.add_argument("--alert", type=float, default=0.25)
     p.add_argument("--min-rows", type=int, default=1000)
+    file_options(p)
     p = command("lineage", "Trace a prediction file back to its training data")
     p.add_argument("file")
 
@@ -204,6 +212,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-code", action="store_true")
     command("gpu", "Test whether XGBoost can really train on this machine's GPU", project=False)
     return parser
+
+
+def _file_options(args: argparse.Namespace) -> dict:
+    """Only what was set, so that defaults stay in one place."""
+    chosen = {k: getattr(args, k) for k in ("sheet", "header_row", "separator", "encoding", "sql")}
+    return {k: v for k, v in chosen.items() if v is not None and (k, v) != ("header_row", 1)}
 
 
 def _model_path(project: str, reference: str) -> Path:
@@ -254,7 +268,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "check":
         from .check import check_file
 
-        result = check_file(args.file, args.contract)
+        result = check_file(args.file, args.contract, _file_options(args))
         return result, 3 if result["status"] == "fail" else 0
     if name == "gpu":
         from .portable import probe_cuda
@@ -278,10 +292,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     project = Project(args.project)
     store = project.store
     if name == "add":
-        options = {
-            k: getattr(args, k) for k in ("like", "sheet", "header_row", "separator", "encoding", "sql")
-        }
-        return project.add(args.file, args.name, **options), 0
+        return project.add(args.file, args.name, like=args.like, **_file_options(args)), 0
     if name == "types":
         if args.types:
             data.set_types(store, args.table, dict(args.types), accept_blanks=args.accept_blanks)
@@ -334,9 +345,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         return draft_contract(store, args.table), 0
     if name == "drift":
-        result = project.drift(
-            args.model, args.source, warn=args.warn, alert=args.alert, min_rows=args.min_rows
-        )
+        options = _file_options(args)
+        limits = {"warn": args.warn, "alert": args.alert, "min_rows": args.min_rows}
+        result = project.drift(args.model, args.source, **limits, **({"options": options} if options else {}))
         return result, 5 if result["status"] == "alert" else 0
     return registry.lineage(store, args.file), 0
 
@@ -385,25 +396,37 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
     from .scoring import score_file
 
     if args.data_contract:
-        checked = check_file(args.source, args.data_contract)
+        checked = check_file(args.source, args.data_contract, _file_options(args))
         if checked["status"] == "fail":
             print("The input does not meet its contract, so nothing was scored.", file=sys.stderr)
             return checked, 3
     scorer, _bundle = _scorer(args)
     return score_file(
-        scorer, args.source, args.out, output=args.output, contract=args.contract, run_key=args.run_key
+        scorer,
+        args.source,
+        args.out,
+        output=args.output,
+        contract=args.contract,
+        run_key=args.run_key,
+        options=_file_options(args),
     ), 0
 
 
 def _run_stream(args: argparse.Namespace) -> dict:
+    from .scoring import refuse_same_file
     from .stream import FileSource, JsonlSink, StdinSource, run_stream
 
-    scorer, _bundle = _scorer(args)
     checkpoint = args.checkpoint or f"{args.out}.checkpoint.json"
+    refused = args.rejects or f"{args.out}.rejects.jsonl"
+    for written in (args.out, refused, checkpoint):
+        refuse_same_file(written, args.source)
+    scorer, _bundle = _scorer(args)
     source = StdinSource() if args.source == "-" else FileSource(args.source, checkpoint)
-    rejects = JsonlSink(args.rejects or f"{args.out}.rejects.jsonl")
     try:
-        return run_stream(scorer, source, JsonlSink(args.out), rejects, follow=not args.once)
+        totals = run_stream(scorer, source, JsonlSink(args.out), JsonlSink(refused), follow=not args.once)
+        if totals["unfinished_bytes"]:
+            print("The last line has no line end, so it was not scored.", file=sys.stderr)
+        return totals
     except KeyboardInterrupt:
         return {"stopped": True}
 

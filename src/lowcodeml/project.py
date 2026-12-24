@@ -63,16 +63,18 @@ def write_atomic(path: Path, data: str | bytes) -> None:
     replace(temporary, path)
 
 
-def replace(source: Path, target: Path) -> None:
-    """os.replace that waits briefly when Windows reports the target is open in another program."""
-    for attempt in range(20):
+def _patiently(action: Callable[[], Any]) -> Any:
+    """Windows refuses to touch a file another program has open, usually for a moment only. Try for 2 s."""
+    for _ in range(19):
         try:
-            os.replace(source, target)
-            return
+            return action()
         except PermissionError:
-            if attempt == 19:
-                raise
             time.sleep(0.1)
+    return action()
+
+
+def replace(source: Path, target: Path) -> None:
+    _patiently(lambda: os.replace(source, target))
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -80,7 +82,26 @@ def write_json(path: Path, value: Any) -> None:
 
 
 def read_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(_patiently(lambda: path.read_text(encoding="utf-8")))
+
+
+def read_lines(path: Path) -> list[str]:
+    """Complete lines of a JSON-lines file. A last line cut short by a crash does not count.
+
+    Not `splitlines`, which also breaks at characters that JSON allows inside text."""
+    return path.read_text(encoding="utf-8").split("\n")[:-1] if path.exists() else []
+
+
+def append_line(path: Path, entry: dict) -> None:
+    """Add one JSON line, first dropping a line that a crash cut short. Hold a lock around this."""
+    with open(path, "ab+") as handle:
+        handle.seek(0)
+        data = handle.read()
+        if data and not data.endswith(b"\n"):
+            handle.truncate(data.rfind(b"\n") + 1)
+        handle.write(json.dumps(entry, ensure_ascii=False, default=str).encode() + b"\n")
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 @contextlib.contextmanager
@@ -105,6 +126,17 @@ def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
     finally:
         with contextlib.suppress(OSError):
             path.unlink()
+
+
+def _move_folder(source: Path, target: Path) -> bool:
+    """Move a finished folder into place. False when another process took the name first."""
+    try:
+        replace(source, target)  # refuses a target that has files in it, on every system
+        return True
+    except OSError:
+        if target.exists():
+            return False
+        raise
 
 
 class Store:
@@ -139,7 +171,7 @@ class Store:
             "tables": {},
         }
         write_atomic(path / "project.toml", tomli_w.dumps(manifest))
-        write_atomic(path / ".gitignore", "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\n.tmp/\n.lock\n")
+        write_atomic(path / ".gitignore", "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\n.tmp/\n.*lock\n")
         store = cls(path)
         store.audit("project created", task=task)
         return store
@@ -183,18 +215,14 @@ class Store:
             home.mkdir(exist_ok=True)
             if name is not None:
                 if not (home / name).exists():
-                    replace(work, home / name)
+                    _move_folder(work, home / name)
                 return
             number = max((int(p.name) for p in home.iterdir() if p.name.isdigit()), default=0) + 1
             while True:
                 target = home / f"{number:04d}"
-                try:
-                    target.mkdir()  # claims the number even when two processes finish together
-                except FileExistsError:
+                if target.exists() or not _move_folder(work, target):
                     number += 1
                     continue
-                target.rmdir()
-                replace(work, target)
                 self.last_folder = target.name
                 return
         finally:
@@ -207,28 +235,19 @@ class Store:
         path = self.path / "audit.jsonl"
         with file_lock(self.path / ".audit.lock"):
             previous = ""
-            if path.exists() and (lines := path.read_text(encoding="utf-8").splitlines()):
+            if lines := read_lines(path):
                 previous = hashlib.sha256(lines[-1].encode()).hexdigest()
             entry = {"time": now(), "event": event, **detail, "previous": previous}
-            with open(path, "a", encoding="utf-8", newline="\n") as handle:
-                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
+            append_line(path, entry)
         return entry
 
     def audit_log(self) -> list[dict]:
-        path = self.path / "audit.jsonl"
-        return (
-            [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-            if path.exists()
-            else []
-        )
+        return [json.loads(line) for line in read_lines(self.path / "audit.jsonl")]
 
     def audit_intact(self) -> bool:
         """True when no line was changed or removed in the middle. It cannot detect a fully rewritten log."""
         previous = ""
-        path = self.path / "audit.jsonl"
-        for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        for line in read_lines(self.path / "audit.jsonl"):
             if json.loads(line)["previous"] != previous:
                 return False
             previous = hashlib.sha256(line.encode()).hexdigest()

@@ -49,7 +49,8 @@ class Project:
         set_types(self.store, table, types, accept_blanks=accept_blanks)
         return table_types(self.store, table)
 
-    def roles(self, table: str, **roles: str) -> dict:
+    def roles(self, table: str, **roles: str | None) -> dict:
+        """Say what columns are for. None takes a role away."""
         from .data import set_roles
 
         set_roles(self.store, table, roles)
@@ -85,6 +86,12 @@ class Project:
         from .explore import explain_change
 
         return explain_change(self.store, table, value, before, after, segments, **options)
+
+    def last_periods(self, table: str, date_column: str | None = None) -> dict:
+        """Ready-made before and after filters for the last two full months."""
+        from .explore import last_periods
+
+        return last_periods(self.store, table, date_column)
 
     def compare_groups(self, table: str, value: str, group: str, **options: Any) -> dict:
         from .stats import compare_groups

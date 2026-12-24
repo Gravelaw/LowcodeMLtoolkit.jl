@@ -158,3 +158,50 @@ def test_xgboost_reports_the_device_it_really_used(split):
     pytest.importorskip("xgboost")
     device = split.train("xgboost", params={"device": "auto", "n_estimators": 5})["device"]
     assert device["actual"].startswith("cuda") or device["reason"]
+
+
+PYTHON = {"op": "python", "function": "f"}
+
+
+def test_a_step_that_reads_the_target_is_refused(project):
+    project.store.path.joinpath("steps.py").write_text(
+        "import polars as pl\ndef f(df):\n    return df.with_columns(hint=pl.col('left').cast(pl.Int64))\n"
+    )
+    with pytest.raises(PipelineError):  # refused when the step is saved, split or trained on
+        project.steps("people", [PYTHON])
+        project.split("people")
+        project.train("logistic")
+    assert project.runs() == []
+
+
+def test_a_step_that_mixes_rows_is_refused(project):
+    project.store.path.joinpath("steps.py").write_text(
+        "import polars as pl\ndef f(df):\n    return df.with_columns(pl.col('income') - pl.col('income').sum())\n"
+    )
+    project.steps("people", [PYTHON])
+    project.split("people")
+    with pytest.raises(PipelineError, match="could not score new rows") as refused:
+        project.train("logistic")
+    assert refused.value.code == "not_scorable"
+
+
+def test_a_python_step_keeps_the_steps_before_it(project, csv, tmp_path):
+    project.store.path.joinpath("steps.py").write_text(
+        "import polars as pl\ndef f(df):\n    return df.with_columns(pl.col('income') + pl.col('extra'))\n"
+    )
+    project.steps("people", [{"op": "derive", "name": "extra", "formula": "branch * 2"}, PYTHON])
+    project.split("people")
+    run = project.train("logistic", features=["income", "city"])
+    assert project.predict(run, csv, tmp_path / "out.csv")["rows"] == 400
+
+
+def test_a_threshold_does_not_make_noise_look_good(project):
+    project.split("people")
+    run = project.train("logistic", features=["branch"], metric="f1", threshold="best_f1")
+    assert run["baseline"]["f1"]["mean"] > 0.4
+    assert any("threshold was chosen on the validation rows" in n for n in run["notes"])
+
+
+def test_the_baseline_ignores_a_log_target(houses):
+    plain, logged = houses.train("ridge"), houses.train("ridge", log_target=True)
+    assert plain["baseline"] == logged["baseline"]

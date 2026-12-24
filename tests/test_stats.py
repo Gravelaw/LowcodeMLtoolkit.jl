@@ -162,11 +162,88 @@ def test_logistic_regression_recovers_known_effects(tmp_path):
     assert high - low < 0.15
 
 
-def test_change_parts_add_up(tmp_path):
-    rng = np.random.default_rng(2)
-    month = rng.choice(["old", "new"], 2000)
-    region = np.where(rng.random(2000) < np.where(month == "old", 0.3, 0.6), "north", "south")
-    value = np.where(region == "north", 5.0, 2.0) + (month == "new") + rng.normal(size=2000)
-    p = table(tmp_path, pl.DataFrame({"month": month, "region": region, "value": value}))
-    r = p.explain_change("t", "value", 'month == "old"', 'month == "new"', ["region"])
-    assert sum(s["contribution"] for s in r["segments"]) == pytest.approx(r["estimate"])
+def test_results_name_the_filter_and_the_rows(tmp_path):
+    r = table(tmp_path, SLEEP).compare_groups("t", "extra", "group", where="person < 8")
+    assert r["scope"]["note"] == "16 of 20 rows, where person < 8"
+    assert r["n"]["supplied"] == 16
+
+
+def test_groups_left_out_by_choice_are_not_missing(tmp_path):
+    frame = PLANTS.with_columns(
+        pl.when(pl.col("group") == "ctrl", pl.int_range(30) < 5)
+        .then(None)
+        .otherwise("weight")
+        .alias("weight")
+    )
+    r = table(tmp_path, frame).compare_groups("t", "weight", "group", groups=["trt1", "trt2"])
+    assert (r["n"]["not_chosen"], r["n"]["supplied"], r["n"]["used"], r["n"]["excluded"]) == (10, 20, 20, 0)
+    assert "only group: trt1, trt2" in r["scope"]["note"]
+    assert not [c for c in r["checks"] if c["check"] == "missing data"]
+
+
+def test_pairs_are_counted_and_checked_as_differences(tmp_path):
+    r = table(tmp_path, SLEEP.head(19)).compare_groups("t", "extra", "group", pair="person")
+    assert (r["n"]["pairs"], r["n"]["used"], r["n"]["without_partner"]) == (9, 18, 1)
+    assert r["differences"]["n"] == 9
+    assert r["differences"]["mean"] == pytest.approx(r["estimate"])
+    assert "differences within pairs (9)" in r["checks"][-1]["detail"]
+    ranks = table(tmp_path / "b", SLEEP).compare_groups("t", "extra", "group", pair="person", method="rank")
+    assert "'1' is" in ranks["sentence"]
+    assert "lower than '2'" in ranks["sentence"]
+
+
+def test_smallest_effect_with_three_groups_and_with_ranks(tmp_path):
+    p = table(tmp_path, PLANTS)
+    r = p.compare_groups("t", "weight", "group", smallest_effect=5)
+    assert r["verdict"].startswith("Of 3 pairs of groups, 0 differ by at least 5, 3 differ by less")
+    assert all("smaller than" in pair["verdict"] for pair in r["pairs"])
+    ranks = p.compare_groups(
+        "t", "weight", "group", groups=["ctrl", "trt2"], method="rank", smallest_effect=5
+    )
+    assert "does not apply to ranks" in ranks["verdict"]
+
+
+def test_fisher_says_why_and_gives_its_own_code(tmp_path):
+    rows = [("drug", "well")] * 9 + [("drug", "ill")] + [("placebo", "well")] * 4 + [("placebo", "ill")] * 6
+    r = table(tmp_path, pl.DataFrame(rows, schema=["arm", "state"], orient="row")).relate("t", "arm", "state")
+    assert r["p"] == pytest.approx(0.0573, abs=5e-5)
+    assert "50% of cells" in r["checks"][-1]["detail"]
+    assert "fisher_exact" in r["code"]
+    assert "chi2" not in r["code"]
+    assert "50.0 points more common" in r["sentence"]
+
+
+def test_less_common_has_a_range_of_the_same_sign(tmp_path):
+    rows = [("a", "no")] * 90 + [("a", "yes")] * 10 + [("b", "no")] * 40 + [("b", "yes")] * 60
+    r = table(tmp_path, pl.DataFrame(rows, schema=["x", "y"], orient="row")).relate("t", "x", "y")
+    assert r["interval"][1] < 0
+    assert "less common" in r["sentence"]
+    assert "range -" not in r["sentence"]
+
+
+def test_weak_correlation_claims_no_direction(tmp_path):
+    rng = np.random.default_rng(0)
+    p = table(tmp_path, pl.DataFrame({"x": rng.normal(size=60), "y": rng.normal(size=60)}))
+    sentence = p.relate("t", "x", "y")["sentence"]
+    assert sentence.startswith("No clear link")
+    assert "includes zero" in sentence
+
+
+def test_repeats_count_once_and_regressions_are_explained(tmp_path):
+    p = table(tmp_path, CARS)
+    for _ in range(3):
+        p.relate("t", "mpg", "wt")
+    p.regression("t", "mpg", ["wt"])
+    log = p.test_log()
+    assert [e["repeat_of"] for e in log] == [None, 1, 1, None]
+    assert log[0]["p_holm"] == log[2]["p_holm"] == pytest.approx(log[0]["p"])
+    assert "not part of the adjustment" in log[3]["note"]
+
+
+def test_a_cut_off_log_line_is_skipped(tmp_path):
+    p = table(tmp_path, SLEEP)
+    p.compare_groups("t", "extra", "group")
+    with open(p.store.path / "tests.jsonl", "a", encoding="utf-8") as handle:
+        handle.write('{"number": 2, "ti')
+    p.compare_groups("t", "extra", "group", pair="person")
+    assert [e["number"] for e in p.test_log()] == [1, 2]

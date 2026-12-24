@@ -138,7 +138,7 @@ def test_stream_resumes_and_rejects(model, new_rows, tmp_path):
         return run_stream(scorer, reader, JsonlSink(out), JsonlSink(bad), follow=False)
 
     source.write_text(f"{lines[0]}\nnot json\n{{}}\n{lines[1]}\n{lines[2][:20]}")
-    assert go() == {"scored": 2, "rejected": 2, "batches": 1}  # the half-written line waits
+    assert go() == {"scored": 2, "rejected": 2, "batches": 1, "unfinished_bytes": 20}  # the half line waits
     with open(source, "a") as handle:
         handle.write(f"{lines[2][20:]}\n")
     out.write_text(out.read_text() + '{"torn": ')  # as after a power cut
@@ -182,3 +182,76 @@ def test_predictions_use_the_words_of_the_training_file(split, new_rows, tmp_pat
     out = pl.read_csv(tmp_path / "out.csv")
     assert set(out["left"]) == {"yes", "no"}
     assert ((out["left"] == "yes") == (out["left_probability"] >= 0.5)).all()
+
+
+def test_whole_labels_stored_as_decimals_are_known(tmp_path, project, csv):
+    project.types("people", branch="category")
+    project.roles("people", branch="feature")
+    project.split("people")
+    project.train("logistic")
+    rows = pl.read_csv(csv).drop("left").with_columns(pl.col("day").str.to_date())
+    rows.write_parquet(tmp_path / "whole.parquet")
+    rows.with_columns(pl.col("branch").cast(pl.Float64)).write_parquet(tmp_path / "decimal.parquet")
+    outputs = []
+    for name in ("whole", "decimal"):
+        done = project.predict(1, tmp_path / f"{name}.parquet", tmp_path / f"{name}.csv")
+        assert done["notes"] == []
+        outputs.append(done["output_sha256"])
+    assert outputs[0] == outputs[1]
+    rows.with_columns(pl.lit("Mars").alias("city")).write_csv(tmp_path / "mars.csv")
+    notes = project.predict(1, tmp_path / "mars.csv", tmp_path / "out.csv")["notes"]
+    assert "That is every value" in notes[0]
+
+
+def test_the_input_is_never_overwritten(split, new_rows, tmp_path):
+    split.train("logistic")
+    before = new_rows[0].read_bytes()
+    with pytest.raises(PipelineError, match="also the input"):
+        split.predict(1, new_rows[0], tmp_path / "sub" / ".." / "new.csv")
+    assert new_rows[0].read_bytes() == before
+
+
+def test_an_output_open_in_another_program(split, new_rows, tmp_path, monkeypatch):
+    split.train("logistic")
+
+    def locked(*_):
+        raise PermissionError
+
+    monkeypatch.setattr("lowcodeml.scoring.replace", locked)
+    with pytest.raises(PipelineError, match="Close it in other programs") as refused:
+        split.predict(1, new_rows[0], tmp_path / "out.csv")
+    assert refused.value.code == "file_open"
+    assert not list(tmp_path.glob("*out.csv*"))
+
+
+def test_predictions_record_the_run_and_version(split, model, new_rows, tmp_path):
+    from lowcodeml.scoring import score_file
+
+    done = score_file(Scorer(model), new_rows[0], tmp_path / "out.csv")
+    assert (done["model_name"], done["model_version"], done["run_id"]) == ("churn", 1, "0001")
+    done = split.predict(1, new_rows[0], tmp_path / "out.csv")
+    assert (done["model_name"], done["model_version"], done["run_id"]) == (None, None, "0001")
+
+
+def test_strange_records_do_not_stop_the_stream(model, new_rows, tmp_path):
+    good = json.dumps(new_rows[1][0])
+    half = json.dumps({**new_rows[1][1], "city": "\ud83d"})
+    deep = '{"id": ' + "[" * 100_000 + "]" * 100_000 + "}"
+    (tmp_path / "in.jsonl").write_text(f"{half}\n{deep}\n{good}\n{good}")
+    source, bad = FileSource(tmp_path / "in.jsonl", tmp_path / "at.json"), tmp_path / "bad.jsonl"
+    totals = run_stream(Scorer(model), source, JsonlSink(tmp_path / "o.jsonl"), JsonlSink(bad), follow=False)
+    assert (totals["scored"], totals["rejected"], totals["unfinished_bytes"]) == (1, 2, len(good))
+    assert "nested too deeply" in bad.read_text()
+
+
+def test_service_answers_strange_requests(model, new_rows):
+    with TestClient(create_app(model), raise_server_exceptions=False) as client:
+        send = {"content-type": "application/json"}
+        row = {**new_rows[1][0], "city": "\ud83d", "\ud83d": 1}
+        for body in (json.dumps({"rows": [row]}), json.dumps({"rows": ["\ud83d"]})):
+            answer = client.post("/v1/predict", content=body, headers=send)
+            assert answer.status_code == 422
+            assert answer.json()["errors"]
+        client.app.state.bundle.scorer.records = None  # any unexpected crash
+        assert client.post("/v1/predict", json={"rows": new_rows[1]}).status_code == 500
+        assert 'requests_total{status="500"} 1' in client.get("/metrics").text
