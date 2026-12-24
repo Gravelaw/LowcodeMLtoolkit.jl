@@ -1034,6 +1034,32 @@ def check_lightgbm_text(text: str, features: int) -> None:
         raise PipelineError(f"The LightGBM model is damaged or was changed: {error}.", "integrity") from error
 
 
+def load_booster(model: dict, features: int) -> Any:
+    """The LightGBM or XGBoost model, read once and then kept."""
+    key = hashlib.sha256(model["text"].encode()).hexdigest()
+    if key not in _BOOSTERS:
+        if len(_BOOSTERS) > 8:
+            _BOOSTERS.clear()
+        if model["kind"] == "lightgbm":
+            import lightgbm as lgb
+
+            check_lightgbm_text(model["text"], features)
+            _BOOSTERS[key] = lgb.Booster(model_str=model["text"])
+        else:
+            import xgboost as xgb
+
+            _BOOSTERS[key] = xgb.Booster(model_file=bytearray(model["text"].encode()))
+            _BOOSTERS[key].set_param({"device": "cpu"})
+    return _BOOSTERS[key]
+
+
+def xgb_matrix(model: dict, x: np.ndarray) -> Any:
+    import xgboost as xgb
+
+    names = [f"f{i}" for i in range(x.shape[1])]
+    return xgb.DMatrix(x, feature_names=names, feature_types=model["feature_types"], enable_categorical=True)
+
+
 def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
     """Predictions for a matrix. A row gets the same answer alone or in a batch of millions."""
     if model["kind"] == "linear":
@@ -1042,28 +1068,10 @@ def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
         for j, weight in enumerate(model["coef"]):
             total += x[:, j].astype(np.float64) * weight
         return 1.0 / (1.0 + np.exp(-total)) if model["link"] == "logit" else total
-    key = hashlib.sha256(model["text"].encode()).hexdigest()
-    if key not in _BOOSTERS:
-        if len(_BOOSTERS) > 8:
-            _BOOSTERS.clear()
-        if model["kind"] == "lightgbm":
-            import lightgbm as lgb
-
-            check_lightgbm_text(model["text"], x.shape[1])
-            _BOOSTERS[key] = lgb.Booster(model_str=model["text"])
-        else:
-            import xgboost as xgb
-
-            _BOOSTERS[key] = xgb.Booster(model_file=bytearray(model["text"].encode()))
-            _BOOSTERS[key].set_param({"device": "cpu"})
-    booster = _BOOSTERS[key]
+    booster = load_booster(model, x.shape[1])
     if model["kind"] == "lightgbm":
         return np.asarray(booster.predict(x), dtype=np.float64)
-    import xgboost as xgb
-
-    names = [f"f{i}" for i in range(x.shape[1])]
-    data = xgb.DMatrix(x, feature_names=names, feature_types=model["feature_types"], enable_categorical=True)
-    return booster.predict(data).astype(np.float64)
+    return booster.predict(xgb_matrix(model, x)).astype(np.float64)
 
 
 # ---------------------------------------------------------------- whole pipeline

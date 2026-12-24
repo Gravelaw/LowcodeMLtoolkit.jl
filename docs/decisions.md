@@ -30,6 +30,8 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 24 | Identical output is promised only for the same versions, system and processor type | Math libraries round differently elsewhere | A promise for every machine | Council |
 | 25 | Test looks are counted per source file | A new split of the same file does not make its rows unseen again | Counting per split | Data scientist review |
 | 26 | LightGBM model text is checked before LightGBM reads it | LightGBM up to 4.7.0 trusts positions in the file and can write outside its memory (CVE-2026-92786). No fixed version exists yet. | Trusting checksums, which the sender of a file also controls | Security alert after the merge |
+| 27 | SHAP values come from LightGBM and XGBoost themselves, and from the weights for linear models | They are fast, need no new dependency, and must add up to the prediction or the tool refuses to show them | The `shap` package, which brings numba and more | Owner asked for explanations of single predictions |
+| 28 | Pushes are shown in log-odds for classes and in logarithms for a log target | Only there do the parts add up. The starting point and the prediction are shown as chances or in units of the target. | Rescaling the parts to percentages, which gives numbers that depend on the order | Owner asked for explanations of single predictions |
 
 ## Dropped from the old project
 

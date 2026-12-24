@@ -1,6 +1,6 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
 import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, range, section, select, split, table, tick, toast, when } from "./core.js";
-import { bars, chart, curve, rangeMark, scatterPlot } from "./charts.js";
+import { bars, chart, curve, line, padded, rangeMark, scatterPlot } from "./charts.js";
 
 const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2"]);
 const METRIC = {
@@ -180,9 +180,67 @@ function detail(app, run) {
       table([{ key: "m", label: "Score" }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })))),
     h("div", { class: "pair" }, parts.map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what })))),
     names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups),
+    run.model !== "baseline" && h("div", { class: "pair" }, oneRow(app, run, keep), oneColumn(app, run, keep)),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients), h("small", null, why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
     run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([{ key: "trial", label: "#", num: true }, ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), { key: "mean", label: metricName(run.metric), num: true, sort: true }, { key: "sd", label: "±", num: true }], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
     fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
+}
+
+const said = (run, v) => (run.task === "classification" ? pct(v) : num(v));
+const answerName = (run) => (run.task === "classification" ? `Chance of "${(run.spec.labels ?? run.spec.classes)[1]}"` : `Predicted ${run.spec.target}`);
+
+/** Why one row got its prediction: a starting point and a push from each column (SHAP). */
+function oneRow(app, run, keep) {
+  const { id } = run.spec, result = h("div", { class: "form", "aria-live": "polite" });
+  const others = Object.keys(app.view.tables).filter((t) => t !== run.table);
+  const from = select([["", `${run.table}, without the test rows`], ...others.map((t) => [t, t])], "");
+  const which = input("", { required: true, ...(id ? {} : { type: "number", min: 1 }) });
+  const show = async (query) => {
+    const r = await app.act("explain_row", { run_id: run.id, ...query }), name = r.id == null ? `row ${r.row}` : `${id} ${r.id}`;
+    const unit = { "log-odds": "log-odds", log: "logarithm", target: run.spec.target }[r.scale];
+    const signed = (v) => `${v > 0 ? "+" : ""}${num(v, 3)}`, text = (v) => (v == null ? "missing" : typeof v === "boolean" ? (v ? "yes" : "no") : num(v));
+    const top = r.contributions.slice(0, 12), rest = r.contributions.slice(12);
+    const rows = top.map((c) => ({ label: `${c.feature} = ${text(c.value)}`, value: c.contribution }));
+    if (rest.length) rows.push({ label: plural(rest.length, "other input"), value: rest.reduce((sum, c) => sum + c.contribution, 0) });
+    const lead = `${answerName(run)} for ${name}: ${said(run, r.prediction)}`;
+    result.replaceChildren(h("p", { class: "lead" }, lead),
+      h("p", null, `Every row starts at ${said(run, r.start_prediction)}. The columns push it up or down from there.`,
+        r.actual != null && ` What really happened: ${text(r.actual)}.`, r.held_out != null && ` While this row was held out from training, the model said ${said(run, r.held_out)}.`),
+      ...(r.notes.length ? [notice("warn", r.notes.join(" "))] : []),
+      chart({ title: `Why ${name} got this prediction`, keep: keep(`Why ${name} got its prediction`, lead), svg: bars(`Why ${name} got this prediction`, rows.map((b) => ({ ...b, tip: signed(b.value) })), { format: signed }),
+        data: { columns: [{ key: "feature", label: "Column" }, { key: "value", label: "Value" }, { key: "contribution", label: `Push (${unit})`, num: true }], rows: r.contributions },
+        note: `SHAP values, in ${{ "log-odds": "log-odds", log: "units of the logarithm", target: `units of ${run.spec.target}` }[r.scale]}. They add up to the prediction. They explain the model, not the cause of the outcome.` }));
+  };
+  const errors = h("div");
+  const largest = button("Show the largest errors", async () => {
+    const worst = await app.act("largest_errors", { run_id: run.id, limit: 5 });
+    errors.replaceChildren(table([{ key: "row", label: id ?? "Row", render: (e) => button(String(e.id ?? e.row), () => show({ row: e.row }), "text") }, { key: "actual", label: "Really", num: run.task === "regression" }, { key: "predicted", label: answerName(run), num: true, render: (e) => said(run, e.predicted) }], worst, { label: "Largest errors" }),
+      h("p", null, h("small", null, "Validation rows, predicted while they were held out. Choose one to see why.")));
+  }, "text");
+  return h("div", { class: "form" }, h("h3", null, "Why did one row get its prediction?"),
+    form("Explain", () => show({ [id ? "id" : "row"]: id ? which.value : Number(which.value), table: from.value || null }), others.length > 0 && field("Rows from", from), field(id ?? "Row number", which, !id && "1 is the first data row.")),
+    h("div", { class: "tools" }, largest), errors, result);
+}
+
+/** How the average prediction moves with one column (partial dependence). */
+function oneColumn(app, run, keep) {
+  const result = h("div", { class: "form", "aria-live": "polite" }), usual = run.explanation.permutation.map((p) => p.feature);
+  const column = select([["-", "Choose a column"], ...usual], "-", async (name) => {
+    if (name === "-") return result.replaceChildren();
+    const r = await app.act("partial_dependence", { run_id: run.id, column: name }), title = `How ${name} changes the prediction`;
+    const points = r.points.map((p) => ({ ...p, tip: `${name} ${num(p.value)}\naverage prediction ${said(run, p.prediction)}` }));
+    // The axis always covers the usual spread of predictions, so a weak column looks weak.
+    const ys = padded([...r.usual_range, ...points.map((p) => p.prediction)]), labels = { x: name, y: answerName(run) };
+    const missing = r.missing == null ? [] : [{ value: "(missing)", prediction: r.missing }];
+    const svg = r.kind === "label" ? bars(title, [...points, ...missing].map((p) => ({ label: typeof p.value === "boolean" ? (p.value ? "yes" : "no") : p.value, value: p.prediction, tip: p.tip })), { format: (v) => said(run, v) })
+      : r.kind === "date" ? line(title, points.map((p) => ({ label: p.value, value: p.prediction, tip: said(run, p.prediction) })), labels, ys)
+      : curve(title, points.map((p) => ({ x: p.value, y: p.prediction, tip: p.tip })), labels, { xs: padded(points.map((p) => p.value)), ys });
+    result.replaceChildren(chart({ title, svg, keep: keep(title, "The average prediction when every row gets the same value in this column."),
+      data: { columns: [{ key: "value", label: name }, { key: "prediction", label: answerName(run), num: true }], rows: [...r.points, ...missing] },
+      note: `The average prediction when all ${num(r.rows)} rows get the same value in this column and keep the others (partial dependence).${r.missing != null && r.kind !== "label" ? ` When it is missing: ${said(run, r.missing)}.` : ""}${r.labels_left_out ? ` ${plural(r.labels_left_out, "rarer label")} left out.` : ""} Columns that move together can make this misleading.` }));
+    return undefined;
+  });
+  return h("div", { class: "form" }, h("h3", null, "How does one column change the prediction?"), field("Column", column), result);
 }
 
 function scoreTest(app, run, rows) {

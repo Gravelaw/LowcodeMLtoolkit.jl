@@ -126,6 +126,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("evaluate", "Score a run on the test rows. This is recorded")
     p.add_argument("run")
     p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
+    p = command("explain", "Show why a run gave one row its prediction")
+    p.add_argument("run")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--id", help="value in the id column")
+    which.add_argument("--row", type=int, help="row number; 1 is the first data row")
+    p.add_argument("--table", help="table with the row (default: the one the run learned from)")
+    p = command("effect", "Show how the average prediction changes with one column")
+    p.add_argument("run")
+    p.add_argument("column")
     p = command("export", "Write a run as a standalone Python project")
     p.add_argument("run")
     p.add_argument("--out")
@@ -336,6 +345,10 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.compare(*args.runs, metric=args.metric), 0
     if name == "evaluate":
         return project.final_evaluation(args.run, args.by), 0
+    if name == "explain":
+        return project.explain_row(args.run, id=args.id, row=args.row, table=args.table), 0
+    if name == "effect":
+        return project.partial_dependence(args.run, args.column), 0
     if name == "export":
         return project.export(
             args.run, args.out, score_table=args.score_table, output=args.output, contract=args.contract
@@ -449,6 +462,24 @@ def show(result: Any) -> str:
         scores = ", ".join(f"{k} {v['mean']:.4g} ± {v['sd']:.2g}" for k, v in result["summary"].items())
         notes = [f"note: {n}" for n in result["notes"]]
         return "\n".join([f"Run {result['id']} · {result['label']} · {result['seconds']} s", scores, *notes])
+    if "contributions" in result:
+        what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+        lines = [
+            f"Row {result['row']}: {what} {result['prediction']:.4g}, starting from {result['start_prediction']:.4g}",
+            f"Pushes up (+) or down (-), in {result['scale']} units:",
+        ]
+        lines += [
+            f"  {p['contribution']:+10.4g}  {p['feature']} = {p['value']}" for p in result["contributions"]
+        ]
+        return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
+    if "usual_range" in result:
+        what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+        points = [(p["value"], p["prediction"]) for p in result["points"]]
+        points += [("(missing)", result["missing"])] if result["missing"] is not None else []
+        lines = [f"  {value!s:24} {prediction:.4g}" for value, prediction in points]
+        return "\n".join(
+            [f"Average {what} for each {result['column']}, over {result['rows']:,} rows", *lines]
+        )
     if "columns" in result and "warnings" in result and "total" in result:
         lines = [f"{result['note']}"]
         lines += [
