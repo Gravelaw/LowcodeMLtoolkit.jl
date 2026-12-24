@@ -1,0 +1,218 @@
+"""lowcodeml: from a data file to an answer or a model, on your own machine.
+
+import lowcodeml as lc
+
+p = lc.create("titanic", task="classification")
+p.add("train.csv")
+p.roles("train", Survived="target", PassengerId="id")
+p.split("train")
+run = p.train("lightgbm")
+"""
+
+from __future__ import annotations
+
+from importlib.metadata import version
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .portable import PipelineError
+from .project import Store
+
+if TYPE_CHECKING:
+    import polars as pl
+
+__version__ = version("lowcodeml")
+__all__ = ["PipelineError", "Project", "create", "open"]
+
+
+class Project:
+    """Everything the command line and the browser can do, as plain Python calls."""
+
+    def __init__(self, path: str | Path = "."):
+        self.store = Store(path)
+
+    def __repr__(self) -> str:
+        manifest = self.store.manifest()
+        return f"Project({manifest['name']!r}, task={manifest['task']!r}, tables={list(manifest['tables'])})"
+
+    # ---- data
+
+    def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
+        """Import a file. Options: like, sheet, header_row, separator, encoding, sql."""
+        from .data import import_table
+
+        return import_table(self.store, path, name, **options)
+
+    def types(self, table: str, accept_blanks: bool = False, **types: str) -> dict:
+        from .data import set_types, table_types
+
+        set_types(self.store, table, types, accept_blanks=accept_blanks)
+        return table_types(self.store, table)
+
+    def roles(self, table: str, **roles: str) -> dict:
+        from .data import set_roles
+
+        set_roles(self.store, table, roles)
+        return self.store.table_entry(table)["roles"]
+
+    def steps(self, table: str, steps: list[dict]) -> list[dict]:
+        """Set the table steps. Returns the row count before and after each one."""
+        from .data import set_steps
+
+        return set_steps(self.store, table, steps)
+
+    def frame(self, table: str, scope: str = "auto") -> pl.DataFrame:
+        """The typed table as a polars DataFrame. After a split the test rows are left out."""
+        from .data import scoped_scan
+
+        return scoped_scan(self.store, table, scope)[0].collect()
+
+    def profile(self, table: str, **options: Any) -> dict:
+        from .profile import profile
+
+        return profile(self.store, table, **options)
+
+    # ---- questions
+
+    def summarize(self, table: str, by: str | list[str], **options: Any) -> dict:
+        from .explore import summarize
+
+        return summarize(self.store, table, [by] if isinstance(by, str) else by, **options)
+
+    def explain_change(
+        self, table: str, value: str, before: str, after: str, segments: list[str], **options
+    ) -> dict:
+        from .explore import explain_change
+
+        return explain_change(self.store, table, value, before, after, segments, **options)
+
+    def compare_groups(self, table: str, value: str, group: str, **options: Any) -> dict:
+        from .stats import compare_groups
+
+        return compare_groups(self.store, table, value, group, **options)
+
+    def relate(self, table: str, first: str, second: str, **options: Any) -> dict:
+        """Test two columns together: a correlation for numbers, a chi-squared test for labels."""
+        from . import stats
+
+        schema = self.frame(table).schema
+        numbers = [schema[c].is_numeric() for c in (first, second) if c in schema]
+        test = stats.relate_numbers if numbers == [True, True] else stats.relate_categories
+        return test(self.store, table, first, second, **options)
+
+    def regression(self, table: str, outcome: str, factors: list[str], **options: Any) -> dict:
+        from .stats import regression
+
+        return regression(self.store, table, outcome, factors, **options)
+
+    def test_log(self, family: str | None = None) -> list[dict]:
+        from .stats import test_log
+
+        return test_log(self.store, family)
+
+    # ---- models
+
+    def split(self, table: str, strategy: str | None = None, **options: Any) -> dict:
+        from .training import make_split
+
+        return make_split(self.store, table, strategy, **options)
+
+    def train(self, model: str, **options: Any) -> dict:
+        from .training import train
+
+        return train(self.store, model, **options)
+
+    def tune(self, model: str, grid: dict[str, list], **options: Any) -> dict:
+        from .training import train
+
+        return train(self.store, model, grid=grid, **options)
+
+    def runs(self) -> list[dict]:
+        from .training import list_runs
+
+        return list_runs(self.store)
+
+    def compare(self, *runs: dict | str | int, metric: str | None = None) -> dict:
+        from .training import compare
+
+        return compare(self.store, [_run_id(r) for r in runs], metric)
+
+    def slices(self, run: dict | str | int, column: str) -> dict:
+        from .training import slices
+
+        return slices(self.store, _run_id(run), column)
+
+    def out_of_fold(self, run: dict | str | int) -> pl.DataFrame:
+        """Row number, fold, actual value and out-of-fold prediction, for your own diagnostics."""
+        import polars as pl
+
+        from .training import get_run
+
+        return pl.read_parquet(
+            self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof.parquet"
+        )
+
+    def final_evaluation(self, run: dict | str | int, by: str = "") -> dict:
+        from .training import final_evaluation
+
+        return final_evaluation(self.store, _run_id(run), by)
+
+    def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
+        """Score a file or an imported table. Options: output, contract, run_key."""
+        from .export import score_table_file
+        from .scoring import Scorer, score_file
+        from .training import get_run
+
+        run_id = get_run(self.store, _run_id(run))["id"]
+        scorer = Scorer(self.store.path / "runs" / run_id, f"run {run_id}")
+        if str(source) in self.store.manifest()["tables"]:
+            return score_table_file(self.store, scorer, str(source), Path(out), **options)
+        return score_file(scorer, source, out, **options)
+
+    def export(self, run: dict | str | int, out: str | Path | None = None, **options: Any) -> dict:
+        """Write a standalone Python project. Options: score_table, output, contract."""
+        from .export import export_run
+
+        return export_run(self.store, _run_id(run), out, **options)
+
+    # ---- operations
+
+    def register(self, run: dict | str | int, name: str) -> dict:
+        from .registry import register
+
+        return register(self.store, _run_id(run), name)
+
+    def models(self) -> list[dict]:
+        from .registry import list_models
+
+        return list_models(self.store)
+
+    def promote(self, name: str, version: int, *, by: str, reason: str, waive: bool = False) -> dict:
+        from .registry import promote
+
+        return promote(self.store, name, version, by=by, reason=reason, waive=waive)
+
+    def rollback(self, name: str, *, by: str, reason: str, to: int | None = None) -> dict:
+        from .registry import rollback
+
+        return rollback(self.store, name, by=by, reason=reason, to=to)
+
+    def drift(self, model: str, source: str | Path, **options: Any) -> dict:
+        """Compare new rows with the rows a registered model was trained on."""
+        from .actions import drift_check
+
+        return drift_check(self.store, model=model, source=str(source), **options)
+
+
+def _run_id(run: dict | str | int) -> str | int:
+    return run["id"] if isinstance(run, dict) else run
+
+
+def create(path: str | Path, task: str = "analysis", name: str | None = None) -> Project:
+    """Start a project in a new folder. Task: analysis, classification or regression."""
+    Store.create(path, task, name)
+    return Project(path)
+
+
+def open(path: str | Path = ".") -> Project:
+    return Project(path)

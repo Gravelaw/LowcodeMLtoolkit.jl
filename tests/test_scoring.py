@@ -1,0 +1,184 @@
+"""One model gives one answer, whichever way the rows arrive."""
+
+import json
+
+import polars as pl
+import pytest
+from conftest import people
+from fastapi.testclient import TestClient
+
+from lowcodeml import PipelineError
+from lowcodeml.scoring import Scorer
+from lowcodeml.serve import create_app
+from lowcodeml.stream import FileSource, JsonlSink, run_stream
+
+
+@pytest.fixture
+def model(split):
+    """A registered model folder with a derived column."""
+    split.steps("people", [{"op": "derive", "name": "ratio", "formula": "income / 10"}])
+    split.split("people")
+    split.register(split.train("lightgbm", params={"n_estimators": 20}), "churn")
+    return split.store.path / "models" / "churn" / "0001"
+
+
+@pytest.fixture
+def new_rows(tmp_path):
+    """Rows the model never saw, without the answer, as a file and as JSON records."""
+    frame = (
+        people(60, seed=9)
+        .drop("left")
+        .with_columns(pl.col("day").cast(pl.String), id=pl.int_range(1000, 1060))
+    )
+    frame.write_csv(tmp_path / "new.csv")
+    frame.write_parquet(tmp_path / "new.parquet")
+    return tmp_path / "new.csv", frame.to_dicts()
+
+
+def test_file_records_stream_and_service_agree(split, model, new_rows, tmp_path):
+    path, records = new_rows
+    split.predict(1, path, tmp_path / "out.csv", output="both")
+    split.predict(1, tmp_path / "new.parquet", tmp_path / "out.parquet", output="both")
+    expected = pl.read_csv(tmp_path / "out.csv").to_dicts()
+    assert pl.read_parquet(tmp_path / "out.parquet").to_dicts() == expected
+
+    scorer = Scorer(model)
+    assert scorer.records(records)[0] == expected
+    assert [scorer.records([r])[0][0] for r in records] == expected
+
+    with TestClient(create_app(model)) as client:
+        assert client.post("/v1/predict", json={"rows": records}).json()["predictions"] == expected
+
+    (tmp_path / "in.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    source = FileSource(tmp_path / "in.jsonl", tmp_path / "at.json")
+    run_stream(
+        scorer, source, JsonlSink(tmp_path / "s.jsonl"), JsonlSink(tmp_path / "bad.jsonl"), follow=False
+    )
+    streamed = [json.loads(line) for line in (tmp_path / "s.jsonl").read_text().splitlines()]
+    assert [{k: r[k] for k in expected[0]} for r in streamed] == expected
+
+
+def test_scoring_answers_every_row(split, tmp_path, csv):
+    split.steps(
+        "people", [{"op": "filter", "formula": "income < 30"}, {"op": "dedupe", "columns": ["branch"]}]
+    )
+    split.split("people", folds=2, test_size=0)
+    split.train("logistic")
+    assert split.predict(1, csv, tmp_path / "out.csv")["rows"] == 400
+
+
+def test_bad_values_stop_the_file_and_leave_no_output(split, tmp_path):
+    split.train("logistic")
+    (tmp_path / "bad.csv").write_text("id,age,income,city\n1,30,40,Rome\n2,old,40,Rome\n")
+    with pytest.raises(PipelineError) as refused:
+        split.predict(1, tmp_path / "bad.csv", tmp_path / "out.csv")
+    assert refused.value.details[0] == {"row": 2, "column": "age", "message": "does not fit type number"}
+    (tmp_path / "bad.csv").write_text("id,age\n1,30\n")
+    with pytest.raises(PipelineError, match="Missing columns: income, city"):
+        split.predict(1, tmp_path / "bad.csv", tmp_path / "out.csv")
+    assert not list(tmp_path.glob("*out.csv*"))
+
+
+def test_unknown_labels_are_reported(split, new_rows):
+    split.train("logistic")
+    row = {**new_rows[1][0], "city": "Paris"}
+    assert (
+        Scorer(split.store.path / "runs/0001").records([row])[1][-1].startswith("city: 1 value(s) never seen")
+    )
+
+
+def test_output_contract(split, new_rows, tmp_path):
+    split.train("logistic")
+    example = tmp_path / "example.csv"
+    ids = [r["id"] for r in new_rows[1]]
+    pl.DataFrame({"Answer": [0] * 60, "id": ids}).write_csv(example)
+    split.predict(1, new_rows[0], tmp_path / "out.csv", contract=example)
+    assert pl.read_csv(tmp_path / "out.csv").columns == ["Answer", "id"]
+    pl.DataFrame({"id": [*ids[1:], 5], "Answer": [0] * 60}).write_csv(example)
+    with pytest.raises(PipelineError, match="1 missing, 1 unexpected"):
+        split.predict(1, new_rows[0], tmp_path / "out.csv", contract=example)
+
+
+def test_run_key_does_not_redo_finished_work(split, new_rows, tmp_path):
+    split.train("logistic")
+    out = tmp_path / "out.csv"
+    first = split.predict(1, new_rows[0], out, run_key="june")
+    assert not first["unchanged"]
+    assert split.predict(1, new_rows[0], out, run_key="june")["unchanged"]
+    out.write_text("damaged")
+    assert not split.predict(1, new_rows[0], out, run_key="june")["unchanged"]
+
+
+def test_tables_with_a_title_row_or_unnamed_columns_can_be_scored(split, tmp_path):
+    """The project's own copy is read with the settings found at import, not detected again."""
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    for row in (["id", "age", "income", "city", None], [1, 30, 40, "Rome", "x"], [2, None, 50, "Oslo", "y"]):
+        book.active.append(row)
+    book.save(tmp_path / "b.xlsx")
+    (tmp_path / "c.csv").write_text("My report\nid;age;income;city\n1;30;40;Rome\n2;;50;Oslo\n")
+    split.train("logistic")
+    split.add(tmp_path / "b.xlsx", "book", like="people")
+    split.add(tmp_path / "c.csv", "titled", like="people", header_row=2)
+    outputs = []
+    for table in ("book", "titled"):
+        split.predict(1, table, tmp_path / f"{table}.csv", output="probability")
+        outputs.append((tmp_path / f"{table}.csv").read_bytes())
+    assert outputs[0] == outputs[1]
+
+
+def test_stream_resumes_and_rejects(model, new_rows, tmp_path):
+    source, out, bad = tmp_path / "in.jsonl", tmp_path / "out.jsonl", tmp_path / "bad.jsonl"
+    lines = [json.dumps(r) for r in new_rows[1][:4]]
+    scorer = Scorer(model)
+
+    def go() -> dict:
+        reader = FileSource(source, tmp_path / "at.json")
+        return run_stream(scorer, reader, JsonlSink(out), JsonlSink(bad), follow=False)
+
+    source.write_text(f"{lines[0]}\nnot json\n{{}}\n{lines[1]}\n{lines[2][:20]}")
+    assert go() == {"scored": 2, "rejected": 2, "batches": 1}  # the half-written line waits
+    with open(source, "a") as handle:
+        handle.write(f"{lines[2][20:]}\n")
+    out.write_text(out.read_text() + '{"torn": ')  # as after a power cut
+    assert go()["scored"] == 1
+    assert go()["scored"] == 0
+    assert [json.loads(x)["id"] for x in out.read_text().splitlines()] == [1000, 1001, 1002]
+    reasons = [json.loads(x)["reason"] for x in bad.read_text().splitlines()]
+    assert "not valid JSON" in reasons[0]
+    source.write_text("{}\n")
+    with pytest.raises(PipelineError):  # another file under the same name
+        go()
+
+
+def test_service_limits_and_key(model, new_rows):
+    with TestClient(create_app(model, api_key="secret")) as client:
+        assert client.get("/health").status_code == 200
+        assert client.post("/v1/predict", json={"rows": new_rows[1]}).status_code == 401
+        client.headers["Authorization"] = "Bearer secret"
+        incomplete = client.post("/v1/predict", json={"rows": [{"age": 3}]})
+        assert incomplete.status_code == 422
+        assert {"row": 1, "column": "income", "message": "column is missing"} in incomplete.json()["errors"]
+        assert client.post("/v1/predict", json={"rows": new_rows[1], "strict": True}).status_code == 422
+        too_many = [{"age": 1}] * 10_001
+        assert client.post("/v1/predict", json={"rows": too_many}).status_code == 413
+        assert client.get("/v1/schema").json()["target"] == "left"
+        assert 'requests_total{status="422"} 2' in client.get("/metrics").text
+
+
+def test_service_on_a_public_address_needs_a_key(model):
+    from lowcodeml.serve import serve
+
+    with pytest.raises(PipelineError, match="API key is required"):
+        serve(model, "0.0.0.0")
+
+
+def test_predictions_use_the_words_of_the_training_file(split, new_rows, tmp_path):
+    """yes/no is read as a boolean, but the answer must be yes or no again, not true or false."""
+    assert split.split("people", positive="yes")["classes"] == ["false", "true"]
+    split.train("logistic")
+    split.predict(1, new_rows[0], tmp_path / "out.csv", output="both")
+    out = pl.read_csv(tmp_path / "out.csv")
+    assert set(out["left"]) == {"yes", "no"}
+    assert ((out["left"] == "yes") == (out["left_probability"] >= 0.5)).all()

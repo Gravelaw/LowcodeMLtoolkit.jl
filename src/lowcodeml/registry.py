@@ -1,0 +1,535 @@
+"""Registered models: versioned, checkable bundles, a production pointer with rollback, and drift checks."""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from . import data as tables
+from . import portable as core
+from .portable import ROW, PipelineError
+from .project import Store, check_name, now, read_json, write_json
+from .scoring import Scorer
+from .training import get_run, get_split
+
+BUNDLE_FORMAT = 1
+GOLDEN_ROWS = 20
+MIN_DRIFT_ROWS = 1000
+
+
+# ---- making a bundle
+
+
+def register(store: Store, run_id: str | int, name: str) -> dict:
+    """Package a run as the next version of a model. A version never changes afterwards."""
+    name = check_name(name, "model name")
+    run = get_run(store, run_id)
+    source = store.path / "runs" / run["id"]
+    split = get_split(store, run["split"])
+    (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
+    with store.new_folder(f"models/{name}") as work:
+        for file in ("model.json", "portable.py", "steps.py"):
+            if (source / file).is_file():
+                shutil.copyfile(source / file, work / file)
+        scorer = Scorer(work, name)
+        dev = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet")
+        raw = _raw_inputs(store, split, scorer, dev[ROW])
+        write_json(work / "golden.json", _golden(scorer, raw))
+        oof = pl.read_parquet(source / "oof.parquet")["predicted"]
+        write_json(work / "baseline.json", make_baseline(raw.drop(ROW), oof))
+        evaluation = next((e for e in split["evaluations"] if e["run"] == run["id"] and "scores" in e), None)
+        manifest = {
+            "bundle_format": BUNDLE_FORMAT,
+            "name": name,
+            "created": now(),
+            "run": run["id"],
+            "label": run["label"],
+            "task": run["task"],
+            "inputs": scorer.spec["inputs"],
+            "target": scorer.spec["target"],
+            "classes": scorer.spec.get("labels") or scorer.spec["classes"],
+            "threshold": scorer.spec["threshold"],
+            "metric": run["metric"],
+            "validation": {m: v["mean"] for m, v in run["summary"].items()},
+            "test": evaluation and evaluation["scores"],
+            "lineage": {
+                "source": tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"],
+                "table": run["table"],
+                "snapshot": run["snapshot"],
+                "split": run["split"],
+                "split_checksum": run["split_checksum"],
+                "portable_sha256": run["portable_sha256"],
+            },
+            "environment": run["environment"],
+            "seed": scorer.spec["seed"],
+            "runs_project_code": scorer.needs_code,
+            "notes": run["notes"],
+        }
+        (work / "CARD.md").write_text(_card(manifest, run, split), encoding="utf-8", newline="\n")
+        files = sorted(p for p in work.iterdir() if p.is_file())
+        manifest["files"] = {p.name: core.sha256_file(p) for p in files}
+        write_json(work / "manifest.json", manifest)
+    version = int(store.last_folder)
+    store.audit("model registered", model=name, version=version, run=run["id"])
+    return {"version": version, **manifest}
+
+
+def _raw_inputs(store: Store, split: dict, scorer: Scorer, rows: pl.Series) -> pl.DataFrame:
+    """Typed input columns of the development rows, before table steps."""
+    inputs = scorer.spec["inputs"]
+    snapshot = store.path / "data" / split["snapshot"]
+    meta = read_json(snapshot / "meta.json")
+    lf = core.cast_table(core.scan(snapshot / meta["file"], meta["dialect"]), inputs)
+    return lf.join(rows.to_frame().lazy(), on=ROW, how="semi").sort(ROW).collect()
+
+
+def _golden(scorer: Scorer, raw: pl.DataFrame) -> dict:
+    """Input rows with known answers, to prove that a bundle predicts the same on another machine.
+
+    Each column is shuffled on its own, so no golden row is a real person or record.
+    """
+    rng = np.random.default_rng(0)
+    mixed = [raw[c][rng.integers(0, raw.height, GOLDEN_ROWS)].alias(c) for c in raw.columns if c != ROW]
+    rows = tables.json_rows(pl.DataFrame(mixed))
+    frame, _ = _records(scorer, rows)
+    predicted, _ = core.predict_pipeline(scorer.fitted, frame)
+    return {"rows": rows, "predicted": predicted.tolist()}
+
+
+def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
+    from .scoring import records_to_frame
+
+    frame, notes = records_to_frame(rows, scorer.spec["inputs"])
+    return scorer.frame(frame.lazy()), notes
+
+
+def _card(manifest: dict, run: dict, split: dict) -> str:
+    def line(name: str, scores: dict | None) -> str:
+        return (
+            f"| {name} | "
+            + (", ".join(f"{k} {v:.4g}" for k, v in scores.items()) if scores else "not done")
+            + " |"
+        )
+
+    top = ", ".join(r["feature"] for r in run["explanation"]["permutation"][:5])
+    lineage = manifest["lineage"]
+    warnings = split["warnings"] + manifest["notes"]
+    return "\n".join(
+        [
+            f"# {manifest['name']}",
+            "",
+            f"{run['label']} predicting **{manifest['target']}** ({run['task']}).",
+            "",
+            "| Scores | |",
+            "| --- | --- |",
+            line(f"Validation ({len(run['folds'])} folds)", manifest["validation"]),
+            line("Final test", manifest["test"]),
+            "",
+            f"- Trained on `{lineage['source']['name']}` (SHA-256 `{lineage['source']['sha256'][:16]}…`), {run['rows']:,} rows",
+            f"- Split: {split['settings']}",
+            f"- Relies most on: {top}",
+            f"- Needs these columns: {', '.join(manifest['inputs'])}",
+            "",
+            "## Known limits",
+            "",
+            *([f"- {w}" for w in warnings] or ["- None recorded."]),
+            "",
+        ]
+    )
+
+
+# ---- checking and moving bundles
+
+
+def verify(folder: str | Path) -> dict:
+    """Check every file's checksum and that the known rows still get their known answers."""
+    folder = Path(folder)
+    manifest = _read_manifest(folder)
+    for name, sha in manifest["files"].items():
+        if not (folder / name).is_file() or core.sha256_file(folder / name) != sha:
+            raise PipelineError(
+                f"{name} is missing or was changed after the model was registered.", "integrity"
+            )
+    scorer = Scorer(folder, manifest["name"])
+    golden = read_json(folder / "golden.json")
+    frame, _ = _records(scorer, golden["rows"])
+    predicted, _ = core.predict_pipeline(scorer.fitted, frame)
+    gap = float(np.max(np.abs(predicted - np.array(golden["predicted"])) / np.maximum(1, np.abs(predicted))))
+    if gap > 1e-9:
+        raise PipelineError(
+            f"The known rows get different predictions here (largest gap {gap:.2g}).", "integrity"
+        )
+    return {
+        "model": manifest["name"],
+        "files": len(manifest["files"]),
+        "golden_rows": len(golden["rows"]),
+        "gap": gap,
+    }
+
+
+def _read_manifest(folder: Path) -> dict:
+    if not (folder / "manifest.json").is_file():
+        raise PipelineError(f"No model bundle found in {folder}.", "not_found")
+    manifest = read_json(folder / "manifest.json")
+    if manifest.get("bundle_format") != BUNDLE_FORMAT:
+        raise PipelineError("This bundle was made by an incompatible version of lowcodeml.", "integrity")
+    return manifest
+
+
+def package(folder: Path, out: str | Path) -> Path:
+    """Write a bundle as one .lcml file (a zip) that can be moved to another machine."""
+    verify(folder)
+    out = Path(out)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(folder.iterdir()):
+            archive.write(path, path.name)
+    return out
+
+
+class OpenBundle:
+    """Open a bundle folder or .lcml file, verify it, and clean up afterwards."""
+
+    def __init__(self, path: str | Path, *, allow_code: bool = False):
+        path = Path(path)
+        self._temporary = None
+        if path.is_file():
+            self._temporary = tempfile.TemporaryDirectory(prefix="lowcodeml-")
+            folder = Path(self._temporary.name)
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    for member in archive.infolist():
+                        if "/" in member.filename or "\\" in member.filename or member.file_size > 2 << 30:
+                            raise PipelineError("The bundle contains an unexpected file.", "integrity")
+                        archive.extract(member, folder)
+            except zipfile.BadZipFile as error:
+                raise PipelineError(f"{path.name} is not a model bundle.", "integrity") from error
+            path = folder
+        self.folder = path
+        self.manifest = _read_manifest(path)
+        if self.manifest["runs_project_code"] and not allow_code:
+            raise PipelineError(
+                "This model runs Python code from its author (steps.py). Read that file, then allow it with "
+                "--allow-code.",
+                "code",
+            )
+        verify(path)
+        self.scorer = Scorer(path, self.manifest["name"])
+        self.baseline = read_json(path / "baseline.json")
+
+
+# ---- versions and production
+
+
+def version_folder(store: Store, name: str, version: int | str = "production") -> Path:
+    home = store.path / "models" / check_name(name, "model name")
+    if not home.is_dir():
+        raise PipelineError(f"No model named '{name}'.", "not_found")
+    if version == "production":
+        version = _pointer(home)["production"]
+        if version is None:
+            raise PipelineError(f"No version of '{name}' is in production.", "not_found")
+    folder = home / f"{int(version):04d}"
+    if not folder.is_dir():
+        raise PipelineError(f"'{name}' has no version {version}.", "not_found")
+    return folder
+
+
+def resolve(store: Store, reference: str) -> Path:
+    """`churn@3`, `churn@production` or plain `churn` (production)."""
+    name, _, version = reference.partition("@")
+    if version and version != "production" and not version.isdigit():
+        raise PipelineError(f"'{reference}' is not a model reference. Use name@3 or name@production.")
+    return version_folder(store, name, version or "production")
+
+
+def _pointer(home: Path) -> dict:
+    path = home / "production.json"
+    return read_json(path) if path.is_file() else {"production": None, "history": []}
+
+
+def list_models(store: Store) -> list[dict]:
+    out = []
+    for home in sorted(p for p in (store.path / "models").iterdir() if p.is_dir()):
+        pointer = _pointer(home)
+        versions = []
+        for folder in sorted(p for p in home.iterdir() if (p / "manifest.json").is_file()):
+            manifest = read_json(folder / "manifest.json")
+            versions.append(
+                {
+                    "version": int(folder.name),
+                    "production": int(folder.name) == pointer["production"],
+                    **{
+                        k: manifest[k]
+                        for k in ("run", "label", "created", "metric", "validation", "test", "inputs")
+                    },
+                }
+            )
+        if versions:
+            out.append({"name": home.name, "production": pointer["production"], "versions": versions})
+    return out
+
+
+def gates(store: Store, name: str, version: int) -> list[dict]:
+    """What must hold before a version goes to production. Each failed gate can be waived with a reason."""
+    folder = version_folder(store, name, version)
+    manifest = _read_manifest(folder)
+    checks = []
+
+    def check(gate: str, passed: bool, detail: str, waivable: bool = True) -> None:
+        checks.append({"gate": gate, "passed": bool(passed), "detail": detail, "waivable": waivable})
+
+    try:
+        result = verify(folder)
+        check("intact", True, f"{result['files']} files and {result['golden_rows']} known rows match", False)
+    except PipelineError as error:
+        check("intact", False, str(error), False)
+    evaluations = get_split(store, manifest["lineage"]["split"])["evaluations"]
+    mine = next((e for e in evaluations if e["run"] == manifest["run"] and "scores" in e), None)
+    if mine is None:
+        check("final evaluation", False, "The run was never scored on the test rows.")
+    else:
+        first = mine["number"] == 1
+        check("final evaluation", first, "Scored once on untouched test rows." if first else mine["warning"])
+    metric, run = manifest["metric"], get_run(store, manifest["run"])
+    from .training import _beats
+
+    better = _beats(run["summary"], run["baseline"], metric)
+    check("better than the average", better, f"{metric} {manifest['validation'][metric]:.4g}")
+    current = _pointer(folder.parent)["production"]
+    if current and current != version:
+        live = _read_manifest(version_folder(store, name, current))
+        if live["lineage"]["split_checksum"] != manifest["lineage"]["split_checksum"]:
+            check(
+                "not worse than production",
+                False,
+                "Validated on different rows, so the scores are not comparable.",
+            )
+        else:
+            old, new = live["validation"].get(metric), manifest["validation"][metric]
+            passed = old is not None and (new >= old if metric in core.HIGHER_IS_BETTER else new <= old)
+            check(
+                "not worse than production",
+                passed,
+                f"{metric}: version {current} {old}, version {version} {new:.4g}",
+            )
+    return checks
+
+
+def promote(store: Store, name: str, version: int, *, by: str, reason: str, waive: bool = False) -> dict:
+    """Make a version the production version. Failed gates stop it unless they are waived."""
+    if not by.strip() or not reason.strip():
+        raise PipelineError("Say who is promoting the model and why.")
+    checks = gates(store, name, version)
+    failed = [c for c in checks if not c["passed"]]
+    if any(not c["waivable"] for c in failed) or (failed and not waive):
+        raise PipelineError(
+            f"{len(failed)} gate(s) failed: " + "; ".join(f"{c['gate']} ({c['detail']})" for c in failed),
+            "gate",
+            failed,
+        )
+    waived = [c["gate"] for c in failed]
+    return _point(store, name, version, by=by, reason=reason, event="model promoted", waived=waived)
+
+
+def rollback(store: Store, name: str, *, by: str, reason: str, to: int | None = None) -> dict:
+    """Return to the previous production version, or to `to`, after checking that its files are intact."""
+    if not by.strip() or not reason.strip():
+        raise PipelineError("Say who is rolling back and why.")
+    pointer = _pointer(version_folder(store, name, 1).parent)
+    earlier = [h["version"] for h in pointer["history"] if h["version"] != pointer["production"]]
+    target = to if to is not None else (earlier[-1] if earlier else None)
+    if target is None:
+        raise PipelineError(f"'{name}' has no earlier production version to return to.", "gate")
+    verify(version_folder(store, name, target))
+    return _point(store, name, target, by=by, reason=reason, event="model rolled back", waived=[])
+
+
+def _point(
+    store: Store, name: str, version: int, *, by: str, reason: str, event: str, waived: list[str]
+) -> dict:
+    home = version_folder(store, name, version).parent
+    pointer = _pointer(home)
+    before = pointer["production"]
+    pointer["production"] = version
+    pointer["history"].append(
+        {"version": version, "time": now(), "by": by, "reason": reason, "waived": waived}
+    )
+    store.audit(event, model=name, version=version, before=before, by=by, reason=reason, waived=waived)
+    write_json(home / "production.json", pointer)
+    return {"model": name, "production": version, "before": before, "waived": waived}
+
+
+# ---- drift
+
+
+def make_baseline(raw: pl.DataFrame, predicted: pl.Series) -> dict:
+    """Shape of the training data: frozen bins and shares, so later data is measured on the same scale."""
+    columns = {c: _shape(raw[c]) for c in raw.columns}
+    return {"rows": raw.height, "columns": columns, "prediction": _shape(predicted)}
+
+
+def _numbers(column: pl.Series) -> np.ndarray:
+    return core._as_float(column.drop_nulls())
+
+
+def _shape(column: pl.Series) -> dict:
+    missing = column.null_count() / max(column.len(), 1)
+    if core._is_numeric(column.dtype):
+        values = _numbers(column)
+        edges = np.unique(np.quantile(values, np.linspace(0, 1, 11)[1:-1])) if len(values) else np.array([])
+        share = np.bincount(np.searchsorted(edges, values, side="left"), minlength=len(edges) + 1) / max(
+            len(values), 1
+        )
+        return {"kind": "number", "missing": missing, "edges": edges.tolist(), "share": share.tolist()}
+    counts = column.drop_nulls().cast(pl.String).value_counts(sort=True)
+    unique = counts.height
+    if unique > 0.5 * max(column.len(), 1) and unique > 50:
+        return {"kind": "identifier", "missing": missing}
+    top = counts.head(30)
+    total = max(int(counts["count"].sum() or 0), 1)
+    share = dict(zip(top[column.name].to_list(), (top["count"] / total).to_list(), strict=True))
+    return {
+        "kind": "category",
+        "missing": missing,
+        "share": share,
+        "other": max(0.0, 1 - sum(share.values())),
+    }
+
+
+def _psi(expected: np.ndarray, actual: np.ndarray) -> float:
+    e, a = np.maximum(expected, 1e-4), np.maximum(actual, 1e-4)
+    return float(np.sum((a - e) * np.log(a / e)))
+
+
+def _compare_shape(name: str, base: dict, column: pl.Series, warn: float, alert: float) -> dict:
+    missing = column.null_count() / max(column.len(), 1)
+    row = {
+        "column": name,
+        "missing_before": base["missing"],
+        "missing_now": missing,
+        "psi": None,
+        "status": "ok",
+    }
+    if base["kind"] == "identifier":
+        return {
+            **row,
+            "status": "skipped",
+            "note": "Almost every value is different, so a shift means nothing.",
+        }
+    if base["kind"] == "number":
+        values = _numbers(column)
+        edges = np.array(base["edges"])
+        actual = np.bincount(np.searchsorted(edges, values, side="left"), minlength=len(edges) + 1)
+        row["psi"] = _psi(np.array(base["share"]), actual / max(len(values), 1))
+    else:
+        text = column.drop_nulls().cast(pl.String)
+        counts = dict(text.value_counts().iter_rows())
+        total = max(sum(counts.values()), 1)
+        known = [counts.pop(k, 0) / total for k in base["share"]]
+        row["psi"] = _psi(
+            np.array([*base["share"].values(), base["other"]]),
+            np.array([*known, sum(counts.values()) / total]),
+        )
+        if base["other"] == 0 and counts:
+            row["new_values"] = sorted(counts, key=lambda k: -counts[k])[:5]
+    if row["psi"] >= alert or missing - base["missing"] >= 0.2:
+        row["status"] = "alert"
+    elif row["psi"] >= warn or missing - base["missing"] >= 0.05 or row.get("new_values"):
+        row["status"] = "warning"
+    return row
+
+
+def drift(
+    scorer: Scorer,
+    baseline: dict,
+    lf: pl.LazyFrame,
+    *,
+    warn: float = 0.1,
+    alert: float = 0.25,
+    min_rows: int = MIN_DRIFT_ROWS,
+) -> dict:
+    """Compare new rows with the training data. Small samples are refused, because PSI is noisy there."""
+    raw = core.cast_table(lf, scorer.spec["inputs"]).collect()
+    if raw.height < min_rows:
+        return {
+            "status": "too few rows",
+            "rows": raw.height,
+            "message": f"{raw.height:,} rows are too few to judge drift; {min_rows:,} are needed.",
+            "columns": [],
+        }
+    ids = scorer.spec.get("id")
+    columns = [
+        _compare_shape(c, baseline["columns"][c], raw[c], warn, alert)
+        for c in scorer.spec["inputs"]
+        if c != ids
+    ]
+    frame = core.apply_steps(raw, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
+    predicted, _ = core.predict_pipeline(scorer.fitted, frame)
+    prediction = _compare_shape(
+        "(prediction)", baseline["prediction"], pl.Series("p", predicted), warn, alert
+    )
+    found = [*columns, prediction]
+    status = (
+        "alert"
+        if any(c["status"] == "alert" for c in found)
+        else ("warning" if any(c["status"] == "warning" for c in found) else "ok")
+    )
+    columns.sort(key=lambda c: -(c["psi"] or 0))
+    return {
+        "status": status,
+        "rows": raw.height,
+        "training_rows": baseline["rows"],
+        "prediction": prediction,
+        "columns": columns,
+        "limits": {"warning": warn, "alert": alert},
+        "checked": now(),
+    }
+
+
+def lineage(store: Store, prediction_file: str | Path) -> dict:
+    """From a prediction file back to the model, run, split and training data."""
+    path = Path(prediction_file)
+    sidecar = path.with_name(path.name + ".manifest.json")
+    if not sidecar.is_file():
+        raise PipelineError(f"{sidecar.name} is missing, so the origin of this file is unknown.", "not_found")
+    record = read_json(sidecar)
+    if core.sha256_file(path) != record["output_sha256"]:
+        raise PipelineError("The prediction file was changed after it was written.", "integrity")
+    runs = [
+        p.parent
+        for p in (store.path / "runs").glob("*/model.json")
+        if core.sha256_file(p) == record["model_sha256"]
+    ]
+    if not runs:
+        raise PipelineError("The model that made this file is not in this project.", "not_found")
+    run = get_run(store, runs[0].name)
+    split = get_split(store, run["split"])
+    versions = [
+        {"model": m["name"], "version": v["version"], "production": v["production"]}
+        for m in list_models(store)
+        for v in m["versions"]
+        if v["run"] == run["id"]
+    ]
+    approvals = [
+        e
+        for e in store.audit_log()
+        if e["event"].startswith("model ")
+        and e.get("version")
+        and any(e["model"] == v["model"] and e["version"] == v["version"] for v in versions)
+    ]
+    return {
+        "predictions": {k: record[k] for k in ("created", "input", "input_sha256", "rows", "output_sha256")},
+        "run": {k: run[k] for k in ("id", "created", "label", "metric", "summary", "environment")},
+        "training_data": tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"],
+        "steps": split["steps"],
+        "split": {"id": split["id"], "checksum": split["checksum"], **split["settings"]},
+        "test_evaluations": split["evaluations"],
+        "registered": versions,
+        "approvals": approvals,
+        "audit_log_intact": store.audit_intact(),
+    }

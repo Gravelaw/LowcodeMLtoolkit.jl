@@ -1,80 +1,35 @@
-name: ci
+name: CI
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  execution-policy:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      enabled: ${{ steps.policy.outputs.enabled }}
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - name: Select hosted or local execution
-        id: policy
-        run: node scripts/ci/hosted-policy.mjs
-
-  web:
-    needs: execution-policy
-    if: needs.execution-policy.outputs.enabled == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          node-version: 25
-      - run: npm install
-      - run: npm run test:local-ci
-      - run: npm run validate:contracts
-      - run: npm run build
-      - run: npm run test
-      - run: git diff --check
-
-  julia:
-    needs: execution-policy
-    if: needs.execution-policy.outputs.enabled == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: julia-actions/setup-julia@v2
-        with:
-          version: "1.12"
-      - run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
-      - run: julia --project=. tests/julia/runtests.jl
-
-  debian-release-gate:
-    needs: execution-policy
-    if: needs.execution-policy.outputs.enabled == 'true' && github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    # A fresh hosted depot plus the full Docker-backed release suite exceeded
-    # the previous 90-minute job ceiling without an assertion failure.
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 25
-      - uses: julia-actions/setup-julia@v2
-        with:
-          version: "1.12"
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium
-      - run: npm run verify:release
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: debian-release-verification-${{ github.event.pull_request.head.sha }}
-          path: artifacts/release-verification/latest
-          if-no-files-found: error
-
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      # --locked fails when uv.lock does not match pyproject.toml. The gpu extra is not installed.
+      - run: uv sync --locked
+      - run: uv run --no-sync ruff check
+      - run: uv run --no-sync pytest

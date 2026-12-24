@@ -1,0 +1,704 @@
+"""Splitting, training, tuning, comparing and the one recorded look at the test rows."""
+
+from __future__ import annotations
+
+import itertools
+import os
+import platform
+import shutil
+import sys
+import threading
+import time
+from collections.abc import Callable
+from importlib import metadata
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import psutil
+
+from . import data as tables
+from . import portable as core
+from .portable import FOLD, ROW, TEST, PipelineError
+from .project import Store, digest, now, read_json, write_json
+
+Progress = Callable[[str, float | None], None]
+DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse"}
+METRICS = {
+    "classification": ["log_loss", "roc_auc", "pr_auc", "brier", "accuracy", "f1", "precision", "recall"],
+    "regression": ["rmse", "mae", "r2", "rmsle"],
+}
+MAX_TRIALS = 200
+SMALL_TABLE = 10_000  # rows
+
+
+def silent(stage: str, share: float | None = None) -> None:
+    """Default progress callback."""
+
+
+# ---- split
+
+
+def make_split(
+    store: Store,
+    table: str,
+    strategy: str | None = None,
+    *,
+    folds: int = 5,
+    test_size: float = 0.2,
+    seed: int = 42,
+    positive: str | None = None,
+) -> dict:
+    """Set test rows aside and assign the others to folds. The two parts are written to separate files."""
+    manifest = store.manifest()
+    task = manifest["task"]
+    roles = store.table_entry(table)["roles"]
+    by_role = {r: c for c, r in roles.items()}
+    target = by_role.get("target")
+    if not target:
+        raise PipelineError("Choose the target column first: the column you want to predict.", "no_target")
+    if task == "analysis":
+        raise PipelineError(
+            "Set the project task to classification or regression before splitting.", "no_task"
+        )
+
+    default = "stratified" if task == "classification" else "random"
+    natural = "group" if "group" in by_role else "time" if "time" in by_role else default
+    strategy = strategy or natural
+    warnings = []
+    if strategy in ("random", "stratified") and natural in ("group", "time"):
+        warnings.append(
+            f"'{by_role[natural]}' is marked as the {natural} column, but the split ignores it. Scores can look too good."
+        )
+    for role in ("group", "time"):
+        if strategy == role and role not in by_role:
+            raise PipelineError(f"A {role} split needs a column with the role '{role}'.")
+    if strategy == "stratified" and task != "classification":
+        raise PipelineError("A stratified split needs a classification target.")
+
+    settings = {"strategy": strategy, "folds": folds, "test_size": test_size, "seed": seed}
+    if strategy in ("group", "time"):
+        settings[strategy] = by_role[strategy]
+    view = tables.view_path(store, table)
+    # Only the columns that decide membership are read here; the rows are written out as a stream below.
+    deciding = {target, *(by_role[r] for r in ("group", "time") if r in by_role)}
+    df = pl.read_parquet(view, columns=[ROW, *deciding])
+    before = df.height
+    df = df.filter(pl.col(target).is_not_null())
+    if before > df.height:
+        warnings.append(f"{before - df.height:,} rows without a target value are not used.")
+    labels = _spelling(store, table, target) if df[target].dtype == pl.Boolean else None
+    if labels and positive in labels.values():
+        positive = next(k for k, v in labels.items() if v == positive)
+    classes = _classes(df[target], positive) if task == "classification" else None
+    if task == "regression" and not (df[target].dtype.is_numeric()):
+        raise PipelineError(f"The target '{target}' is not numeric. Change its type or use classification.")
+    if (
+        strategy == "time"
+        and not df[by_role["time"]].dtype.is_temporal()
+        and not df[by_role["time"]].dtype.is_numeric()
+    ):
+        raise PipelineError(f"The time column '{by_role['time']}' must be a date or a number.")
+
+    folds_of_rows = core.assign_folds(df, settings, target)
+    checksum = core.folds_checksum(df[ROW].to_numpy(), folds_of_rows)
+    entry = store.table_entry(table)
+    split_id = digest([checksum, view.name, entry["snapshot"], settings, target, classes])
+    counts = np.bincount(folds_of_rows + 1, minlength=2)
+    record = {
+        "id": split_id,
+        "created": now(),
+        "table": table,
+        "snapshot": entry["snapshot"],
+        "source_sha256": tables.table_meta(store, table)["source"]["sha256"],
+        "view": view.name,
+        "types": tables.table_types(store, table),
+        "steps": entry["steps"],
+        "target": target,
+        "classes": classes,
+        "labels": [labels[c] for c in classes] if classes and labels else None,
+        "settings": settings,
+        "checksum": checksum,
+        "rows": {
+            "dev": int((folds_of_rows != TEST).sum()),
+            "test": int(counts[0]),
+            "folds": counts[1:].tolist(),
+        },
+        "excluded": before - df.height,
+        "warnings": warnings,
+    }
+    with store.new_folder("splits", split_id) as work:
+        membership = df.select(ROW).with_columns(pl.Series(FOLD, folds_of_rows)).lazy()
+        labelled = pl.scan_parquet(view).join(membership, on=ROW, how="inner", maintain_order="left")
+        labelled.filter(pl.col(FOLD) != TEST).sink_parquet(work / "dev.parquet")
+        labelled.filter(pl.col(FOLD) == TEST).drop(FOLD).sink_parquet(work / "test.parquet")
+        write_json(work / "split.json", record)
+    store.update(lambda m: m.update(active_split={"id": split_id, "table": table}))
+    store.audit(
+        "split created", split=split_id, table=table, checksum=checksum, test_rows=record["rows"]["test"]
+    )
+    return get_split(store, split_id)
+
+
+def _spelling(store: Store, table: str, target: str) -> dict[str, str] | None:
+    """How the file writes yes and no, so predictions use the same words: {"false": "No", "true": "Yes"}."""
+    lf = tables.source_scan(store, table)
+    if lf.collect_schema().get(target) != pl.String:
+        return None
+    written = lf.select(
+        core.cast_expr(target, "boolean", pl.String()).cast(pl.String).alias("k"),
+        core.clean_text(target).alias("v"),
+    )
+    counts = written.drop_nulls().group_by("k", "v").len().sort("len", "v").collect()
+    words = dict(counts.select("k", "v").iter_rows())  # the most common spelling comes last and wins
+    return words if len(words) == 2 else None
+
+
+def _classes(column: pl.Series, positive: str | None) -> list[str]:
+    values = sorted(column.cast(pl.String).unique().to_list())
+    if len(values) != 2:
+        shown = ", ".join(values[:6])
+        raise PipelineError(
+            f"The target has {len(values)} different values ({shown}). Only two-class targets are supported.",
+            "classes",
+        )
+    if positive is not None and str(positive) not in values:
+        raise PipelineError(f"'{positive}' is not a value of the target. Values: {', '.join(values)}.")
+    chosen = str(positive) if positive is not None else values[1]
+    return [v for v in values if v != chosen] + [chosen]
+
+
+def get_split(store: Store, split_id: str | None = None) -> dict:
+    if split_id is None:
+        active = store.manifest().get("active_split")
+        if not active:
+            raise PipelineError("Split the data first.", "no_split")
+        split_id = active["id"]
+    path = store.path / "splits" / split_id
+    if not (path / "split.json").is_file():
+        raise PipelineError(f"Split {split_id} not found.", "not_found")
+    split = read_json(path / "split.json")
+    split["evaluations"] = _evaluations(path)
+    entry = store.manifest()["tables"].get(split["table"], {})
+    same = entry.get("snapshot") == split["snapshot"] and entry.get("steps") == split["steps"]
+    split["stale"] = not (same and tables.table_types(store, split["table"]) == split["types"])
+    return split
+
+
+def _evaluations(folder: Path) -> list[dict]:
+    path = folder / "evaluations.json"
+    return read_json(path) if path.exists() else []
+
+
+# ---- features
+
+
+def feature_choice(
+    store: Store, split: dict, features: list[str] | None = None
+) -> tuple[list[str], list[str]]:
+    """Columns to model with, and notes on columns that were left out."""
+    frame = pl.scan_parquet(store.path / "splits" / split["id"] / "dev.parquet")
+    columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
+    roles = store.table_entry(split["table"])["roles"]
+    if features:
+        unknown = [f for f in features if f not in columns]
+        if unknown:
+            raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
+        if split["target"] in features:
+            raise PipelineError("The target cannot also be a feature.", "target_leak")
+        return list(features), []
+    chosen, notes = [], []
+    for column in columns:
+        role = roles.get(column)
+        if column == split["target"] or role in ("id", "ignore", "group", "time", "target"):
+            continue
+        if role is None and split["types"].get(column) == "text":
+            notes.append(f"'{column}' is free text and was left out. Give it the role 'feature' to use it.")
+            continue
+        chosen.append(column)
+    if not chosen:
+        raise PipelineError("There are no feature columns left to train on.", "no_features")
+    return chosen, notes
+
+
+def scoring_plan(
+    steps: list[dict], needed: set[str], types: dict[str, str], target: str
+) -> tuple[dict, list[dict]]:
+    """Only the raw columns and table steps that new rows really need."""
+    kept: list[dict] = []
+    needed = set(needed)
+    for step in reversed(steps):
+        reads = core.step_columns(step)
+        if step["op"] in core.ROW_REMOVING:
+            continue
+        if reads is None:  # a python step may read anything
+            needed |= {c for c in types if c != target}
+            kept.append(step)
+        elif step["op"] == "derive" and step["name"] in needed:
+            needed = (needed - {step["name"]}) | reads
+            kept.append(step)
+        elif step["op"] == "replace" and step["column"] in needed:
+            kept.append(step)
+    inputs = {c: types[c] for c in types if c in needed}
+    return inputs, kept[::-1]
+
+
+# ---- training
+
+
+def train(
+    store: Store,
+    model: str,
+    *,
+    params: dict | None = None,
+    grid: dict[str, list] | None = None,
+    prep: dict | None = None,
+    features: list[str] | None = None,
+    metric: str | None = None,
+    log_target: bool = False,
+    threshold: float | str = 0.5,
+    seed: int = 42,
+    threads: int | None = None,
+    split_id: str | None = None,
+    label: str = "",
+    progress: Progress = silent,
+) -> dict:
+    """Cross-validate one setting, or every combination in `grid`, then refit the best on all development rows.
+
+    `threshold` is a number, or "best_f1" to choose it from out-of-fold predictions.
+    """
+    started, clock = now(), time.perf_counter()
+    split = get_split(store, split_id)
+    if split["stale"]:
+        raise PipelineError(
+            "The table changed after this split was made (data, types or steps). Create a new split.",
+            "stale_split",
+        )
+    task = store.manifest()["task"]
+    metric = metric or DEFAULT_METRIC[task]
+    trials_params = _combinations({**(params or {})}, grid)
+    core.check_model(model, task, trials_params[0])
+    if log_target and task != "regression":
+        raise PipelineError("A log target only makes sense for regression.")
+    unknown = set(prep or {}) - set(core.DEFAULT_PREP)
+    if unknown:
+        raise PipelineError(f"Unknown preparation setting: {', '.join(sorted(unknown))}.")
+    if not (threshold == "best_f1" or (isinstance(threshold, int | float) and 0 < threshold < 1)):
+        raise PipelineError('threshold must be between 0 and 1, or "best_f1".')
+    chosen, notes = feature_choice(store, split, features)
+    roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
+    target, id_column = split["target"], roles.get("id")
+    inputs, steps = scoring_plan(
+        split["steps"], {*chosen, *filter(None, [id_column])}, split["types"], target
+    )
+    if threads is None:
+        # Small tables gain nothing from more threads, and idle threads fight with other programs.
+        threads = 1 if split["rows"]["dev"] < SMALL_TABLE else min(8, os.cpu_count() or 1)
+    spec = {
+        "task": task,
+        "target": target,
+        "target_type": split["types"].get(target, "category"),
+        "classes": split["classes"],
+        "labels": split["labels"],
+        "id": id_column,
+        "features": chosen,
+        "inputs": inputs,
+        "steps": steps,
+        "prep": {**core.DEFAULT_PREP, **(prep or {})},
+        "model": model,
+        "log_target": log_target,
+        "threshold": threshold if isinstance(threshold, int | float) else 0.5,
+        "split": split["settings"],
+        "seed": seed,
+        "threads": threads,
+    }
+    _check_metric(metric, task)
+    folder = store.path / "splits" / split["id"]
+    progress("Loading rows", None)
+    df = pl.read_parquet(folder / "dev.parquet", columns=[ROW, FOLD, target, *chosen])
+    k, total = split["settings"]["folds"], len(trials_params)
+
+    with PeakMemory() as memory:
+        trials, best = [], None
+        for number, trial_params in enumerate(trials_params):
+            trial_spec = {**spec, "params": core.check_model(model, task, trial_params)}
+            trial_clock = time.perf_counter()
+
+            def on_fold(done: int, of: int, number: int = number) -> None:
+                stage = (
+                    f"Trial {number + 1} of {total}, fold {done} of {of}"
+                    if total > 1
+                    else f"Fold {done} of {of}"
+                )
+                progress(stage, (number * k + done) / (total * k + 1))
+
+            scores, oof, actual, last = core.cross_validate(df, trial_spec, on_fold)
+            summary = core.summarize(scores)
+            if metric not in summary:
+                raise PipelineError(
+                    f"{metric} cannot be computed on every fold. Use fewer folds or another metric."
+                )
+            trials.append(
+                {
+                    "trial": number + 1,
+                    "params": trial_spec["params"],
+                    "mean": summary[metric]["mean"],
+                    "sd": summary[metric]["sd"],
+                    "seconds": round(time.perf_counter() - trial_clock, 3),
+                }
+            )
+            sign = -1 if metric in core.HIGHER_IS_BETTER else 1
+            if best is None or sign * summary[metric]["mean"] < best["rank"]:
+                best = {
+                    "rank": sign * summary[metric]["mean"],
+                    "number": number + 1,
+                    "spec": trial_spec,
+                    "scores": scores,
+                    "oof": oof,
+                    "actual": actual,
+                    "last": last,
+                }
+        spec = best["spec"]
+        used = ~np.isnan(best["oof"])  # a time split never validates its first block
+        suggestion = _best_f1(best["actual"][used], best["oof"][used]) if task == "classification" else None
+        if threshold == "best_f1":
+            spec = {**spec, "threshold": suggestion}
+            masks = core.fold_masks(df[FOLD].to_numpy(), spec["split"])
+            best["scores"] = [
+                core.score_metrics(best["actual"][v], best["oof"][v], task, suggestion) for _, v in masks
+            ]
+        progress("Explaining on validation rows", None)
+        explanation = explain(df, best["last"], best["actual"], metric)
+        progress("Refitting on all development rows", None)
+        fitted = core.fit_pipeline(df, spec)
+
+    baseline = core.summarize(
+        core.cross_validate(df, {**spec, "model": "baseline", "params": {}, "threshold": 0.5})[0]
+    )
+    summary = core.summarize(best["scores"])
+    if total > 1:
+        notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
+    notes += fitted["model"]["notes"]
+    if model != "baseline" and not _beats(summary, baseline, metric):
+        notes.append("This model is not better than always predicting the average.")
+
+    with store.new_folder("runs") as work:
+        code = Path(core.__file__).read_bytes()
+        (work / "portable.py").write_bytes(code)
+        if any(s["op"] == "python" for s in split["steps"]):
+            shutil.copyfile(store.path / "steps.py", work / "steps.py")
+        write_json(work / "model.json", fitted)
+        pl.DataFrame(
+            {ROW: df[ROW], FOLD: df[FOLD], "actual": best["actual"], "predicted": best["oof"]}
+        ).filter(pl.Series(used)).write_parquet(work / "oof.parquet")
+        write_json(
+            work / "run.json",
+            {
+                "created": started,
+                "label": label or core.MODELS[model]["label"],
+                "task": task,
+                "model": model,
+                "metric": metric,
+                "split": split["id"],
+                "split_checksum": split["checksum"],
+                "strategy": split["settings"]["strategy"],
+                "table": split["table"],
+                "snapshot": split["snapshot"],
+                "source_sha256": split["source_sha256"],
+                "spec": spec,
+                "summary": summary,
+                "folds": best["scores"],
+                "baseline": baseline,
+                "trials": trials,
+                "best_trial": best["number"],
+                "suggested_threshold": suggestion,
+                "explanation": explanation,
+                "curves": _curves(best["actual"][used], best["oof"][used], task, spec["threshold"]),
+                "rows": df.height,
+                "test_exposed": bool(split["evaluations"]),
+                "device": fitted["model"].get(
+                    "device", {"requested": "cpu", "actual": "cpu", "reason": None}
+                ),
+                "seconds": round(time.perf_counter() - clock, 2),
+                "peak_memory_mb": round(memory.peak / 2**20),
+                "environment": environment(),
+                "portable_sha256": core.hashlib.sha256(code).hexdigest(),
+                "notes": notes,
+            },
+        )
+    return get_run(store, store.last_folder)
+
+
+def _combinations(base: dict, grid: dict[str, list] | None) -> list[dict]:
+    if not grid:
+        return [base]
+    if any(not isinstance(v, list) or not v for v in grid.values()):
+        raise PipelineError("Every grid setting needs a list of values.")
+    combined = [
+        {**base, **dict(zip(grid, values, strict=True))} for values in itertools.product(*grid.values())
+    ]
+    if len(combined) > MAX_TRIALS:
+        raise PipelineError(f"The grid has {len(combined)} combinations; the limit is {MAX_TRIALS}.")
+    return combined
+
+
+def _check_metric(metric: str, task: str) -> None:
+    allowed = METRICS[task]
+    if metric not in allowed:
+        raise PipelineError(f"Unknown metric '{metric}' for {task}. Use one of: {', '.join(allowed)}.")
+
+
+def _beats(summary: dict, baseline: dict, metric: str) -> bool:
+    if metric not in baseline:
+        return True
+    better = summary[metric]["mean"] - baseline[metric]["mean"]
+    return better > 0 if metric in core.HIGHER_IS_BETTER else better < 0
+
+
+def _best_f1(actual: np.ndarray, predicted: np.ndarray) -> float:
+    from sklearn.metrics import precision_recall_curve
+
+    precision, recall, thresholds = precision_recall_curve(actual, predicted)
+    f1 = 2 * precision[:-1] * recall[:-1] / np.maximum(precision[:-1] + recall[:-1], 1e-12)
+    return float(np.clip(thresholds[int(np.argmax(f1))], 1e-6, 1 - 1e-6))
+
+
+def _curves(actual: np.ndarray, predicted: np.ndarray, task: str, threshold: float) -> dict:
+    """Small, plot-ready summaries of the out-of-fold predictions."""
+    if task == "regression":
+        rng = np.random.default_rng(0)
+        rows = np.sort(rng.choice(len(actual), min(1500, len(actual)), replace=False))
+        return {
+            "residuals": {
+                "predicted": predicted[rows].tolist(),
+                "residual": (actual - predicted)[rows].tolist(),
+            }
+        }
+    from sklearn.metrics import roc_curve
+
+    false_rate, true_rate, _ = roc_curve(actual, predicted)
+    keep = np.unique(np.linspace(0, len(false_rate) - 1, min(100, len(false_rate))).astype(int))
+    order = np.argsort(predicted, kind="stable")
+    bins = [b for b in np.array_split(order, 10) if len(b)]
+    said_yes = predicted >= threshold
+    return {
+        "roc": {
+            "false_positive_rate": false_rate[keep].tolist(),
+            "true_positive_rate": true_rate[keep].tolist(),
+        },
+        "calibration": {
+            "predicted": [float(predicted[b].mean()) for b in bins],
+            "observed": [float(actual[b].mean()) for b in bins],
+            "rows": [len(b) for b in bins],
+        },
+        "confusion": {
+            "true_negative": int((~said_yes & (actual == 0)).sum()),
+            "false_positive": int((said_yes & (actual == 0)).sum()),
+            "false_negative": int((~said_yes & (actual == 1)).sum()),
+            "true_positive": int((said_yes & (actual == 1)).sum()),
+        },
+        "prevalence": float(actual.mean()),
+    }
+
+
+def explain(
+    df: pl.DataFrame, fitted: dict, actual: np.ndarray, metric: str, rows: int = 20_000, repeats: int = 5
+):
+    """What the model relies on, measured on validation rows it was not trained on."""
+    spec, model = fitted["spec"], fitted["model"]
+    _, valid = core.fold_masks(df[FOLD].to_numpy(), spec["split"])[-1]
+    rng = np.random.default_rng(spec["seed"])
+    chosen = np.flatnonzero(valid)
+    if len(chosen) > rows:
+        chosen = np.sort(rng.choice(chosen, rows, replace=False))
+    sample, truth = df[chosen], actual[chosen]
+    if metric in ("roc_auc", "pr_auc") and len(np.unique(truth)) < 2:
+        metric = "log_loss"
+    reference = core.score_metrics(truth, core.predict_pipeline(fitted, sample)[0], spec["task"])[metric]
+    sign = 1 if metric in core.HIGHER_IS_BETTER else -1
+    permutation = []
+    for feature in spec["features"]:
+        drops = []
+        for _ in range(repeats):
+            shuffled = sample.with_columns(sample[feature][rng.permutation(sample.height)].alias(feature))
+            score = core.score_metrics(truth, core.predict_pipeline(fitted, shuffled)[0], spec["task"])[
+                metric
+            ]
+            drops.append(sign * (reference - score))
+        permutation.append(
+            {"feature": feature, "importance": float(np.mean(drops)), "sd": float(np.std(drops))}
+        )
+    permutation.sort(key=lambda r: -r["importance"])
+    out = {"metric": metric, "rows": len(chosen), "permutation": permutation}
+    names = core.prep_names(fitted["prep"])
+    if "gain" in model:
+        total = sum(model["gain"]) or 1.0
+        gain = {}
+        for name, value in zip(names, model["gain"], strict=True):
+            gain[name] = gain.get(name, 0.0) + value / total
+        out["gain"] = [{"feature": n, "share": v} for n, v in sorted(gain.items(), key=lambda i: -i[1])]
+    elif spec["model"] != "baseline":
+        pairs = sorted(zip(names, model["coef"], strict=True), key=lambda i: -abs(i[1]))
+        out["coefficients"] = [{"term": n, "coefficient": c} for n, c in pairs[:200]]
+        out["intercept"] = model["intercept"]
+        out["scaled"] = spec["prep"]["scale"]
+    return out
+
+
+# ---- reading runs
+
+
+def get_run(store: Store, run_id: str | int) -> dict:
+    run_id = f"{int(run_id):04d}" if str(run_id).isdigit() else str(run_id)
+    path = store.path / "runs" / run_id / "run.json"
+    if not run_id.isdigit() or not path.is_file():
+        raise PipelineError(f"Run {run_id} not found.", "not_found")
+    return {"id": run_id, **read_json(path)}
+
+
+def list_runs(store: Store) -> list[dict]:
+    folders = sorted(p.name for p in (store.path / "runs").iterdir() if (p / "run.json").is_file())
+    return [get_run(store, name) for name in folders]
+
+
+def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -> dict:
+    """Compare runs fold by fold. Runs on different splits are refused a ranking.
+
+    The interval uses the Nadeau-Bengio correction, because folds share training rows and are not independent.
+    """
+    from scipy import stats
+
+    runs = [get_run(store, r) for r in run_ids]
+    if len(runs) < 2:
+        raise PipelineError("Choose at least two runs to compare.")
+    metric = metric or runs[0]["metric"]
+    first, rows = runs[0], []
+    comparable = len({r["split_checksum"] for r in runs}) == 1 and len({r["split"] for r in runs}) == 1
+    split = get_split(store, first["split"])
+    k = len(first["folds"])
+    for run in runs:
+        same = run["split"] == first["split"]
+        row = {
+            "run": run["id"],
+            "label": run["label"],
+            "params": run["spec"]["params"],
+            "features": len(run["spec"]["features"]),
+            "seconds": run["seconds"],
+            "score": run["summary"].get(metric),
+            "comparable": same,
+        }
+        if run is not first and same and metric in run["summary"] and metric in first["summary"]:
+            diffs = np.array(
+                [a[metric] - b[metric] for a, b in zip(run["folds"], first["folds"], strict=True)]
+            )
+            row["difference"] = float(diffs.mean())
+            better = diffs > 0 if metric in core.HIGHER_IS_BETTER else diffs < 0
+            row["better_folds"] = f"{int(better.sum())} of {k}"
+            if diffs.std(ddof=1) > 0 and split["settings"]["strategy"] != "time":
+                error = float(np.sqrt(diffs.var(ddof=1) * (1 / k + 1 / (k - 1))))
+                margin = float(stats.t.ppf(0.975, k - 1)) * error
+                row["interval"] = [row["difference"] - margin, row["difference"] + margin]
+                row["clear"] = abs(row["difference"]) > margin
+        rows.append(row)
+    message = None if comparable else "Not comparable: these runs were validated on different rows."
+    return {
+        "metric": metric,
+        "reference": first["id"],
+        "comparable": comparable,
+        "message": message,
+        "runs": rows,
+    }
+
+
+def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dict:
+    """Validation scores for each value of a column, for example per hospital or per region."""
+    run = get_run(store, run_id)
+    oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet")
+    dev = pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet")
+    if column not in dev.collect_schema():
+        raise PipelineError(f"No column named '{column}'.", "column_missing")
+    joined = oof.join(dev.select(ROW, column).collect(), on=ROW, how="left", maintain_order="left")
+    if joined[column].dtype.is_float() or (
+        joined[column].dtype.is_numeric() and joined[column].n_unique() > limit
+    ):
+        joined = joined.with_columns(pl.col(column).qcut(5, allow_duplicates=True).cast(pl.String))
+    groups = joined.group_by(column, maintain_order=True).agg("actual", "predicted", pl.len().alias("rows"))
+    out = []
+    for value, actual, predicted, rows in groups.sort("rows", descending=True).head(limit).iter_rows():
+        scores = core.score_metrics(
+            np.array(actual), np.array(predicted), run["task"], run["spec"]["threshold"]
+        )
+        out.append({"value": "(missing)" if value is None else str(value), "rows": rows, **scores})
+    return {"column": column, "metric": run["metric"], "groups": out, "total_groups": groups.height}
+
+
+def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
+    """Score a run on the test rows. Recorded before the rows are opened, so it cannot happen unnoticed."""
+    run = get_run(store, run_id)
+    folder = store.path / "splits" / run["split"]
+    if get_split(store, run["split"])["rows"]["test"] == 0:
+        raise PipelineError("This split set no test rows aside.", "no_test")
+    earlier = _evaluations(folder)
+    for old in earlier:
+        if old["run"] == run["id"] and "scores" in old:
+            return {**old, "repeated": True}
+    entry = {"run": run["id"], "time": now(), "by": by, "number": len(earlier) + 1}
+    store.audit("test rows opened", run=run["id"], split=run["split"], by=by, number=entry["number"])
+    write_json(folder / "evaluations.json", [*earlier, entry])
+    fitted = read_json(store.path / "runs" / run["id"] / "model.json")
+    spec = fitted["spec"]
+    test = pl.read_parquet(folder / "test.parquet")
+    predicted, _ = core.predict_pipeline(fitted, test)
+    actual = core.encode_target(test[spec["target"]], {**spec, "log_target": False})
+    entry |= {
+        "rows": test.height,
+        "scores": core.score_metrics(actual, predicted, spec["task"], spec["threshold"]),
+        "validation": {m: v["mean"] for m, v in run["summary"].items()},
+    }
+    if earlier:
+        entry["warning"] = (
+            f"The test rows were already used {len(earlier)} time(s) on this split. "
+            "Picking a model by its test score makes that score too optimistic."
+        )
+    write_json(folder / "evaluations.json", [*earlier, entry])
+    return entry
+
+
+# ---- evidence
+
+
+def environment() -> dict:
+    names = ["lowcodeml", "polars", "numpy", "scikit-learn", "lightgbm", "xgboost", "scipy", "threadpoolctl"]
+    versions = {}
+    for name in names:
+        try:
+            versions[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            continue
+    return {
+        "python": platform.python_version(),
+        "platform": f"{sys.platform}-{platform.machine()}",
+        "packages": versions,
+    }
+
+
+class PeakMemory:
+    """Highest memory use of this process while the block runs, sampled every 50 ms."""
+
+    def __enter__(self) -> PeakMemory:
+        self.peak, self._stop = 0, threading.Event()
+        process = psutil.Process()
+
+        def watch() -> None:
+            while True:
+                self.peak = max(self.peak, process.memory_info().rss)
+                if self._stop.wait(0.05):
+                    return
+
+        self._thread = threading.Thread(target=watch, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._stop.set()
+        self._thread.join()

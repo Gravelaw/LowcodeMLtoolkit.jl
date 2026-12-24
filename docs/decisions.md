@@ -1,0 +1,39 @@
+# Decisions
+
+On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engineering and design roles and five user roles (data analyst, data engineer, MLOps engineer, data scientist, statistician). This page keeps the outcomes. A role is named only where the record says who raised the point.
+
+| # | Decision | Reason | Rejected | Raised by |
+| --- | --- | --- | --- | --- |
+| 1 | Rewrite in Python as one package | The old code needed Julia, Node and several services for one local user | Keeping the monorepo; porting module by module | Owner |
+| 2 | Rewrite the model logic, do not port it | The old code made up tuning scores and a final score with fixed formulas (`1.0/(index+metric_index)`, `0.92 - ...`) | Translating the Julia functions | Principal engineer |
+| 3 | One engine behind the browser, command line, Python and HTTP | Four doors that give the same answer | Separate gateway, worker and frontend services | Council |
+| 4 | `portable.py` is stored with each run and copied into exports | App and export cannot drift apart | Generating a separate script for exports | Council |
+| 5 | Test rows live in their own file | Training cannot open them by accident, and a test can prove it | A flag column that code must respect | Council |
+| 6 | The final evaluation is written to the log before the rows are opened | A crash cannot hide a look | Logging afterwards; blocking a second look | Council |
+| 7 | No pickle. Models are JSON or booster text | Opening a pickle can run code | joblib | Council |
+| 8 | LightGBM is the CPU booster, XGBoost the GPU option | LightGBM gave the same result with 1 to 8 threads and handled 10 million by 49 in 2.96 GiB. XGBoost has solid CUDA support. | Two boosters for the CPU; own GPU kernels | Council, with measurements |
+| 9 | GPU use is proven by a real fit and reported | XGBoost falls back to the CPU with only a warning | Trusting the setting | Council |
+| 10 | Heavy browser jobs run in a subprocess | Cancel really stops the work, and running out of memory cannot take the app down | Threads; a job queue service | Council |
+| 11 | Statistics use SciPy and statsmodels | The Julia tests returned only the statistic, with no p-value, interval or effect size | Porting the Julia statistics | Tool comparison thread |
+| 12 | A statistical method is never swapped silently | Choosing the test after seeing a check changes what the p-value means | Automatic switch to a rank test | Council |
+| 13 | Every test is logged | Many tests give false alarms | Showing one p-value at a time | Council |
+| 14 | Comparisons use the Nadeau-Bengio interval | Folds share training rows, so a plain t-test is too confident | Ranking by the average score alone | Tool comparison thread asked for uncertainty; council chose the method |
+| 15 | Leakage warnings show evidence and remove nothing | Some strong columns are honest | Dropping suspicious columns | Council |
+| 16 | A small model registry in the project folder | Promote, gates and rollback must work offline | MLflow as a requirement. An MLflow export may come later. | MLOps engineer. The comparison thread preferred MLflow export only. |
+| 17 | Stream scoring is a thin loop over batch scoring, with "at least once" delivery | One scoring path. "Exactly once" could not be promised honestly. | A Kafka broker, a stream engine | Council and comparison thread |
+| 18 | No joins | SQLite does them already and people know SQL | A join editor | Council |
+| 19 | Approved folders apply to the workbench's HTTP API only | A web page could reach a local port. A command line user already has a shell. | The same check on every door | Council |
+| 20 | Token, exact host name and origin check for the workbench | Any page in the same browser can call a local port | Trusting 127.0.0.1 | Council |
+| 21 | Plain JavaScript files, no build step | The package installs and runs without Node | React, bundlers | Council |
+| 22 | The browser follows the approved Revision 3 design | The owner approved it on 2026-09-20 | A new design | Owner |
+| 23 | An analyst can finish without meeting a model | The task `analysis` hides what is not needed | One flow for everyone | Council |
+| 24 | Identical output is promised only for the same versions, system and processor type | Math libraries round differently elsewhere | A promise for every machine | Council |
+
+## Dropped from the old project
+
+The 150-node library, the extension Hub, Kubernetes and ArgoCD files, MinIO, PostgreSQL, separate services, Reactant and custom GPU kernels. All of it is still in the git history of `main` before the rewrite.
+
+## Overruled
+
+- **MLflow instead of a registry.** The comparison thread suggested it. The MLOps role needs gates and rollback without a server, so a small registry stays.
+- **Streaming as a non-goal.** Version 1.1 of the spec excluded it. The owner asked for streaming integration, so a minimal form is in.

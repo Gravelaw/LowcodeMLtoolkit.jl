@@ -1,0 +1,417 @@
+"""The local HTTP API behind the browser workbench. It only listens on this computer.
+
+Any web page in the same browser can try to reach a local port, so every /api call needs the random token
+that was printed at start, the exact Host name, and no foreign Origin. Files are named by an approved
+folder plus a relative path; the browser can neither add folders nor write Python code.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import secrets
+import shutil
+import socket
+import threading
+import time
+import uuid
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+import psutil
+from fastapi import Body, FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+
+from . import __version__, data, registry, training
+from .actions import BACKGROUND, IMMEDIATE, run_action
+from .jobs import JobRunner, get_job, list_jobs
+from .portable import FUNCTIONS, MODELS, TYPES, PipelineError
+from .project import ROLES, TASKS, Store, check_name, file_lock, now, read_json, write_json
+
+UI = Path(__file__).parent / "ui"
+DATA_FILES = data.TEXT_FILES | data.EXCEL_FILES | data.SQLITE_FILES | {".parquet"}
+MAX_UPLOAD = 4 << 30
+CONTENT_POLICY = "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+STATUS = {
+    "not_found": 404,
+    "unauthorized": 401,
+    "forbidden": 403,
+    "stale": 409,
+    "locked": 409,
+    "exists": 409,
+    "too_large": 413,
+    "internal": 500,
+}
+# Settings that name a place on disk. Only the command line and Python may set them.
+NOT_FROM_BROWSER = {"import": {"path"}, "export": {"out", "contract"}}
+
+
+def problem(error: PipelineError) -> JSONResponse:
+    status = STATUS.get(error.code, 422)
+    body = {"title": str(error), "status": status, "code": error.code, "details": error.details[:50]}
+    return JSONResponse(body, status, media_type="application/problem+json")
+
+
+class Workspace:
+    """The folder that holds the projects, and the folders whose files may be opened."""
+
+    def __init__(self, folder: str | Path, roots: list[str | Path] = ()):
+        self.folder = Path(folder).resolve()
+        if not self.folder.is_dir():
+            raise PipelineError(f"{self.folder} is not a folder.", "not_found")
+        self.roots: dict[str, Path] = {}
+        for root in dict.fromkeys(Path(r).resolve() for r in [self.folder, *roots]):
+            if not root.is_dir():
+                raise PipelineError(f"{root} is not a folder.", "not_found")
+            name = root.name or str(root)
+            while name in self.roots:
+                name += " (2)"
+            self.roots[name] = root
+
+    def stores(self) -> dict[str, Path]:
+        folders = [self.folder, *sorted(p for p in self.folder.iterdir() if p.is_dir())]
+        return {p.name: p for p in folders if (p / "project.toml").is_file()}
+
+    def store(self, name: str) -> Store:
+        folder = self.stores().get(name)
+        if folder is None:
+            raise PipelineError(f"No project named '{name}'.", "not_found")
+        return Store(folder)
+
+    def resolve(self, root: str, relative: str) -> Path:
+        """The real path, refused when it leaves the approved folder, also through a link."""
+        if root not in self.roots:
+            raise PipelineError(f"'{root}' is not an approved folder.", "forbidden")
+        path = (self.roots[root] / relative).resolve()
+        if not path.is_relative_to(self.roots[root]):
+            raise PipelineError("That path is outside the approved folder.", "forbidden")
+        return path
+
+    def list(self, root: str, relative: str) -> dict:
+        folder = self.resolve(root, relative)
+        if not folder.is_dir():
+            raise PipelineError("That folder does not exist.", "not_found")
+        entries = []
+        for entry in sorted(os.scandir(folder), key=lambda e: e.name.lower()):
+            if entry.name.startswith("."):
+                continue
+            try:
+                if entry.is_dir() and not (Path(entry.path) / "project.toml").is_file():
+                    entries.append({"name": entry.name, "folder": True})
+                elif entry.is_file() and Path(entry.name).suffix.lower() in DATA_FILES:
+                    entries.append({"name": entry.name, "folder": False, "bytes": entry.stat().st_size})
+            except OSError:
+                continue
+        entries.sort(key=lambda e: not e["folder"])
+        return {"root": root, "path": relative, "entries": entries[:1000]}
+
+
+def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner | None = None) -> FastAPI:
+    runner = runner or JobRunner()
+    app = FastAPI(
+        title="lowcodeml workbench", version=__version__, docs_url=None, redoc_url=None, openapi_url=None
+    )
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    origins = {f"http://{h}" for h in hosts}
+    for path in workspace.stores().values():
+        _tidy(path)
+        runner.recover(Store(path))
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if request.headers.get("host") not in hosts or (origin and origin not in origins):
+            return problem(PipelineError("This address only answers the workbench itself.", "forbidden"))
+        if request.url.path.startswith("/api/"):
+            sent = request.headers.get("authorization", "").removeprefix("Bearer ")
+            if not hmac.compare_digest(sent.encode(), token.encode()):
+                text = "This page is not connected. Open the full address that 'lowcodeml ui' printed."
+                return problem(PipelineError(text, "unauthorized"))
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = CONTENT_POLICY
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(PipelineError)
+    async def refused(_: Request, error: PipelineError):
+        return problem(error)
+
+    @app.exception_handler(Exception)
+    async def broken(_: Request, error: Exception):
+        return problem(
+            PipelineError(f"Unexpected problem ({type(error).__name__}). See the terminal.", "internal")
+        )
+
+    # ---- the app itself
+
+    @app.get("/api/app")
+    def about() -> dict:
+        memory = psutil.virtual_memory()
+        return {
+            "version": __version__,
+            "workspace": str(workspace.folder),
+            "roots": {name: str(path) for name, path in workspace.roots.items()},
+            "projects": [_card(name, path) for name, path in workspace.stores().items()],
+            "machine": {
+                "cores": os.cpu_count(),
+                "memory_gb": round(memory.total / 2**30, 1),
+                "job_limit_gb": round(runner.limit / 2**30, 1),
+            },
+            "tasks": TASKS,
+            "types": TYPES,
+            "roles": ROLES,
+            "functions": sorted(FUNCTIONS),
+            "metrics": training.METRICS,
+            "models": {name: {k: m[k] for k in ("label", "tasks", "params")} for name, m in MODELS.items()},
+        }
+
+    @app.get("/api/gpu")
+    def gpu() -> dict:
+        from .portable import probe_cuda
+
+        reason = probe_cuda()
+        return {"usable": reason is None, "reason": reason}
+
+    @app.post("/api/projects", status_code=201)
+    def create_project(name: str = Body(), task: str = Body("analysis")) -> dict:
+        name = check_name(name, "project name")
+        Store.create(workspace.folder / name, task)
+        return {"project": name}
+
+    @app.get("/api/files")
+    def files(root: str, path: str = "") -> dict:
+        return workspace.list(root, path)
+
+    # ---- reading a project
+
+    @app.get("/api/projects/{project}")
+    def project_view(project: str) -> dict:
+        store = workspace.store(project)
+        manifest = store.manifest()
+        split = None
+        if manifest.get("active_split"):
+            split = training.get_split(store)
+        return {
+            "folder": str(store.path),
+            **{k: manifest[k] for k in ("name", "task", "revision", "created")},
+            "tables": {name: _table(store, name) for name in manifest["tables"]},
+            "split": split,
+            "has_code": (store.path / "steps.py").is_file(),
+            "tests": len(IMMEDIATE["test_log"](store)),
+        }
+
+    @app.get("/api/projects/{project}/tables/{table}/rows")
+    def rows(project: str, table: str, offset: int = 0, limit: int = 100) -> dict:
+        return data.preview(workspace.store(project), table, offset, limit)
+
+    @app.get("/api/projects/{project}/runs")
+    def runs(project: str) -> list[dict]:
+        keep = (
+            "id",
+            "created",
+            "label",
+            "model",
+            "metric",
+            "split",
+            "summary",
+            "baseline",
+            "rows",
+            "seconds",
+        )
+        keep += ("test_exposed", "table", "strategy", "device", "notes", "best_trial")
+        out = []
+        for run in training.list_runs(workspace.store(project)):
+            out.append(
+                {k: run[k] for k in keep}
+                | {"trials": len(run["trials"]), "features": len(run["spec"]["features"])}
+            )
+        return out
+
+    @app.get("/api/projects/{project}/runs/{run}")
+    def run_view(project: str, run: str) -> dict:
+        store = workspace.store(project)
+        found = training.get_run(store, run)
+        return {
+            **found,
+            "folder": str(store.path / "runs" / found["id"]),
+            "split_info": training.get_split(store, found["split"]),
+        }
+
+    @app.get("/api/projects/{project}/models")
+    def models(project: str) -> list[dict]:
+        return registry.list_models(workspace.store(project))
+
+    @app.get("/api/projects/{project}/audit")
+    def audit(project: str) -> dict:
+        store = workspace.store(project)
+        return {"intact": store.audit_intact(), "events": store.audit_log()[-500:]}
+
+    # ---- changing a project
+
+    @app.post("/api/projects/{project}/actions/{action}")
+    def act(project: str, action: str, params: dict = Body(default={})) -> Any:
+        if action not in IMMEDIATE:
+            raise PipelineError(f"Unknown action '{action}'.", "not_found")
+        return run_action(workspace.store(project), action, params)
+
+    @app.post("/api/projects/{project}/uploads", status_code=201)
+    async def upload(project: str, name: str, request: Request) -> dict:
+        store = workspace.store(project)
+        if Path(name).suffix.lower() not in DATA_FILES or name != Path(name.replace("\\", "/")).name:
+            raise PipelineError("Use a CSV, TSV, Excel, Parquet or SQLite file.", "unsupported")
+        key = uuid.uuid4().hex
+        folder = store.path / ".tmp" / f"upload-{key}"
+        folder.mkdir(parents=True)
+        size = 0
+        try:
+            with open(folder / name, "wb") as handle:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_UPLOAD:
+                        raise PipelineError(
+                            "Larger than 4 GB. Open it from an approved folder instead.", "too_large"
+                        )
+                    await run_in_threadpool(handle.write, chunk)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        return {"upload": key, "name": name, "bytes": size}
+
+    @app.post("/api/projects/{project}/jobs", status_code=202)
+    def start(project: str, kind: str = Body(), params: dict = Body(default={})) -> dict:
+        store = workspace.store(project)
+        if kind not in BACKGROUND:
+            raise PipelineError(f"Unknown job '{kind}'.", "not_found")
+        blocked = NOT_FROM_BROWSER.get(kind, set()) & set(params)
+        if blocked:
+            raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
+        if kind == "drift" and params.get("source") not in store.manifest()["tables"]:
+            raise PipelineError("Choose a table of this project.")
+        if kind == "import":
+            params = _import_source(workspace, store, dict(params))
+        return runner.submit(store, kind, params)
+
+    @app.get("/api/projects/{project}/jobs")
+    def jobs(project: str) -> list[dict]:
+        return list_jobs(workspace.store(project))
+
+    @app.get("/api/projects/{project}/jobs/{job}")
+    def job(project: str, job: str) -> dict:
+        return get_job(workspace.store(project), job)
+
+    @app.post("/api/projects/{project}/jobs/{job}/cancel")
+    def cancel(project: str, job: str) -> dict:
+        return runner.cancel(workspace.store(project), job)
+
+    @app.get("/api/projects/{project}/exports/{name}")
+    def download(project: str, name: str) -> FileResponse:
+        folder = workspace.store(project).path / "exports"
+        path = (folder / name).resolve()
+        if path.parent != folder or not path.is_file():
+            raise PipelineError(f"No file named '{name}' in the exports folder.", "not_found")
+        return FileResponse(path, filename=name)
+
+    # ---- findings: results the user chose to keep for the report
+
+    @app.get("/api/projects/{project}/findings")
+    def findings(project: str) -> list[dict]:
+        return _findings(workspace.store(project))
+
+    @app.put("/api/projects/{project}/findings/{key}")
+    def keep(project: str, key: str, finding: dict = Body()) -> dict:
+        def change(items: list[dict]) -> list[dict]:
+            old = next((f for f in items if f["id"] == key), None)
+            new = {**finding, "id": key, "created": old["created"] if old else now()}
+            return [new if f is old else f for f in items] if old else [*items, new]
+
+        return _change_findings(workspace.store(project), change)
+
+    @app.delete("/api/projects/{project}/findings/{key}")
+    def drop(project: str, key: str) -> dict:
+        return _change_findings(workspace.store(project), lambda items: [f for f in items if f["id"] != key])
+
+    app.mount("/", StaticFiles(directory=UI, html=True))
+    return app
+
+
+def _card(name: str, path: Path) -> dict:
+    try:
+        manifest = Store(path).manifest()
+        return {
+            "id": name,
+            "task": manifest["task"],
+            "tables": len(manifest["tables"]),
+            "created": manifest["created"],
+        }
+    except PipelineError as error:
+        return {"id": name, "error": str(error)}
+
+
+def _table(store: Store, name: str) -> dict:
+    meta, entry = data.table_meta(store, name), store.table_entry(name)
+    return {
+        **{k: meta[k] for k in ("id", "rows", "source", "imported", "notes", "options")},
+        "types": data.table_types(store, name),
+        "roles": entry["roles"],
+        "steps": entry["steps"],
+        "derived": data.derived_columns(store, name),
+    }
+
+
+def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
+    if key := params.pop("upload", None):
+        folder = store.path / ".tmp" / f"upload-{key}"
+        files = list(folder.iterdir()) if str(key).isalnum() and folder.is_dir() else []
+        if len(files) != 1:
+            raise PipelineError("The uploaded file is gone. Add it again.", "not_found")
+        return {**params, "path": str(files[0])}
+    if "root" not in params or "file" not in params:
+        raise PipelineError("Choose a file.")
+    path = workspace.resolve(params.pop("root"), params.pop("file"))
+    return {**params, "path": str(path)}
+
+
+def _findings(store: Store) -> list[dict]:
+    path = store.path / "findings.json"
+    return read_json(path) if path.is_file() else []
+
+
+def _change_findings(store: Store, change) -> dict:
+    with file_lock(store.path / ".findings.lock"):
+        items = change(_findings(store))
+        write_json(store.path / "findings.json", items)
+    return {"count": len(items)}
+
+
+def _tidy(project: Path) -> None:
+    """Remove uploads that were left behind more than a day ago."""
+    for folder in (project / ".tmp").glob("upload-*"):
+        if time.time() - folder.stat().st_mtime > 86400:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def free_port(wanted: int) -> int:
+    for port in (wanted, 0):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+                return probe.getsockname()[1]
+            except OSError:
+                continue
+    raise PipelineError("No free port was found.", "usage")
+
+
+def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser: bool = True) -> None:
+    import uvicorn
+
+    workspace, token, port = Workspace(folder, roots), secrets.token_urlsafe(24), free_port(port)
+    address = f"http://127.0.0.1:{port}/#token={token}"
+    print(f"Workbench: {address}\nProjects in: {workspace.folder}\nStop with Ctrl+C.", flush=True)
+    if open_browser:
+        threading.Timer(0.8, webbrowser.open, [address]).start()
+    uvicorn.run(create_app(workspace, token, port), host="127.0.0.1", port=port, log_level="warning")

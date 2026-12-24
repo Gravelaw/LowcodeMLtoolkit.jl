@@ -1,0 +1,587 @@
+"""Getting data in: copy the file, work out types over every row, and keep typed snapshots."""
+
+from __future__ import annotations
+
+import codecs
+import csv
+import glob
+import hashlib
+import io
+import sqlite3
+from pathlib import Path
+
+import polars as pl
+
+from . import portable as core
+from .portable import ROW, PipelineError
+from .project import ROLES, Store, check_name, digest, now, read_json, write_json
+
+CHUNK = 8 << 20
+TEXT_FILES = {".csv", ".tsv", ".txt"}
+EXCEL_FILES = {".xlsx", ".xlsm", ".xls", ".xlsb", ".ods"}
+SQLITE_FILES = {".sqlite", ".sqlite3", ".db"}
+
+
+# ---- import
+
+
+def import_table(
+    store: Store,
+    path: str | Path,
+    name: str | None = None,
+    *,
+    like: str | None = None,
+    sheet: str | None = None,
+    header_row: int = 1,
+    separator: str | None = None,
+    encoding: str | None = None,
+    sql: str | None = None,
+) -> dict:
+    """Copy a file into the project, read every row and record its checksum.
+
+    `like` reuses the types, roles and steps of another table, for next month's file or a scoring file.
+    """
+    path = Path(path)
+    name = check_name(name or path.stem.replace(".", "_").replace("*", "")[:64] or "table", "table name")
+    if header_row < 1:
+        raise PipelineError("header_row counts from 1.")
+    if like:
+        store.table_entry(like)
+    options = {
+        "sheet": sheet,
+        "header_row": header_row,
+        "separator": separator,
+        "encoding": encoding,
+        "sql": sql,
+    }
+    with staging(store) as work:
+        source, meta = _copy_in(path, work, options)
+        meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
+        try:
+            lf = core.scan(source, meta["dialect"])
+            meta["rows"] = lf.select(pl.len()).collect(engine="streaming").item()
+            schema = lf.collect_schema()
+            columns = [c for c in schema if c != ROW]
+            if not columns or not meta["rows"]:
+                raise PipelineError("The file has no data rows.", "empty")
+            meta["columns"] = columns
+            meta["types"], notes = infer_types(lf, meta["rows"])
+        except pl.exceptions.PolarsError as error:
+            raise PipelineError(f"The file could not be read: {_first_line(error)}", "unreadable") from error
+        meta["notes"] += notes
+        snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"]])
+        meta["id"], meta["file"] = snapshot, source.name
+        write_json(work / "meta.json", meta)
+        target = store.path / "data" / snapshot
+        if not target.exists():
+            from .project import replace
+
+            replace(work, target)
+
+    def change(manifest: dict) -> None:
+        entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
+        old = manifest["tables"].get(like or name)
+        if old:
+            present = set(meta["columns"])
+            entry["types"] = {c: t for c, t in old["types"].items() if c in present}
+            # Same meaning as the reference table: its detected types win over this file's own detection.
+            reference = read_json(store.path / "data" / old["snapshot"] / "meta.json")["types"]
+            for column, kind in reference.items():
+                if column in present and kind != meta["types"][column]:
+                    entry["types"].setdefault(column, kind)
+            entry["roles"], entry["steps"] = old["roles"], old["steps"]
+        manifest["tables"][name] = entry
+        if manifest.get("active_split", {}).get("table") == name and old and old["snapshot"] != snapshot:
+            manifest.pop("active_split")  # a split belongs to the exact data it was made from
+
+    store.update(change)
+    store.audit(
+        "table imported", table=name, file=path.name, sha256=meta["source"]["sha256"], rows=meta["rows"]
+    )
+    return {"table": name, **meta}
+
+
+def staging(store: Store):
+    import contextlib
+    import shutil
+    import uuid
+
+    @contextlib.contextmanager
+    def folder():
+        work = store.path / ".tmp" / uuid.uuid4().hex
+        work.mkdir(parents=True)
+        try:
+            yield work
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    return folder()
+
+
+def _copy_in(path: Path, work: Path, options: dict) -> tuple[Path, dict]:
+    suffix = path.suffix.lower()
+    pattern = str(path)
+    if "*" in pattern or path.is_dir():
+        return _copy_parquet_files(pattern if "*" in pattern else str(path / "**/*.parquet"), work)
+    if not path.is_file():
+        raise PipelineError(f"File not found: {path}", "not_found")
+    real = path.resolve()  # follow links once, here; everything after reads our own copy
+    if suffix == ".parquet":
+        sha, size = _copy(real, work / "source.parquet")
+        return work / "source.parquet", _meta(path, sha, size, {}, [])
+    if suffix in TEXT_FILES:
+        return _copy_text(real, work, options, path)
+    if suffix in EXCEL_FILES:
+        return _copy_excel(real, work, options, path)
+    if suffix in SQLITE_FILES:
+        return _copy_sqlite(real, work, options, path)
+    raise PipelineError(
+        f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, Parquet or SQLite.",
+        "unsupported",
+    )
+
+
+def _meta(path: Path, sha: str, size: int, dialect: dict, notes: list[str]) -> dict:
+    return {"source": {"name": path.name, "sha256": sha, "bytes": size}, "dialect": dialect, "notes": notes}
+
+
+def _copy(source: Path, target: Path) -> tuple[str, int]:
+    """Copy and hash in one pass, so the checksum describes exactly the bytes that are later parsed."""
+    sha, size = hashlib.sha256(), 0
+    with open(source, "rb") as reader, open(target, "wb") as writer:
+        while chunk := reader.read(CHUNK):
+            sha.update(chunk)
+            size += len(chunk)
+            writer.write(chunk)
+    return sha.hexdigest(), size
+
+
+def _copy_text(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
+    target, notes = work / "source.csv", []
+    sha, size = _copy(source, target)
+    encoding = options["encoding"] or _detect_encoding(target)
+    if encoding != "utf-8":
+        _transcode(target, encoding)
+        if not options["encoding"]:
+            notes.append(f"Read as {encoding}. Set the encoding if letters look wrong.")
+    with open(target, encoding="utf-8", newline="") as handle:
+        head = handle.read(256 << 10)
+    separator = options["separator"] or _detect_separator(head, options["header_row"])
+    return target, _meta(
+        original, sha, size, _csv_dialect(head, separator, options["header_row"], notes), notes
+    )
+
+
+def _csv_dialect(head: str, separator: str, header_row: int, notes: list[str]) -> dict:
+    # Skip physical lines first: title rows above the header may contain unbalanced quotes.
+    body = "".join(head.splitlines(keepends=True)[header_row - 1 :])
+    header = next(csv.reader(io.StringIO(body), delimiter=separator), None)
+    if not header:
+        raise PipelineError(f"Row {header_row} is empty, so there are no column names.", "empty")
+    return {"separator": separator, "skip_rows": header_row - 1, "columns": _column_names(header, notes)}
+
+
+def _column_names(header: list, notes: list[str]) -> list[str]:
+    names: list[str] = []
+    for position, raw in enumerate(header, 1):
+        base = " ".join(str(raw or "").split()) or f"column {position}"
+        if base.startswith("__"):
+            base = "x" + base
+        name, copy = base, 2
+        while name in names:
+            name, copy = f"{base} ({copy})", copy + 1
+        if name != str(raw):
+            notes.append(f"Column {position} is named '{name}' here; the file says '{raw or ''}'.")
+        names.append(name)
+    return names
+
+
+def _detect_encoding(path: Path) -> str:
+    with open(path, "rb") as handle:
+        start = handle.read(4)
+    if start.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    if start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        with open(path, "rb") as handle:
+            while chunk := handle.read(CHUNK):
+                decoder.decode(chunk)
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return "cp1252"
+    return "utf-8"
+
+
+def _transcode(path: Path, encoding: str) -> None:
+    converted = path.with_suffix(".utf8")
+    try:
+        with (
+            open(path, encoding=encoding, newline="") as reader,
+            open(converted, "w", encoding="utf-8", newline="") as w,
+        ):
+            while text := reader.read(CHUNK):
+                w.write(text)
+    except (UnicodeDecodeError, LookupError) as error:
+        raise PipelineError(
+            f"The file is not valid {encoding}. Choose another encoding.", "encoding"
+        ) from error
+    converted.replace(path)
+
+
+def _detect_separator(head: str, header_row: int) -> str:
+    lines = head.splitlines()[header_row - 1 :][:50]
+    best, best_score = ",", 0
+    for candidate in (",", ";", "\t", "|"):
+        widths = [len(row) for row in csv.reader(lines, delimiter=candidate)]
+        if not widths or widths[0] < 2:
+            continue
+        score = widths[0] * sum(w == widths[0] for w in widths) / len(widths)
+        if score > best_score:
+            best, best_score = candidate, score
+    return best
+
+
+def _copy_excel(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
+    import fastexcel
+
+    raw = work / "original"
+    sha, size = _copy(source, raw)
+    data = raw.read_bytes()
+    raw.unlink()
+    try:
+        book = fastexcel.read_excel(data)
+        sheet = options["sheet"] or book.sheet_names[0]
+        if sheet not in book.sheet_names:
+            raise PipelineError(
+                f"No sheet named '{sheet}'. Sheets: {', '.join(book.sheet_names)}.", "not_found"
+            )
+        frame = book.load_sheet(
+            sheet, header_row=options["header_row"] - 1, dtypes="string", skip_whitespace_tail_rows=True
+        ).to_polars()
+    except fastexcel.FastExcelError as error:
+        raise PipelineError(
+            f"The Excel file could not be read: {_first_line(error)}", "unreadable"
+        ) from error
+    notes = [f"Read sheet '{sheet}'. Other sheets: {', '.join(s for s in book.sheet_names if s != sheet)}."]
+    if len(book.sheet_names) == 1:
+        notes = []
+    header = ["" if c.startswith("__UNNAMED__") else c for c in frame.columns]
+    dialect = {"separator": ",", "skip_rows": 0, "columns": _column_names(header, notes)}
+    frame.write_csv(work / "source.csv")
+    return work / "source.csv", _meta(original, sha, size, dialect, notes)
+
+
+def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
+    sha, size = core.sha256_file(source), source.stat().st_size
+    connection = sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)
+    try:
+        query = options["sql"]
+        if not query:
+            tables = [
+                r[0]
+                for r in connection.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')")
+            ]
+            if len(tables) != 1:
+                raise PipelineError(
+                    f"Choose what to read with an SQL query. Tables: {', '.join(tables) or 'none'}."
+                )
+            query = 'SELECT * FROM "{}"'.format(tables[0].replace('"', '""'))
+        cursor = connection.execute(query)
+        if cursor.description is None:
+            raise PipelineError("The SQL must be a query that returns rows.")
+        notes: list[str] = []
+        header = [d[0] for d in cursor.description]
+        with open(work / "source.csv", "w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, lineterminator="\n")
+            writer.writerow(header)
+            while rows := cursor.fetchmany(10_000):
+                writer.writerows(rows)
+    except sqlite3.Error as error:
+        raise PipelineError(f"SQLite: {error}", "unreadable") from error
+    finally:
+        connection.close()
+    dialect = {"separator": ",", "skip_rows": 0, "columns": _column_names(header, notes)}
+    return work / "source.csv", _meta(original, sha, size, dialect, notes)
+
+
+def _copy_parquet_files(pattern: str, work: Path) -> tuple[Path, dict]:
+    files = sorted(glob.glob(pattern, recursive=True))
+    if not files:
+        raise PipelineError(f"No Parquet files match {pattern}.", "not_found")
+    parts = [{"name": Path(f).name, "sha256": core.sha256_file(f)} for f in files]
+    try:
+        pl.scan_parquet(files, hive_partitioning=True).sink_parquet(work / "source.parquet")
+    except pl.exceptions.PolarsError as error:
+        raise PipelineError(f"The files do not share one schema: {_first_line(error)}", "schema") from error
+    meta = _meta(Path(pattern), digest(parts, 64), sum(Path(f).stat().st_size for f in files), {}, [])
+    meta["source"]["files"] = parts
+    return work / "source.parquet", meta
+
+
+def _first_line(error: Exception) -> str:
+    return str(error).strip().splitlines()[0][:300]
+
+
+# ---- types
+
+
+def infer_types(lf: pl.LazyFrame, rows: int) -> tuple[dict[str, str], list[str]]:
+    """Pick the narrowest type that fits every value in the file, not just the first rows."""
+    schema = lf.collect_schema()
+    types, notes, to_check = {}, [], {}
+    text_columns = []
+    for column, dtype in schema.items():
+        if column == ROW:
+            continue
+        if dtype == pl.String or isinstance(dtype, pl.Categorical | pl.Enum):
+            text_columns.append(column)
+        elif dtype.is_integer():
+            types[column] = "integer"
+        elif dtype.is_numeric():
+            types[column] = "number"
+            if isinstance(dtype, pl.Decimal):
+                notes.append(f"'{column}' is an exact decimal in the file; calculations use floating point.")
+        elif dtype == pl.Boolean:
+            types[column] = "boolean"
+        elif dtype.is_temporal() and dtype not in (pl.Time, pl.Duration):
+            types[column] = "date" if dtype == pl.Date else "datetime"
+        elif dtype.is_nested() or dtype in (pl.Time, pl.Duration, pl.Binary, pl.Object):
+            raise PipelineError(f"Column '{column}' has type {dtype}, which is not supported.", "unsupported")
+        else:
+            types[column] = "text"
+    if not text_columns:
+        return _in_order(types, schema), notes
+
+    sample = lf.select(text_columns).head(5000).collect().lazy()
+    candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime", "amount"]
+    fits = sample.select(
+        [
+            core.cast_expr(c, k, pl.String()).is_not_null().sum().alias(f"{i}|{k}")
+            for i, c in enumerate(text_columns)
+            for k in candidates
+        ]
+        + [core.clean_text(c).is_not_null().sum().alias(f"{i}|any") for i, c in enumerate(text_columns)]
+    ).collect()
+    likely = fits.row(0, named=True)
+    for i, column in enumerate(text_columns):
+        present = likely[f"{i}|any"]
+        to_check[column] = [k for k in candidates if likely[f"{i}|{k}"] >= 0.95 * present]
+    expressions = []
+    for i, column in enumerate(text_columns):
+        value = core.clean_text(column)
+        expressions += [
+            value.is_not_null().sum().alias(f"{i}|any"),
+            value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
+            value.approx_n_unique().alias(f"{i}|unique"),
+        ]
+        expressions += [
+            core.cast_expr(column, k, pl.String()).is_not_null().sum().alias(f"{i}|{k}")
+            for k in to_check[column]
+        ]
+    full = lf.select(expressions).collect(engine="streaming").row(0, named=True)
+    for i, column in enumerate(text_columns):
+        present, unique = full[f"{i}|any"], full[f"{i}|unique"]
+        fitting = [k for k in to_check[column] if full[f"{i}|{k}"] == present] if present else []
+        if full[f"{i}|zeros"]:
+            if set(fitting) & {"integer", "number"}:
+                notes.append(f"'{column}' keeps its leading zeros, so it is treated as a code, not a number.")
+            fitting = [k for k in fitting if k not in ("integer", "number", "amount", "boolean")]
+        if "integer" in fitting:
+            fitting = [k for k in fitting if k != "boolean"]
+        if "date_dmy" in fitting and "date_mdy" in fitting:
+            notes.append(f"'{column}' could be day-first or month-first dates. Choose date_dmy or date_mdy.")
+            fitting = []
+        if fitting:
+            types[column] = fitting[0]
+            continue
+        types[column] = "category" if unique <= max(50, min(0.05 * rows, 1000)) else "text"
+        nearly = [k for k in to_check[column] if full[f"{i}|{k}"] >= 0.95 * present] if present else []
+        if nearly and not full[f"{i}|zeros"] and "could be day-first" not in (notes[-1] if notes else ""):
+            bad = present - full[f"{i}|{nearly[0]}"]
+            notes.append(f"'{column}' looks like {nearly[0]}, but {bad:,} value(s) do not fit. Kept as text.")
+    return _in_order(types, schema), notes
+
+
+def _in_order(types: dict[str, str], schema: pl.Schema) -> dict[str, str]:
+    return {c: types[c] for c in schema if c != ROW}
+
+
+def table_meta(store: Store, table: str) -> dict:
+    entry = store.table_entry(table)
+    return read_json(store.path / "data" / entry["snapshot"] / "meta.json")
+
+
+def table_types(store: Store, table: str) -> dict[str, str]:
+    return {**table_meta(store, table)["types"], **store.table_entry(table)["types"]}
+
+
+def source_scan(store: Store, table: str) -> pl.LazyFrame:
+    meta = table_meta(store, table)
+    return core.scan(store.path / "data" / meta["id"] / meta["file"], meta["dialect"])
+
+
+def set_types(
+    store: Store, table: str, types: dict[str, str], *, accept_blanks: bool = False, revision=None
+) -> dict:
+    """Change column types. Values that do not fit are listed, and refused unless `accept_blanks`."""
+    known = table_types(store, table)
+    _check_columns(types, known)
+    failures = core.cast_failures(source_scan(store, table), types)
+    if failures and not accept_blanks:
+        details = [
+            {"column": c, "row": e["row"], "value": e["value"], "count": f["count"]}
+            for c, f in failures.items()
+            for e in f["examples"]
+        ]
+        summary = "; ".join(
+            f"{c}: {f['count']:,} value(s) are not {core.TYPES[types[c]]}" for c, f in failures.items()
+        )
+        raise PipelineError(
+            f"{summary}. Fix the file, choose another type, or accept them as blanks.",
+            "type_mismatch",
+            details,
+        )
+    store.update(lambda m: m["tables"][table]["types"].update(types), revision)
+    return failures
+
+
+def set_roles(store: Store, table: str, roles: dict[str, str], revision=None) -> None:
+    """Give columns a role. Only one target, id, group and time column; the target is never a feature."""
+    columns = {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")}
+    _check_columns(roles, columns)
+    for role in roles.values():
+        if role not in ROLES:
+            raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(ROLES)}.")
+
+    def change(manifest: dict) -> None:
+        current = manifest["tables"][table]["roles"]
+        for role in ("target", "id", "group", "time"):
+            chosen = [c for c, r in roles.items() if r == role]
+            if len(chosen) > 1:
+                raise PipelineError(f"Only one column can be the {role}. You chose {', '.join(chosen)}.")
+            if chosen:
+                for column in [c for c, r in current.items() if r == role]:
+                    del current[column]
+        current.update(roles)
+        check_steps(manifest["tables"][table]["steps"], current)
+
+    store.update(change, revision)
+
+
+def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> list[dict]:
+    """Replace the table steps after proving that they run. Returns row counts before and after each."""
+    entry = store.table_entry(table)
+    check_steps(steps, entry["roles"])
+    path = _view(store, table, steps)
+    store.update(lambda m: m["tables"][table].update(steps=steps), revision)
+    return read_json(path.with_suffix(".json"))
+
+
+def check_steps(steps: list[dict], roles: dict[str, str]) -> None:
+    target = next((c for c, r in roles.items() if r == "target"), None)
+    for number, step in enumerate(steps, 1):
+        required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("column", "values")}
+        required["python"] = ("function",)
+        absent = [k for k in required.get(step.get("op"), ()) if not step.get(k)]
+        if absent:
+            raise PipelineError(f"Step {number} needs: {', '.join(absent)}.")
+        if step.get("op") == "derive" and step["name"].startswith("__"):
+            raise PipelineError(f"Step {number}: names starting with __ are reserved.")
+        reads = core.step_columns(step) if step.get("op") in core.STEPS else set()
+        changes = step.get("name") or step.get("column")
+        if (
+            target
+            and step.get("op") in ("derive", "replace")
+            and (target in (reads or ()) or changes == target)
+        ):
+            raise PipelineError(
+                f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
+                "target_leak",
+            )
+
+
+def derived_columns(store: Store, table: str) -> list[str]:
+    return [s["name"] for s in store.table_entry(table)["steps"] if s["op"] == "derive"]
+
+
+def _check_columns(chosen: dict, known: dict) -> None:
+    unknown = [c for c in chosen if c not in known]
+    if unknown:
+        raise PipelineError(f"No column named {', '.join(map(repr, unknown))}.", "column_missing")
+
+
+# ---- typed views
+
+
+def _steps_file(store: Store) -> Path:
+    return store.path / "steps.py"
+
+
+def _view(store: Store, table: str, steps: list[dict]) -> Path:
+    """Typed rows after the table steps, as Parquet. Built once and reused until something changes."""
+    meta, types = table_meta(store, table), table_types(store, table)
+    code = _steps_file(store)
+    uses_code = any(s.get("op") == "python" for s in steps)
+    key = digest(
+        [types, steps, core.sha256_file(code) if uses_code and code.is_file() else "", pl.__version__]
+    )
+    path = store.path / "data" / meta["id"] / f"view-{key}.parquet"
+    if path.with_suffix(".json").exists():
+        return path
+    temporary = store.path / ".tmp" / f"{key}.parquet"
+    typed = core.cast_table(source_scan(store, table), types)
+    if steps:
+        df, log = core.apply_steps(typed.collect(), steps, code=code)
+        df.write_parquet(temporary)
+    else:
+        typed.sink_parquet(temporary)
+        log = []
+    from .project import replace
+
+    replace(temporary, path)
+    write_json(path.with_suffix(".json"), log)
+    return path
+
+
+def view_path(store: Store, table: str) -> Path:
+    return _view(store, table, store.table_entry(table)["steps"])
+
+
+def scoped_scan(store: Store, table: str, scope: str = "auto") -> tuple[pl.LazyFrame, dict]:
+    """Rows to explore. Once a split exists, the test rows are left out unless `scope="all"`."""
+    if scope not in ("auto", "all"):
+        raise PipelineError("scope must be auto or all.")
+    active = store.manifest().get("active_split")
+    if scope == "auto" and active and active["table"] == table:
+        folder = store.path / "splits" / active["id"]
+        split = read_json(folder / "split.json")
+        lf = pl.scan_parquet(folder / "dev.parquet").drop(core.FOLD)
+        note = f"{split['rows']['dev']:,} rows; the {split['rows']['test']:,} test rows are left out"
+        return lf, {"scope": "development rows", "total": split["rows"]["dev"], "note": note}
+    lf = pl.scan_parquet(view_path(store, table))
+    rows = lf.select(pl.len()).collect().item()
+    return lf, {"scope": "all rows", "total": rows, "note": f"all {rows:,} rows"}
+
+
+def preview(store: Store, table: str, offset: int = 0, limit: int = 100) -> dict:
+    lf, scope = scoped_scan(store, table)
+    df = lf.slice(max(offset, 0), min(max(limit, 1), 1000)).collect()
+    return {"columns": [c for c in df.columns if c != ROW], "rows": json_rows(df), "offset": offset, **scope}
+
+
+def json_rows(df: pl.DataFrame) -> list[dict]:
+    """Rows that survive JSON and a browser: dates as text and integers beyond 2^53 as strings."""
+    out = []
+    for column in df.get_columns():
+        if column.dtype.is_temporal():
+            column = column.dt.to_string("iso") if column.dtype != pl.Date else column.cast(pl.String)
+        elif column.dtype.is_integer() and column.len() and (column.abs().max() or 0) > 2**53:
+            column = column.cast(pl.String)
+        elif column.dtype.is_float():
+            column = pl.select(
+                pl.when(column.is_finite()).then(column).otherwise(None).alias(column.name)
+            ).to_series()
+        out.append(column)
+    return pl.DataFrame(out).to_dicts() if out else []

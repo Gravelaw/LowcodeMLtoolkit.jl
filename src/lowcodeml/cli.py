@@ -1,0 +1,518 @@
+"""Command line. Results go to standard output, messages to standard error.
+
+Exit codes: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data does not fit, 4 a gate failed,
+5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy (try again).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import Project, __version__
+from .portable import MODELS, STRATEGIES, PipelineError
+from .project import TASKS, Store
+
+EXIT = {
+    "usage": 2,
+    "gate": 4,
+    "integrity": 6,
+    "code": 6,
+    "memory": 7,
+    "locked": 8,
+    "stale": 8,
+}
+
+
+def _value(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
+def _pair(text: str) -> tuple[str, str]:
+    key, equals, value = text.partition("=")
+    if not equals or not key:
+        raise argparse.ArgumentTypeError(f"write it as name=value, not '{text}'")
+    return key, value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="lowcodeml", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="command")
+
+    def command(name: str, help: str, parent=sub, project: bool = True) -> argparse.ArgumentParser:
+        p = parent.add_parser(name, help=help, description=help)
+        if project:
+            p.add_argument("-p", "--project", default=".", help="project folder (default: here)")
+        p.add_argument("--json", action="store_true", help="print the full result as JSON")
+        return p
+
+    p = command("ui", "Open the workbench in your browser", project=False)
+    p.add_argument("workspace", nargs="?", default=".", help="folder that holds your projects")
+    p.add_argument("--root", action="append", default=[], help="another folder whose files the app may open")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--no-browser", action="store_true")
+
+    p = command("create", "Start a project in a new folder", project=False)
+    p.add_argument("path")
+    p.add_argument("--task", choices=TASKS, default="analysis")
+
+    p = command("add", "Import a CSV, Excel, Parquet or SQLite file")
+    p.add_argument("file")
+    p.add_argument("--name")
+    p.add_argument("--like", help="reuse types, roles and steps of this table")
+    p.add_argument("--sheet")
+    p.add_argument("--header-row", type=int, default=1)
+    p.add_argument("--separator")
+    p.add_argument("--encoding")
+    p.add_argument("--sql", help="query to read from a SQLite file")
+
+    p = command("types", "Show or change column types")
+    p.add_argument("table")
+    p.add_argument("types", nargs="*", type=_pair, metavar="column=type")
+    p.add_argument("--accept-blanks", action="store_true", help="turn values that do not fit into blanks")
+
+    p = command("roles", "Show or change column roles")
+    p.add_argument("table")
+    p.add_argument("roles", nargs="*", type=_pair, metavar="column=role")
+
+    p = command("steps", "Show the table steps, or replace them from a JSON file")
+    p.add_argument("table")
+    p.add_argument("file", nargs="?")
+
+    p = command("profile", "Describe every column and warn about leakage")
+    p.add_argument("table")
+    p.add_argument("--scoring-table")
+
+    p = command("split", "Set test rows aside and make validation folds")
+    p.add_argument("table")
+    p.add_argument("--strategy", choices=STRATEGIES)
+    p.add_argument("--folds", type=int, default=5)
+    p.add_argument("--test-size", type=float, default=0.2)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--positive", help="class to predict the probability of")
+
+    p = command("train", "Train a model, or search a grid with --grid")
+    p.add_argument("model", choices=MODELS)
+    p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
+    p.add_argument("--grid", action="append", default=[], type=_pair, metavar="name=v1,v2")
+    p.add_argument("--prep", action="append", default=[], type=_pair, metavar="name=value")
+    p.add_argument("--feature", action="append", default=None, dest="features")
+    p.add_argument("--metric")
+    p.add_argument("--log-target", action="store_true")
+    p.add_argument("--threshold", type=_value, default=0.5)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--threads", type=int)
+    p.add_argument("--label", default="")
+
+    command("runs", "List training runs")
+    p = command("compare", "Compare runs fold by fold")
+    p.add_argument("runs", nargs="+")
+    p.add_argument("--metric")
+    p = command("evaluate", "Score a run on the test rows. This is recorded")
+    p.add_argument("run")
+    p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
+    p = command("export", "Write a run as a standalone Python project")
+    p.add_argument("run")
+    p.add_argument("--out")
+    p.add_argument("--score-table")
+    p.add_argument("--contract")
+    p.add_argument("--output", choices=["label", "probability", "both"], default="label")
+
+    p = command("score", "Score a file with a run, a registered model or a bundle")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--run")
+    source.add_argument("--model", help="name@version, name@production, or a bundle file or folder")
+    p.add_argument(
+        "--in",
+        dest="source",
+        required=True,
+        help="CSV, Excel or Parquet file, or a Parquet folder or pattern",
+    )
+    p.add_argument("--out", required=True, help=".csv or .parquet file")
+    p.add_argument("--output", choices=["label", "probability", "both"], default="label")
+    p.add_argument("--contract", help="example of the expected output file")
+    p.add_argument("--data-contract", help="TOML contract the input must pass first")
+    p.add_argument("--run-key", help="repeat the same key safely: finished work is not redone")
+    p.add_argument("--allow-code", action="store_true")
+
+    p = command("stream", "Score JSON lines from a growing file or standard input")
+    p.add_argument("--model", required=True)
+    p.add_argument("--in", dest="source", default="-", help="JSONL file, or - for standard input")
+    p.add_argument("--out", required=True)
+    p.add_argument("--rejects", help="file for records that cannot be scored (default: OUT.rejects.jsonl)")
+    p.add_argument("--checkpoint", help="where the position is kept (default: OUT.checkpoint.json)")
+    p.add_argument("--once", action="store_true", help="stop at the end of the file")
+    p.add_argument("--allow-code", action="store_true")
+
+    p = command("check", "Check a file against a data contract", project=False)
+    p.add_argument("file")
+    p.add_argument("--contract", required=True)
+    p = command("contract", "Print a starting data contract for a table")
+    p.add_argument("table")
+
+    p = command("drift", "Compare new rows with a model's training data")
+    p.add_argument("--model", required=True)
+    p.add_argument("--in", dest="source", required=True)
+    p.add_argument("--warn", type=float, default=0.1)
+    p.add_argument("--alert", type=float, default=0.25)
+    p.add_argument("--min-rows", type=int, default=1000)
+    p = command("lineage", "Trace a prediction file back to its training data")
+    p.add_argument("file")
+
+    model = sub.add_parser("model", help="Register, check, promote and roll back models")
+    actions = model.add_subparsers(dest="action", required=True, metavar="action")
+    p = command("register", "Package a run as the next version of a model", actions)
+    p.add_argument("run")
+    p.add_argument("name")
+    command("list", "List registered models", actions)
+    p = command("verify", "Check that a model or bundle is intact and predicts as it should", actions)
+    p.add_argument("model")
+    p.add_argument("--allow-code", action="store_true")
+    p = command("check", "Show the promotion gates for a version", actions)
+    p.add_argument("model", help="name@version")
+    p = command("promote", "Make a version the production version", actions)
+    p.add_argument("model", help="name@version")
+    p.add_argument("--by", required=True)
+    p.add_argument("--reason", required=True)
+    p.add_argument(
+        "--waive", action="store_true", help="promote although a gate failed; recorded in the audit log"
+    )
+    p = command("rollback", "Return to an earlier production version", actions)
+    p.add_argument("model", help="name")
+    p.add_argument("--to", type=int)
+    p.add_argument("--by", required=True)
+    p.add_argument("--reason", required=True)
+    p = command("package", "Write a version as one .lcml file", actions)
+    p.add_argument("model")
+    p.add_argument("--out", required=True)
+    p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions, project=False)
+
+    p = command("serve", "Answer prediction requests over HTTP for one model")
+    p.add_argument("--model", required=True, help="name@version, or a bundle file or folder")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--allow-code", action="store_true")
+    command("gpu", "Test whether XGBoost can really train on this machine's GPU", project=False)
+    return parser
+
+
+def _model_path(project: str, reference: str) -> Path:
+    path = Path(reference)
+    if path.exists() and (path.is_file() or (path / "manifest.json").is_file()):
+        return path
+    from .registry import resolve
+
+    return resolve(Store(project), reference)
+
+
+def _name_version(reference: str) -> tuple[str, int]:
+    name, _, version = reference.partition("@")
+    if not version.isdigit():
+        raise PipelineError(f"Write the model as name@version, not '{reference}'.", "usage")
+    return name, int(version)
+
+
+DOCKERFILE = """\
+# Build with the bundle next to this file:  docker build --build-arg BUNDLE=churn.lcml -t churn .
+FROM python:3.13-slim
+ARG BUNDLE
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
+COPY *.whl /tmp/
+RUN pip install --no-cache-dir /tmp/*.whl && useradd --create-home app
+COPY ${BUNDLE} /model.lcml
+USER app
+EXPOSE 8080
+HEALTHCHECK CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health')"
+# Set LOWCODEML_API_KEY when starting the container.
+CMD ["lowcodeml", "serve", "--model", "/model.lcml", "--host", "0.0.0.0"]
+"""
+
+
+def run(args: argparse.Namespace) -> tuple[Any, int]:
+    """Do what was asked. Returns the result and the exit code."""
+    from . import data, registry, training
+
+    name = args.command
+    if name == "ui":
+        from .api import open_ui
+
+        open_ui(args.workspace, args.root, args.port, not args.no_browser)
+        return None, 0
+    if name == "create":
+        store = Store.create(args.path, args.task)
+        return {"project": str(store.path), "task": args.task}, 0
+    if name == "check":
+        from .check import check_file
+
+        result = check_file(args.file, args.contract)
+        return result, 3 if result["status"] == "fail" else 0
+    if name == "gpu":
+        from .portable import probe_cuda
+
+        reason = probe_cuda()
+        return {"usable": reason is None, "reason": reason}, 0
+    if name == "model":
+        return _run_model(args)
+    if name == "serve":
+        from .serve import serve
+
+        path, key = _model_path(args.project, args.model), os.environ.get("LOWCODEML_API_KEY")
+        print(f"Serving {args.model} on http://{args.host}:{args.port}", file=sys.stderr)
+        serve(path, args.host, args.port, api_key=key, allow_code=args.allow_code)
+        return None, 0
+    if name == "stream":
+        return _run_stream(args), 0
+    if name == "score":
+        return _run_score(args)
+
+    project = Project(args.project)
+    store = project.store
+    if name == "add":
+        options = {
+            k: getattr(args, k) for k in ("like", "sheet", "header_row", "separator", "encoding", "sql")
+        }
+        return project.add(args.file, args.name, **options), 0
+    if name == "types":
+        if args.types:
+            data.set_types(store, args.table, dict(args.types), accept_blanks=args.accept_blanks)
+        return data.table_types(store, args.table), 0
+    if name == "roles":
+        if args.roles:
+            data.set_roles(store, args.table, dict(args.roles))
+        return store.table_entry(args.table)["roles"], 0
+    if name == "steps":
+        if args.file:
+            return data.set_steps(
+                store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
+            ), 0
+        return store.table_entry(args.table)["steps"], 0
+    if name == "profile":
+        return project.profile(args.table, scoring_table=args.scoring_table), 0
+    if name == "split":
+        options = {k: getattr(args, k) for k in ("folds", "test_size", "seed", "positive")}
+        return project.split(args.table, args.strategy, **options), 0
+    if name == "train":
+        grid = {k: [_value(v) for v in text.split(",")] for k, text in args.grid}
+        result = training.train(
+            store,
+            args.model,
+            params={k: _value(v) for k, v in args.param},
+            grid=grid or None,
+            prep={k: _value(v) for k, v in args.prep},
+            features=args.features,
+            metric=args.metric,
+            log_target=args.log_target,
+            threshold=args.threshold,
+            seed=args.seed,
+            threads=args.threads,
+            label=args.label,
+            progress=lambda stage, share=None: print(stage, file=sys.stderr),
+        )
+        return result, 0
+    if name == "runs":
+        return project.runs(), 0
+    if name == "compare":
+        return project.compare(*args.runs, metric=args.metric), 0
+    if name == "evaluate":
+        return project.final_evaluation(args.run, args.by), 0
+    if name == "export":
+        return project.export(
+            args.run, args.out, score_table=args.score_table, output=args.output, contract=args.contract
+        ), 0
+    if name == "contract":
+        from .check import draft_contract
+
+        return draft_contract(store, args.table), 0
+    if name == "drift":
+        result = project.drift(
+            args.model, args.source, warn=args.warn, alert=args.alert, min_rows=args.min_rows
+        )
+        return result, 5 if result["status"] == "alert" else 0
+    return registry.lineage(store, args.file), 0
+
+
+def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
+    from . import registry
+
+    action = args.action
+    if action == "dockerfile":
+        return DOCKERFILE, 0
+    if action == "verify":
+        bundle = registry.OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
+        return registry.verify(bundle.folder), 0
+    store = Store(args.project)
+    if action == "register":
+        return registry.register(store, args.run, args.name), 0
+    if action == "list":
+        return registry.list_models(store), 0
+    if action == "check":
+        gates = registry.gates(store, *_name_version(args.model))
+        return gates, 0 if all(g["passed"] for g in gates) else 4
+    if action == "promote":
+        name, version = _name_version(args.model)
+        return registry.promote(store, name, version, by=args.by, reason=args.reason, waive=args.waive), 0
+    if action == "rollback":
+        return registry.rollback(store, args.model, by=args.by, reason=args.reason, to=args.to), 0
+    return {"file": str(registry.package(registry.resolve(store, args.model), args.out))}, 0
+
+
+def _scorer(args: argparse.Namespace):
+    from .registry import OpenBundle
+    from .scoring import Scorer
+    from .training import get_run
+
+    if getattr(args, "run", None):
+        store = Store(args.project)
+        run_id = get_run(store, args.run)["id"]
+        return Scorer(store.path / "runs" / run_id, f"run {run_id}"), None
+    bundle = OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
+    bundle.scorer.name = args.model if "@" in args.model else bundle.manifest["name"]
+    return bundle.scorer, bundle
+
+
+def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
+    from .check import check_file
+    from .scoring import score_file
+
+    if args.data_contract:
+        checked = check_file(args.source, args.data_contract)
+        if checked["status"] == "fail":
+            print("The input does not meet its contract, so nothing was scored.", file=sys.stderr)
+            return checked, 3
+    scorer, _bundle = _scorer(args)
+    return score_file(
+        scorer, args.source, args.out, output=args.output, contract=args.contract, run_key=args.run_key
+    ), 0
+
+
+def _run_stream(args: argparse.Namespace) -> dict:
+    from .stream import FileSource, JsonlSink, StdinSource, run_stream
+
+    scorer, _bundle = _scorer(args)
+    checkpoint = args.checkpoint or f"{args.out}.checkpoint.json"
+    source = StdinSource() if args.source == "-" else FileSource(args.source, checkpoint)
+    rejects = JsonlSink(args.rejects or f"{args.out}.rejects.jsonl")
+    try:
+        return run_stream(scorer, source, JsonlSink(args.out), rejects, follow=not args.once)
+    except KeyboardInterrupt:
+        return {"stopped": True}
+
+
+def show(result: Any) -> str:
+    """Short text for people. `--json` prints everything."""
+    if isinstance(result, str):
+        return result
+    if isinstance(result, list):
+        return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "checks" in result and "status" in result:
+        lines = [
+            f"{c['status']:5} {c['check']}: expected {c['expected']}, found {c['actual']}"
+            + (f"  (renamed? {c['looks_renamed']})" if "looks_renamed" in c else "")
+            for c in result["checks"]
+            if c["status"] != "pass"
+        ]
+        return "\n".join([f"{result['status'].upper()}: {result['rows']:,} rows", *lines])
+    if "explanation" in result:
+        scores = ", ".join(f"{k} {v['mean']:.4g} ± {v['sd']:.2g}" for k, v in result["summary"].items())
+        notes = [f"note: {n}" for n in result["notes"]]
+        return "\n".join([f"Run {result['id']} · {result['label']} · {result['seconds']} s", scores, *notes])
+    if "columns" in result and "warnings" in result and "total" in result:
+        lines = [f"{result['note']}"]
+        lines += [
+            f"  {c['name']:24} {c['type']:10} missing {c['missing_pct']:.1f}%  unique {c['unique']:,}"
+            for c in result["columns"]
+        ]
+        lines += [f"warning: {w['column']}: {w['evidence']}" for w in result["warnings"]]
+        return "\n".join(lines)
+    if "runs" in result and "reference" in result:
+        lines = [result["message"]] if result["message"] else []
+        for r in result["runs"]:
+            score = f"{r['score']['mean']:.4g} ± {r['score']['sd']:.2g}" if r["score"] else "n/a"
+            extra = (
+                f"  difference {r['difference']:+.4g}, better in {r['better_folds']}"
+                if "difference" in r
+                else ""
+            )
+            if "clear" in r:
+                extra += ", clear" if r["clear"] else ", within noise"
+            lines.append(f"{r['run']}  {r['label']:36} {result['metric']} {score}{extra}")
+        return "\n".join(lines)
+    if "columns" in result and "prediction" in result:
+        rows = [result["prediction"], *result["columns"]]
+        return "\n".join(
+            [
+                f"{result['status'].upper()}: {result['rows']:,} rows",
+                *(
+                    f"  {c['status']:8} {c['column']:24} PSI {c['psi'] if c['psi'] is None else round(c['psi'], 3)}  missing {c['missing_now']:.1%}"
+                    for c in rows
+                ),
+            ]
+        )
+    return "\n".join(
+        f"{k}: {json.dumps(v, ensure_ascii=False, default=str) if isinstance(v, dict | list) else v}"
+        for k, v in result.items()
+        if k not in ("options", "dialect")
+    )
+
+
+def show_line(item: Any) -> str:
+    if not isinstance(item, dict):
+        return str(item)
+    if "summary" in item:
+        score = item["summary"][item["metric"]]
+        return f"{item['id']}  {item['label']:36} {item['metric']} {score['mean']:.4g} ± {score['sd']:.2g}"
+    if "gate" in item:
+        return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
+    if "versions" in item:
+        versions = [
+            f"  {item['name']}@{v['version']}  run {v['run']}  {v['label']}{'  <- production' if v['production'] else ''}"
+            for v in item["versions"]
+        ]
+        return "\n".join([item["name"], *versions])
+    return "  ".join(f"{k}={v}" for k, v in item.items())
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    as_json = getattr(args, "json", False)
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles may default to an older encoding
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        result, code = run(args)
+    except PipelineError as error:
+        code = EXIT.get(error.code, 3)
+        if as_json:
+            print(
+                json.dumps({"error": str(error), "code": error.code, "details": error.details}, default=str)
+            )
+        else:
+            print(f"error: {error}", file=sys.stderr)
+            for detail in error.details[:10]:
+                print("  " + ", ".join(f"{k} {v}" for k, v in detail.items()), file=sys.stderr)
+        return code
+    except MemoryError:
+        print("error: not enough memory", file=sys.stderr)
+        return 7
+    if result is not None:
+        try:
+            print(
+                json.dumps(result, ensure_ascii=False, default=str) if as_json else show(result), flush=True
+            )
+        except BrokenPipeError:  # the reader, such as `head`, closed early
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

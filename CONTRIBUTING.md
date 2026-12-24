@@ -1,0 +1,51 @@
+# Contributing
+
+## Set up
+
+```
+uv sync
+uv run lowcodeml --version
+```
+
+## Before you push
+
+```
+uv run ruff check
+uv run pytest
+```
+
+CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
+
+## Rules that protect the results
+
+- **`portable.py` imports nothing from lowcodeml.** It is copied into every run and every export. A change there must keep old exports meaningful, because each run keeps its own copy.
+- **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
+- **Preparation learns from training rows only.** Table steps learn nothing from the data.
+- **No pickle.** Models are JSON or booster text.
+- **Numbers come from a computation.** Never write a placeholder score. Never show example data in a real project.
+- **Statistics come from SciPy or statsmodels.** Test new ones against published reference values.
+- **Do not weaken a test to make it pass.**
+
+## Where things are
+
+| File | What it does |
+| --- | --- |
+| `portable.py` | types, formulas, splits, preparation, models, metrics |
+| `project.py` | the project folder, its manifest and the audit log |
+| `data.py`, `check.py` | import, types, roles, table steps, data contracts |
+| `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
+| `training.py` | splits, training, comparison, final evaluation |
+| `scoring.py`, `stream.py`, `serve.py` | batch, stream and HTTP scoring, one code path |
+| `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
+| `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
+| `cli.py` | the command line |
+
+## Errors
+
+Raise `PipelineError` for a problem the user can fix. Say what is wrong and what to do next. Everything else is a bug and may end in a traceback.
+
+## Dependencies
+
+Add one only if it replaces a real amount of code. Run `uv lock` and commit `uv.lock`. Measure speed with `uv run scripts/benchmark.py --help`.
+
+Write commits in plain English and say why. Record a change of direction in [docs/decisions.md](docs/decisions.md).

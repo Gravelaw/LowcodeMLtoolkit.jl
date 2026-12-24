@@ -1,0 +1,1055 @@
+"""The pipeline itself: from a data file to predictions.
+
+RULE: import nothing from lowcodeml here. This file is stored with every run and copied unchanged into
+every exported project, which is why the app and the exported script cannot give different answers.
+Only the standard library, numpy, polars, scikit-learn, lightgbm and (optionally) xgboost are allowed.
+
+Two kinds of step, never mixed:
+  table steps  (derive, filter, replace, dedupe, python) run before the split and learn nothing from data
+  preparation  (impute, encode, scale) learns its parameters from training rows only
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import importlib.util
+import json
+import math
+import re
+import warnings
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+FORMAT = 1
+ROW = "__row"
+FOLD = "__fold"
+TEST = -1  # fold number of rows set aside for the final evaluation
+
+NULL_TOKENS = ["", "na", "n/a", "nan", "null", "none", "#n/a", "-", "?"]
+TYPES = {
+    "integer": "whole numbers",
+    "number": "decimal numbers",
+    "amount": "numbers written with symbols, such as $1,200 or 12%",
+    "boolean": "yes or no",
+    "date": "dates written year first, or with month names",
+    "date_dmy": "dates written day first, 31/12/2024",
+    "date_mdy": "dates written month first, 12/31/2024",
+    "datetime": "date and time; time zones are converted to UTC",
+    "category": "labels with a limited set of values",
+    "text": "free text or codes, kept exactly as written",
+}
+NUMERIC_TYPES = {"integer", "number", "amount"}
+DATE_TYPES = {"date", "date_dmy", "date_mdy", "datetime"}
+
+
+class PipelineError(ValueError):
+    """A problem the user can fix. `details` holds rows or columns that explain it."""
+
+    def __init__(self, message: str, code: str = "invalid", details: list[dict] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.details = details or []
+
+
+# ---------------------------------------------------------------- reading and types
+
+
+def sha256_file(path: str | Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while chunk := handle.read(8 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
+    """Lazily read a CSV (every column as text) or Parquet file and number its rows from 0."""
+    path = Path(path)
+    if path.suffix.lower() == ".parquet":
+        return pl.scan_parquet(path).with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64))
+    dialect = dialect or {}
+    return pl.scan_csv(
+        path,
+        separator=dialect.get("separator", ","),
+        quote_char=dialect.get("quote", '"'),
+        skip_lines=dialect.get("skip_rows", 0),  # plain lines: a title row may hold a lone quote
+        infer_schema=False,
+        row_index_name=ROW,
+        new_columns=dialect.get("columns"),
+    ).with_columns(pl.col(ROW).cast(pl.Int64))
+
+
+def clean_text(name: str) -> pl.Expr:
+    value = pl.col(name).cast(pl.String).str.strip_chars()
+    return pl.when(value.str.to_lowercase().is_in(NULL_TOKENS)).then(None).otherwise(value)
+
+
+def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
+    return pl.coalesce([value.str.to_date(f, strict=False) for f in formats])
+
+
+def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
+    """Turn a source column into `kind`. Values that do not fit become null; `cast_failures` counts them."""
+    if kind not in TYPES:
+        raise PipelineError(f"Unknown type '{kind}' for column '{name}'. Use one of: {', '.join(TYPES)}.")
+    source = pl.col(name)
+    if dtype.is_numeric() and kind in NUMERIC_TYPES:
+        if kind == "integer":
+            whole = source.cast(pl.Int64, strict=False)
+            return pl.when(whole == source).then(whole).otherwise(None).alias(name)
+        out = source.cast(pl.Float64, strict=False)
+        return pl.when(out.is_finite()).then(out).otherwise(None).alias(name)
+    if dtype == pl.Boolean and kind == "boolean":
+        return source
+    if dtype == pl.Date and kind in DATE_TYPES:
+        return (source.cast(pl.Datetime("us")) if kind == "datetime" else source).alias(name)
+    if isinstance(dtype, pl.Datetime) and kind in DATE_TYPES:
+        stamp = source
+        if dtype.time_zone:
+            stamp = stamp.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+        stamp = stamp.dt.cast_time_unit("us")
+        return (stamp if kind == "datetime" else stamp.dt.date()).alias(name)
+
+    value = clean_text(name)
+    if kind == "integer":
+        out = value.cast(pl.Int64, strict=False)
+    elif kind in ("number", "amount"):
+        if kind == "amount":
+            value = value.str.replace_all(r"[,$€£¥₹%\s]", "").str.replace(r"^\((.*)\)$", "-$1")
+        out = value.cast(pl.Float64, strict=False)
+        out = pl.when(out.is_finite()).then(out).otherwise(None)
+    elif kind == "boolean":
+        lower = value.str.to_lowercase()
+        out = (
+            pl.when(lower.is_in(["true", "t", "yes", "y", "1"]))
+            .then(True)
+            .when(lower.is_in(["false", "f", "no", "n", "0"]))
+            .then(False)
+            .otherwise(None)
+        )
+    elif kind == "date":
+        out = _parse_dates(value, ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"])
+    elif kind == "date_dmy":
+        out = _parse_dates(value, ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y"])
+    elif kind == "date_mdy":
+        out = _parse_dates(value, ["%m/%d/%Y", "%m-%d-%Y"])
+    elif kind == "datetime":
+        plain = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
+        zoned = value.str.replace(r"Z$", "+0000")
+        attempts = [value.str.to_datetime(f, strict=False, time_unit="us") for f in plain]
+        attempts += [
+            zoned.str.to_datetime(f, strict=False, time_unit="us")
+            .dt.convert_time_zone("UTC")
+            .dt.replace_time_zone(None)
+            for f in ("%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S%.f%z")
+        ]
+        attempts.append(value.str.to_date("%Y-%m-%d", strict=False).cast(pl.Datetime("us")))
+        out = pl.coalesce(attempts)
+    else:
+        out = value
+    return out.alias(name)
+
+
+def _had_value(name: str, dtype: pl.DataType) -> pl.Expr:
+    return pl.col(name).is_not_null() if dtype != pl.String else clean_text(name).is_not_null()
+
+
+def require_columns(schema: pl.Schema, types: dict[str, str]) -> None:
+    missing = [c for c in types if c not in schema]
+    if missing:
+        raise PipelineError(
+            f"Missing column{'s' if len(missing) > 1 else ''}: {', '.join(missing)}.",
+            "column_missing",
+            [{"column": c, "message": "column is missing"} for c in missing],
+        )
+
+
+def cast_table(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
+    schema = lf.collect_schema()
+    require_columns(schema, types)
+    return lf.select([pl.col(ROW), *(cast_expr(c, k, schema[c]) for c, k in types.items())])
+
+
+def cast_failures(lf: pl.LazyFrame, types: dict[str, str], limit: int = 20) -> dict[str, dict]:
+    """Values that were present but do not fit the chosen type, with row numbers (1 = first data row)."""
+    schema = lf.collect_schema()
+    checks = {
+        c: _had_value(c, schema[c]) & cast_expr(c, k, schema[c]).is_null()
+        for c, k in types.items()
+        if k not in ("text", "category")
+    }
+    if not checks:
+        return {}
+    counts = (
+        lf.select([e.sum().alias(c) for c, e in checks.items()])
+        .collect(engine="streaming")
+        .row(0, named=True)
+    )
+    report = {}
+    for column, count in counts.items():
+        if count:
+            sample = (
+                lf.filter(checks[column])
+                .select(pl.col(ROW) + 1, pl.col(column).cast(pl.String))
+                .head(limit)
+                .collect()
+            )
+            report[column] = {
+                "count": int(count),
+                "examples": [{"row": r, "value": v} for r, v in sample.iter_rows()],
+            }
+    return report
+
+
+# ---------------------------------------------------------------- table steps
+
+_BINARY = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b,
+    ast.FloorDiv: lambda a, b: a // b,
+    ast.Mod: lambda a, b: a % b,
+    ast.Pow: lambda a, b: a**b,
+}
+_COMPARE = {
+    ast.Eq: lambda a, b: a == b,
+    ast.NotEq: lambda a, b: a != b,
+    ast.Lt: lambda a, b: a < b,
+    ast.LtE: lambda a, b: a <= b,
+    ast.Gt: lambda a, b: a > b,
+    ast.GtE: lambda a, b: a >= b,
+}
+
+
+def _text(value: pl.Expr) -> pl.Expr:
+    return value.cast(pl.String)
+
+
+# Every function works on one row at a time, so none of them can leak information between rows.
+FUNCTIONS = {
+    "log": lambda a: a.log(),
+    "log1p": lambda a: a.log1p(),
+    "exp": lambda a: a.exp(),
+    "sqrt": lambda a: a.sqrt(),
+    "abs": lambda a: a.abs(),
+    "round": lambda a, digits=0: a.round(digits),
+    "min": lambda *a: pl.min_horizontal(*a),
+    "max": lambda *a: pl.max_horizontal(*a),
+    "lower": lambda a: _text(a).str.to_lowercase(),
+    "upper": lambda a: _text(a).str.to_uppercase(),
+    "strip": lambda a: _text(a).str.strip_chars(),
+    "length": lambda a: _text(a).str.len_chars(),
+    "contains": lambda a, part: _text(a).str.contains(part, literal=True),
+    "extract": lambda a, pattern: _text(a).str.extract(pattern, 1),
+    "replace": lambda a, old, new: _text(a).str.replace_all(old, new, literal=True),
+    "concat": lambda *a: pl.concat_str([_text(x) for x in a]),
+    "year": lambda a: a.dt.year(),
+    "month": lambda a: a.dt.month(),
+    "day": lambda a: a.dt.day(),
+    "weekday": lambda a: a.dt.weekday(),
+    "hour": lambda a: a.dt.hour(),
+    "days_between": lambda a, b: (b.cast(pl.Date) - a.cast(pl.Date)).dt.total_days(),
+    "is_missing": lambda a: a.is_null(),
+    "if_missing": lambda a, b: pl.coalesce(a, b),
+    "if_else": lambda test, yes, no: pl.when(test).then(yes).otherwise(no),
+    "number": lambda a: a.cast(pl.Float64, strict=False),
+    "text": _text,
+}
+_PLAIN_ARGUMENTS = {"round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
+
+
+# Text in quotes is left alone; [Column name] becomes col("Column name"); a list after `in` stays a list.
+_BRACKETS = re.compile(
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\bin\s*\[[^\]]*\])|\[([^\[\]]+)\]""",
+)
+
+
+def _parse_formula(formula: str) -> ast.expr:
+    source = _BRACKETS.sub(lambda m: m.group(1) or f"col({m.group(2)!r})", formula.strip())
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # a pattern such as "\." is fine here
+            return ast.parse(source, mode="eval").body
+    except SyntaxError as error:
+        raise PipelineError(f"Cannot read the formula: {formula}") from error
+
+
+def formula_columns(formula: str) -> set[str]:
+    """Names of the columns a formula reads."""
+    found = set()
+    for node in ast.walk(_parse_formula(formula)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "col":
+            found.add(ast.literal_eval(node.args[0]))
+        elif isinstance(node, ast.Name) and node.id not in FUNCTIONS and node.id != "col":
+            found.add(node.id)
+    return found
+
+
+def compile_formula(formula: str, columns: list[str]) -> pl.Expr:
+    """Compile a formula such as `if_else(age < 18, "child", "adult")` or `[Total due] / items`."""
+
+    def literal(value: Any) -> pl.Expr:
+        return pl.lit(value)
+
+    def walk(node: ast.expr) -> pl.Expr:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str | int | float | bool | None):
+            return literal(node.value)
+        if isinstance(node, ast.Name):
+            return column(node.id)
+        if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
+            return _BINARY[type(node.op)](walk(node.left), walk(node.right))
+        if isinstance(node, ast.UnaryOp):
+            inner = walk(node.operand)
+            if isinstance(node.op, ast.USub):
+                return -inner
+            if isinstance(node.op, ast.Not):
+                return ~inner
+        if isinstance(node, ast.BoolOp):
+            parts = [walk(v) for v in node.values]
+            return pl.all_horizontal(parts) if isinstance(node.op, ast.And) else pl.any_horizontal(parts)
+        if isinstance(node, ast.IfExp):
+            return pl.when(walk(node.test)).then(walk(node.body)).otherwise(walk(node.orelse))
+        if isinstance(node, ast.Compare):
+            return compare(node)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            return call(node)
+        raise PipelineError(f"The formula uses something that is not supported: {ast.unparse(node)}")
+
+    def compare(node: ast.Compare) -> pl.Expr:
+        parts, left = [], node.left
+        for op, right in zip(node.ops, node.comparators, strict=True):
+            if isinstance(op, ast.In | ast.NotIn) and isinstance(right, ast.List | ast.Tuple):
+                test = walk(left).is_in([ast.literal_eval(item) for item in right.elts])
+                parts.append(~test if isinstance(op, ast.NotIn) else test)
+            elif type(op) in _COMPARE:
+                parts.append(_COMPARE[type(op)](walk(left), walk(right)))
+            else:
+                raise PipelineError(f"Comparison not supported: {ast.unparse(node)}")
+            left = right
+        return parts[0] if len(parts) == 1 else pl.all_horizontal(parts)
+
+    def call(node: ast.Call) -> pl.Expr:
+        name = node.func.id
+        if name == "col" and len(node.args) == 1 and isinstance(node.args[0], ast.Constant):
+            return column(str(node.args[0].value))
+        if name not in FUNCTIONS:
+            raise PipelineError(f"Unknown function '{name}'. Available: {', '.join(sorted(FUNCTIONS))}.")
+        plain = _PLAIN_ARGUMENTS.get(name, set())
+        try:
+            args = [ast.literal_eval(a) if i in plain else walk(a) for i, a in enumerate(node.args)]
+            return FUNCTIONS[name](*args)
+        except PipelineError:
+            raise
+        except (TypeError, ValueError) as error:
+            raise PipelineError(f"Wrong arguments for {name}(...) in: {formula}") from error
+
+    def column(name: str) -> pl.Expr:
+        if name not in columns:
+            raise PipelineError(f"The formula refers to '{name}', which is not a column.")
+        return pl.col(name)
+
+    return walk(_parse_formula(formula))
+
+
+STEPS = {"derive", "filter", "replace", "dedupe", "python"}
+ROW_REMOVING = {"filter", "dedupe"}  # applied to training data only: scoring must answer every row
+
+
+def step_columns(step: dict) -> set[str] | None:
+    """Columns a step reads, or None when that cannot be known (python steps)."""
+    op = step["op"]
+    if op in ("derive", "filter"):
+        return formula_columns(step["formula"])
+    if op == "replace":
+        return {step["column"]}
+    return set(step.get("columns", [])) if op == "dedupe" else None
+
+
+def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, code: Path | None = None):
+    """Run table steps in order. Returns the table and a before/after row count for each step."""
+    log = []
+    for number, step in enumerate(steps, 1):
+        before, op = df.height, step.get("op")
+        try:
+            if op not in STEPS:
+                raise PipelineError(f"Unknown step '{op}'. Use one of: {', '.join(sorted(STEPS))}.")
+            if scoring and op in ROW_REMOVING:
+                log.append({"step": number, "op": op, "before": before, "after": before, "skipped": True})
+                continue
+            if op == "derive":
+                df = df.with_columns(compile_formula(step["formula"], df.columns).alias(step["name"]))
+            elif op == "filter":
+                df = df.filter(compile_formula(step["formula"], df.columns))
+            elif op == "replace":
+                old, new = list(step["values"]), list(step["values"].values())
+                column = pl.col(step["column"]).cast(pl.String)
+                df = df.with_columns(column.replace(old, new).alias(step["column"]))
+            elif op == "dedupe":
+                subset = step.get("columns") or [c for c in df.columns if c != ROW]
+                df = df.unique(subset=subset, keep="first", maintain_order=True)
+            else:
+                df = _python_step(df, step, code)
+        except PipelineError as error:
+            raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
+        except (pl.exceptions.PolarsError, KeyError) as error:
+            raise PipelineError(f"Step {number} ({op}) failed: {error}") from error
+        log.append({"step": number, "op": op, "before": before, "after": df.height})
+    return df, log
+
+
+def _python_step(df: pl.DataFrame, step: dict, code: Path | None) -> pl.DataFrame:
+    if code is None or not Path(code).is_file():
+        raise PipelineError("this step needs steps.py in the project folder.")
+    spec = importlib.util.spec_from_file_location("project_steps", code)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    function = getattr(module, step["function"], None)
+    if function is None:
+        raise PipelineError(f"steps.py has no function '{step['function']}'.")
+    out = function(df)
+    if not isinstance(out, pl.DataFrame) or ROW not in out.columns or not out[ROW].equals(df[ROW]):
+        raise PipelineError(
+            f"{step['function']} must return a DataFrame with the same rows in the same order."
+        )
+    return out
+
+
+# ---------------------------------------------------------------- splitting
+
+STRATEGIES = {
+    "random": "rows are shuffled",
+    "stratified": "each fold has the same share of each class",
+    "group": "all rows of a group stay together",
+    "time": "validation rows always come after the rows trained on",
+}
+
+
+def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
+    """Give each row a fold number, or TEST. Depends only on the data, the settings and the seed."""
+    strategy, k, seed = split["strategy"], int(split["folds"]), int(split["seed"])
+    share, n = float(split["test_size"]), df.height
+    if strategy not in STRATEGIES:
+        raise PipelineError(f"Unknown split strategy '{strategy}'. Use one of: {', '.join(STRATEGIES)}.")
+    if not 2 <= k <= 50 or not 0 <= share < 0.9:
+        raise PipelineError("Use 2 to 50 folds and a test share from 0 up to 0.9.")
+    if n < 2 * k:
+        raise PipelineError(f"{n} rows are too few for {k} folds.")
+    rng = np.random.default_rng(seed)
+    folds = np.empty(n, dtype=np.int16)
+    if strategy == "random":
+        order = rng.permutation(n)
+        n_test = round(n * share)
+        folds[order[:n_test]] = TEST
+        folds[order[n_test:]] = np.arange(n - n_test) % k
+    elif strategy == "stratified":
+        labels = df[target].cast(pl.String).to_numpy()
+        offset = 0
+        for label in sorted(set(labels)):
+            rows = rng.permutation(np.flatnonzero(labels == label))
+            n_test = round(len(rows) * share)
+            if len(rows) - n_test < k:
+                raise PipelineError(f"Class '{label}' has only {len(rows)} rows, too few for {k} folds.")
+            folds[rows[:n_test]] = TEST
+            folds[rows[n_test:]] = (np.arange(len(rows) - n_test) + offset) % k
+            offset += len(rows) - n_test
+    elif strategy == "group":
+        groups = df[split["group"]]
+        if groups.null_count():
+            raise PipelineError(f"Group column '{split['group']}' has missing values.")
+        names, codes = np.unique(groups.cast(pl.String).to_numpy(), return_inverse=True)
+        if len(names) < k + (1 if share else 0):
+            raise PipelineError(f"{len(names)} groups are too few for {k} folds and a test set.")
+        sizes = np.bincount(codes)
+        order = rng.permutation(len(names))
+        place, taken = np.empty(len(names), dtype=np.int16), 0
+        rest = []
+        for g in order:
+            if share and taken + sizes[g] / 2 <= n * share and len(order) - len(rest) > k:
+                place[g], taken = TEST, taken + sizes[g]
+            else:
+                rest.append(g)
+        if share and taken == 0:  # every group is larger than the requested share: hold out the smallest
+            smallest = min(rest, key=lambda g: (sizes[g], g))
+            place[smallest] = TEST
+            rest.remove(smallest)
+        load = np.zeros(k)
+        for g in sorted(
+            rest, key=lambda g: -sizes[g]
+        ):  # largest first keeps folds even; ties keep the shuffle
+            place[g] = int(np.argmin(load))
+            load[place[g]] += sizes[g]
+        folds = place[codes]
+    else:
+        when = df[split["time"]]
+        if when.null_count():
+            raise PipelineError(f"Time column '{split['time']}' has missing values.")
+        _, codes = np.unique(when.to_physical().to_numpy(), return_inverse=True)
+        end = np.cumsum(np.bincount(codes)) / n  # share of rows up to and including each moment
+        block = np.minimum((end - 1e-12) / (1 - share) * (k + 1), k + 1).astype(int)
+        place = (
+            np.where(end <= 1 - share + 1e-12, np.minimum(block, k), TEST) if share else np.minimum(block, k)
+        )
+        folds = place.astype(np.int16)[codes]  # fold 0 is training-only history; 1..k are validated in turn
+        if len(set(folds.tolist()) - {TEST}) < k + 1 or (share and not (folds == TEST).any()):
+            raise PipelineError(f"'{split['time']}' has too few distinct moments for {k} folds.")
+    return folds
+
+
+def folds_checksum(rows: np.ndarray, folds: np.ndarray) -> str:
+    return hashlib.sha256(rows.astype("<i8").tobytes() + folds.astype("<i2").tobytes()).hexdigest()
+
+
+def fold_masks(folds: np.ndarray, split: dict) -> list[tuple[np.ndarray, np.ndarray]]:
+    """(training rows, validation rows) for each fold. Test rows are in neither."""
+    k = int(split["folds"])
+    if split["strategy"] == "time":
+        return [((folds >= 0) & (folds < f), folds == f) for f in range(1, k + 1)]
+    return [((folds >= 0) & (folds != f), folds == f) for f in range(k)]
+
+
+# ---------------------------------------------------------------- preparation (learned from training rows)
+
+DEFAULT_PREP = {
+    "numeric_missing": "median",  # median | mean | zero | keep (trees only)
+    "missing_flag": True,  # add a 0/1 column where training values were missing
+    "scale": True,  # standardize numbers; trees ignore this
+    "max_categories": 50,  # rarer labels are grouped as "(other)"
+}
+OTHER, MISSING = "(other)", "(missing)"
+
+
+def _as_float(column: pl.Series) -> np.ndarray:
+    if column.dtype == pl.Date:
+        column = column.to_physical()
+    elif isinstance(column.dtype, pl.Datetime):
+        column = column.dt.epoch("s") / 86400
+    return column.cast(pl.Float64).to_numpy()
+
+
+def _is_numeric(dtype: pl.DataType) -> bool:
+    return dtype.is_numeric() or dtype == pl.Boolean or dtype.is_temporal()
+
+
+def fit_prep(df: pl.DataFrame, features: list[str], prep: dict, model: str, mask: np.ndarray | None = None):
+    """Learn fill values, scaling and category levels. `mask` selects the training rows."""
+    prep = {**DEFAULT_PREP, **prep}
+    tree = model in ("lightgbm", "xgboost")
+    keep_rows = None if mask is None else pl.Series(mask)
+    state = []
+    for name in features:
+        column = df[name] if keep_rows is None else df[name].filter(keep_rows)
+        if column.null_count() == column.len():
+            state.append({"name": name, "kind": "empty"})
+            continue
+        if _is_numeric(column.dtype):
+            values = _as_float(column.drop_nulls())
+            how, had_missing = prep["numeric_missing"], column.null_count() > 0
+            if how == "keep" and not tree:
+                raise PipelineError(
+                    "Linear models cannot keep missing values. Fill them with median, mean or zero."
+                )
+            fill = {"median": np.median, "mean": np.mean, "zero": lambda v: 0.0, "keep": np.median}[how](
+                values
+            )
+            full = values if not had_missing else np.append(values, np.full(column.null_count(), fill))
+            scale = bool(prep["scale"]) and not tree
+            spread = float(np.std(full)) if scale else 1.0
+            state.append(
+                {
+                    "name": name,
+                    "kind": "number",
+                    "fill": None if how == "keep" and had_missing else float(fill),
+                    "flag": bool(prep["missing_flag"]) and had_missing and how != "keep",
+                    "center": float(np.mean(full)) if scale else 0.0,
+                    "spread": spread if spread > 0 else 1.0,
+                }
+            )
+        else:
+            counts = (
+                column.drop_nulls()
+                .cast(pl.String)
+                .value_counts()
+                .sort(["count", name], descending=[True, False])
+            )
+            cap = min(int(prep["max_categories"]), 250 if tree else 10_000)
+            levels = counts[name].head(cap).to_list()
+            state.append(
+                {
+                    "name": name,
+                    "kind": "codes" if tree else "onehot",
+                    "levels": levels[1:] if model == "linear" else levels,
+                    "reference": levels[0] if model == "linear" else None,
+                    "other": counts.height > cap,
+                    "missing": column.null_count() > 0,
+                }
+            )
+    return state
+
+
+def prep_names(state: list[dict]) -> list[str]:
+    """Name of each matrix column, in order."""
+    names = []
+    for s in state:
+        if s["kind"] in ("number", "codes"):
+            names.append(s["name"])
+            if s.get("flag"):
+                names.append(f"{s['name']} is missing")
+        elif s["kind"] == "onehot":
+            extra = ([OTHER] if s["other"] else []) + ([MISSING] if s["missing"] else [])
+            names += [f"{s['name']} = {level}" for level in [*s["levels"], *extra]]
+    return names
+
+
+def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = None):
+    """Build the model matrix. Also returns how many values had a label never seen in training."""
+    keep_rows = None if mask is None else pl.Series(mask)
+    n = df.height if mask is None else int(mask.sum())
+    width = len(prep_names(state))
+    dtype = np.float64 if n * width <= 50_000_000 else np.float32
+    x = np.zeros((n, width), dtype=dtype, order="F")
+    unseen, j = {}, 0
+    for s in state:
+        if s["kind"] == "empty":
+            continue
+        column = df[s["name"]] if keep_rows is None else df[s["name"]].filter(keep_rows)
+        if s["kind"] == "number":
+            missing = column.is_null().to_numpy()
+            values = np.array(_as_float(column), dtype=np.float64)
+            if s["fill"] is not None:
+                values[missing] = s["fill"]
+            x[:, j] = (values - s["center"]) / s["spread"]
+            j += 1
+            if s["flag"]:
+                x[:, j] = missing
+                j += 1
+            continue
+        known = s["levels"] if s.get("reference") is None else [*s["levels"], s["reference"]]
+        codes = pl.Series(range(2, len(known) + 2), dtype=pl.Int32)
+        text = column.cast(pl.String)
+        code = text.replace_strict(pl.Series(known, dtype=pl.String), codes, default=0, return_dtype=pl.Int32)
+        code = np.where(text.is_null().to_numpy(), 1, code.fill_null(0).to_numpy())
+        surprises = int((code == 0).sum())
+        if surprises and not s["other"]:
+            unseen[s["name"]] = surprises
+        if s["kind"] == "codes":
+            x[:, j] = code
+            j += 1
+            continue
+        for i in range(len(s["levels"])):
+            x[:, j + i] = code == i + 2
+        j += len(s["levels"])
+        for present, value in ((s["other"], 0), (s["missing"], 1)):
+            if present:
+                x[:, j] = code == value
+                j += 1
+    return x, unseen
+
+
+# ---------------------------------------------------------------- models
+
+MODELS: dict[str, dict] = {
+    "baseline": {
+        "label": "Baseline (always predicts the average)",
+        "tasks": ["regression", "classification"],
+        "params": {},
+    },
+    "linear": {"label": "Linear regression", "tasks": ["regression"], "params": {}},
+    "ridge": {"label": "Ridge regression", "tasks": ["regression"], "params": {"alpha": 1.0}},
+    "logistic": {
+        "label": "Logistic regression",
+        "tasks": ["classification"],
+        "params": {"C": 1.0, "max_iter": 1000},
+    },
+    "lightgbm": {
+        "label": "Gradient-boosted trees (LightGBM)",
+        "tasks": ["regression", "classification"],
+        "params": {
+            "n_estimators": 200,
+            "learning_rate": 0.05,
+            "num_leaves": 31,
+            "max_depth": -1,
+            "min_child_samples": 20,
+            "subsample": 1.0,
+            "colsample_bytree": 1.0,
+            "reg_lambda": 0.0,
+        },
+    },
+    "xgboost": {
+        "label": "Gradient-boosted trees (XGBoost, can use an NVIDIA GPU)",
+        "tasks": ["regression", "classification"],
+        "params": {
+            "n_estimators": 200,
+            "learning_rate": 0.05,
+            "max_depth": 6,
+            "subsample": 1.0,
+            "colsample_bytree": 1.0,
+            "reg_lambda": 1.0,
+            "device": "cpu",
+        },
+    },
+}
+
+
+def check_model(name: str, task: str, params: dict) -> dict:
+    """Fill in defaults and reject unknown models, tasks and settings."""
+    if name not in MODELS:
+        raise PipelineError(f"Model '{name}' is not available. Use one of: {', '.join(MODELS)}.")
+    entry = MODELS[name]
+    if task not in entry["tasks"]:
+        raise PipelineError(f"{entry['label']} does not support {task}.")
+    unknown = set(params) - set(entry["params"])
+    if unknown:
+        allowed = ", ".join(entry["params"]) or "none"
+        raise PipelineError(
+            f"{entry['label']} has no setting {', '.join(sorted(unknown))}. Settings: {allowed}."
+        )
+    return {**entry["params"], **params}
+
+
+def fit_model(
+    name: str,
+    task: str,
+    params: dict,
+    x: np.ndarray,
+    y: np.ndarray,
+    state: list[dict],
+    seed: int,
+    threads: int,
+):
+    """Fit one model and return it as plain JSON data. Nothing is pickled."""
+    from threadpoolctl import threadpool_limits
+
+    params = check_model(name, task, params)
+    classify = task == "classification"
+    if name == "baseline" or x.shape[1] == 0:
+        mean = float(np.mean(y))
+        return {
+            "kind": "linear",
+            "link": "identity",
+            "coef": [0.0] * x.shape[1],
+            "intercept": mean,
+            "notes": [],
+        }
+    if name in ("linear", "ridge", "logistic"):
+        from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
+
+        estimator = {
+            "linear": lambda: LinearRegression(),
+            "ridge": lambda: Ridge(alpha=float(params["alpha"])),
+            "logistic": lambda: LogisticRegression(C=float(params["C"]), max_iter=int(params["max_iter"])),
+        }[name]()
+        with threadpool_limits(threads), warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            estimator.fit(x, y)
+        notes = (
+            ["Did not fully converge. Raise max_iter."]
+            if any("converge" in str(w.message) for w in caught)
+            else []
+        )
+        coef = np.ravel(estimator.coef_).astype(float).tolist()
+        intercept = float(np.ravel(estimator.intercept_)[0])
+        link = "logit" if classify else "identity"
+        return {"kind": "linear", "link": link, "coef": coef, "intercept": intercept, "notes": notes}
+
+    names = prep_names(state)
+    categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes"]
+    if name == "lightgbm":
+        import lightgbm as lgb
+
+        settings = {
+            "objective": "binary" if classify else "regression",
+            "learning_rate": float(params["learning_rate"]),
+            "num_leaves": int(params["num_leaves"]),
+            "max_depth": int(params["max_depth"]),
+            "min_child_samples": int(params["min_child_samples"]),
+            "subsample": float(params["subsample"]),
+            "subsample_freq": 1 if float(params["subsample"]) < 1 else 0,
+            "colsample_bytree": float(params["colsample_bytree"]),
+            "reg_lambda": float(params["reg_lambda"]),
+            "seed": seed,
+            "num_threads": threads,
+            "deterministic": True,
+            "force_col_wise": True,
+            "verbosity": -1,
+        }
+        data = lgb.Dataset(x, y, categorical_feature=categorical or "auto", params={"verbosity": -1})
+        booster = lgb.train(settings, data, num_boost_round=int(params["n_estimators"]))
+        gain = booster.feature_importance("gain").astype(float).tolist()
+        return {"kind": "lightgbm", "text": booster.model_to_string(), "gain": gain, "notes": []}
+    return _fit_xgboost(params, classify, x, y, categorical, seed, threads)
+
+
+def probe_cuda() -> str | None:
+    """None when a tiny real fit ran on the GPU, otherwise the reason it did not.
+
+    XGBoost trains on the CPU with only a warning when CUDA is requested but absent, so the device is read
+    back from the fitted booster instead of trusting the request.
+    """
+    try:
+        import xgboost as xgb
+    except ImportError:
+        return "XGBoost is not installed. Install lowcodeml[gpu]."
+    if not xgb.build_info().get("USE_CUDA"):
+        return "This XGBoost build has no CUDA support."
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            data = xgb.DMatrix(np.arange(20.0).reshape(10, 2), np.arange(10.0))
+            booster = xgb.train({"device": "cuda", "verbosity": 0}, data, 1)
+    except xgb.core.XGBoostError as error:
+        return f"GPU test fit failed: {str(error).splitlines()[0][:200]}"
+    return None if _xgb_device(booster).startswith("cuda") else "No usable NVIDIA GPU was found."
+
+
+def _xgb_device(booster: Any) -> str:
+    return json.loads(booster.save_config())["learner"]["generic_param"]["device"]
+
+
+def _fit_xgboost(params, classify, x, y, categorical, seed, threads):
+    try:
+        import xgboost as xgb
+    except ImportError as error:
+        raise PipelineError("XGBoost is not installed. Install lowcodeml[gpu], or use lightgbm.") from error
+    requested, reason = str(params["device"]), None
+    if requested not in ("cpu", "auto", "cuda"):
+        raise PipelineError("device must be cpu, auto or cuda.")
+    if requested != "cpu":
+        reason = probe_cuda()
+        if reason and requested == "cuda":
+            raise PipelineError(f"GPU training was required but is not possible. {reason}", "gpu_unavailable")
+    device = "cpu" if requested == "cpu" or reason else "cuda"
+    settings = {
+        "objective": "binary:logistic" if classify else "reg:squarederror",
+        "eta": float(params["learning_rate"]),
+        "max_depth": int(params["max_depth"]),
+        "subsample": float(params["subsample"]),
+        "colsample_bytree": float(params["colsample_bytree"]),
+        "lambda": float(params["reg_lambda"]),
+        "tree_method": "hist",
+        "device": device,
+        "seed": seed,
+        "nthread": threads,
+        "verbosity": 0,
+    }
+    kinds = ["c" if i in categorical else "q" for i in range(x.shape[1])]
+    names = [f"f{i}" for i in range(x.shape[1])]
+    data = xgb.DMatrix(
+        x, y, feature_names=names, feature_types=kinds, enable_categorical=True, nthread=threads
+    )
+    booster = xgb.train(settings, data, int(params["n_estimators"]))
+    actual = _xgb_device(booster)
+    score = booster.get_score(importance_type="total_gain")
+    return {
+        "kind": "xgboost",
+        "text": booster.save_raw("json").decode(),
+        "gain": [float(score.get(n, 0.0)) for n in names],
+        "feature_types": kinds,
+        "device": {"requested": requested, "actual": actual, "reason": reason},
+        "notes": [f"Trained on the CPU instead of the GPU. {reason}"] if reason else [],
+    }
+
+
+_BOOSTERS: dict[str, Any] = {}
+
+
+def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
+    """Predictions for a matrix. A row gets the same answer alone or in a batch of millions."""
+    if model["kind"] == "linear":
+        # Summed column by column, not with a matrix product: BLAS results depend on the batch size.
+        total = np.full(x.shape[0], model["intercept"], dtype=np.float64)
+        for j, weight in enumerate(model["coef"]):
+            total += x[:, j].astype(np.float64) * weight
+        return 1.0 / (1.0 + np.exp(-total)) if model["link"] == "logit" else total
+    key = hashlib.sha256(model["text"].encode()).hexdigest()
+    if key not in _BOOSTERS:
+        if len(_BOOSTERS) > 8:
+            _BOOSTERS.clear()
+        if model["kind"] == "lightgbm":
+            import lightgbm as lgb
+
+            _BOOSTERS[key] = lgb.Booster(model_str=model["text"])
+        else:
+            import xgboost as xgb
+
+            _BOOSTERS[key] = xgb.Booster(model_file=bytearray(model["text"].encode()))
+            _BOOSTERS[key].set_param({"device": "cpu"})
+    booster = _BOOSTERS[key]
+    if model["kind"] == "lightgbm":
+        return np.asarray(booster.predict(x), dtype=np.float64)
+    import xgboost as xgb
+
+    names = [f"f{i}" for i in range(x.shape[1])]
+    data = xgb.DMatrix(x, feature_names=names, feature_types=model["feature_types"], enable_categorical=True)
+    return booster.predict(data).astype(np.float64)
+
+
+# ---------------------------------------------------------------- whole pipeline
+
+
+def encode_target(column: pl.Series, spec: dict) -> np.ndarray:
+    """Target as numbers: 0/1 for classification, or the (optionally logged) value for regression."""
+    if spec["task"] == "classification":
+        return (column.cast(pl.String) == spec["classes"][1]).cast(pl.Float64).to_numpy()
+    y = column.cast(pl.Float64).to_numpy()
+    if spec.get("log_target"):
+        if y.min() <= -1:
+            raise PipelineError("A log target needs values above -1.")
+        return np.log1p(y)
+    return y
+
+
+def decode(values: np.ndarray, spec: dict) -> np.ndarray:
+    return np.expm1(values) if spec["task"] == "regression" and spec.get("log_target") else values
+
+
+def fit_pipeline(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> dict:
+    """Fit preparation and model on the training rows. `spec` is a plain dict, stored with the run."""
+    state = fit_prep(df, spec["features"], spec["prep"], spec["model"], mask)
+    x, _ = apply_prep(df, state, mask)
+    target = df[spec["target"]] if mask is None else df[spec["target"]].filter(pl.Series(mask))
+    y = encode_target(target, spec)
+    if spec["task"] == "classification" and len(np.unique(y)) < 2:
+        raise PipelineError("The training rows contain only one class.")
+    model = fit_model(spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
+    return {"format": FORMAT, "spec": spec, "prep": state, "model": model}
+
+
+def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = None):
+    """Predicted probability of the positive class, or predicted value. Also reports unseen labels."""
+    x, unseen = apply_prep(df, fitted["prep"], mask)
+    return decode(predict_model(fitted["model"], x), fitted["spec"]), unseen
+
+
+def score_metrics(
+    actual: np.ndarray, predicted: np.ndarray, task: str, threshold: float = 0.5
+) -> dict[str, float]:
+    """`actual` is 0/1 for classification and the original value for regression."""
+    from sklearn import metrics as m
+
+    if task == "regression":
+        out = {
+            "rmse": float(np.sqrt(np.mean((actual - predicted) ** 2))),
+            "mae": float(np.mean(np.abs(actual - predicted))),
+        }
+        if len(actual) > 1 and np.ptp(actual) > 0:
+            out["r2"] = float(m.r2_score(actual, predicted))
+        if actual.min() > -1:
+            out["rmsle"] = float(
+                np.sqrt(np.mean((np.log1p(actual) - np.log1p(np.maximum(predicted, 0))) ** 2))
+            )
+        return out
+    label = (predicted >= threshold).astype(float)
+    out = {
+        "log_loss": float(m.log_loss(actual, np.clip(predicted, 1e-15, 1 - 1e-15), labels=[0, 1])),
+        "brier": float(np.mean((actual - predicted) ** 2)),
+        "accuracy": float(np.mean(actual == label)),
+        "precision": float(m.precision_score(actual, label, zero_division=0)),
+        "recall": float(m.recall_score(actual, label, zero_division=0)),
+        "f1": float(m.f1_score(actual, label, zero_division=0)),
+    }
+    if 0 < actual.mean() < 1:
+        out["roc_auc"] = float(m.roc_auc_score(actual, predicted))
+        out["pr_auc"] = float(m.average_precision_score(actual, predicted))
+    return out
+
+
+HIGHER_IS_BETTER = {"roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2"}
+
+
+def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None):
+    """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit."""
+    masks = fold_masks(df[FOLD].to_numpy(), spec["split"])
+    raw_target = df[spec["target"]]
+    actual = encode_target(raw_target, {**spec, "log_target": False})
+    oof = np.full(df.height, np.nan)
+    scores, fitted = [], None
+    for number, (train, valid) in enumerate(masks):
+        fitted = fit_pipeline(df, spec, train)
+        oof[valid], _ = predict_pipeline(fitted, df, valid)
+        scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"]))
+        if on_fold:
+            on_fold(number + 1, len(masks))
+    return scores, oof, actual, fitted
+
+
+def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
+    """Prediction table for rows that already went through the table steps, in input order."""
+    spec = fitted["spec"]
+    values, unseen = predict_pipeline(fitted, df)
+    target, columns = spec["target"], []
+    if spec.get("id"):
+        columns.append(df[spec["id"]])
+    if spec["task"] == "classification":
+        negative, positive = spec.get("labels") or spec["classes"]
+        label = pl.Series(target, np.where(values >= spec["threshold"], positive, negative))
+        if spec["target_type"] == "integer":
+            label = label.cast(pl.Int64)
+        if output in ("label", "both"):
+            columns.append(label)
+        if output in ("probability", "both"):
+            columns.append(pl.Series(target if output == "probability" else f"{target}_probability", values))
+    else:
+        columns.append(pl.Series(target, values))
+    return pl.DataFrame(columns), unseen
+
+
+def load_for_scoring(
+    path: str | Path, dialect: dict | None, spec: dict, code: Path | None = None
+) -> pl.DataFrame:
+    """Read new rows exactly as training rows were read. Bad values stop the run; they never become blanks."""
+    return prepare_for_scoring(scan(path, dialect), spec, code)
+
+
+def prepare_for_scoring(lf: pl.LazyFrame, spec: dict, code: Path | None = None) -> pl.DataFrame:
+    require_columns(lf.collect_schema(), spec["inputs"])
+    failures = cast_failures(lf, spec["inputs"])
+    if failures:
+        details = [
+            {"row": e["row"], "column": c, "message": f"does not fit type {spec['inputs'][c]}"}
+            for c, f in failures.items()
+            for e in f["examples"]
+        ]
+        summary = "; ".join(f"{c}: {f['count']}" for c, f in failures.items())
+        raise PipelineError(
+            f"Some values do not fit the training types ({summary}).", "type_mismatch", details
+        )
+    df = cast_table(lf, spec["inputs"]).collect()
+    return apply_steps(df, spec["steps"], scoring=True, code=code)[0]
+
+
+def write_csv(df: pl.DataFrame, path: str | Path) -> str:
+    """Write bytes that are identical on every platform and return their SHA-256."""
+    data = df.write_csv(line_terminator="\n").encode()
+    Path(path).write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def training_table(lf: pl.LazyFrame, types: dict, steps: list, target: str | None, code: Path | None = None):
+    """Typed rows after the table steps, without rows whose target is missing."""
+    df, log = apply_steps(cast_table(lf, types).collect(), steps, code=code)
+    if target:
+        before = df.height
+        df = df.filter(pl.col(target).is_not_null())
+        if df.height < before:
+            log.append(
+                {"step": len(log) + 1, "op": "target is missing", "before": before, "after": df.height}
+            )
+    return df, log
+
+
+def summarize(scores: list[dict[str, float]]) -> dict[str, dict[str, float]]:
+    """Mean and standard deviation of each metric over the folds that have it."""
+    out = {}
+    for name in scores[0]:
+        values = [s[name] for s in scores if name in s and math.isfinite(s[name])]
+        if len(values) == len(scores):
+            out[name] = {
+                "mean": float(np.mean(values)),
+                "sd": float(np.std(values, ddof=1)) if len(values) > 1 else 0.0,
+            }
+    return out
