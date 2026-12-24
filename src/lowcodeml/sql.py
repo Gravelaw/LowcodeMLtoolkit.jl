@@ -1,0 +1,335 @@
+"""SQL over the tables of a project, run by DuckDB inside this process. Nothing else can be reached.
+
+A query sees each table as the rest of the tool shows it: typed, after its steps, and without the test rows
+once a split exists. Three things keep it that way:
+
+- the query is parsed first, and only plain reading is let through (`_check`). DuckDB counts
+  `WITH x AS (COPY ... TO 'file') SELECT ...` as a SELECT, so its own statement type is not enough;
+- file access is switched off, except for the tables that the query names;
+- settings are locked before the query runs, so it cannot switch file access back on.
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+
+import duckdb
+import polars as pl
+import psutil
+
+from . import data as tables
+from . import portable as core
+from .portable import PipelineError
+from .project import Store, check_name
+
+# Lists of what is allowed, not of what is forbidden: something new in DuckDB is then refused, not let in.
+_READING = {"SELECT_NODE", "SET_OPERATION_NODE", "RECURSIVE_CTE_NODE", "CTE_NODE"}
+_TABLE_FUNCTIONS = {"range", "generate_series", "unnest"}
+_KEPT_TYPES = {
+    "boolean",
+    "tinyint",
+    "smallint",
+    "integer",
+    "bigint",
+    "utinyint",
+    "usmallint",
+    "uinteger",
+    "ubigint",
+    "float",
+    "double",
+    "decimal",
+    "varchar",
+    "enum",
+    "date",
+    "timestamp",
+    "timestamp_s",
+    "timestamp_ms",
+    "timestamp_ns",
+    "timestamp with time zone",
+}
+MAX_ROWS = 1000
+
+
+# ---- for a project
+
+
+def query(store: Store, sql: str, limit: int = 200) -> dict:
+    """The first rows of a query over the tables of the project. Nothing is stored."""
+    limit = min(max(limit, 1), MAX_ROWS)
+    with _workspace(store) as folder:
+        result, notes, scope, _ = _run(store, sql, Path(folder), limit + 1)
+        df = pl.read_parquet(result, glob=False)
+    return {
+        "columns": df.columns,
+        "rows": tables.json_rows(df.head(limit)),
+        "more": df.height > limit,
+        "note": scope,
+        "notes": notes,
+    }
+
+
+def frame(store: Store, sql: str) -> pl.DataFrame:
+    """The whole result as a polars DataFrame."""
+    with _workspace(store) as folder:
+        return pl.read_parquet(_run(store, sql, Path(folder))[0], glob=False, memory_map=False)
+
+
+def save_query(store: Store, sql: str, name: str, like: str | None = None) -> dict:
+    """Keep the result as a table of the project. It remembers the query and the exact tables it read.
+
+    Saving again under the same name runs the query on today's tables and keeps types, roles and steps.
+    """
+    name = check_name(name, "table name")
+    known = store.manifest()["tables"]
+    if name in known and "inputs" not in tables.table_meta(store, name)["source"]:
+        raise PipelineError(f"'{name}' was imported from a file. Choose another name.", "exists")
+
+    def fetch(work: Path) -> tuple[Path, dict]:
+        result, notes, _, names = _run(store, sql, work)
+        if name in names:
+            raise PipelineError(f"The query reads '{name}' itself. Choose another name.", "exists")
+        sha, size = core.sha256_file(result), result.stat().st_size
+        meta = tables.new_meta(f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
+        meta["source"]["inputs"] = {n: tables.fingerprint(store, n) for n in names}
+        meta["source"]["origins"] = _origins(store, names)
+        if store.manifest()["task"] != "analysis" and names:
+            meta["notes"].append(
+                "If the query calculates totals, averages or ranks over several rows, a later split cannot undo "
+                "that: rows to learn from would then carry information from the test rows."
+            )
+        return result, meta
+
+    return tables.add_table(store, name, fetch, like=like, options={"sql": sql.strip()})
+
+
+def outdated(store: Store, table: str) -> list[str]:
+    """Inputs of a saved query that were changed or removed since it ran."""
+    inputs, known = tables.table_meta(store, table)["source"].get("inputs", {}), store.manifest()["tables"]
+    return [n for n, was in inputs.items() if n not in known or tables.fingerprint(store, n) != was]
+
+
+def _workspace(store: Store) -> tempfile.TemporaryDirectory:
+    (store.path / ".tmp").mkdir(exist_ok=True)
+    return tempfile.TemporaryDirectory(dir=store.path / ".tmp", ignore_cleanup_errors=True)
+
+
+def _run(
+    store: Store, sql: str, folder: Path, limit: int | None = None
+) -> tuple[Path, list[str], str, list[str]]:
+    """Run a query into a Parquet file. Returns the file, notes, the rows in scope and the tables it read."""
+    known = store.manifest()["tables"]
+    wanted = _check(sql)
+    folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
+    names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
+    if len({n.lower() for n in names}) < len(names):
+        raise PipelineError(
+            f"SQL cannot tell these tables apart: {', '.join(names)}. Import one under another name."
+        )
+    notes, scopes, views = [], [], {}
+    for name in names:
+        path, hidden, scope = tables.scoped_file(store, name)
+        views[name] = (path, hidden)
+        scopes.append(f"{name}: {scope['note']}")
+        columns = [c.lower() for c in pl.scan_parquet(path, glob=False).collect_schema()]
+        if len(set(columns)) < len(columns):
+            notes.append(
+                f"'{name}' has column names that differ only in capitals. SQL adds _1 to the second one."
+            )
+    notes += _test_row_notes(store, names)
+    with _connect(folder, [path for path, _ in views.values()]) as connection:
+        for name, (path, hidden) in views.items():
+            columns = ", ".join(map(_quoted, hidden))
+            connection.execute(
+                f"CREATE VIEW {_quoted(name)} AS SELECT * EXCLUDE ({columns}) FROM read_parquet({_text(path)})"
+            )
+        _lock(connection)
+        try:
+            result = _write(connection, sql, folder / "source.parquet", limit, notes)
+        except duckdb.CatalogException as error:
+            if "Table with name" in str(error):
+                missing = str(error).split("Table with name ")[1].split(" does not exist")[0]
+                raise PipelineError(
+                    f"No table named '{missing}'. Tables: {', '.join(known) or 'none yet'}.", "not_found"
+                ) from error
+            raise _explained(error) from error
+        except duckdb.PermissionException as error:
+            raise PipelineError(
+                "SQL can only read the tables of this project. Import the file first, then query it.",
+                "forbidden",
+            ) from error
+        except duckdb.Error as error:
+            raise _explained(error) from error
+    return result, notes, "; ".join(scopes), names
+
+
+def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
+    """The imported files behind these tables, each with the splits whose test rows were left out."""
+    found: dict[str, set[str]] = {}
+    active = store.manifest().get("active_split")
+    for name in names:
+        for sha, left_out in tables.origins(tables.table_meta(store, name)).items():
+            splits = set(left_out) | ({active["id"]} if active and active["table"] == name else set())
+            found[sha] = found[sha] & splits if sha in found else splits
+    return {sha: sorted(splits) for sha, splits in found.items()}
+
+
+def _test_row_notes(store: Store, names: list[str]) -> list[str]:
+    """The lock covers one table. Say so when another table comes from the same file."""
+    active = store.manifest().get("active_split")
+    if not active or active["table"] not in store.manifest()["tables"]:
+        return []
+    locked = tables.origins(tables.table_meta(store, active["table"]))
+    notes = []
+    for name in names:
+        own = tables.origins(tables.table_meta(store, name))
+        if name != active["table"] and any(active["id"] not in own[sha] for sha in own.keys() & locked):
+            notes.append(
+                f"'{name}' shares a source file with '{active['table']}', so it can show rows that are locked "
+                "there as test rows."
+            )
+    return notes
+
+
+# ---- DuckDB files
+
+
+def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[str]]:
+    """Read one query, or the only table, from a DuckDB file. The file is opened for reading only."""
+    if sql:
+        _check(sql)
+    notes: list[str] = []
+    try:
+        with _connect(work, [], source) as connection:
+            _lock(connection)
+            if not sql:
+                found = connection.execute(
+                    "SELECT schema_name, table_name FROM duckdb_tables() WHERE NOT internal UNION ALL "
+                    "SELECT schema_name, view_name FROM duckdb_views() WHERE NOT internal ORDER BY ALL"
+                ).fetchall()
+                names = [t if s == "main" else f"{s}.{t}" for s, t in found]
+                if len(found) != 1:
+                    raise PipelineError(
+                        f"Choose what to read with an SQL query. Tables: {', '.join(names) or 'none'}."
+                    )
+                sql = f"SELECT * FROM {'.'.join(map(_quoted, found[0]))}"
+            return _write(connection, sql, work / "source.parquet", None, notes), notes
+    except duckdb.Error as error:
+        raise _explained(error) from error
+
+
+# ---- one query
+
+
+def _connect(folder: Path, readable: list[Path], database: Path | None = None) -> duckdb.DuckDBPyConnection:
+    connection = duckdb.connect(str(database or ":memory:"), read_only=database is not None)
+    output = folder / "out"
+    output.mkdir()
+    # Beyond this DuckDB continues on disk. Background jobs are stopped at 75% of the memory.
+    memory = int(psutil.virtual_memory().total * 0.5 / 2**20)
+    for setting in (
+        "python_enable_replacements = false",  # otherwise a query could read variables of this program
+        "autoinstall_known_extensions = false",
+        "autoload_known_extensions = false",
+        f"memory_limit = '{memory}MiB'",
+        f"temp_directory = {_text(folder / 'spill')}",
+        f"allowed_paths = [{', '.join(map(_text, readable))}]",
+        f"allowed_directories = [{_text(output)}]",
+    ):
+        connection.execute(f"SET {setting}")
+    return connection
+
+
+def _lock(connection: duckdb.DuckDBPyConnection) -> None:
+    connection.execute("SET enable_external_access = false")
+    connection.execute("SET lock_configuration = true")
+
+
+def _check(sql: str) -> set[str]:
+    """Refuse everything but one reading query. Returns the table names in it, also names it defines itself."""
+    if not sql.strip():
+        raise PipelineError("Write a query first, such as SELECT * FROM my_table.")
+    with duckdb.connect(":memory:") as parser:
+        parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+    only = "Only one query that reads rows can run here: SELECT, or WITH followed by SELECT."
+    if parsed["error"]:
+        if parsed.get("error_type") == "parser":
+            raise PipelineError(f"The SQL cannot be read: {parsed['error_message']}.", "sql")
+        hint = " A PIVOT needs its values listed: PIVOT t ON month IN ('jan', 'feb') USING sum(x)."
+        raise PipelineError(only + (hint if "pivot" in sql.lower() else ""), "sql")
+    if len(parsed["statements"]) != 1:
+        raise PipelineError(only, "sql")
+    names: set[str] = set()
+
+    def walk(node) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, dict):
+            kind = node.get("type")
+            if isinstance(kind, str) and kind.endswith("_NODE") and kind not in _READING:
+                raise PipelineError(only, "sql")
+            if kind == "TABLE_FUNCTION":
+                function = node["function"]["function_name"].lower()
+                if function not in _TABLE_FUNCTIONS:
+                    raise PipelineError(
+                        f"{function}() is not available here. SQL reads the tables of this project; "
+                        "import a file first, then query it.",
+                        "forbidden",
+                    )
+            if kind == "BASE_TABLE":
+                names.add(node["table_name"])
+            for item in node.values():
+                walk(item)
+
+    walk(parsed["statements"])
+    return names
+
+
+def _write(
+    connection: duckdb.DuckDBPyConnection, sql: str, target: Path, limit: int | None, notes: list[str]
+) -> Path:
+    """Write the result as Parquet, in types that the rest of the tool can hold."""
+    result = connection.sql(_bare(sql))
+    names = tables.column_names(result.columns, notes)
+    columns = []
+    for position, (name, kind) in enumerate(zip(names, result.types, strict=True), 1):
+        value = f"#{position}"
+        if kind.id in ("hugeint", "uhugeint"):  # every sum of whole numbers; too large a total is an error
+            value = f"CAST({value} AS BIGINT)"
+        elif kind.id not in _KEPT_TYPES:
+            value = f"CAST({value} AS VARCHAR)"
+        columns.append(f"{value} AS {_quoted(name)}")
+    result = result.project(", ".join(columns))
+    if limit is not None:
+        result = result.limit(limit)
+    written = target.parent / "out" / target.name
+    result.write_parquet(str(written))
+    written.replace(target)
+    return target
+
+
+def _bare(sql: str) -> str:
+    """The one statement without its closing semicolon and what follows, because DuckDB puts it inside another."""
+    text = sql.encode()
+    ends = (at for at, _ in duckdb.tokenize(sql) if text[at : at + 1] == b";")
+    return text[: next(ends, len(text))].decode() + "\n"
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _text(value: Path) -> str:
+    return "'" + value.as_posix().replace("'", "''") + "'"
+
+
+def _explained(error: duckdb.Error) -> PipelineError:
+    """DuckDB's own words, which are good, without its drawing of the query."""
+    if isinstance(error, duckdb.OutOfMemoryException):
+        return PipelineError(
+            "The query needs more memory than it may use. Read fewer columns or rows.", "memory"
+        )
+    message = " ".join(str(error).split("\n\nLINE ")[0].split())
+    return PipelineError(f"SQL: {message[:500]}", "sql")

@@ -21,7 +21,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 15 | Leakage warnings show evidence and remove nothing | Some strong columns are honest | Dropping suspicious columns | Council |
 | 16 | A small model registry in the project folder | Promote, gates and rollback must work offline | MLflow as a requirement. An MLflow export may come later. | MLOps engineer. The comparison thread preferred MLflow export only. |
 | 17 | Stream scoring is a thin loop over batch scoring, with "at least once" delivery | One scoring path. "Exactly once" could not be promised honestly. | A Kafka broker, a stream engine | Council and comparison thread |
-| 18 | No joins | SQLite does them already and people know SQL | A join editor | Council |
+| 18 | No join editor. Joins are written in SQL (see 27). | People know SQL | A join editor | Council |
 | 19 | Approved folders apply to the workbench's HTTP API only | A web page could reach a local port. A command line user already has a shell. | The same check on every door | Council |
 | 20 | Token, exact host name and origin check for the workbench | Any page in the same browser can call a local port | Trusting 127.0.0.1 | Council |
 | 21 | Plain JavaScript files, no build step | The package installs and runs without Node | React, bundlers | Council |
@@ -30,6 +30,10 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 24 | Identical output is promised only for the same versions, system and processor type | Math libraries round differently elsewhere | A promise for every machine | Council |
 | 25 | Test looks are counted per source file | A new split of the same file does not make its rows unseen again | Counting per split | Data scientist review |
 | 26 | LightGBM model text is checked before LightGBM reads it | LightGBM up to 4.7.0 trusts positions in the file and can write outside its memory (CVE-2026-92786). No fixed version exists yet. | Trusting checksums, which the sender of a file also controls | Security alert after the merge |
+| 27 | SQL over the project's tables with DuckDB | The owner asked for it. It joins tables of any file type, without a server, and reads the Parquet files the project already has. | Queries only while importing a SQLite file | Owner |
+| 28 | A query is parsed and checked against a list of allowed forms before it runs | DuckDB 2.0 calls `WITH x AS (COPY ... TO file) SELECT` a SELECT. In a trial it overwrote a data file of the project. | Trusting the statement type; a list of forbidden words | Security check while building |
+| 29 | A saved query keeps the checksums of the files behind it | A look at test rows must also count for a table that SQL made from the same file | Treating it as a new, unseen file | Review while building |
+| 30 | SQLite files are still read by Python's own SQLite | DuckDB would have to download an extension, and the tool works offline | One reader for both | Review while building |
 
 ## Dropped from the old project
 

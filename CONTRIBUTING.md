@@ -21,6 +21,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 - **`portable.py` imports nothing from lowcodeml.** It is copied into every run and every export. A change there must keep old exports meaningful, because each run keeps its own copy.
 - **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
 - **Preparation learns from training rows only.** Table steps learn nothing from the data.
+- **SQL only reads.** Every query goes through `sql._check`. Add to its lists only what cannot write a file, open one or run hidden SQL.
 - **No pickle.** Models are JSON or booster text.
 - **Numbers come from a computation.** Never write a placeholder score. Never show example data in a real project.
 - **Statistics come from SciPy or statsmodels.** Test new ones against published reference values.
@@ -33,6 +34,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 | `portable.py` | types, formulas, splits, preparation, models, metrics |
 | `project.py` | the project folder, its manifest and the audit log |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
+| `sql.py` | SQL over the project's tables, and what a query may do |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `training.py` | splits, training, comparison, final evaluation |
 | `scoring.py`, `stream.py`, `serve.py` | batch, stream and HTTP scoring, one code path |

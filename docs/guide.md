@@ -10,7 +10,7 @@ Three ideas apply everywhere:
 
 | Page | What you do there |
 | --- | --- |
-| Data | Import, clean up, set types and uses, set test rows aside |
+| Data | Import, query with SQL, clean up, set types and uses, set test rows aside |
 | Explore | Summaries, charts, statistical tests, why a number changed |
 | Model | Train, compare, score the test rows once, register, export |
 | Deploy | Predict, check drift, promote, roll back, copy commands |
@@ -59,6 +59,17 @@ print(r["sentence"])
 ```
 
 This shows where a change happened. It does not prove the cause.
+
+**Ask in SQL.** Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes.
+
+```python
+p.query("SELECT Sex, avg(Fare) AS fare FROM passengers GROUP BY Sex")  # a polars table
+p.save_query("SELECT * FROM passengers WHERE Age < 18", "children")  # a new table in the project
+```
+
+- A query sees the types you chose and the table steps. After a split it does not see the test rows.
+- It can only read tables of the project. It cannot open files or change anything.
+- A saved table remembers its query. When a table it was made from changes, the workbench says so. Save the query again under the same name to update it: types, uses and steps stay.
 
 **Clean up with table steps.** Steps run before anything else and are saved in the project.
 
@@ -115,6 +126,8 @@ p.compare(a, b)
 **Choose the split that matches real use.** Give a column the role `group` (patient, well, customer) and its rows stay together. Give a column the role `time` and validation rows always come after the training rows. The split then follows the role unless you name another strategy.
 
 **Check for leakage.** `lowcodeml profile passengers --scoring-table new` warns about columns that nearly equal the target, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
+
+**Join before you split.** Make the training table with `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same query, so import them and run it on those tables.
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 
@@ -183,12 +196,20 @@ There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To list
 
 ## Data engineer
 
-**Read more than CSV.** Excel, Parquet, partitioned Parquet folders and SQLite work. For SQLite, give the query. This is also the place for joins.
+**Read more than CSV.** Excel, Parquet, partitioned Parquet folders, SQLite and DuckDB files work. For a database with more than one table, give the query. SQLite files use SQLite's SQL.
 
 ```
 lowcodeml add shop.db --name orders --sql "SELECT o.id, c.region, o.total FROM orders o JOIN customers c ON c.id = o.customer"
 lowcodeml add "sales/year=*/*.parquet" --name sales
 ```
+
+**Join tables from different files.** Import each one, then query them together. `-` reads the query from standard input.
+
+```
+lowcodeml query - --save sales_by_region < sales_by_region.sql
+```
+
+A result larger than memory allows is worked out on disk. A total that does not fit a 64-bit whole number is an error, never a rounded value.
 
 **Guard a hand-over with a contract.**
 

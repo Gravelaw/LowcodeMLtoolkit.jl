@@ -112,6 +112,7 @@ def make_split(
         "table": table,
         "snapshot": entry["snapshot"],
         "source_sha256": tables.table_meta(store, table)["source"]["sha256"],
+        "origins": tables.origins(tables.table_meta(store, table)),
         "view": view.name,
         "types": tables.table_types(store, table),
         "steps": entry["steps"],
@@ -182,7 +183,7 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
     if not (path / "split.json").is_file():
         raise PipelineError(f"Split {split_id} not found.", "not_found")
     split = read_json(path / "split.json")
-    split["evaluations"] = [e for e in _evaluations(store) if e["source_sha256"] == split["source_sha256"]]
+    split["evaluations"] = [e for e in _evaluations(store) if _same_rows(e, split)]
     entry = store.manifest()["tables"].get(split["table"])
     split["stale"] = entry is None or not (
         all(entry[k] == split[k] for k in ("snapshot", "steps"))
@@ -191,6 +192,14 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
         and tables.table_types(store, split["table"]) == split["types"]
     )
     return split
+
+
+def _same_rows(look: dict, split: dict) -> bool:
+    """Whether a look at test rows can have shown rows of this split: they share an imported file, and the
+    split was not made from rows that left those test rows out."""
+    mine = split.get("origins", {split["source_sha256"]: []})
+    theirs = look.get("origins", [look["source_sha256"]])
+    return any(sha in mine and look["split"] not in mine[sha] for sha in theirs)
 
 
 def _evaluations(store: Store) -> list[dict]:
@@ -714,6 +723,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
             if old["run"] == run["id"] and "scores" in old:
                 return {**old, "repeated": True}
         entry = {"run": run["id"], "split": run["split"], "source_sha256": split["source_sha256"]}
+        entry["origins"] = list(split.get("origins", [split["source_sha256"]]))
         entry |= {"time": now(), "by": by, "number": len(earlier) + 1}
         store.audit("test rows opened", run=run["id"], split=run["split"], by=by, number=entry["number"])
         write_json(path, [*_evaluations(store), entry])

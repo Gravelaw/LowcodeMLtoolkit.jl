@@ -89,6 +89,18 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     page.get_by_role("dialog").get_by_role("button", name=re.compile("^Score")).click()
     expect(page.get_by_text("80 test rows, opened once")).to_be_visible(timeout=60_000)
 
+    go("Data")
+    page.get_by_role("link", name="Query with SQL").click()
+    field("Query").fill("SELECT city, count(*) AS people FROM people GROUP BY city ORDER BY city")
+    field("Query").press("Control+Enter")
+    expect(
+        page.get_by_role("region", name="Result of the query").get_by_role("cell", name="Lima")
+    ).to_be_visible()
+    expect(page.get_by_text("80 test rows are left out")).to_be_visible()
+    field("Table name").fill("cities")
+    click("Save as table")
+    expect(page.get_by_role("link", name="Open the query")).to_be_visible()
+
     go("Report")
     with page.expect_download() as saved:
         click("Save as HTML")

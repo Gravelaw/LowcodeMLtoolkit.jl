@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import polars as pl
@@ -22,7 +23,7 @@ from .project import ROLES, Store, check_name, digest, now, read_json, replace, 
 CHUNK = 8 << 20
 TEXT_FILES = {".csv", ".tsv", ".txt"}
 EXCEL_FILES = {".xlsx", ".xlsm", ".xls", ".xlsb", ".ods"}
-SQLITE_FILES = {".sqlite", ".sqlite3", ".db"}
+DATABASE_FILES = {".sqlite", ".sqlite3", ".db", ".duckdb", ".ddb"}  # the content says which of the two it is
 
 
 # ---- import
@@ -45,11 +46,9 @@ def import_table(
     `like` reuses the types, roles and steps of another table, for next month's file or a scoring file.
     """
     path = Path(path)
-    name = check_name(name or path.stem.replace(".", "_").replace("*", "")[:64] or "table", "table name")
+    name = name or path.stem.replace(".", "_").replace("*", "")[:64] or "table"
     if header_row < 1:
         raise PipelineError("header_row counts from 1.")
-    if like:
-        store.table_entry(like)
     options = {
         "sheet": sheet,
         "header_row": header_row,
@@ -57,11 +56,26 @@ def import_table(
         "encoding": encoding,
         "sql": sql,
     }
+    return add_table(store, name, lambda work: _copy_in(path, work, options), like=like, options=options)
+
+
+def add_table(
+    store: Store,
+    name: str,
+    fetch: Callable[[Path], tuple[Path, dict]],
+    *,
+    like: str | None = None,
+    options: dict,
+) -> dict:
+    """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project."""
+    name = check_name(name, "table name")
+    if like:
+        store.table_entry(like)
     (store.path / ".tmp").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=store.path / ".tmp", ignore_cleanup_errors=True) as folder:
         work = Path(folder) / "table"
         work.mkdir()
-        source, meta = _copy_in(path, work, options)
+        source, meta = fetch(work)
         meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
         try:
             lf = core.scan(source, meta["dialect"])
@@ -69,9 +83,12 @@ def import_table(
             schema = lf.collect_schema()
             columns = [c for c in schema if c != ROW]
             if not columns or not meta["rows"]:
-                raise _title_rows("The file has no data rows.", meta) or PipelineError(
-                    "The file has no data rows.", "empty"
+                empty = (
+                    "The query returned no rows."
+                    if "inputs" in meta["source"]
+                    else "The file has no data rows."
                 )
+                raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
             comma = meta["dialect"].get("separator") == ";"  # used where the comma is the decimal mark
             meta["types"], notes = infer_types(lf, meta["rows"], prefer_comma=comma)
@@ -80,7 +97,8 @@ def import_table(
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"]
         meta["notes"] += notes
-        snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"]])
+        made_from = [meta["source"][k] for k in ("inputs", "origins") if k in meta["source"]]
+        snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
         meta["id"], meta["file"] = snapshot, source.name
         write_json(work / "meta.json", meta)
         target = store.path / "data" / snapshot
@@ -109,8 +127,13 @@ def import_table(
             manifest.pop("active_split")  # a split belongs to the exact data it was made from
 
     store.update(change)
+    made = {"inputs": list(meta["source"]["inputs"])} if "inputs" in meta["source"] else {}
     store.audit(
-        "table imported", table=name, file=path.name, sha256=meta["source"]["sha256"], rows=meta["rows"]
+        "table made with SQL" if made else "table imported",
+        table=name,
+        **(made or {"file": meta["source"]["name"]}),
+        sha256=meta["source"]["sha256"],
+        rows=meta["rows"],
     )
     return {"table": name, **meta}
 
@@ -152,24 +175,32 @@ def _copy_in(path: Path, work: Path, options: dict) -> tuple[Path, dict]:
         )
     if not path.is_file():
         raise PipelineError(f"File not found: {path}", "not_found")
+    if options.get("sql") and suffix not in DATABASE_FILES:
+        raise PipelineError(
+            "A query at import only works for SQLite and DuckDB files. Import this file first, then query it as "
+            "a table.",
+            "usage",
+        )
     real = path.resolve()  # follow links once, here; everything after reads our own copy
     if suffix == ".parquet":
         sha, size = _copy(real, work / "source.parquet")
-        return work / "source.parquet", _meta(path, sha, size, {}, [])
+        return work / "source.parquet", new_meta(path.name, sha, size, {}, [])
     if suffix in TEXT_FILES:
         return _copy_text(real, work, options, path)
     if suffix in EXCEL_FILES:
         return _copy_excel(real, work, options, path)
-    if suffix in SQLITE_FILES:
-        return _copy_sqlite(real, work, options, path)
+    if suffix in DATABASE_FILES:
+        with open(real, "rb") as handle:
+            duck = handle.read(12)[8:] == b"DUCK"
+        return (_copy_duckdb if duck else _copy_sqlite)(real, work, options, path)
     raise PipelineError(
-        f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, Parquet or SQLite.",
+        f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, Parquet, SQLite or DuckDB.",
         "unsupported",
     )
 
 
-def _meta(path: Path, sha: str, size: int, dialect: dict, notes: list[str]) -> dict:
-    source = {"name": path.name, "sha256": sha, "bytes": size}
+def new_meta(name: str, sha: str, size: int, dialect: dict, notes: list[str]) -> dict:
+    source = {"name": name, "sha256": sha, "bytes": size}
     return {"source": source, "dialect": dialect, "notes": notes, "likely_header": None}
 
 
@@ -204,7 +235,7 @@ def _copy_text(source: Path, work: Path, options: dict, original: Path) -> tuple
     ]
     best = max(by_separator, key=lambda widths: sorted(widths)[len(widths) // 2] if widths else 0)
     likely = _likely_header(best, header_row)
-    meta = _meta(original, sha, size, _csv_dialect(head, separator, header_row, likely, notes), notes)
+    meta = new_meta(original.name, sha, size, _csv_dialect(head, separator, header_row, likely, notes), notes)
     return target, {**meta, "likely_header": likely}
 
 
@@ -215,10 +246,10 @@ def _csv_dialect(head: str, separator: str, header_row: int, likely: int | None,
     if not header:
         raise PipelineError(f"Row {header_row} is empty, so there are no column names.", "empty")
     notes += _title_note(header, likely)
-    return {"separator": separator, "skip_rows": header_row - 1, "columns": _column_names(header, notes)}
+    return {"separator": separator, "skip_rows": header_row - 1, "columns": column_names(header, notes)}
 
 
-def _column_names(header: list, notes: list[str]) -> list[str]:
+def column_names(header: list, notes: list[str]) -> list[str]:
     names: list[str] = []
     for position, raw in enumerate(header, 1):
         base = " ".join(str(raw or "").split()) or f"column {position}"
@@ -317,9 +348,9 @@ def _copy_excel(source: Path, work: Path, options: dict, original: Path) -> tupl
     filled = [sum(bool(v) for v in row) for row in cells.head(50).iter_rows()]
     likely = _likely_header([0] * (options["header_row"] - 1) + filled, options["header_row"])
     notes += _title_note(header, likely)
-    dialect = {"separator": ",", "skip_rows": 0, "columns": _column_names(header, notes)}
+    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(header, notes)}
     frame.write_csv(work / "source.csv")
-    return work / "source.csv", _meta(original, sha, size, dialect, notes)
+    return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
 
 
 def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
@@ -351,8 +382,16 @@ def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tup
         raise PipelineError(f"SQLite: {error}", "unreadable") from error
     finally:
         connection.close()
-    dialect = {"separator": ",", "skip_rows": 0, "columns": _column_names(header, notes)}
-    return work / "source.csv", _meta(original, sha, size, dialect, notes)
+    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(header, notes)}
+    return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
+
+
+def _copy_duckdb(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
+    from .sql import copy_duckdb
+
+    sha, size = core.sha256_file(source), source.stat().st_size
+    target, notes = copy_duckdb(source, work, options["sql"])
+    return target, new_meta(original.name, sha, size, {}, notes)
 
 
 def _copy_parquet_files(pattern: str, work: Path) -> tuple[Path, dict]:
@@ -364,7 +403,7 @@ def _copy_parquet_files(pattern: str, work: Path) -> tuple[Path, dict]:
         pl.scan_parquet(files, hive_partitioning=True, glob=False).sink_parquet(work / "source.parquet")
     except pl.exceptions.PolarsError as error:
         raise PipelineError(f"The files do not share one schema: {_first_line(error)}", "schema") from error
-    meta = _meta(Path(pattern), digest(parts, 64), sum(Path(f).stat().st_size for f in files), {}, [])
+    meta = new_meta(Path(pattern).name, digest(parts, 64), sum(Path(f).stat().st_size for f in files), {}, [])
     meta["source"]["files"] = parts
     return work / "source.parquet", meta
 
@@ -508,6 +547,19 @@ def table_types(store: Store, table: str) -> dict[str, str]:
     return {**table_meta(store, table)["types"], **store.table_entry(table)["types"]}
 
 
+def origins(meta: dict) -> dict[str, list[str]]:
+    """Checksums of the imported files behind a table. A table made with SQL can have several, and lists the
+    splits whose test rows it never saw."""
+    source = meta["source"]
+    return source["origins"] if "origins" in source else {source["sha256"]: []}
+
+
+def fingerprint(store: Store, table: str) -> str:
+    """Changes with the data, the types and the steps of a table."""
+    entry = store.table_entry(table)
+    return digest([entry["snapshot"], table_types(store, table), entry["steps"]])
+
+
 def source_scan(store: Store, table: str) -> pl.LazyFrame:
     meta = table_meta(store, table)
     return core.scan(store.path / "data" / meta["id"] / meta["file"], meta["dialect"])
@@ -646,20 +698,27 @@ def view_path(store: Store, table: str) -> Path:
     return _view(store, table, store.table_entry(table)["steps"])
 
 
-def scoped_scan(store: Store, table: str, scope: str = "auto") -> tuple[pl.LazyFrame, dict]:
-    """Rows to explore. Once a split exists, the test rows are left out unless `scope="all"`."""
+def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, list[str], dict]:
+    """The Parquet file with the rows to explore, and its columns that are not data. Once a split exists, the
+    test rows are left out unless `scope="all"`."""
     if scope not in ("auto", "all"):
         raise PipelineError("scope must be auto or all.")
     active = store.manifest().get("active_split")
     if scope == "auto" and active and active["table"] == table:
         folder = store.path / "splits" / active["id"]
         split = read_json(folder / "split.json")
-        lf = pl.scan_parquet(folder / "dev.parquet", glob=False).drop(core.FOLD)
         note = f"{split['rows']['dev']:,} rows; the {split['rows']['test']:,} test rows are left out"
-        return lf, {"scope": "development rows", "total": split["rows"]["dev"], "note": note}
-    lf = pl.scan_parquet(view_path(store, table), glob=False)
-    rows = lf.select(pl.len()).collect().item()
-    return lf, {"scope": "all rows", "total": rows, "note": f"all {rows:,} rows"}
+        found = {"scope": "development rows", "total": split["rows"]["dev"], "note": note}
+        return folder / "dev.parquet", [ROW, core.FOLD], found
+    path = view_path(store, table)
+    rows = pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
+    return path, [ROW], {"scope": "all rows", "total": rows, "note": f"all {rows:,} rows"}
+
+
+def scoped_scan(store: Store, table: str, scope: str = "auto") -> tuple[pl.LazyFrame, dict]:
+    """The same rows as a lazy table, with their row numbers."""
+    path, hidden, found = scoped_file(store, table, scope)
+    return pl.scan_parquet(path, glob=False).drop(set(hidden) - {ROW}), found
 
 
 def preview(store: Store, table: str, offset: int = 0, limit: int = 100) -> dict:

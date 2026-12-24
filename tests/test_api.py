@@ -186,3 +186,16 @@ def test_old_leftovers_are_removed_at_start(home):
         os.utime(left / name, (1, 1))
     _tidy(home / "work" / "demo")
     assert [p.name for p in left.iterdir()] == ["fresh"]
+
+
+def test_sql_runs_as_a_job_and_cannot_leave_the_project(client, home):
+    finish(client, start(client, "import", root="shared", file="a.csv", name="t"))
+    job = finish(client, start(client, "query", sql="SELECT sum(x) AS s FROM t"))
+    assert job["result"]["rows"] == [{"s": 9}]
+    secret = (home / "secret.csv").as_posix()
+    job = finish(client, start(client, "query", sql=f"SELECT * FROM '{secret}'"))
+    assert (job["state"], job["error"]["code"]) == ("failed", "forbidden")
+    job = finish(client, start(client, "save_query", sql="SELECT x FROM t WHERE x > 1", name="big"))
+    assert job["result"]["rows"] == 2
+    table = client.get("/api/projects/demo").json()["tables"]["big"]
+    assert (table["options"]["sql"], table["outdated"]) == ("SELECT x FROM t WHERE x > 1", [])
