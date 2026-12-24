@@ -41,7 +41,7 @@ No requirement has been accepted on the reference machine yet. "Met" therefore m
 | PR-07 Splits | Random, stratified, group and time splits, fixed by a seed and a checksum. A group never spans two parts. Changed data makes the split stale. | Met | `tests/test_splits.py`, `tests/test_leakage.py` |
 | PR-08 Test lock | Test rows are in their own file. Only the final evaluation opens it, and that is recorded first. | Met | `tests/test_leakage.py` deletes the file and trains anyway |
 | PR-09 Training | A run records the data checksum, split, settings, seed, versions, time and peak memory. It can be cancelled. | Met | `tests/test_training.py`; cancelling in `tests/test_jobs.py` |
-| PR-10 Models | Baseline, linear, ridge, logistic and gradient-boosted trees (LightGBM). XGBoost is an optional extra. | Met | `tests/test_training.py`. Two classes or a number only. |
+| PR-10 Models | Baseline, linear, ridge, logistic and gradient-boosted trees (LightGBM). XGBoost is an optional extra. | Met | `tests/test_training.py`, and `tests/test_multiclass.py` for targets with 3 to 100 classes. XGBoost is tested when it is installed; CI does not install it. |
 | PR-11 Tuning | One setting or a grid. Each trial is scored on validation folds and listed. | Met | `tests/test_training.py`; at most 200 trials |
 | PR-12 Compare | Scores, settings and time side by side, with a corrected interval on the difference. Runs on different splits are not ranked. | Met | `tests/test_training.py` |
 | PR-13 Explain | Coefficients or gain, and permutation importance on validation rows. The target never appears. | Met | `tests/test_training.py` |
@@ -94,7 +94,7 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 
 ## 7. Not planned
 
-Cloud service, accounts and roles, Kubernetes, a hosted broker, an extension store, a drag-and-drop pipeline canvas, table joins, targets with three or more classes, custom GPU kernels.
+Cloud service, accounts and roles, Kubernetes, a hosted broker, an extension store, a drag-and-drop pipeline canvas, table joins, rows with several labels at once, custom GPU kernels.
 
 Possible later: data larger than memory, export to MLflow, an installer for Windows, a Kafka source.
 
