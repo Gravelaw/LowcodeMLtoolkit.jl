@@ -84,7 +84,7 @@ p.predict(run, "titanic.csv", "predictions-py.csv")
 lowcodeml ui my-projects
 ```
 
-`my-projects` is an existing folder that holds your projects. The command prints an address with a private token and opens it. The workbench only listens on your own computer. To open data files from another folder, add `--root path/to/folder`.
+There are five pages: Data, Explore, Model, Deploy and Report. `my-projects` is an existing folder that holds your projects. The command prints an address with a private token and opens it. The workbench only listens on your own computer. To open data files from another folder, add `--root path/to/folder`.
 
 ## Limits
 

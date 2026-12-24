@@ -25,9 +25,10 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 19 | Approved folders apply to the workbench's HTTP API only | A web page could reach a local port. A command line user already has a shell. | The same check on every door | Council |
 | 20 | Token, exact host name and origin check for the workbench | Any page in the same browser can call a local port | Trusting 127.0.0.1 | Council |
 | 21 | Plain JavaScript files, no build step | The package installs and runs without Node | React, bundlers | Council |
-| 22 | The browser follows the approved Revision 3 design | The owner approved it on 2026-09-20 | A new design | Owner |
+| 22 | A new browser design: five pages, decisions on the left, evidence on the right, the locked test rows always in view | The owner asked for a rewrite without the old redundancy, and allowed a redesign, on 2026-12-24. Nine pages repeated the same facts. | The Revision 3 design of 2026-09-20 | Owner, design council |
 | 23 | An analyst can finish without meeting a model | The task `analysis` hides what is not needed | One flow for everyone | Council |
 | 24 | Identical output is promised only for the same versions, system and processor type | Math libraries round differently elsewhere | A promise for every machine | Council |
+| 25 | Test looks are counted per source file | A new split of the same file does not make its rows unseen again | Counting per split | Data scientist review |
 
 ## Dropped from the old project
 

@@ -32,4 +32,7 @@ jobs:
       # --locked fails when uv.lock does not match pyproject.toml. The gpu extra is not installed.
       - run: uv sync --locked
       - run: uv run --no-sync ruff check
+      - run: uv run --no-sync playwright install chromium --only-shell
       - run: uv run --no-sync pytest
+        env:
+          LOWCODEML_NEED_BROWSER: "1"

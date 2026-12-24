@@ -1,12 +1,22 @@
 # Guide by role
 
-Every task below works from the command line, from Python, or both. The examples use the Titanic file from the [README](../README.md).
+Every task below works from the command line, from Python, or both. Most also work in the browser: `lowcodeml ui folder`. The examples use the Titanic file from the [README](../README.md).
 
 Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
 - **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used.
+
+| Page | What you do there |
+| --- | --- |
+| Data | Import, clean up, set types and uses, set test rows aside |
+| Explore | Summaries, charts, statistical tests, why a number changed |
+| Model | Train, compare, score the test rows once, register, export |
+| Deploy | Predict, check drift, promote, roll back, copy commands |
+| Report | Collect findings and save them as one HTML file |
+
+The strip on top shows the rows to learn from and the locked test rows. Its "Next" link names the next step.
 
 Add `--json` to any command to get the full result for a script.
 
@@ -29,6 +39,7 @@ p.profile("passengers")
 | Title rows above the header | `header_row=3` |
 | One sheet of a workbook | `sheet="March"` |
 | Prices such as `$1,200.50` | column type `amount` |
+| Prices such as `1.200,50` | column type `amount_comma` |
 | Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps |
 
@@ -39,6 +50,8 @@ p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
 ```
 
 **Explain why a number changed.** Give two filters. The change is split into *mix* (more rows in a group that differs from the average) and *rate* (the group itself changed). The parts add up to the total.
+
+Add `how="sum"` to explain a total: it is split into more or fewer rows and a different average. Dates in filters are plain text, such as `day >= "2024-03-01"`, or `date("2024-03-01")`. `p.last_periods("sales")` gives the filters for the last two full months.
 
 ```python
 r = p.explain_change("passengers", "Survived", "Embarked == 'S'", "Embarked == 'C'", ["Pclass", "Sex"])
@@ -113,7 +126,7 @@ p.out_of_fold(a)  # a polars table with every validation prediction
 a["explanation"]  # permutation importance, coefficients or gain
 ```
 
-**Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second model on the same split gets a warning.
+**Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second look at rows from the same file gets a warning, also after a new split.
 
 **Regression options.** `log_target=True` trains on the logarithm and reports scores in the original units. Use the metric `rmsle` for relative errors.
 
@@ -130,7 +143,7 @@ lowcodeml model check survival@1
 lowcodeml model promote survival@1 --by you --reason "first release"
 ```
 
-`check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `lowcodeml model rollback survival --by you --reason "..."` returns to the version before.
+`check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `lowcodeml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further.
 
 **Move a model.** `lowcodeml model package survival@production --out survival.lcml` writes one file. On the other machine, `lowcodeml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. A model with its own `steps.py` runs only with `--allow-code`.
 
@@ -140,7 +153,7 @@ lowcodeml model promote survival@1 --by you --reason "first release"
 lowcodeml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
 ```
 
-The output appears complete or not at all. Repeating the same `--run-key` does no work twice. A `.manifest.json` file next to the output records the model and the checksums.
+A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. Repeating the same `--run-key` does no work twice. A `.manifest.json` file next to the output records the model and the checksums.
 
 **Serve over HTTP.**
 
@@ -184,7 +197,7 @@ lowcodeml contract passengers > passengers.toml
 lowcodeml check new.csv --contract passengers.toml
 ```
 
-The draft holds the types, the share of missing values and the row count of the table you started from. Edit it before you use it. Pay attention to `[rows]`: a daily file is often much smaller than the training file. You can add a freshness rule:
+The draft holds the types and the share of missing values of the table you started from. Edit it before you use it. Under `[rows]` it only asks for one row: raise `min` to the size you expect, so a file that was cut short is refused. You can add a freshness rule:
 
 ```toml
 [freshness]

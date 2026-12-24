@@ -7,6 +7,7 @@ folder plus a relative path; the browser can neither add folders nor write Pytho
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import os
 import secrets
@@ -417,7 +418,15 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
 
     workspace, token, port = Workspace(folder, roots), secrets.token_urlsafe(24), free_port(port)
     address = f"http://127.0.0.1:{port}/#token={token}"
-    print(f"Workbench: {address}\nProjects in: {workspace.folder}\nStop with Ctrl+C.", flush=True)
-    if open_browser:
-        threading.Timer(0.8, webbrowser.open, [address]).start()
-    uvicorn.run(create_app(workspace, token, port), host="127.0.0.1", port=port, log_level="warning")
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets=None) -> None:
+            await super().startup(sockets)
+            # Only now can a browser connect.
+            print(f"Workbench: {address}\nProjects in: {workspace.folder}\nStop with Ctrl+C.", flush=True)
+            if open_browser:
+                threading.Thread(target=webbrowser.open, args=[address], daemon=True).start()
+
+    app = create_app(workspace, token, port)
+    with contextlib.suppress(KeyboardInterrupt):
+        Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).run()
