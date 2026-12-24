@@ -32,11 +32,13 @@ def explain_row(
     id: str | int | None = None,
     row: int | None = None,
     table: str | None = None,
+    outcome: str | None = None,
 ) -> dict:
     """Split one prediction into a starting point and a push up or down from each column.
 
     Name the row by its value in the id column, or by its number (1 is the first data row). Rows come from
     the table the run learned from, without the test rows, or from another `table` with the same columns.
+    With three or more classes, `outcome` is the class to explain. The default is the predicted one.
     """
     run, scorer = _open(store, run_id)
     fitted, spec = scorer.fitted, scorer.spec
@@ -49,35 +51,41 @@ def explain_row(
 
     x, unseen = core.apply_prep(found, fitted["prep"])
     predicted = core.predict_pipeline(fitted, found)[0]
-    pushes, start = _contributions(store, run, fitted, x)
-    total = start + float(pushes.sum())
-    if not np.isclose(_answer(spec, total), predicted[0], rtol=1e-3, atol=1e-6):
+    many = core.is_multiclass(spec)
+    predicted = predicted[0] if many else predicted
+    if many and outcome is None:
+        outcome = spec["classes"][int(predicted.argmax())]
+    at = _class_at(fitted, outcome)
+    every = _contributions(store, run, fitted, x)
+    parts_of, start = every[at, :-1], float(every[at, -1])
+    prediction = float(predicted[fitted["model"]["seen"][at] if many else 0])
+    if not np.isclose(_answers(spec, every.sum(axis=1))[at], prediction, rtol=1e-3, atol=1e-6):
         raise PipelineError(
             "The parts do not add up to the prediction. The model file is damaged.", "integrity"
         )
 
     values = tables.json_rows(found.select(spec["features"]))[0]
-    parts, at = [], 0
+    parts, place = [], 0
     for state in fitted["prep"]:  # a column can become several matrix columns; their pushes add up
         width = len(core.prep_names([state]))
         name = state["name"]
-        push = float(pushes[at : at + width].sum())
+        push = float(parts_of[place : place + width].sum())
         parts.append({"feature": name, "value": values[name], "contribution": push})
-        at += width
+        place += width
     parts.sort(key=lambda p: -abs(p["contribution"]))
     return {
         "run": run["id"],
         "table": table or run["table"],
         "row": int(found[ROW][0]) + 1,
         "id": tables.json_rows(found.select(spec["id"]))[0][spec["id"]] if spec["id"] else None,
-        "outcome": _names(spec)[1] if spec["classes"] else None,
-        "scale": "log-odds" if spec["classes"] else "log" if spec["log_target"] else "target",
+        "outcome": outcome if many else _names(spec)[1] if spec["classes"] else None,
+        "scale": _scale(spec),
         "start": start,
-        "total": total,
-        "start_prediction": _answer(spec, start),
-        "prediction": float(predicted[0]),
+        "total": start + float(parts_of.sum()),
+        "start_prediction": float(_answers(spec, every[:, -1])[at]),
+        "prediction": prediction,
         "actual": _actual(found, spec) if own else None,
-        "held_out": _held_out(store, run, int(found[ROW][0])) if own else None,
+        "held_out": _held_out(store, run, int(found[ROW][0]), outcome) if own else None,
         "contributions": parts,
         "notes": [f"{c}: this label was never seen in training." for c in unseen],
     }
@@ -89,7 +97,13 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
     spec = run["spec"]
     folder = store.path / "runs" / run["id"]
     oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
-    gap = (pl.col("actual") - pl.col("predicted")).abs()
+    many = core.is_multiclass(spec)
+    if many:  # the further the chance of the real class is from 1, the larger the error
+        columns = zip(spec["classes"], core.probability_columns(spec), strict=True)
+        chance = pl.coalesce(pl.when(pl.col("actual") == c).then(pl.col(name)) for c, name in columns)
+        gap = 1 - chance
+    else:
+        gap = (pl.col("actual") - pl.col("predicted")).abs()
     worst = oof.with_columns(gap.alias("gap")).sort(["gap", ROW], descending=[True, False]).head(limit)
     columns = [ROW, spec["target"], *([spec["id"]] if spec["id"] else [])]
     joined = worst.collect().join(_dev(store, run).select(columns).collect(), on=ROW, how="left")
@@ -101,6 +115,7 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
             "id": ids[i].get(spec["id"]),
             "actual": _actual(joined[i], spec),
             "predicted": joined["predicted"][i],
+            **({"chance": 1 - joined["gap"][i]} if many else {}),
         }
         for i in range(joined.height)
     ]
@@ -114,10 +129,14 @@ def partial_dependence(
     run_id: str | int,
     column: str,
     *,
+    outcome: str | None = None,
     points: int = 20,
     rows: int = 2000,
 ) -> dict:
-    """The average prediction when every row gets the same value in `column` and keeps its other values."""
+    """The average prediction when every row gets the same value in `column` and keeps its other values.
+
+    With three or more classes, `outcome` names the class whose chance is followed.
+    """
     run, scorer = _open(store, run_id)
     fitted, spec = scorer.fitted, scorer.spec
     if column not in spec["features"]:
@@ -127,6 +146,15 @@ def partial_dependence(
         )
     if not 2 <= points <= 100 or rows < 1:
         raise PipelineError("Use 2 to 100 points and at least one row.")
+    many = core.is_multiclass(spec)
+    if many and outcome is None:
+        raise PipelineError(f"Choose the class to follow: {', '.join(spec['classes'])}.", "usage")
+    at = fitted["model"]["seen"][_class_at(fitted, outcome)] if many else _class_at(fitted, outcome)
+
+    def predict(frame: pl.DataFrame) -> np.ndarray:
+        answers = core.predict_pipeline(fitted, frame)[0]
+        return answers[:, at] if many else answers
+
     sample = _sample(store, run, rows)
     present = sample[column].drop_nulls()
     if present.is_empty():
@@ -141,19 +169,19 @@ def partial_dependence(
 
     def average(value: Any) -> float:
         same = sample.with_columns(pl.lit(value, dtype=dtype).alias(column))
-        return float(core.predict_pipeline(fitted, same)[0].mean())
+        return float(predict(same).mean())
 
     shown = [r[column] for r in tables.json_rows(chosen.to_frame(column))]
     line = [
         {"value": s, "prediction": average(v), **({"rows": counted[i]} if counted else {})}
         for i, (s, v) in enumerate(zip(shown, chosen, strict=True))
     ]
-    usual = core.predict_pipeline(fitted, sample)[0]
+    usual = predict(sample)
     return {
         "run": run["id"],
         "column": column,
         "kind": kind,
-        "outcome": _names(spec)[1] if spec["classes"] else None,
+        "outcome": outcome if many else _names(spec)[1] if spec["classes"] else None,
         "points": line,
         "missing": average(None) if sample[column].null_count() else None,
         "average": float(usual.mean()),
@@ -236,32 +264,58 @@ def _single(found: pl.DataFrame, id: str | int | None, row: int | None, place: s
     return found
 
 
-def _contributions(store: Store, run: dict, fitted: dict, x: np.ndarray) -> tuple[np.ndarray, float]:
-    """SHAP values of one row, one per matrix column, and the starting point they are added to.
+def _class_at(fitted: dict, outcome: str | None) -> int:
+    """Position of the class among the ones the model learned. Always 0 for two classes and for numbers."""
+    spec = fitted["spec"]
+    if not core.is_multiclass(spec):
+        if outcome is not None:
+            raise PipelineError("Naming a class only makes sense with three or more classes.", "usage")
+        return 0
+    if outcome not in spec["classes"]:
+        raise PipelineError(f"No class named '{outcome}'. Classes: {', '.join(spec['classes'])}.", "usage")
+    position, seen = spec["classes"].index(outcome), fitted["model"]["seen"]
+    if position not in seen:
+        raise PipelineError(f"No training row was '{outcome}', so the model always gives it a chance of 0.")
+    return seen.index(position)
 
-    They are on the scale the model adds up on: log-odds for classes, the (logged) target for numbers.
-    Trees use the values their library computes (path-dependent TreeSHAP). For a linear model a value is
-    the weight times the distance from the average row.
+
+def _contributions(store: Store, run: dict, fitted: dict, x: np.ndarray) -> np.ndarray:
+    """SHAP values of one row: a line per class, a value per matrix column, and the starting point last.
+
+    They are on the scale the model adds up on: log-odds for two classes, the (logged) target for numbers.
+    Three or more classes have a score each, measured from the average of all classes, because only the
+    differences between scores decide the chances. Trees use the values their library computes
+    (path-dependent TreeSHAP). For a linear model a value is the weight times the distance from the
+    average row.
     """
     model = fitted["model"]
     if model["kind"] == "linear":
         usual = core.apply_prep(_sample(store, run, BACKGROUND_ROWS), fitted["prep"])[0]
-        center, weights = usual.mean(axis=0, dtype=np.float64), np.array(model["coef"])
-        return weights * (x[0] - center), float(model["intercept"] + weights @ center)
-    booster = core.load_booster(model, x.shape[1])
-    if model["kind"] == "lightgbm":
-        out = booster.predict(x, pred_contrib=True)
+        center, weights = usual.mean(axis=0, dtype=np.float64), np.atleast_2d(model["coef"])
+        start = np.atleast_1d(model["intercept"]) + weights @ center
+        out = np.column_stack([weights * (x[0] - center), start])
     else:
-        out = booster.predict(core.xgb_matrix(model, x), pred_contribs=True)
-    parts = np.asarray(out, dtype=np.float64)[0]
-    return parts[:-1], float(parts[-1])
+        booster = core.load_booster(model, x.shape[1])
+        if model["kind"] == "lightgbm":
+            raw = booster.predict(x, pred_contrib=True)
+        else:
+            raw = booster.predict(core.xgb_matrix(model, x), pred_contribs=True)
+        out = np.asarray(raw, dtype=np.float64).reshape(-1, x.shape[1] + 1)
+    return out - out.mean(axis=0) if len(out) > 1 else out
 
 
-def _answer(spec: dict, total: float) -> float:
-    """From the scale the model adds up on to a chance or a value of the target."""
+def _answers(spec: dict, totals: np.ndarray) -> np.ndarray:
+    """From the scale the model adds up on to chances or values of the target."""
+    if core.is_multiclass(spec):
+        shares = np.exp(totals - totals.max())
+        return shares / shares.sum()
+    return 1 / (1 + np.exp(-totals)) if spec["classes"] else core.decode(totals, spec)
+
+
+def _scale(spec: dict) -> str:
     if spec["classes"]:
-        return float(1 / (1 + np.exp(-total)))
-    return float(core.decode(np.array(total), spec))
+        return "score" if core.is_multiclass(spec) else "log-odds"
+    return "log" if spec["log_target"] else "target"
 
 
 def _names(spec: dict) -> list[str]:
@@ -274,8 +328,11 @@ def _actual(rows: pl.DataFrame, spec: dict) -> str | float:
     return _names(spec)[spec["classes"].index(value)] if spec["classes"] else value
 
 
-def _held_out(store: Store, run: dict, row: int) -> float | None:
+def _held_out(store: Store, run: dict, row: int, outcome: str | None) -> float | None:
     """What the model said about this row while the row was not used for training."""
     oof = pl.scan_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
-    found = oof.filter(pl.col(ROW) == row).select("predicted").collect()
+    spec = run["spec"]
+    many = core.is_multiclass(spec)
+    column = core.probability_columns(spec)[spec["classes"].index(outcome)] if many else "predicted"
+    found = oof.filter(pl.col(ROW) == row).select(column).collect()
     return found.item() if found.height else None

@@ -134,9 +134,20 @@ p.explain_row(a, id=12)  # or row=12, or table="new" for new rows
 p.partial_dependence(a, "Age")  # the average prediction as one column changes
 ```
 
-For classes the pushes are in log-odds, because only there do they add up. Linear models compare a row with the average row. Tree models use the values that LightGBM or XGBoost compute. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `lowcodeml explain 1 --id 12` and `lowcodeml effect 1 Age`.
+For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes. Linear models compare a row with the average row. Tree models use the values that LightGBM or XGBoost compute. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `lowcodeml explain 1 --id 12` and `lowcodeml effect 1 Age`.
 
 **Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second look at rows from the same file gets a warning, also after a new split.
+
+**More than two classes.** Nothing extra to set: a target with 3 to 100 labels trains the same models, and each class gets its own probability. The most likely class is the answer, so there is no threshold.
+
+```python
+run = p.train("lightgbm", metric="f1_macro")
+run["curves"]["classes"]  # precision, recall, F1 and ROC AUC per class
+run["curves"]["matrix"]  # real classes in rows, predicted classes in columns
+p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability column per class
+```
+
+`accuracy` hides rare classes. `balanced_accuracy`, `f1_macro` and `roc_auc_macro` count every class the same. `brier` adds up the squared errors of all classes, so it goes up to 2. The usual split needs enough rows of each class for every fold; it names the classes that are too rare.
 
 **Regression options.** `log_target=True` trains on the logarithm and reports scores in the original units. Use the metric `rmsle` for relative errors.
 

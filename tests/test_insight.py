@@ -6,13 +6,14 @@ from math import factorial
 import numpy as np
 import polars as pl
 import pytest
+from test_multiclass import NAMES, SMALL, medals, start
 
 import lowcodeml as lc
 from lowcodeml import PipelineError
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.insight import _contributions
-from lowcodeml.project import read_json
+from lowcodeml.project import read_json, write_json
 
 TREES = {"n_estimators": 30}
 
@@ -66,8 +67,8 @@ def test_linear_values_are_shapley_values(split):
         for size in range(n):
             share = factorial(size) * factorial(n - size - 1) / factorial(n)
             expected[j] += share * sum(value((*s, j)) - value(s) for s in combinations(others, size))
-    values, _ = _contributions(split.store, run, fitted, x[5:6])
-    assert values == pytest.approx(expected)
+    values = _contributions(split.store, run, fitted, x[5:6])[0]
+    assert values[:-1] == pytest.approx(expected)
 
 
 def test_a_tree_gives_the_values_worked_out_by_hand(tmp_path):
@@ -209,3 +210,56 @@ def test_command_line(split, capsys):
     assert "chance of yes" in capsys.readouterr().out
     assert main(["effect", "1", "age", "-p", folder]) == 0
     assert "(missing)" in capsys.readouterr().out
+
+
+@pytest.fixture
+def games(tmp_path):
+    p = start(tmp_path, medals())
+    p.split("medals")
+    return p
+
+
+@pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost"])
+def test_each_of_three_classes_adds_up(games, model):
+    if model == "xgboost":
+        pytest.importorskip("xgboost")
+    run, dev = games.train(model, params=SMALL[model]), games.frame("medals")
+    chances = core.predict_pipeline(model_of(games, run), dev)[0]
+    oof = games.out_of_fold(run)
+    for i in (0, 50):
+        rows = [games.explain_row(run, id=dev["id"][i], outcome=c) for c in NAMES]
+        assert [r["prediction"] for r in rows] == pytest.approx(chances[i])
+        totals = [r["start"] + sum(p["contribution"] for p in r["contributions"]) for r in rows]
+        assert np.exp(totals) / np.exp(totals).sum() == pytest.approx(chances[i], abs=1e-4)
+        assert sum(r["start_prediction"] for r in rows) == pytest.approx(1)
+        kept = oof.filter(pl.col("__row") == dev["__row"][i])
+        assert [r["held_out"] for r in rows] == [kept[f"medal_probability_{c}"][0] for c in NAMES]
+        said = games.explain_row(run, id=dev["id"][i])
+        assert said["outcome"] == NAMES[chances[i].argmax()] and said["actual"] == dev["medal"][i]
+    lines = [games.partial_dependence(run, "points", outcome=c)["points"] for c in NAMES]
+    assert np.sum([[q["prediction"] for q in line] for line in lines], axis=0) == pytest.approx(1)
+
+
+def test_errors_and_questions_with_three_classes(games):
+    run = games.train("logistic")
+    rows = games.out_of_fold(run)
+    chance = [r[f"medal_probability_{r['actual']}"] for r in rows.iter_rows(named=True)]
+    worst = games.largest_errors(run, 3)
+    assert [w["chance"] for w in worst] == pytest.approx(sorted(chance)[:3])
+    assert all(w["actual"] != w["predicted"] for w in worst)
+    with pytest.raises(PipelineError, match="Choose the class to follow: bronze, gold, silver"):
+        games.partial_dependence(run, "points")
+    with pytest.raises(PipelineError, match="No class named 'tin'"):
+        games.explain_row(run, row=worst[0]["row"], outcome="tin")
+
+
+def test_a_class_without_training_rows_is_named(games):
+    run = games.train("logistic")
+    path = games.store.path / "splits" / run["split"] / "dev.parquet"
+    fitted = core.fit_pipeline(pl.read_parquet(path).filter(pl.col("medal") != "gold"), run["spec"])
+    write_json(games.store.path / "runs" / run["id"] / "model.json", fitted)
+    number = pl.read_parquet(path)["__row"][0] + 1
+    parts = [games.explain_row(run, row=number, outcome=c)["prediction"] for c in ("bronze", "silver")]
+    assert sum(parts) == pytest.approx(1)
+    with pytest.raises(PipelineError, match="No training row was 'gold'"):
+        games.explain_row(run, row=number, outcome="gold")

@@ -525,11 +525,16 @@ def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
     elif strategy == "stratified":
         labels = df[target].cast(pl.String).to_numpy()
         offset = 0
-        for label in sorted(set(labels)):
+        sizes = sorted(df[target].cast(pl.String).value_counts().iter_rows())
+        rare = [f"'{label}' ({size})" for label, size in sizes if size - round(size * share) < k]
+        if rare:
+            raise PipelineError(
+                f"Too few rows for {k} folds in {len(rare)} class(es): {', '.join(rare[:10])}. Use fewer folds, "
+                "join rare classes in the source file, or leave them out with a filter step."
+            )
+        for label, _ in sizes:
             rows = rng.permutation(np.flatnonzero(labels == label))
             n_test = round(len(rows) * share)
-            if len(rows) - n_test < k:
-                raise PipelineError(f"Class '{label}' has only {len(rows)} rows, too few for {k} folds.")
             folds[rows[:n_test]] = TEST
             folds[rows[n_test:]] = (np.arange(len(rows) - n_test) + offset) % k
             offset += len(rows) - n_test
@@ -796,12 +801,20 @@ def fit_model(
     state: list[dict],
     seed: int,
     threads: int,
+    classes: int = 1,
 ):
-    """Fit one model and return it as plain JSON data. Nothing is pickled."""
+    """Fit one model and return it as plain JSON data. Nothing is pickled.
+
+    `classes` above 1 means: `y` holds class numbers from 0, and the model gives a probability for each.
+    """
     from threadpoolctl import threadpool_limits
 
     params = check_model(name, task, params)
     classify = task == "classification"
+    if classes > 1 and (name == "baseline" or x.shape[1] == 0):
+        shares = (np.bincount(y.astype(int), minlength=classes) / len(y)).tolist()
+        coef = [[0.0] * x.shape[1] for _ in shares]
+        return {"kind": "linear", "link": "identity", "coef": coef, "intercept": shares, "notes": []}
     if name == "baseline" or x.shape[1] == 0:
         mean = float(np.mean(y))
         return {
@@ -827,6 +840,17 @@ def fit_model(
             if any("converge" in str(w.message) for w in caught)
             else []
         )
+        if classes > 1:
+            weights, start = estimator.coef_.astype(float), estimator.intercept_.astype(float)
+            if len(weights) == 1:  # scikit-learn keeps one row for two classes: the second against the first
+                weights, start = np.vstack([0 * weights, weights]), np.append(0.0, start)
+            return {
+                "kind": "linear",
+                "link": "softmax",
+                "coef": weights.tolist(),
+                "intercept": start.tolist(),
+                "notes": notes,
+            }
         coef = np.ravel(estimator.coef_).astype(float).tolist()
         intercept = float(np.ravel(estimator.intercept_)[0])
         link = "logit" if classify else "identity"
@@ -834,11 +858,13 @@ def fit_model(
 
     names = prep_names(state)
     categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes"]
+    several = {"num_class": classes} if classes > 1 else {}
     if name == "lightgbm":
         import lightgbm as lgb
 
         settings = {
-            "objective": "binary" if classify else "regression",
+            "objective": "multiclass" if several else "binary" if classify else "regression",
+            **several,
             "learning_rate": float(params["learning_rate"]),
             "num_leaves": int(params["num_leaves"]),
             "max_depth": int(params["max_depth"]),
@@ -857,7 +883,8 @@ def fit_model(
         booster = lgb.train(settings, data, num_boost_round=int(params["n_estimators"]))
         gain = booster.feature_importance("gain").astype(float).tolist()
         return {"kind": "lightgbm", "text": booster.model_to_string(), "gain": gain, "notes": []}
-    return _fit_xgboost(params, classify, x, y, categorical, seed, threads)
+    goal = "multi:softprob" if several else "binary:logistic" if classify else "reg:squarederror"
+    return _fit_xgboost(params, {"objective": goal, **several}, x, y, categorical, seed, threads)
 
 
 def probe_cuda() -> str | None:
@@ -886,7 +913,7 @@ def _xgb_device(booster: Any) -> str:
     return json.loads(booster.save_config())["learner"]["generic_param"]["device"]
 
 
-def _fit_xgboost(params, classify, x, y, categorical, seed, threads):
+def _fit_xgboost(params, objective, x, y, categorical, seed, threads):
     try:
         import xgboost as xgb
     except ImportError as error:
@@ -900,7 +927,7 @@ def _fit_xgboost(params, classify, x, y, categorical, seed, threads):
             raise PipelineError(f"GPU training was required but is not possible. {reason}", "gpu_unavailable")
     device = "cpu" if requested == "cpu" or reason else "cuda"
     settings = {
-        "objective": "binary:logistic" if classify else "reg:squarederror",
+        **objective,
         "eta": float(params["learning_rate"]),
         "max_depth": int(params["max_depth"]),
         "subsample": float(params["subsample"]),
@@ -930,7 +957,7 @@ def _fit_xgboost(params, classify, x, y, categorical, seed, threads):
     }
 
 
-_BOOSTERS: dict[str, Any] = {}
+_BOOSTERS: dict[tuple[str, int], Any] = {}
 _LGB_HEADER = {
     *("version", "num_class", "num_tree_per_iteration", "label_index", "max_feature_idx", "objective"),
     *("feature_names", "monotone_constraints", "feature_infos", "tree_sizes"),
@@ -997,7 +1024,7 @@ def _lgb_tree(block: str, number: int, features: int) -> None:
             raise ValueError("a list of labels is not valid")
 
 
-def check_lightgbm_text(text: str, features: int) -> None:
+def check_lightgbm_text(text: str, features: int, classes: int = 1) -> None:
     """Refuse a damaged or crafted model before LightGBM reads it.
 
     LightGBM (up to 4.7.0, CVE-2026-92786) believes the positions written in a model file, so a crafted
@@ -1010,9 +1037,9 @@ def check_lightgbm_text(text: str, features: int) -> None:
         at = text.index("\nTree=") + 1
         kind, _, lines = text[:at].partition("\n")
         header = _lgb_fields(lines, _LGB_HEADER)
-        single = all(header[k] == "1" for k in ("num_class", "num_tree_per_iteration"))
+        fits = all(header[k] == str(classes) for k in ("num_class", "num_tree_per_iteration"))
         names = header["feature_names"].split(" ")
-        if kind != "tree" or not single or header["max_feature_idx"] != str(features - 1):
+        if kind != "tree" or not fits or header["max_feature_idx"] != str(features - 1):
             raise ValueError("the header does not fit this pipeline")
         column = rf"none|\[{_NUMBER}:{_NUMBER}\]|-?[0-9]+(?::-?[0-9]+)*"
         infos = header["feature_infos"].split(" ")
@@ -1020,9 +1047,15 @@ def check_lightgbm_text(text: str, features: int) -> None:
             raise ValueError("the header does not fit this pipeline")
         if not all(re.fullmatch(column, info) for info in infos):
             raise ValueError("a column range is not valid")
-        if not re.fullmatch(r"regression|binary sigmoid:1", header["objective"]):
+        objectives = (
+            {f"multiclass num_class:{classes}"} if classes > 1 else {"regression", "binary sigmoid:1"}
+        )
+        if header["objective"] not in objectives:
             raise ValueError("unknown objective")
-        for number, size in enumerate(_lgb_whole(header["tree_sizes"]).tolist()):
+        sizes = _lgb_whole(header["tree_sizes"]).tolist()
+        if len(sizes) % classes:
+            raise ValueError("some classes have fewer trees than others")
+        for number, size in enumerate(sizes):
             block = text[at : at + size]
             if size < 1 or not block.startswith("Tree=") or not block.endswith("\n"):
                 raise ValueError("the trees are not where the header says")
@@ -1036,14 +1069,15 @@ def check_lightgbm_text(text: str, features: int) -> None:
 
 def load_booster(model: dict, features: int) -> Any:
     """The LightGBM or XGBoost model, read once and then kept."""
-    key = hashlib.sha256(model["text"].encode()).hexdigest()
+    classes = len(model.get("seen", [0]))
+    key = (hashlib.sha256(model["text"].encode()).hexdigest(), classes)
     if key not in _BOOSTERS:
         if len(_BOOSTERS) > 8:
             _BOOSTERS.clear()
         if model["kind"] == "lightgbm":
             import lightgbm as lgb
 
-            check_lightgbm_text(model["text"], features)
+            check_lightgbm_text(model["text"], features, classes)
             _BOOSTERS[key] = lgb.Booster(model_str=model["text"])
         else:
             import xgboost as xgb
@@ -1061,7 +1095,19 @@ def xgb_matrix(model: dict, x: np.ndarray) -> Any:
 
 
 def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
-    """Predictions for a matrix. A row gets the same answer alone or in a batch of millions."""
+    """Predictions for a matrix: one number per row, or one probability per class seen in training.
+
+    A row gets the same answer alone or in a batch of millions.
+    """
+    classes = len(model.get("seen", [0]))
+    if model["kind"] == "linear" and classes > 1:
+        scores = np.tile(np.array(model["intercept"], dtype=np.float64), (x.shape[0], 1))
+        for j, weights in enumerate(np.array(model["coef"], dtype=np.float64).T):
+            scores += x[:, j, None].astype(np.float64) * weights
+        if model["link"] == "identity":
+            return scores
+        scores = np.exp(scores - scores.max(axis=1, keepdims=True))
+        return scores / scores.sum(axis=1, keepdims=True)
     if model["kind"] == "linear":
         # Summed column by column, not with a matrix product: BLAS results depend on the batch size.
         total = np.full(x.shape[0], model["intercept"], dtype=np.float64)
@@ -1077,8 +1123,17 @@ def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------- whole pipeline
 
 
+def is_multiclass(spec: dict) -> bool:
+    return len(spec.get("classes") or []) > 2
+
+
 def encode_target(column: pl.Series, spec: dict) -> np.ndarray:
-    """Target as numbers: 0/1 for classification, or the (optionally logged) value for regression."""
+    """Target as numbers: 0/1 for two classes, the position in `classes` for more, or the (optionally
+    logged) value for regression."""
+    if is_multiclass(spec):
+        names = pl.Series(spec["classes"], dtype=pl.String)
+        numbers = pl.Series(range(len(names)), dtype=pl.Float64)
+        return column.cast(pl.String).replace_strict(names, numbers).to_numpy()
     if spec["task"] == "classification":
         return (column.cast(pl.String) == spec["classes"][1]).cast(pl.Float64).to_numpy()
     y = column.cast(pl.Float64).to_numpy()
@@ -1101,20 +1156,64 @@ def fit_pipeline(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
     y = encode_target(target, spec)
     if spec["task"] == "classification" and len(np.unique(y)) < 2:
         raise PipelineError("The training rows contain only one class.")
-    model = fit_model(spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
+    settings = (spec["model"], spec["task"], spec["params"], x)
+    if is_multiclass(spec):
+        # A group or time split can keep a class out of the training rows. The model learns the others.
+        seen, y = np.unique(y, return_inverse=True)
+        model = fit_model(*settings, y, state, spec["seed"], spec["threads"], len(seen))
+        model["seen"] = seen.astype(int).tolist()
+    else:
+        model = fit_model(*settings, y, state, spec["seed"], spec["threads"])
     return {"format": FORMAT, "spec": spec, "prep": state, "model": model}
 
 
 def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = None):
-    """Predicted probability of the positive class, or predicted value. Also reports unseen labels."""
+    """Predicted probability of the positive class, or predicted value. Also reports unseen labels.
+
+    With three or more classes: a table with one probability per class, in the order of `classes`.
+    """
     x, unseen = apply_prep(df, fitted["prep"], mask)
+    if is_multiclass(fitted["spec"]):
+        out = np.zeros((x.shape[0], len(fitted["spec"]["classes"])))
+        out[:, fitted["model"]["seen"]] = predict_model(fitted["model"], x)
+        return out, unseen
     return decode(predict_model(fitted["model"], x), fitted["spec"]), unseen
+
+
+def confusion_matrix(actual: np.ndarray, predicted: np.ndarray, classes: int) -> np.ndarray:
+    """Rows are the real classes, columns the predicted ones."""
+    pairs = actual.astype(np.int64) * classes + predicted
+    return np.bincount(pairs, minlength=classes**2).reshape(classes, classes)
+
+
+def _score_classes(actual: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
+    """Scores for three or more classes. Macro: every class counts the same, however rare it is."""
+    from sklearn.metrics import roc_auc_score
+
+    rows, k = predicted.shape
+    matrix = confusion_matrix(actual, predicted.argmax(axis=1), k)
+    right, real, said = np.diag(matrix), matrix.sum(axis=1), matrix.sum(axis=0)
+    own = predicted[np.arange(rows), actual.astype(int)]  # probability given to what really happened
+    here, used = real > 0, real + said > 0
+    out = {
+        "log_loss": float(-np.mean(np.log(np.clip(own, 1e-15, 1.0)))),
+        "brier": float(np.mean((predicted**2).sum(axis=1) - 2 * own + 1)),
+        "accuracy": float(right.sum() / rows),
+        "balanced_accuracy": float(np.mean(right[here] / real[here])),
+        "f1_macro": float(np.mean(2 * right[used] / (real + said)[used])),
+    }
+    mixed = np.flatnonzero(here & (real < rows))
+    if len(mixed):
+        out["roc_auc_macro"] = float(np.mean([roc_auc_score(actual == c, predicted[:, c]) for c in mixed]))
+    return out
 
 
 def score_metrics(
     actual: np.ndarray, predicted: np.ndarray, task: str, threshold: float = 0.5
 ) -> dict[str, float]:
-    """`actual` is 0/1 for classification and the original value for regression."""
+    """`actual` is 0/1 for two classes, a class number for more, and the original value for regression."""
+    if predicted.ndim == 2:
+        return _score_classes(actual, predicted)
     from sklearn import metrics as m
 
     if task == "regression":
@@ -1144,7 +1243,10 @@ def score_metrics(
     return out
 
 
-HIGHER_IS_BETTER = {"roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2"}
+HIGHER_IS_BETTER = {
+    *("roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2"),
+    *("roc_auc_macro", "balanced_accuracy", "f1_macro"),
+}
 
 
 def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None):
@@ -1152,7 +1254,7 @@ def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None):
     masks = fold_masks(df[FOLD].to_numpy(), spec["split"])
     raw_target = df[spec["target"]]
     actual = encode_target(raw_target, {**spec, "log_target": False})
-    oof = np.full(df.height, np.nan)
+    oof = np.full((df.height, len(spec["classes"])) if is_multiclass(spec) else df.height, np.nan)
     scores, fitted = [], None
     for number, (train, valid) in enumerate(masks):
         fitted = fit_pipeline(df, spec, train)
@@ -1163,6 +1265,18 @@ def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None):
     return scores, oof, actual, fitted
 
 
+def predicted_labels(values: np.ndarray, spec: dict) -> pl.Series:
+    """The answer for each row: the most likely class, or for two classes the one the threshold gives."""
+    names = np.array(spec.get("labels") or spec["classes"])
+    chosen = values.argmax(axis=1) if values.ndim == 2 else (values >= spec["threshold"]).astype(int)
+    return pl.Series(spec["target"], names[chosen], dtype=pl.String)
+
+
+def probability_columns(spec: dict) -> list[str]:
+    """Column names for the probabilities of three or more classes."""
+    return [f"{spec['target']}_probability_{c}" for c in spec["classes"]]
+
+
 def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
     """Prediction table for rows that already went through the table steps, in input order."""
     spec = fitted["spec"]
@@ -1171,13 +1285,15 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
     if spec.get("id"):
         columns.append(df[spec["id"]])
     if spec["task"] == "classification":
-        negative, positive = spec.get("labels") or spec["classes"]
-        label = pl.Series(target, np.where(values >= spec["threshold"], positive, negative))
+        label = predicted_labels(values, spec)
         if spec["target_type"] == "integer":
             label = label.cast(pl.Int64)
         if output in ("label", "both"):
             columns.append(label)
-        if output in ("probability", "both"):
+        if output in ("probability", "both") and is_multiclass(spec):
+            names = probability_columns(spec)
+            columns += [pl.Series(name, values[:, i]) for i, name in enumerate(names)]
+        elif output in ("probability", "both"):
             columns.append(pl.Series(target if output == "probability" else f"{target}_probability", values))
     else:
         columns.append(pl.Series(target, values))

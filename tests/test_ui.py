@@ -11,6 +11,7 @@ import sys
 
 import pytest
 from playwright.sync_api import Error, expect, sync_playwright
+from test_multiclass import medals, start
 
 
 @pytest.fixture
@@ -101,4 +102,36 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     with page.expect_download() as saved:
         click("Save as HTML")
     assert "income" in saved.value.path().read_text("utf-8")
+    assert not problems
+
+
+def test_a_target_with_three_classes(page, workbench, tmp_path):
+    """Train on three classes in the browser and read the results per class."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    start(tmp_path / "projects", medals()).split("medals")
+    page.goto(workbench)
+    page.get_by_role("link", name="games").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    metric = page.locator('label.field:has(> span:text-is("Choose by")) > select')
+    metric.select_option("f1_macro")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    per_class = page.get_by_role("region", name="Scores per class")
+    expect(per_class.get_by_role("row")).to_have_count(4)
+    expect(per_class).to_contain_text("silver")
+    expect(page.get_by_role("region", name="Real and predicted classes")).to_contain_text("Predicted gold")
+    page.get_by_text("Coefficients", exact=True).click()
+    expect(page.get_by_role("columnheader", name="Class").last).to_be_visible()
+    page.get_by_role("button", name="Show the largest errors").click()
+    errors = page.get_by_label("Largest errors")
+    expect(errors).to_contain_text("Chance given to the real one")
+    page.locator('label.field:has(> span:text-is("Class to explain")) > select').select_option("gold")
+    errors.get_by_role("button").first.click()
+    expect(page.locator(".lead")).to_contain_text('Chance of "gold" for id')
+    page.locator('label.field:has(> span:text-is("Column")) > select').select_option("points")
+    page.locator('label.field:has(> span:text-is("Class to follow")) > select').select_option("silver")
+    expect(page.get_by_role("figure", name="How points changes the prediction")).to_contain_text("silver")
+    if shots := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=shots, full_page=True)
     assert not problems

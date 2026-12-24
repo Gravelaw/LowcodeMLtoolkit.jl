@@ -104,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--folds", type=int, default=5)
     p.add_argument("--test-size", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--positive", help="class to predict the probability of")
+    p.add_argument("--positive", help="with two classes: the one to predict the probability of")
 
     p = command("train", "Train a model, or search a grid with --grid")
     p.add_argument("model", choices=MODELS)
@@ -132,9 +132,11 @@ def build_parser() -> argparse.ArgumentParser:
     which.add_argument("--id", help="value in the id column")
     which.add_argument("--row", type=int, help="row number; 1 is the first data row")
     p.add_argument("--table", help="table with the row (default: the one the run learned from)")
+    p.add_argument("--class", dest="outcome", help="class to explain, with three or more classes")
     p = command("effect", "Show how the average prediction changes with one column")
     p.add_argument("run")
     p.add_argument("column")
+    p.add_argument("--class", dest="outcome", help="class to follow, with three or more classes")
     p = command("export", "Write a run as a standalone Python project")
     p.add_argument("run")
     p.add_argument("--out")
@@ -346,9 +348,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "evaluate":
         return project.final_evaluation(args.run, args.by), 0
     if name == "explain":
-        return project.explain_row(args.run, id=args.id, row=args.row, table=args.table), 0
+        return project.explain_row(
+            args.run, id=args.id, row=args.row, table=args.table, outcome=args.outcome
+        ), 0
     if name == "effect":
-        return project.partial_dependence(args.run, args.column), 0
+        return project.partial_dependence(args.run, args.column, outcome=args.outcome), 0
     if name == "export":
         return project.export(
             args.run, args.out, score_table=args.score_table, output=args.output, contract=args.contract
