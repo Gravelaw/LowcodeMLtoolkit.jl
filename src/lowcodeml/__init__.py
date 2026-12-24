@@ -156,7 +156,7 @@ class Project:
         from .training import get_run
 
         return pl.read_parquet(
-            self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof.parquet"
+            self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof.parquet", glob=False
         )
 
     def final_evaluation(self, run: dict | str | int, by: str = "") -> dict:

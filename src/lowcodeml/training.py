@@ -83,7 +83,7 @@ def make_split(
     view = tables.view_path(store, table)
     # Only the columns that decide membership are read here; the rows are written out as a stream below.
     deciding = {target, *(by_role[r] for r in ("group", "time") if r in by_role)}
-    df = pl.read_parquet(view, columns=[ROW, *deciding])
+    df = pl.read_parquet(view, columns=[ROW, *deciding], glob=False)
     before = df.height
     df = df.filter(pl.col(target).is_not_null())
     if before > df.height:
@@ -131,7 +131,9 @@ def make_split(
     }
     with store.new_folder("splits", split_id) as work:
         membership = df.select(ROW).with_columns(pl.Series(FOLD, folds_of_rows)).lazy()
-        labelled = pl.scan_parquet(view).join(membership, on=ROW, how="inner", maintain_order="left")
+        labelled = pl.scan_parquet(view, glob=False).join(
+            membership, on=ROW, how="inner", maintain_order="left"
+        )
         labelled.filter(pl.col(FOLD) != TEST).sink_parquet(work / "dev.parquet")
         labelled.filter(pl.col(FOLD) == TEST).drop(FOLD).sink_parquet(work / "test.parquet")
         write_json(work / "split.json", record)
@@ -212,7 +214,7 @@ def feature_choice(
     store: Store, split: dict, features: list[str] | None = None
 ) -> tuple[list[str], list[str]]:
     """Columns to model with, and notes on columns that were left out."""
-    frame = pl.scan_parquet(store.path / "splits" / split["id"] / "dev.parquet")
+    frame = pl.scan_parquet(store.path / "splits" / split["id"] / "dev.parquet", glob=False)
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
     if features:
@@ -364,7 +366,7 @@ def train(
     folder = store.path / "splits" / split["id"]
     code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     progress("Loading rows", None)
-    df = pl.read_parquet(folder / "dev.parquet", columns=[ROW, FOLD, target, *chosen])
+    df = pl.read_parquet(folder / "dev.parquet", columns=[ROW, FOLD, target, *chosen], glob=False)
     k, total = split["settings"]["folds"], len(trials_params)
 
     with PeakMemory() as memory:
@@ -679,8 +681,8 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
 def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dict:
     """Validation scores for each value of a column, for example per hospital or per region."""
     run = get_run(store, run_id)
-    oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet")
-    dev = pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet")
+    oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
+    dev = pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
     if column not in dev.collect_schema():
         raise PipelineError(f"No column named '{column}'.", "column_missing")
     joined = oof.join(dev.select(ROW, column).collect(), on=ROW, how="left", maintain_order="left")
@@ -718,7 +720,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     opened = dict(entry)
     fitted = read_json(store.path / "runs" / run["id"] / "model.json")
     spec = fitted["spec"]
-    test = pl.read_parquet(folder / "test.parquet")
+    test = pl.read_parquet(folder / "test.parquet", glob=False)
     predicted, _ = core.predict_pipeline(fitted, test)
     actual = core.encode_target(test[spec["target"]], {**spec, "log_target": False})
     entry |= {

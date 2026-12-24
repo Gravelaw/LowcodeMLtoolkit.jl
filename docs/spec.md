@@ -81,7 +81,7 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 
 **GPU.** XGBoost can train on an NVIDIA GPU. The tool runs a small real fit first and records the device that was used, or the reason for using the CPU. The CPU path is tested. A real GPU fit has not been tried, because the development machine has no GPU.
 
-**Windows.** The code is written for Windows and Linux. It has only run on Linux so far. CI will test both.
+**Windows.** CI runs the whole test suite, with one walk through the browser, on Windows and Linux. Speed and memory have only been measured on Linux.
 
 ## 6. Architecture rules
 

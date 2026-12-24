@@ -147,7 +147,9 @@ def _copy_in(path: Path, work: Path, options: dict) -> tuple[Path, dict]:
     suffix = path.suffix.lower()
     pattern = str(path)
     if not path.is_file() and ("*" in pattern or path.is_dir()):
-        return _copy_parquet_files(pattern if "*" in pattern else str(path / "**/*.parquet"), work)
+        return _copy_parquet_files(
+            pattern if "*" in pattern else f"{glob.escape(pattern)}/**/*.parquet", work
+        )
     if not path.is_file():
         raise PipelineError(f"File not found: {path}", "not_found")
     real = path.resolve()  # follow links once, here; everything after reads our own copy
@@ -359,7 +361,7 @@ def _copy_parquet_files(pattern: str, work: Path) -> tuple[Path, dict]:
         raise PipelineError(f"No Parquet files match {pattern}.", "not_found")
     parts = [{"name": Path(f).name, "sha256": core.sha256_file(f)} for f in files]
     try:
-        pl.scan_parquet(files, hive_partitioning=True).sink_parquet(work / "source.parquet")
+        pl.scan_parquet(files, hive_partitioning=True, glob=False).sink_parquet(work / "source.parquet")
     except pl.exceptions.PolarsError as error:
         raise PipelineError(f"The files do not share one schema: {_first_line(error)}", "schema") from error
     meta = _meta(Path(pattern), digest(parts, 64), sum(Path(f).stat().st_size for f in files), {}, [])
@@ -652,10 +654,10 @@ def scoped_scan(store: Store, table: str, scope: str = "auto") -> tuple[pl.LazyF
     if scope == "auto" and active and active["table"] == table:
         folder = store.path / "splits" / active["id"]
         split = read_json(folder / "split.json")
-        lf = pl.scan_parquet(folder / "dev.parquet").drop(core.FOLD)
+        lf = pl.scan_parquet(folder / "dev.parquet", glob=False).drop(core.FOLD)
         note = f"{split['rows']['dev']:,} rows; the {split['rows']['test']:,} test rows are left out"
         return lf, {"scope": "development rows", "total": split["rows"]["dev"], "note": note}
-    lf = pl.scan_parquet(view_path(store, table))
+    lf = pl.scan_parquet(view_path(store, table), glob=False)
     rows = lf.select(pl.len()).collect().item()
     return lf, {"scope": "all rows", "total": rows, "note": f"all {rows:,} rows"}
 

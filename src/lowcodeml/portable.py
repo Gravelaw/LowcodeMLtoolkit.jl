@@ -72,7 +72,7 @@ def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
     """Lazily read a CSV (every column as text) or Parquet file and number its rows from 0."""
     path = Path(path)
     if path.suffix.lower() == ".parquet":
-        return pl.scan_parquet(path).with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64))
+        return pl.scan_parquet(path, glob=False).with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64))
     dialect = dialect or {}
     return pl.scan_csv(
         path,
@@ -82,6 +82,7 @@ def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
         infer_schema=False,
         row_index_name=ROW,
         new_columns=dialect.get("columns"),
+        glob=False,
     ).with_columns(pl.col(ROW).cast(pl.Int64))
 
 

@@ -38,10 +38,10 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)
-        dev = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet")
+        dev = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
         raw = raw_inputs(store, split, scorer.spec["inputs"], dev[ROW])
         write_json(work / "golden.json", _golden(scorer, raw))
-        oof = pl.read_parquet(source / "oof.parquet")["predicted"]
+        oof = pl.read_parquet(source / "oof.parquet", glob=False)["predicted"]
         write_json(work / "baseline.json", make_baseline(raw.drop(ROW), oof))
         evaluation = next((e for e in split["evaluations"] if e["run"] == run["id"] and "scores" in e), None)
         manifest = {

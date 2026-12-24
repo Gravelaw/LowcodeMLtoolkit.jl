@@ -1,6 +1,7 @@
 """Import, types, roles and table steps."""
 
 import sqlite3
+import sys
 
 import polars as pl
 import pytest
@@ -334,13 +335,31 @@ def test_the_same_view_built_at_the_same_time(add):
     assert not list((p.store.path / ".tmp").iterdir())
 
 
-def test_a_star_in_an_existing_file_name_is_not_a_pattern(tmp_path):
+# Windows does not allow a star in a file name.
+@pytest.mark.parametrize("name", ["a [1].csv"] + ["a*.csv"] * (sys.platform != "win32"))
+def test_an_existing_file_name_is_not_a_pattern(tmp_path, name):
     from lowcodeml.data import _copy_in
 
-    (tmp_path / "a*.csv").write_text("x\n1\n")
+    (tmp_path / name).write_text("x\n1\n")
     options = {"header_row": 1, "separator": None, "encoding": None}
     (tmp_path / "work").mkdir()
-    assert _copy_in(tmp_path / "a*.csv", tmp_path / "work", options)[1]["source"]["name"] == "a*.csv"
+    assert _copy_in(tmp_path / name, tmp_path / "work", options)[1]["source"]["name"] == name
+
+
+def test_folders_with_brackets_work_from_import_to_prediction(tmp_path, csv):
+    """Brackets are common in the names of downloads, and are also pattern characters."""
+    folder = tmp_path / "work [1]"
+    (folder / "parts [2]").mkdir(parents=True)
+    pl.read_csv(csv).write_parquet(folder / "parts [2]" / "one.parquet")
+    p = lc.create(folder / "demo", task="classification")
+    p.add(folder / "parts [2]", "people")
+    p.roles("people", left="target", id="id", day="ignore")
+    p.profile("people")
+    p.split("people")
+    run = p.train("logistic")
+    p.final_evaluation(run)
+    p.predict(run, folder / "parts [2]" / "one.parquet", folder / "out.csv")
+    assert (folder / "out.csv").is_file()
 
 
 def test_a_failing_python_step_is_named(add):
