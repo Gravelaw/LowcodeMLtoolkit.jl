@@ -143,7 +143,7 @@ def score_file(
         _check_ids(result[id_column])
     renamed: dict[str, str] = {}
     if contract:
-        result, renamed = apply_contract(result, contract, id_column)
+        result, renamed = apply_contract(result, contract, id_column, scorer.spec)
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_name(f".{out.name}.part")
     try:
@@ -213,8 +213,11 @@ def _check_ids(ids: pl.Series) -> None:
         )
 
 
-def apply_contract(result: pl.DataFrame, contract: str | Path, id_column: str | None):
-    """Make the output match an example file: same columns, same order, and exactly the same ids."""
+def apply_contract(result: pl.DataFrame, contract: str | Path, id_column: str | None, spec: dict):
+    """Make the output match an example file: same columns, same order, and exactly the same ids.
+
+    One probability per class may be named after the class alone (`gold`) or with the target (`medal_gold`).
+    """
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
         lf, _ = open_source(Path(contract), Path(folder), {})
         example = lf.drop(ROW).collect()
@@ -225,8 +228,16 @@ def apply_contract(result: pl.DataFrame, contract: str | Path, id_column: str | 
     renamed: dict[str, str] = {}
     wanted = [c for c in example.columns if c not in result.columns]
     spare = [c for c in result.columns if c not in example.columns]
+    by_class = {}
+    if core.is_multiclass(spec):
+        for label, column in zip(spec["classes"], core.probability_columns(spec), strict=True):
+            named = [n for n in (label, f"{spec['target']}_{label}") if n in wanted]
+            if column in spare and named:
+                by_class[column] = named[0]
     if len(wanted) == 1 and len(spare) == 1:
         renamed = {spare[0]: wanted[0]}
+    elif wanted and set(by_class.values()) == set(wanted):
+        renamed = by_class
     elif wanted:
         raise PipelineError(
             f"The output contract expects columns that are not produced: {', '.join(wanted)}.", "contract"

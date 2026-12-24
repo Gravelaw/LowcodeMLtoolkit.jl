@@ -141,6 +141,17 @@ a["explanation"]  # permutation importance, coefficients or gain
 
 **Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second look at rows from the same file gets a warning, also after a new split.
 
+**More than two classes.** Nothing extra to set: a target with 3 to 100 labels trains the same models, and each class gets its own probability. The most likely class is the answer, so there is no threshold.
+
+```python
+run = p.train("lightgbm", metric="f1_macro")
+run["curves"]["classes"]  # precision, recall, F1 and ROC AUC per class
+run["curves"]["matrix"]  # real classes in rows, predicted classes in columns
+p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability column per class
+```
+
+`accuracy` hides rare classes. `balanced_accuracy`, `f1_macro` and `roc_auc_macro` count every class the same. `brier` adds up the squared errors of all classes, so it goes up to 2. The usual split needs enough rows of each class for every fold; it names the classes that are too rare.
+
 **Regression options.** `log_target=True` trains on the logarithm and reports scores in the original units. Use the metric `rmsle` for relative errors.
 
 **Your own code.** Put functions in `steps.py` in the project folder and call them with `{"op": "python", "function": "my_step"}`. A function gets a polars table and must return the same rows in the same order.

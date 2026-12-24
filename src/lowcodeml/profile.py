@@ -104,20 +104,32 @@ def _sampled(lf: pl.LazyFrame, columns: list[str], total: int) -> pl.DataFrame:
 
 
 def _target_numbers(column: pl.Series) -> np.ndarray:
+    """The target as columns of numbers. Labels give one 0/1 column for each of the ten most common, and
+    only one when there are two labels, because the second would say the same."""
     if core._is_numeric(column.dtype):
-        return core._as_float(column)
+        return core._as_float(column)[:, None]
     text = column.cast(pl.String)
-    most = text.drop_nulls().value_counts(sort=True)[column.name][0]
-    return (text == most).cast(pl.Float64).to_numpy()
+    counts = text.drop_nulls().value_counts().sort(["count", column.name], descending=[True, False])
+    names = counts[column.name].head(10 if counts.height > 2 else 1)
+    return np.column_stack([(text == name).cast(pl.Float64).to_numpy() for name in names])
 
 
 def _strength(values: np.ndarray, target: np.ndarray) -> float:
-    """Absolute rank correlation; 0 when either side does not vary."""
+    """Largest absolute rank correlation with a target column; 0 when either side does not vary."""
     from scipy.stats import rankdata
 
-    if len(values) < 10 or np.ptp(values) == 0 or np.ptp(target) == 0:
+    if len(values) < 10 or np.ptp(values) == 0:
         return 0.0
-    return float(abs(np.corrcoef(rankdata(values), rankdata(target))[0, 1]))
+    ranks = rankdata(values)
+    links = [np.corrcoef(ranks, rankdata(t))[0, 1] for t in target.T if np.ptp(t) > 0]
+    return float(max(map(abs, links), default=0.0))
+
+
+def _explained(labels: pl.Series, goal: np.ndarray) -> float:
+    """Share of the variation of `goal` that the averages per label explain."""
+    means = pl.DataFrame({"k": labels, "y": goal}).with_columns(pl.col("y").mean().over("k").alias("m"))
+    whole = float(np.var(goal))
+    return float(np.var(means["m"].to_numpy())) / whole if whole else 0.0
 
 
 def _relations(lf: pl.LazyFrame, schema: pl.Schema, target: str, total: int) -> list[dict]:
@@ -138,11 +150,9 @@ def _relations(lf: pl.LazyFrame, schema: pl.Schema, target: str, total: int) -> 
         else:
             if column.n_unique() > 0.5 * df.height:
                 continue
-            means = pl.DataFrame({"k": column.cast(pl.String).fill_null("(missing)"), "y": goal})
-            spread = means.with_columns(pl.col("y").mean().over("k").alias("m"))["m"].to_numpy()
-            whole = float(np.var(goal))
-            levels = means["k"].n_unique()
-            explained = float(np.var(spread)) / whole if whole else 0.0
+            labels = column.cast(pl.String).fill_null("(missing)")
+            levels = labels.n_unique()
+            explained = max(_explained(labels, g) for g in goal.T)
             # Remove the share that random labels would explain, so columns with many labels gain nothing.
             adjusted = max(0.0, 1 - (1 - explained) * (df.height - 1) / max(df.height - levels, 1))
             value, method = float(np.sqrt(adjusted)), "correlation ratio"
@@ -157,8 +167,9 @@ def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None
     if df.height < 30:
         return []
     goal, found = _target_numbers(df[target]), []
-    if goal.std() == 0:
+    if np.ptp(goal, axis=0).max() == 0:
         return []
+    several = df[target].n_unique() > 2
 
     def warn(column: str, kind: str, evidence: str) -> None:
         found.append({"column": column, "kind": kind, "evidence": evidence})
@@ -187,7 +198,8 @@ def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None
                     "id",
                     f"This identifier goes with the target (rank correlation {link:.2f}). Row order may leak.",
                 )
-        else:
+        # A number can stand for each of several classes without going up and down with any of them.
+        if not core._is_numeric(column.dtype) or (several and not (found and found[-1]["column"] == name)):
             pairs = pl.DataFrame({"k": column.cast(pl.String), "y": df[target].cast(pl.String)}).drop_nulls()
             levels = pairs["k"].n_unique()
             if levels <= pairs.height / 5:

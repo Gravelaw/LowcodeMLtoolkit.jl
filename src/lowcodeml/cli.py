@@ -110,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--folds", type=int, default=5)
     p.add_argument("--test-size", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--positive", help="class to predict the probability of")
+    p.add_argument("--positive", help="with two classes: the one to predict the probability of")
 
     p = command("train", "Train a model, or search a grid with --grid")
     p.add_argument("model", choices=MODELS)

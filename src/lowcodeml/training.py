@@ -26,8 +26,10 @@ Progress = Callable[[str, float | None], None]
 DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse"}
 METRICS = {
     "classification": ["log_loss", "roc_auc", "pr_auc", "brier", "accuracy", "f1", "precision", "recall"],
+    "multiclass": ["log_loss", "accuracy", "balanced_accuracy", "f1_macro", "roc_auc_macro", "brier"],
     "regression": ["rmse", "mae", "r2", "rmsle"],
 }
+MAX_CLASSES = 100
 MAX_TRIALS = 200
 SMALL_TABLE = 10_000  # rows
 
@@ -102,6 +104,8 @@ def make_split(
         raise PipelineError(f"The time column '{by_role['time']}' must be a date or a number.")
 
     folds_of_rows = core.assign_folds(df, settings, target)
+    if classes and len(classes) > 2:
+        warnings += _missing_classes(df[target], classes, folds_of_rows, settings)
     checksum = core.folds_checksum(df[ROW].to_numpy(), folds_of_rows)
     entry = store.table_entry(table)
     split_id = digest([checksum, view.name, entry["snapshot"], settings, target, classes])
@@ -160,17 +164,50 @@ def _spelling(store: Store, table: str, target: str) -> dict[str, str] | None:
 
 
 def _classes(column: pl.Series, positive: str | None) -> list[str]:
+    """The labels in a fixed order. With two, the last one is the class whose probability is predicted."""
     values = sorted(column.cast(pl.String).unique().to_list())
-    if len(values) != 2:
+    if not 2 <= len(values) <= MAX_CLASSES:
         shown = ", ".join(values[:6])
-        raise PipelineError(
-            f"The target has {len(values)} different values ({shown}). Only two-class targets are supported.",
-            "classes",
+        advice = (
+            "It needs at least two."
+            if len(values) < 2
+            else f"At most {MAX_CLASSES} classes are supported. To predict an amount, use a regression project; "
+            "otherwise join rare values in the source file."
         )
+        raise PipelineError(
+            f"The target has {len(values):,} different value(s) ({shown}). {advice}", "classes"
+        )
+    if len(values) > 2:
+        if positive is not None:
+            raise PipelineError(
+                f"The target has {len(values)} classes and each gets its own probability, so there is no single "
+                "outcome to choose. Leave that setting empty."
+            )
+        return sorted(values, key=float) if column.dtype.is_numeric() else values
     if positive is not None and str(positive) not in values:
         raise PipelineError(f"'{positive}' is not a value of the target. Values: {', '.join(values)}.")
     chosen = str(positive) if positive is not None else values[1]
     return [v for v in values if v != chosen] + [chosen]
+
+
+def _missing_classes(column: pl.Series, classes: list[str], folds: np.ndarray, split: dict) -> list[str]:
+    """Classes that some part of the split cannot learn, which group and time splits can cause."""
+    codes = core.encode_target(column, {"classes": classes}).astype(int)
+
+    def absent(rows: np.ndarray) -> set[str]:
+        return {classes[i] for i in np.flatnonzero(np.bincount(codes[rows], minlength=len(classes)) == 0)}
+
+    never = absent(folds != TEST)
+    some = set().union(*(absent(train) for train, _ in core.fold_masks(folds, split))) - never
+    notes = []
+    if never:
+        notes.append(f"Only in the test rows, so no model can learn it: {', '.join(sorted(never))}.")
+    if some:
+        notes.append(
+            f"Missing from the rows that some folds learn from: {', '.join(sorted(some))}. Those folds give it "
+            "a probability of 0, which makes the log loss much worse."
+        )
+    return notes
 
 
 def get_split(store: Store, split_id: str | None = None) -> dict:
@@ -335,6 +372,7 @@ def train(
         )
     task = store.manifest()["task"]
     metric = metric or DEFAULT_METRIC[task]
+    multiclass = core.is_multiclass(split)
     trials_params = _combinations({**(params or {})}, grid)
     core.check_model(model, task, trials_params[0])
     if log_target and task != "regression":
@@ -344,6 +382,10 @@ def train(
         raise PipelineError(f"Unknown preparation setting: {', '.join(sorted(unknown))}.")
     if not (threshold == "best_f1" or (isinstance(threshold, int | float) and 0 < threshold < 1)):
         raise PipelineError('threshold must be between 0 and 1, or "best_f1".')
+    if multiclass and threshold != 0.5:
+        raise PipelineError(
+            "A threshold only works with two classes. With more, the most likely class is the answer."
+        )
     chosen, notes = feature_choice(store, split, features)
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")
@@ -366,12 +408,12 @@ def train(
         "prep": {**core.DEFAULT_PREP, **(prep or {})},
         "model": model,
         "log_target": log_target,
-        "threshold": threshold if isinstance(threshold, int | float) else 0.5,
+        "threshold": None if multiclass else threshold if isinstance(threshold, int | float) else 0.5,
         "split": split["settings"],
         "seed": seed,
         "threads": threads,
     }
-    _check_metric(metric, task)
+    _check_metric(metric, "multiclass" if multiclass else task)
     folder = store.path / "splits" / split["id"]
     code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     progress("Loading rows", None)
@@ -419,8 +461,10 @@ def train(
                     "last": last,
                 }
         spec = best["spec"]
-        used = ~np.isnan(best["oof"])  # a time split never validates its first block
-        suggestion = _best_f1(best["actual"][used], best["oof"][used]) if task == "classification" else None
+        # A time split never validates its first block.
+        used = ~np.isnan(best["oof"][:, 0] if multiclass else best["oof"])
+        two = task == "classification" and not multiclass
+        suggestion = _best_f1(best["actual"][used], best["oof"][used]) if two else None
         if threshold == "best_f1":
             spec = {**spec, "threshold": suggestion}
             best["scores"] = _rescore(df, spec, best["actual"], best["oof"])
@@ -450,9 +494,7 @@ def train(
         if code is not None:
             (work / "steps.py").write_bytes(code)
         write_json(work / "model.json", fitted)
-        pl.DataFrame(
-            {ROW: df[ROW], FOLD: df[FOLD], "actual": best["actual"], "predicted": best["oof"]}
-        ).filter(pl.Series(used)).write_parquet(work / "oof.parquet")
+        _oof_table(df, spec, best["actual"], best["oof"], used).write_parquet(work / "oof.parquet")
         write_json(
             work / "run.json",
             {
@@ -475,7 +517,7 @@ def train(
                 "best_trial": best["number"],
                 "suggested_threshold": suggestion,
                 "explanation": explanation,
-                "curves": _curves(best["actual"][used], best["oof"][used], task, spec["threshold"]),
+                "curves": _curves(best["actual"][used], best["oof"][used], spec),
                 "rows": df.height,
                 "test_exposed": bool(split["evaluations"]),
                 "device": fitted["model"].get(
@@ -489,6 +531,21 @@ def train(
             },
         )
     return get_run(store, store.last_folder)
+
+
+def _oof_table(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray, used: np.ndarray):
+    """Validation rows with the real and the predicted value. Three or more classes are written as labels,
+    followed by one probability per class."""
+    keep = pl.Series(used)
+    out = df.select(ROW, FOLD).filter(keep)
+    if not core.is_multiclass(spec):
+        return out.with_columns(actual=actual[used], predicted=oof[used])
+    names = core.probability_columns(spec)
+    return out.with_columns(
+        df[spec["target"]].filter(keep).cast(pl.String).alias("actual"),
+        core.predicted_labels(oof[used], spec).alias("predicted"),
+        *(pl.Series(name, oof[used, i]) for i, name in enumerate(names)),
+    )
 
 
 def _rescore(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray) -> list[dict]:
@@ -540,9 +597,51 @@ def _best_f1(actual: np.ndarray, predicted: np.ndarray) -> float:
     return float(np.clip(thresholds[int(np.argmax(f1))], 1e-6, 1 - 1e-6))
 
 
-def _curves(actual: np.ndarray, predicted: np.ndarray, task: str, threshold: float) -> dict:
+def _calibration(predicted: np.ndarray, happened: np.ndarray) -> dict:
+    """Ten groups of rows by predicted probability, with the share where it came true."""
+    order = np.argsort(predicted, kind="stable")
+    bins = [b for b in np.array_split(order, 10) if len(b)]
+    return {
+        "predicted": [float(predicted[b].mean()) for b in bins],
+        "observed": [float(happened[b].mean()) for b in bins],
+        "rows": [len(b) for b in bins],
+    }
+
+
+def _class_curves(actual: np.ndarray, predicted: np.ndarray, classes: list[str]) -> dict:
+    """How each of three or more classes does, which ones are mixed up, and if the certainty is right."""
+    from sklearn.metrics import roc_auc_score
+
+    chosen = predicted.argmax(axis=1)
+    matrix = core.confusion_matrix(actual, chosen, len(classes))
+    per_class = []
+    for i, name in enumerate(classes):
+        right, real, said = (int(v) for v in (matrix[i, i], matrix[i].sum(), matrix[:, i].sum()))
+        per_class.append(
+            {
+                "class": name,
+                "rows": real,
+                "predicted": said,
+                "precision": right / said if said else None,
+                "recall": right / real if real else None,
+                "f1": 2 * right / (real + said) if real + said else None,
+                "roc_auc": float(roc_auc_score(actual == i, predicted[:, i]))
+                if 0 < real < len(actual)
+                else None,
+            }
+        )
+    return {
+        "classes": per_class,
+        "matrix": matrix.tolist(),
+        "certainty": _calibration(predicted.max(axis=1), chosen == actual),
+    }
+
+
+def _curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> dict:
     """Small, plot-ready summaries of the out-of-fold predictions."""
-    if task == "regression":
+    if core.is_multiclass(spec):
+        return _class_curves(actual, predicted, spec["classes"])
+    if spec["task"] == "regression":
         rng = np.random.default_rng(0)
         rows = np.sort(rng.choice(len(actual), min(1500, len(actual)), replace=False))
         return {
@@ -555,19 +654,13 @@ def _curves(actual: np.ndarray, predicted: np.ndarray, task: str, threshold: flo
 
     false_rate, true_rate, _ = roc_curve(actual, predicted)
     keep = np.unique(np.linspace(0, len(false_rate) - 1, min(100, len(false_rate))).astype(int))
-    order = np.argsort(predicted, kind="stable")
-    bins = [b for b in np.array_split(order, 10) if len(b)]
-    said_yes = predicted >= threshold
+    said_yes = predicted >= spec["threshold"]
     return {
         "roc": {
             "false_positive_rate": false_rate[keep].tolist(),
             "true_positive_rate": true_rate[keep].tolist(),
         },
-        "calibration": {
-            "predicted": [float(predicted[b].mean()) for b in bins],
-            "observed": [float(actual[b].mean()) for b in bins],
-            "rows": [len(b) for b in bins],
-        },
+        "calibration": _calibration(predicted, actual),
         "confusion": {
             "true_negative": int((~said_yes & (actual == 0)).sum()),
             "false_positive": int((said_yes & (actual == 0)).sum()),
@@ -589,7 +682,7 @@ def explain(
     if len(chosen) > rows:
         chosen = np.sort(rng.choice(chosen, rows, replace=False))
     sample, truth = df[chosen], actual[chosen]
-    if metric in ("roc_auc", "pr_auc") and len(np.unique(truth)) < 2:
+    if metric in ("roc_auc", "pr_auc", "roc_auc_macro") and len(np.unique(truth)) < 2:
         metric = "log_loss"
     reference = core.score_metrics(truth, core.predict_pipeline(fitted, sample)[0], spec["task"])[metric]
     sign = 1 if metric in core.HIGHER_IS_BETTER else -1
@@ -614,6 +707,16 @@ def explain(
         for name, value in zip(names, model["gain"], strict=True):
             gain[name] = gain.get(name, 0.0) + value / total
         out["gain"] = [{"feature": n, "share": v} for n, v in sorted(gain.items(), key=lambda i: -i[1])]
+    elif spec["model"] != "baseline" and core.is_multiclass(spec):
+        # Only differences between classes matter here, so each term is shown against its average class.
+        weights = np.array(model["coef"]) - np.mean(model["coef"], axis=0)
+        found = [
+            {"term": name, "class": spec["classes"][c], "coefficient": float(weights[i, j])}
+            for i, c in enumerate(model["seen"])
+            for j, name in enumerate(names)
+        ]
+        out["coefficients"] = sorted(found, key=lambda r: -abs(r["coefficient"]))[:200]
+        out["scaled"] = spec["prep"]["scale"]
     elif spec["model"] != "baseline":
         pairs = sorted(zip(names, model["coef"], strict=True), key=lambda i: -abs(i[1]))
         out["coefficients"] = [{"term": n, "coefficient": c} for n, c in pairs[:200]]
@@ -699,12 +802,17 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
         joined[column].dtype.is_numeric() and joined[column].n_unique() > limit
     ):
         joined = joined.with_columns(pl.col(column).qcut(5, allow_duplicates=True).cast(pl.String))
-    groups = joined.group_by(column, maintain_order=True).agg("actual", "predicted", pl.len().alias("rows"))
+    spec = run["spec"]
+    if core.is_multiclass(spec):
+        actual = core.encode_target(oof["actual"], spec)
+        predicted = oof.select(core.probability_columns(spec)).to_numpy()
+    else:
+        actual, predicted = oof["actual"].to_numpy(), oof["predicted"].to_numpy()
+    places = pl.DataFrame({"value": joined[column], "at": range(joined.height)})
+    groups = places.group_by("value", maintain_order=True).agg("at", pl.len().alias("rows"))
     out = []
-    for value, actual, predicted, rows in groups.sort("rows", descending=True).head(limit).iter_rows():
-        scores = core.score_metrics(
-            np.array(actual), np.array(predicted), run["task"], run["spec"]["threshold"]
-        )
+    for value, at, rows in groups.sort("rows", descending=True).head(limit).iter_rows():
+        scores = core.score_metrics(actual[at], predicted[at], run["task"], spec["threshold"])
         out.append({"value": "(missing)" if value is None else str(value), "rows": rows, **scores})
     return {"column": column, "metric": run["metric"], "groups": out, "total_groups": groups.height}
 

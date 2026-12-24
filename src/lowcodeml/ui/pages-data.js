@@ -65,7 +65,7 @@ function made(app, name, info) {
     app.view.task !== "analysis" && h("div", { class: "part" }, h("h2", null, "3 Test rows"),
       mine ? [
         h("p", null, `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`),
-        mine.classes && h("small", null, `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
+        mine.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
         mine.warnings.length > 0 && notice("warn", mine.warnings.join(" ")),
       ] : h("small", null, target ? "None yet. They keep the final score honest." : "First choose the column to predict: set it to Target in the list."),
       target && button(mine ? "Change split…" : "Set test rows aside…", change, mine ? "text" : "main")),

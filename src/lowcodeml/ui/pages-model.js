@@ -2,10 +2,11 @@
 import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, range, section, select, split, table, tick, toast, when } from "./core.js";
 import { bars, chart, curve, rangeMark, scatterPlot } from "./charts.js";
 
-const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2"]);
+const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro"]);
 const METRIC = {
   log_loss: ["Log loss", "how far the predicted chances are from what happened"], roc_auc: ["ROC AUC", "how often a yes is ranked above a no"], pr_auc: ["PR AUC", "precision over all thresholds, useful when yes is rare"],
   brier: ["Brier score", "average squared error of the chances"], accuracy: ["Accuracy", "share of right answers"], f1: ["F1", "balance of precision and recall"], precision: ["Precision", "share of predicted yes that is right"], recall: ["Recall", "share of real yes that is found"],
+  roc_auc_macro: ["ROC AUC, average of classes", "how often a row of a class is ranked above the others"], balanced_accuracy: ["Balanced accuracy", "share of right answers, every class counts the same"], f1_macro: ["F1, average of classes", "balance of precision and recall, every class counts the same"],
   rmse: ["RMSE", "typical error, large errors count more"], mae: ["MAE", "average error"], r2: ["R²", "share of variation explained"], rmsle: ["RMSLE", "typical relative error"],
 };
 export const metricName = (m) => METRIC[m]?.[0] ?? m;
@@ -38,19 +39,19 @@ export function splitForm(app, name, info, done) {
     const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: positive.value.trim() || null }, "Set test rows aside", { say });
     if (made) done();
   }, h("div", { class: "two" }, field("Test rows (%)", test), field("Folds", folds)), field("Method", strategy),
-  task === "classification" && field("Outcome to predict", positive, "Empty means the last one in alphabetical order."), field("Seed", seed, "The same seed gives the same rows."),
+  task === "classification" && field("Outcome to predict", positive, "Only for a target with two values. Empty means the last one in alphabetical order."), field("Seed", seed, "The same seed gives the same rows."),
   app.view.split && h("small", null, "Runs on different splits cannot be ranked against each other."));
 }
 
 // ---- training
 
 function trainForm(app, now, info, old) {
-  const { task } = app.view;
+  const { task } = app.view, several = now.classes?.length > 2;
   const models = Object.entries(app.info.models).filter(([, m]) => m.tasks.includes(task));
   const usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== now.target);
   const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && !(info.types[c] === "text" && !info.roles[c]));
   const spec = old?.spec, prep = { numeric_missing: "median", missing_flag: true, scale: true, max_categories: 50, ...spec?.prep };
-  const holder = h("div", { class: "form" }), metrics = app.info.metrics[task];
+  const holder = h("div", { class: "form" }), metrics = app.info.metrics[several ? "multiclass" : task];
   const metric = select(metrics.map((m) => [m, metricName(m)]), old?.metric ?? metrics[0]);
   const features = checks("Inputs", usable, spec?.features.filter((f) => usable.includes(f)) ?? usual), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" });
   const missing = select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"], ["keep", "Leave missing (trees only)"]], prep.numeric_missing), flag = checkbox(prep.missing_flag), scaled = checkbox(prep.scale), rare = input(prep.max_categories, { type: "number", min: 2 });
@@ -88,12 +89,12 @@ function trainForm(app, now, info, old) {
     const run = await app.run("train", {
       model: model.value, ...read(), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: { numeric_missing: missing.value, missing_flag: flag.checked, scale: scaled.checked, max_categories: Number(rare.value) },
-      ...(task === "classification" ? { threshold: threshold.value === "best_f1" ? "best_f1" : 0.5 } : { log_target: logTarget.checked }),
+      ...(several ? {} : task === "classification" ? { threshold: threshold.value === "best_f1" ? "best_f1" : 0.5 } : { log_target: logTarget.checked }),
     }, `Train ${app.info.models[model.value].label}`, { say, at: app.address("model") });
     if (run) app.go("model", { run: run.id });
   }, field("Model", model), holder, field("Choose by", metric), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   fold("Preparation", field("Fill missing numbers with", missing), tick("Also mark where a value was missing", flag), tick("Scale numbers (linear models)", scaled), field("Labels kept per column", rare, "Rarer labels are grouped together."), h("small", null, "Learned from the training folds only.")),
-  fold("More", field("Name of this run", name), task === "classification" ? field("Yes or no", threshold) : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)))];
+  fold("More", field("Name of this run", name), several ? null : task === "classification" ? field("Yes or no", threshold) : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)))];
 }
 
 // ---- ranking
@@ -161,6 +162,7 @@ function detail(app, run) {
         h("p", null, h("small", null, `${yes} makes up ${pct(curves.prevalence)} of the validation rows. The best F1 is at ${pct(run.suggested_threshold)}.`))]],
       ["Finding yes without false alarms", { keep: keep("ROC curve", `AUC ${num(run.summary.roc_auc?.mean)}`), svg: curve("ROC curve", roc, { x: "False alarms", y: `Share of "${yes}" found` }), data: { columns: [{ key: "false_alarms", num: true }, { key: "found", num: true }], rows: roc.map((p) => ({ false_alarms: p.x, found: p.y })) }, note: `ROC curve, area ${num(run.summary.roc_auc?.mean, 3)}. The dashed line is guessing.` }]);
   }
+  if (curves.classes) parts.push(...classParts(run, keep));
   if (curves.residuals) {
     const r = curves.residuals;
     parts.push(["Where it is wrong", { keep: keep("Errors against predictions", "Actual minus predicted."), svg: scatterPlot("Errors against predictions", r.predicted.map((x, i) => ({ x, y: r.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.predicted.map((predicted, i) => ({ predicted, residual: r.residual[i] })) }, note: "A curve or a funnel shape means the model misses something." }]);
@@ -180,9 +182,26 @@ function detail(app, run) {
       table([{ key: "m", label: "Score" }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })))),
     h("div", { class: "pair" }, parts.map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what })))),
     names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups),
-    why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients), h("small", null, why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
+    why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, why.coefficients[0]?.class != null && { key: "class", label: "Class" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients), h("small", null, why.coefficients[0]?.class != null && "Compared with the average of all classes. ", why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
     run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([{ key: "trial", label: "#", num: true }, ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), { key: "mean", label: metricName(run.metric), num: true, sort: true }, { key: "sd", label: "±", num: true }], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
     fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
+}
+
+/** Three or more classes: how each one does, what is mixed up, and whether the certainty can be trusted. */
+function classParts(run, keep) {
+  const { classes, matrix, certainty: c } = run.curves, names = classes.map((k) => k.class);
+  const share = (key) => ({ num: true, sort: true, render: (r) => pct(r[key]) });
+  const mixed = matrix.flatMap((row, i) => row.map((n, j) => ({ real: names[i], said: names[j], rows: n, share: n / (classes[i].rows || 1) })).filter((_, j) => i !== j)).filter((m) => m.rows).sort((a, b) => b.rows - a.rows);
+  const points = c.predicted.map((p, i) => ({ x: p, y: c.observed[i], tip: `${pct(p)} sure\nright ${pct(c.observed[i])}\n${num(c.rows[i])} rows` }));
+  const whole = [{ key: "real", label: "Really" }, ...names.map((name, j) => ({ key: `c${j}`, label: `Predicted ${name}`, num: true, render: (r) => (r.at === j ? h("b", null, num(matrix[r.at][j])) : num(matrix[r.at][j])) }))];
+  return [
+    ["Every class on its own", [table([{ key: "class", label: "Class" }, { key: "rows", label: "Rows", num: true, sort: true }, { key: "recall", label: "Found", ...share("recall") }, { key: "precision", label: "Right when predicted", ...share("precision") }, { key: "f1", label: "F1", num: true, sort: true }, { key: "roc_auc", label: "ROC AUC", num: true, sort: true }], classes, { label: "Scores per class" }),
+      h("p", null, h("small", null, "Found: share of the real rows of a class that got this answer. The most likely class is the answer."))]],
+    names.length <= 8
+      ? ["What is mixed up", [table(whole, names.map((real, at) => ({ real, at })), { label: "Real and predicted classes" }), h("p", null, h("small", null, "Validation rows. Right answers are in bold."))]]
+      : ["Most frequent mistakes", mixed.length ? [table([{ key: "real", label: "Really" }, { key: "said", label: "Predicted" }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share of the class", num: true, render: (m) => pct(m.share) }], mixed.slice(0, 15), { label: "Most frequent mistakes" })] : [h("p", null, "None on the validation rows.")]],
+    ["How sure against how often right", { keep: keep("Certainty against right answers", "On the dashed line, answers given with 70% certainty are right 70% of the time."), svg: curve("Certainty against right answers", points, { x: "Chance given to the answer", y: "Share that was right" }), data: { columns: [{ key: "certainty", num: true }, { key: "right", num: true }, { key: "rows", num: true }], rows: points.map((p, i) => ({ certainty: p.x, right: p.y, rows: c.rows[i] })) }, note: "On the dashed line, answers given with 70% certainty are right 70% of the time." }],
+  ];
 }
 
 function scoreTest(app, run, rows) {

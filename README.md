@@ -99,7 +99,7 @@ There are five pages: Data, Explore, Model, Deploy and Report. `my-projects` is 
 
 ## Limits
 
-- Targets are a number or two classes. There is no support for three or more classes.
+- A target is a number or a label with 2 to 100 classes. A row belongs to exactly one class.
 - Data must fit in memory. The design size is 10 million rows by 50 columns.
 - Joins are done in SQL. There is no join editor.
 - There are no user accounts. One person uses one project at a time.
