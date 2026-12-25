@@ -81,6 +81,46 @@ def test_jobs_of_a_closed_app_are_marked(split):
     assert get_job(split.store, job["id"])["state"] == "interrupted"
 
 
+def test_a_job_that_stops_with_the_app_is_interrupted(split):
+    """Ctrl+C reaches the job as well, often before the app has noticed that it is closing."""
+    runner = JobRunner()
+    grid = {"n_estimators": [2000 + i for i in range(100)]}
+    job = runner.submit(split.store, "train", {"model": "lightgbm", "grid": grid})
+    job = wait(split.store, job, {"running"})
+    main = psutil.Process(job["pid"])
+    family = [main, *main.children(recursive=True)]
+    main.terminate()
+    if (
+        sys.platform == "win32"
+    ):  # there, ending a process cannot be told from a crash unless the app is closing
+        runner.close()
+    done = wait(split.store, job)
+    assert done["state"] == "interrupted"
+    assert "app closed" in done["error"]["message"]
+    psutil.wait_procs(family, timeout=5)
+    # An app that is closing starts nothing more, and what waits is marked at the next start.
+    runner.close()
+    waiting = runner.submit(split.store, "train", {"model": "baseline"})
+    time.sleep(0.5)
+    assert get_job(split.store, waiting["id"])["state"] == "queued"
+
+
+@pytest.mark.parametrize("code", [-2, -15, 0xC000013A])  # the last one: Ctrl+C on Windows
+def test_the_ways_a_process_is_told_to_stop(split, monkeypatch, code):
+    class Ended:
+        pid, returncode = 0, code
+
+        def __init__(self, *args, **options):
+            pass
+
+        def wait(self, seconds=None):
+            return code
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", Ended)
+    job = JobRunner().submit(split.store, "train", {"model": "baseline"})
+    assert wait(split.store, job)["state"] == "interrupted"
+
+
 def test_a_job_from_before_a_restart_can_be_cancelled(split):
     """The process a new runner did not start is stopped too, with its children."""
     code = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
@@ -150,3 +190,12 @@ def test_a_job_cancelled_by_another_app_did_not_fail(split, monkeypatch):
         time.sleep(0.05)
     assert set(seen) == {"cancelled"}
     assert get_job(split.store, job["id"])["state"] == "cancelled"
+
+
+def test_a_job_keeps_the_name_it_was_given_and_links_to_its_run(split):
+    """After the page was loaded again, the list still says which training this was."""
+    job = JobRunner().submit(split.store, "train", {"model": "baseline"}, "Train first try")
+    wait(split.store, job)
+    (shown,) = list_jobs(split.store)
+    assert (shown["title"], shown["run"]) == ("Train first try", "0001")
+    assert "result" not in shown

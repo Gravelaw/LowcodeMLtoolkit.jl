@@ -161,6 +161,10 @@ def test_a_second_table_from_the_same_file_is_pointed_out(split, csv):
     assert sql.query(split.store, "FROM people")["notes"] == []
     split.save_query("SELECT * FROM people", "safe")
     assert sql.query(split.store, "FROM safe")["notes"] == []
+    left_out = "made without the 80 test rows of people"
+    assert left_out in sql.query(split.store, "FROM safe")["note"]
+    split.save_query("SELECT city, count(*) AS n FROM safe GROUP BY ALL", "counts")
+    assert left_out in sql.query(split.store, "FROM counts")["note"]  # a table made from that one says so too
     split.add(csv, "again")
     assert "shares a source file with 'people'" in sql.query(split.store, "FROM again")["notes"][0]
 
@@ -245,3 +249,45 @@ def test_command_line(shop, capsys, monkeypatch):
     assert shop.frame("spend").height == 2
     assert main(["query", "SELECT 1", "--like", "orders", *here]) == 2
     assert main(["query", "SELECT * FROM nope", *here]) == 3
+
+
+def test_percent_goes_along_with_a_column_that_came_through_unchanged(tmp_path):
+    p = lc.create(tmp_path / "shop")
+    (tmp_path / "orders.csv").write_text("id,discount\n1,5%\n2,10%\n3,\n")
+    (tmp_path / "lines.csv").write_text("id,price\n1,3.5\n1,4.5\n2,8.5\n")
+    p.add(tmp_path / "orders.csv")
+    p.add(tmp_path / "lines.csv")
+
+    def said(table):
+        return [n for n in data.table_meta(p.store, table)["notes"] if "'discount' is in percent" in n]
+
+    p.combine("lines", ["orders"], save="wide")
+    p.save_query("SELECT * FROM wide JOIN orders USING (id, discount)", "same")
+    p.save_query("SELECT id, discount / 100 AS discount FROM orders", "share")
+    assert [len(said(t)) for t in ("orders", "wide", "same", "share")] == [1, 1, 1, 0]
+
+
+def test_rows_left_out_and_older_rows_are_named_beside_the_count(split, shop, tmp_path):
+    assert sql.query(split.store, "FROM people")["apart"].startswith(
+        "80 rows of people are left out: 80 locked"
+    )
+    shop.save_query("SELECT customer, total FROM orders", "spend")
+    shop.save_query("SELECT sum(total) AS s FROM spend", "all_spend")
+    assert sql.query(shop.store, "FROM all_spend")["notes"] == []
+    (tmp_path / "orders.csv").write_text("id,customer,total,day\n1,7,$9,2024-01-05\n")
+    assert shop.add(tmp_path / "orders.csv")["now_outdated"] == ["spend", "all_spend"]
+    assert "'all_spend' is out of date" in sql.query(shop.store, "FROM all_spend")["notes"][0]
+
+
+def test_rows_without_a_target_are_counted_with_the_test_rows(tmp_path):
+    p = lc.create(tmp_path / "shop", task="regression")
+    spent = [None if i % 10 == 0 else i for i in range(100)]
+    pl.DataFrame({"customer": range(100), "spent": spent}).write_csv(tmp_path / "customers.csv")
+    pl.DataFrame({"customer": range(100), "price": range(100)}).write_csv(tmp_path / "orders.csv")
+    p.add(tmp_path / "customers.csv")
+    p.add(tmp_path / "orders.csv")
+    p.roles("customers", spent="target")
+    test = p.split("customers")["rows"]["test"]
+    words = f"{test + 10} rows of customers are left out: {test} locked test rows and 10 without a spent."
+    assert sql.query(p.store, "FROM customers")["apart"] == words
+    assert p.combine("orders", ["customers"], on="customer")["sentence"].endswith(words)

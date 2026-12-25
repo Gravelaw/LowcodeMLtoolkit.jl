@@ -124,7 +124,28 @@ export function builder(app, on) {
         join.keep = e.target.checked ? "all" : "matching";
         change(false);
       } })),
-      fit && h("small", { class: fit.matched && !repeats ? "" : "warn", role: "status" }, !fit.matched ? `No row of ${join.to} finds a match. Choose other columns.` : `${num(fit.matched)} of ${plural(fit.rows, "row")} of ${join.to} find a match.${repeats ? ` One can have up to ${num(fit.most)} in ${join.table}, so its rows are repeated, and totals of ${join.to} count them more than once. To summarize ${join.table} first, use Combine tables.` : ""}`));
+      fit && h("small", { class: fit.matched && !repeats ? "" : "warn", role: "status" }, !fit.matched ? `No row of ${join.to} finds a match. Choose other columns.` : `${num(fit.matched)} of ${plural(fit.rows, "row")} of ${join.to} find a match.${repeats ? ` One can have up to ${num(fit.most)} in ${join.table}, so its rows are repeated.` : ""}`));
+  }
+
+  /** What to say beside the result when a summary counts rows more than once, because a link repeats them. */
+  function twice() {
+    if (q.show !== "groups") return [];
+    /** A table that repeats the rows of this one, directly or over others. */
+    const repeater = (table, from = null) => {
+      for (const j of q.joins) {
+        const next = j.table === table ? j.to : j.to === table ? j.table : null, fit = links.find((l) => l.table === j.table && l.to === j.to);
+        if (!next || next === from || !fit) continue;
+        if ((j.to === table ? fit.most : fit.most_back) > 1) return next;
+        const far = repeater(next, table);
+        if (far) return far;
+      }
+      return null;
+    };
+    const summed = q.measures.filter((m) => ["average", "total", "median", "spread"].includes(m.how) && m.column);
+    return [...new Set(summed.map((m) => m.column[0]))].flatMap((table) => {
+      const by = repeater(table), what = summed.filter((m) => m.column[0] === table).map(called);
+      return by ? [`One row of ${table} is there once for each of its rows in ${by}, so the ${what.join(" and the ")} ${what.length > 1 ? "count" : "counts"} it more than once. To count it once, leave ${by} out, or use Combine tables, start from ${table} and summarize ${by}.`] : [];
+    });
   }
 
   // ---- 2: columns, or summaries per group
@@ -334,6 +355,7 @@ export function builder(app, on) {
       if (why !== null) q = fresh(q.table); // so that an answer that comes late finds nothing to change
       if (why !== null) resting.replaceChildren(h("h2", null, "Written by hand"), h("p", null, why), ...(again ? [h("div", null, button("Start again with choices", on.restart))] : []));
     },
+    twice: () => (resting.hidden ? twice() : []),
     get resting() { return !resting.hidden; },
     get used() { return used(); },
     /** The lines between the tables, for the diagram. */

@@ -155,7 +155,8 @@ def add_table(
         store.update(lambda manifest: _name_table(store, manifest, name, like, meta, work, defaults))
     event, made = "table imported", {"file": meta["source"]["name"]}
     if "inputs" in meta["source"]:
-        event, made = "table made with SQL", {"inputs": list(meta["source"]["inputs"])}
+        event = "tables combined" if "combine" in meta["options"] else "table made with SQL"
+        made = {"inputs": list(meta["source"]["inputs"])}
     elif "copied" in meta["source"]:
         event, made = "table copied", {"copy_of": meta["source"]["copied"]["table"]}
     store.audit(
@@ -165,7 +166,7 @@ def add_table(
         sha256=meta["source"]["sha256"],
         rows=meta["rows"],
     )
-    return {"table": name, **meta}
+    return {"table": name, **meta, "now_outdated": now_outdated(store, name)}
 
 
 def _layout_notes(store: Store, model: str, present: set[str]) -> list[str]:
@@ -217,8 +218,9 @@ def _name_table(
             if column in present and kind != meta["types"][column]:
                 entry["types"].setdefault(column, kind)
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
-        if old.get("prep"):
-            entry["prep"] = old["prep"]
+        for kept in ("prep", "known_before"):
+            if old.get(kept):
+                entry[kept] = old[kept]
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
@@ -633,6 +635,7 @@ def infer_types(
             value.str.contains(",", literal=True).any().alias(f"{i}|commas"),
             value.str.contains(r"^[+-]?[1-9]\d{0,2}(\.\d{3})+$").all().alias(f"{i}|dots"),
             value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short_years"),
+            value.str.ends_with("%").mean().alias(f"{i}|percent"),
             value.approx_n_unique().alias(f"{i}|unique"),
         ]
         expressions += [
@@ -668,6 +671,10 @@ def infer_types(
             if fitting[0] in ("date_dmy", "date_mdy") and full[f"{i}|short_years"]:
                 notes.append(
                     f"'{column}' has years of two digits: 00 to 69 are read as 20.., 70 to 99 as 19..."
+                )
+            if fitting[0] in ("amount", "amount_comma") and full[f"{i}|percent"] >= 0.95:
+                notes.append(  # the browser looks for "is in percent"
+                    f"'{column}' is in percent: 5 means 5%. In a formula, divide it by 100 first."
                 )
             if fitting[0] in ("amount", "amount_comma") and full[f"{i}|commas"]:
                 mark = "the decimal mark" if fitting[0] == "amount_comma" else "a thousands separator"
@@ -814,12 +821,59 @@ def found_columns(meta: dict) -> dict[str, list[str]]:
     return meta["source"].get("found", {})
 
 
-_NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$")
+_NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$")  # the last ones: clinical data
+_AMOUNTS = re.compile(
+    r"^(number_of|different|average|total|median|spread)_"
+)  # what "Combine tables" worked out
 
 
 def names_rows(column: str) -> bool:
-    """Whether a column called this, such as customer_id, only tells rows apart. The browser asks the same."""
-    return bool(_NAMES_ROWS.search(column))
+    """Whether a column called this, such as customer_id, only tells rows apart. The number of different ones is an
+    amount like any other. The browser asks the same."""
+    return bool(_NAMES_ROWS.search(column)) and not _AMOUNTS.match(column)
+
+
+def left_out(store: Store, table: str, target: str | None = None) -> dict[str, str]:
+    """Columns that are no input of a model unless somebody chooses them (role "feature"), and why: "names rows",
+    or "same rows" when they were summarised from the rows that the target was summarised from."""
+    roles = store.table_entry(table)["roles"]
+    target = target or next((c for c, r in roles.items() if r == "target"), None)
+    columns = [*table_types(store, table), *derived_columns(store, table)]
+    out = {c: "names rows" for c in columns if names_rows(c)}
+    if recipe := table_meta(store, table)["options"].get("combine"):
+        from .combine import summarised_together
+
+        out |= dict.fromkeys(summarised_together(recipe, target, columns), "same rows")
+    return {c: why for c, why in out.items() if c != target and c not in roles}
+
+
+NOT_KNOWN = "no longer known before the outcome"
+
+
+def known_before(store: Store, table: str, target: str) -> list[str]:
+    """Columns of which somebody said that they are known before the outcome."""
+    said = store.table_entry(table).get("known_before", {})
+    return said.get("columns", []) if said.get("target") == target else []
+
+
+def set_known_before(
+    store: Store, table: str, columns: list[str], revision: int | None = None, known: bool = True
+) -> dict:
+    """Remember that these columns are known before the outcome, so that nobody is asked again. With `known` false
+    that answer is taken back, and the question comes again."""
+    target = next((c for c, r in store.table_entry(table)["roles"].items() if r == "target"), None)
+    if target is None:
+        raise PipelineError("Choose the target column first: the column you want to predict.", "no_target")
+    _check_columns(columns, {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")})
+    before = known_before(store, table, target)
+    now_ = list(dict.fromkeys([*before, *columns])) if known else [c for c in before if c not in columns]
+    if now_ != before:
+        store.update(
+            lambda m: m["tables"][table].update(known_before={"target": target, "columns": now_}), revision
+        )
+        changed = [c for c in columns if (c in before) != known]
+        store.audit("known before the outcome" if known else NOT_KNOWN, table=table, columns=changed)
+    return {"known_before": now_}
 
 
 def outdated(store: Store, table: str, seen: frozenset[str] = frozenset()) -> list[str]:
@@ -834,6 +888,20 @@ def outdated(store: Store, table: str, seen: frozenset[str] = frozenset()) -> li
         or fingerprint(store, n) != was
         or (n not in seen and bool(outdated(store, n, seen)))
     ]
+
+
+def now_outdated(store: Store, changed: str) -> list[str]:
+    """The tables that were made from this one, also over others, and do not have its new rows."""
+
+    def reaches(table: str, seen: frozenset[str] = frozenset()) -> bool:
+        source = table_meta(store, table)["source"]
+        made_from = {**source.get("inputs", {}), **source.get("made_from", {})}
+        known = store.manifest()["tables"]
+        return changed in made_from or any(
+            n in known and n not in seen and reaches(n, seen | {table}) for n in made_from
+        )
+
+    return [t for t in store.manifest()["tables"] if t != changed and reaches(t) and outdated(store, t)]
 
 
 def outdated_note(store: Store, table: str) -> list[str]:
@@ -930,7 +998,13 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         if role not in ROLES:
             raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(ROLES)}.")
 
+    unsure: list[str] = []  # who leaves a column out no longer says that it is known before the outcome
+
     def change(manifest: dict) -> None:
+        said = manifest["tables"][table].get("known_before", {}).get("columns", [])
+        unsure[:] = [c for c in said if roles.get(c) == "ignore"]
+        if unsure:
+            manifest["tables"][table]["known_before"]["columns"] = [c for c in said if c not in unsure]
         current = manifest["tables"][table]["roles"]
         for role in ("target", "id", "group", "time"):
             chosen = [c for c, r in roles.items() if r == role]
@@ -945,6 +1019,8 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         check_steps(manifest["tables"][table]["steps"], current, manifest["task"])
 
     store.update(change, revision)
+    if unsure:
+        store.audit(NOT_KNOWN, table=table, columns=unsure)
 
 
 def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> list[dict]:
@@ -952,9 +1028,43 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     entry = store.table_entry(table)
     steps = [{k: v for k, v in step.items() if v is not None} for step in steps]  # TOML has no empty value
     check_steps(steps, entry["roles"], store.manifest()["task"])
-    path = _view(store, table, steps)
+    path, before = _view(store, table, steps), step_log(store, table)
     store.update(lambda m: m["tables"][table].update(steps=steps), revision)
-    return read_json(path.with_suffix(".json"))
+    log = read_json(path.with_suffix(".json"))
+    _audit_steps(store, table, entry["steps"], steps, before, log)
+    return log
+
+
+def _audit_steps(store: Store, table: str, old: list, new: list, before: list | None, after: list) -> None:
+    """Note which cleaning steps came and went, and what that did to the number of rows."""
+    if old == new:
+        return
+    rows = table_meta(store, table)["rows"]
+    was = None if before is None else before[-1]["after"] if before else rows
+    detail = {"rows_before": was, "rows_after": after[-1]["after"] if after else rows}
+    added, undone = [s for s in new if s not in old], [s for s in old if s not in new]
+    if added:
+        more = {"undone": [step_kind(s) for s in undone]} if undone else {}
+        store.audit("cleaning changed", table=table, steps=[step_kind(s) for s in added], **more, **detail)
+    else:
+        event = "cleaning undone" if undone else "order of cleaning changed"
+        store.audit(event, table=table, steps=[step_kind(s) for s in undone or new], **detail)
+
+
+def step_kind(step: dict) -> str:
+    """What a step does and to which columns. Never a value from the data: the log is not cleaned afterwards."""
+    columns, op = ", ".join(sorted(core.step_columns(step) or ())), step["op"]
+    return {
+        "derive": lambda: f"new column {step['name']}" + (f" from {columns}" if columns else ""),
+        "filter": lambda: f"keep rows by a rule on {columns}",
+        "replace": lambda: f"replace values in {columns}",
+        "fill": lambda: f"fill blanks in {columns}",
+        "blank": lambda: f"make values blank in {columns}",
+        "tidy": lambda: f"tidy the text in {columns}",
+        "drop_missing": lambda: f"remove rows with a blank in {columns}",
+        "dedupe": lambda: "remove repeated rows" + (f" (same {columns})" if columns else ""),
+        "python": lambda: f"run {step['function']}() from steps.py",
+    }[op]()
 
 
 def step_log(store: Store, table: str) -> list[dict] | None:
@@ -988,6 +1098,8 @@ def save_copy(
         meta = new_meta(f"copy of {table}", core.sha256_file(file), file.stat().st_size, {}, [])
         meta["source"]["copied"] = {"table": table, "steps": entry["steps"]}
         meta["source"]["origins"] = origins(table_meta(store, table))
+        if "without" in source:
+            meta["source"]["without"] = source["without"]
         if found := {c: made for c, made in source.get("found", {}).items() if c in columns}:
             meta["source"]["found"] = found
         return file, meta
@@ -999,7 +1111,9 @@ def save_copy(
     if entry.get("prep"):
         store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))
     if restore:
+        before = step_log(store, table)
         store.update(lambda m: _restore(m["tables"][table], set(made["columns"]) - set(types)))
+        _audit_steps(store, table, entry["steps"], [], before, [])
     return {"table": name, "rows": made["rows"], "columns": len(made["columns"]), "restored": restore}
 
 
@@ -1046,10 +1160,12 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
     """A forecast is made from a history that holds the target, so there steps may use it."""
     target = next((c for c, r in roles.items() if r == "target"), None)
     for number, step in enumerate(steps, 1):
-        required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("column", "values")}
+        required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("values",)}
         required |= {"python": ("function",), "drop_missing": ("columns",)}
         required |= {op: ("columns",) for op in core.VALUE_STEPS}
         absent = [k for k in required.get(step.get("op"), ()) if not step.get(k)]
+        if step.get("op") == "replace" and not (step.get("column") or step.get("columns")):
+            absent.insert(0, "column")
         if absent:
             raise PipelineError(f"Step {number} needs: {', '.join(absent)}.")
         if step.get("op") == "fill" and step.get("value") in (None, ""):
@@ -1197,7 +1313,27 @@ def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, li
         return split_file(store, active["id"], "dev"), [ROW, core.FOLD], found
     path = view_path(store, table)
     rows = pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
-    return path, [ROW], {"scope": "all rows", "total": rows, "note": f"all {rows:,} rows"}
+    note = f"all {rows:,} rows"
+    if without := table_meta(store, table)["source"].get("without"):
+        note += f", made without the {' and '.join(without)}"
+    return path, [ROW], {"scope": "all rows", "total": rows, "note": note}
+
+
+def rows_apart(store: Store, tables: list[str]) -> str:
+    """Which rows of these tables no query reads, in one sentence: the locked test rows and those without a target."""
+    from .training import get_split
+
+    active = store.manifest().get("active_split")
+    if not active or active["table"] not in tables:
+        return ""
+    split = get_split(store, active["id"])
+    test, bare = split["rows"]["test"], 0 if split["stale"] else split.get("excluded", 0)
+    parts = [f"{test:,} locked test rows"] * (test > 0) + [f"{bare:,} without a {split['target']}"] * (
+        bare > 0
+    )
+    if not parts:
+        return ""
+    return f"{test + bare:,} rows of {active['table']} are left out: {' and '.join(parts)}."
 
 
 def learn_file(view: Path, split_id: str) -> Path:
@@ -1251,10 +1387,43 @@ def _as_imported(store: Store, table: str) -> tuple[pl.LazyFrame, dict]:
     return lf, {"scope": "imported rows", "total": rows, "note": note}
 
 
-def preview(store: Store, table: str, offset: int = 0, limit: int = 100, imported: bool = False) -> dict:
-    """Some rows of a table as it is now, or as it was when it was `imported`."""
+TOP_ROWS = 100_000  # so many first rows of a sorted table are found without sorting all of it
+_PLACE = "__place"
+
+
+def preview(
+    store: Store,
+    table: str,
+    offset: int = 0,
+    limit: int = 100,
+    imported: bool = False,
+    sort: str | None = None,
+    down: bool = False,
+) -> dict:
+    """Some rows of a table as it is now, or as it was when it was `imported`. `sort` names a column: then all
+    rows are put in its order first, blanks last, and rows with the same value stay as they are in the table."""
     lf, scope = _as_imported(store, table) if imported else scoped_scan(store, table)
-    df = lf.slice(max(offset, 0), min(max(limit, 1), 1000)).collect()
+    offset, limit = max(offset, 0), min(max(limit, 1), 1000)
+    if sort is None:
+        df = lf.slice(offset, limit).collect()
+    else:
+        if sort == ROW or sort not in lf.collect_schema():
+            raise PipelineError(f"No column named {sort}.", "column_missing")
+        # Only this column is sorted, by the place of its rows. The others are read for the rows that are shown.
+        text = lf.collect_schema()[sort] == pl.String
+        value = pl.col(sort).str.to_lowercase() if text else pl.col(sort)  # capitals do not count
+        places = lf.select(value.alias("value"), place=pl.int_range(pl.len(), dtype=pl.UInt32))
+        if offset + limit <= TOP_ROWS:
+            first = places.sort("value", "place", descending=[down, False], nulls_last=True)
+            places = first.slice(offset, limit).collect(engine="streaming")
+        else:
+            places = places.collect(engine="streaming")
+            places = places.sort("value", descending=down, nulls_last=True, maintain_order=True)
+            places = places.slice(offset, limit)
+        order = places.select(pl.col("place").alias(_PLACE))
+        rows = lf.with_row_index(_PLACE).filter(pl.col(_PLACE).is_in(order[_PLACE].implode()))
+        df = order.join(rows.collect(engine="streaming"), on=_PLACE, how="left", maintain_order="left")
+        df = df.drop(_PLACE)
     return {"columns": [c for c in df.columns if c != ROW], "rows": json_rows(df), "offset": offset, **scope}
 
 

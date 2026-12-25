@@ -707,18 +707,27 @@ def _same(a, b) -> bool:
 
 
 def _fit(connection: duckdb.DuckDBPyConnection, join: dict) -> dict:
-    """How many rows of `to` find a match, and how many matches one of them can have."""
+    """How many rows of `to` find a match, and how many matches one of them can have, in both directions."""
     q = sql.quoted
     left = ", ".join(f"{q(a)} AS k{i}" for i, (a, _) in enumerate(join["on"]))
     right = ", ".join(f"{q(b)} AS k{i}" for i, (_, b) in enumerate(join["on"]))
     keys = ", ".join(f"k{i}" for i in range(len(join["on"])))
-    rows, matched, most = connection.execute(
+    rows, matched, most, back = connection.execute(
         f"WITH l AS (SELECT {left}, count(*) AS n FROM {q(join['to'])} GROUP BY ALL), "
         f"r AS (SELECT {right}, count(*) AS m FROM {q(join['table'])} GROUP BY ALL) "
-        f"SELECT sum(n)::BIGINT, coalesce(sum(n) FILTER (m IS NOT NULL), 0)::BIGINT, coalesce(max(m), 0) "
+        f"SELECT sum(n)::BIGINT, coalesce(sum(n) FILTER (m IS NOT NULL), 0)::BIGINT, coalesce(max(m), 0), "
+        f"coalesce(max(n) FILTER (m IS NOT NULL), 0)::BIGINT "
         f"FROM l LEFT JOIN r USING ({keys})"
     ).fetchall()[0]
-    return {"table": join["table"], "to": join["to"], "rows": rows or 0, "matched": matched, "most": most}
+    # The other way round: how many rows of `to` one row of the added table is written beside.
+    return {
+        "table": join["table"],
+        "to": join["to"],
+        "rows": rows or 0,
+        "matched": matched,
+        "most": most,
+        "most_back": back,
+    }
 
 
 def query_words(store: Store) -> dict:

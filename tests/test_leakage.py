@@ -3,11 +3,13 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 import polars as pl
 import pytest
 
+import lowcodeml as lc
+from lowcodeml import data, registry, training
 from lowcodeml import portable as core
-from lowcodeml import training
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import read_json
 
@@ -127,3 +129,134 @@ def test_changing_the_code_or_the_target_makes_the_split_stale(project):
     assert not project.split("people")["stale"]
     project.roles("people", left="ignore", city="target")
     assert training.get_split(project.store)["stale"]
+
+
+@pytest.fixture
+def trial(tmp_path):
+    """A reason that is only written down after the outcome: everybody who died did not respond."""
+    rng = np.random.default_rng(0)
+    responds = rng.random(400) < 0.6
+    reason = np.where(~responds & (rng.random(400) < 0.5), "Death", rng.choice(["Completed", "Moved"], 400))
+    frame = pl.DataFrame(
+        {
+            "SUBJID": [f"S{i % 390}" for i in range(400)],
+            "visit_id": np.arange(400),
+            "dose": rng.normal(size=400) + responds,
+            "reason": reason,
+            "response": np.where(responds, "yes", "no"),
+        }
+    )
+    frame.write_csv(tmp_path / "trial.csv")
+    p = lc.create(tmp_path / "trial", task="classification")
+    p.add(tmp_path / "trial.csv")
+    p.roles("trial", response="target")
+    return p
+
+
+def test_a_single_value_that_gives_the_answer_away_is_asked_about_once(trial):
+    def asked():
+        return [w["column"] for w in trial.profile("trial")["warnings"] if w["kind"] == "answer"]
+
+    assert asked() == ["reason"]
+    trial.split("trial")
+    run = trial.train("logistic")
+    assert [s["column"] for s in run["suspects"]] == ["reason"]
+    assert '"Death"' in run["suspects"][0]["evidence"]
+    data.set_known_before(trial.store, "trial", ["reason"])
+    assert asked() == []
+    assert "Death" not in json.dumps(trial.store.audit_log())  # the log holds no values of the data
+
+
+def test_columns_that_name_the_rows_are_left_out_unless_somebody_chooses_them(trial):
+    trial.split("trial")
+    run = trial.train("logistic")
+    assert run["spec"]["features"] == ["dose", "reason"]
+    assert any("visit_id" in n for n in run["notes"])
+    trial.roles("trial", visit_id="feature")
+    assert "visit_id" in trial.train("logistic")["spec"]["features"]
+
+
+def test_values_summarised_from_the_rows_of_the_target_are_left_out(tmp_path):
+    p = lc.create(tmp_path / "shop", task="regression")
+    pl.DataFrame({"customer": range(60), "region": ["N", "S"] * 30}).write_csv(tmp_path / "customers.csv")
+    pl.DataFrame({"customer": [i % 60 for i in range(300)], "total": range(300)}).write_csv(
+        tmp_path / "orders.csv"
+    )
+    p.add(tmp_path / "customers.csv")
+    p.add(tmp_path / "orders.csv")
+    recipe = p.combine("customers", "orders", on="customer", save="both")
+    assert recipe
+    names = list(data.table_types(p.store, "both"))
+    goal = next(n for n in names if n.startswith("average"))
+    out = data.left_out(p.store, "both", goal)
+    assert {c for c, why in out.items() if why == "same rows"} == set(names) - {"customer", "region", goal}
+
+
+def test_values_from_the_rows_of_the_target_are_left_out_over_more_tables(tmp_path):
+    p = lc.create(tmp_path / "shop", task="regression")
+    tables = {
+        "customers": {"customer": range(60), "region": ["N", "S"] * 30},
+        "orders": {"order": range(300), "customer": [i % 60 for i in range(300)], "fee": range(300)},
+        "lines": {"line": range(900), "order": [i % 300 for i in range(900)], "sales": range(900)},
+    }
+    for name, columns in tables.items():
+        pl.DataFrame(columns).write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv")
+    links = p.combine("customers", ["orders", "lines"])["recipe"]["links"]
+    orders, lines = (next(x for x in links if x["tables"] == [t]) for t in ("orders", "lines"))
+    lines = lines | {"measures": {"sales": ["total", "average"]}}
+    p.combine("customers", [], links=[orders | {"renew": True}, lines], save="wide")
+    names = set(data.table_types(p.store, "wide"))
+    assert {"total_sales", "number_of_lines", "number_of_orders"} <= names
+    for goal in ("total_sales", "number_of_lines", "average_fee"):
+        out = data.left_out(p.store, "wide", goal)
+        assert {c for c, why in out.items() if why == "same rows"} == names - {"customer", "region", goal}
+    # Orders are one row each here, so what they got from the lines belongs together, and their own fee does not go with it.
+    p.combine("orders", ["lines"], links=None, save="per_order")
+    out = data.left_out(p.store, "per_order", "average_sales")
+    assert [c for c, why in out.items() if why == "same rows"] == ["number_of_lines", "average_line"]
+
+
+def test_the_answer_known_before_can_be_taken_back_and_is_in_the_log(trial):
+    def asked():
+        return [w["column"] for w in trial.profile("trial")["warnings"] if w["kind"] == "answer"]
+
+    def logged():
+        return [(e["event"], e["columns"]) for e in trial.store.audit_log() if "known before" in e["event"]]
+
+    data.set_known_before(trial.store, "trial", ["reason"])
+    data.set_known_before(trial.store, "trial", ["reason"])  # nothing new, so no second line
+    assert asked() == []
+    assert [w["column"] for w in trial.profile("trial")["answered"]] == ["reason"]
+    data.set_known_before(trial.store, "trial", ["reason"], known=False)
+    assert asked() == ["reason"]
+    data.set_known_before(trial.store, "trial", ["reason"])
+    trial.split("trial")
+    run = trial.train("logistic")
+    assert training.open_suspects(trial.store, run) == []
+    # Leaving the column out says that it is not known before, so the run that has it is in doubt again.
+    trial.roles("trial", reason="ignore")
+    assert data.known_before(trial.store, "trial", "response") == []
+    assert [s["out"] for s in training.open_suspects(trial.store, run)] == [True]
+    yes, no = "known before the outcome", "no longer known before the outcome"
+    assert logged() == [(yes, ["reason"]), (no, ["reason"])] * 2
+    assert "Death" not in json.dumps(trial.store.audit_log())
+
+
+def test_a_model_that_may_know_the_answer_needs_a_reason_to_go_live(trial):
+    trial.split("trial")
+    trial.train("logistic")
+    made = trial.register(1, "trial")
+    assert "learned from reason, which may give response away" in made["notes"][0]
+    assert "Death" not in json.dumps(made["notes"])
+    trial.final_evaluation(1)
+
+    def gate():
+        name = "does not know the answer beforehand"
+        return next(g for g in registry.gates(trial.store, "trial", 1) if g["gate"] == name)
+
+    assert not gate()["passed"]
+    assert gate()["waivable"]
+    assert "reason" in gate()["detail"]
+    data.set_known_before(trial.store, "trial", ["reason"])
+    assert gate()["passed"]

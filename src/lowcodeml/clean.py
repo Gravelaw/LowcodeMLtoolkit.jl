@@ -24,8 +24,18 @@ UNKNOWN_WORDS = {
     *("#value!", "#ref!", "#div/0!", "#name?", "#num!"),
 }
 UNKNOWN_NUMBERS = [s * n for n in (99, 999, 9999, 99999, 999999) for s in (-1, 1)]
+SCALE_CODES = (
+    -9,
+    -8,
+    -7,
+)  # only told apart from amounts in numbered columns that hold a scale, such as QOL_1 to 60
+FEWEST_CODES = 5  # rows with such a code
+FAMILY = 3  # so many numbered columns count as one group
+# What the search does not see. Said once, below everything that was found.
+LIMITS = "Codes close to real values can be missed, so look at the lowest and highest value of a column too."
 MANY_VALUES = 50_000  # a text column with more different values than this is not searched for spellings
 MOST_SPELLINGS = 200
+MOST_ANSWERS = 12  # a column with more different values than this does not hold a few answers
 EXAMPLES = 6
 SLICES = 100  # how many pieces the picture of the blanks cuts the rows into
 MOST_LINES = 12  # and how many groups of columns it shows
@@ -106,7 +116,16 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
     if blanks:
         found.append(_blanks(lf, blanks, total) | {"unused": unused})
     kinds = {c: _kind(schema[c]) for c in names}
-    return {"table": table, "rows": total, "note": note, "kinds": kinds, "target": fixed, "found": found}
+    found = _per_family(found)
+    return {
+        "table": table,
+        "rows": total,
+        "note": note,
+        "kinds": kinds,
+        "target": fixed,
+        "found": found,
+        "limits": LIMITS,
+    }
 
 
 def _kind(dtype: pl.DataType) -> str:
@@ -239,7 +258,7 @@ def _blanks(lf: pl.LazyFrame, blanks: dict[tuple[int, int], list[str]], total: i
     for (count, _), columns in blanks.items():
         if len(columns) == 1 and (family := _family(columns[0])):
             alone.setdefault(family, []).append((count, columns[0]))
-    alone = {family: members for family, members in alone.items() if len(members) > 2}
+    alone = {family: members for family, members in alone.items() if len(members) >= FAMILY}
     merged = {name for members in alone.values() for _, name in members}
     groups = [
         {"columns": columns, "rows": count, "share": count / total, "together": True}
@@ -348,20 +367,21 @@ def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
         pl.col("value").str.strip_chars().str.replace_all(r"\s+", " ").str.to_lowercase().alias("same")
     )
     found = []
-    unknown = counts.filter(pl.col("same").is_in(list(UNKNOWN_WORDS)))
+    words = UNKNOWN_WORDS | ({"unk"} if _unk_is_unknown(counts) else set())
+    unknown = counts.filter(pl.col("same").is_in(list(words)))
     if unknown.height and unknown.height < counts.height:
-        rows, words = int(unknown["rows"].sum()), unknown["value"].to_list()
+        rows, seen = int(unknown["rows"].sum()), unknown["value"].to_list()
         found.append(
             {
                 "kind": "unknown",
                 "columns": [name],
                 "rows": rows,
-                "text": f"{name} says {_quoted(words)} in {rows:,} rows",
+                "text": f"{name} says {_quoted(seen)} in {rows:,} rows",
                 "why": "As a blank, it counts as missing instead of as an answer.",
-                "steps": [{"op": "blank", "columns": [name], "values": words}],
+                "steps": [{"op": "blank", "columns": [name], "values": seen}],
             }
         )
-    known = counts.filter(~pl.col("same").is_in(list(UNKNOWN_WORDS)))
+    known = counts.filter(~pl.col("same").is_in(list(words)))
     if kind in ("text", "category") and (wrong := _nearly_numbers(known)):
         found.append(
             {
@@ -399,7 +419,41 @@ def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
                 ],
             }
         )
-    return found
+    return found + _short_and_long(name, known)
+
+
+def _unk_is_unknown(counts: pl.DataFrame) -> bool:
+    """UNK is also an airport. Among other codes of three capitals it is a name like they are."""
+    others = counts.filter(pl.col("same") != "unk")["value"]
+    return 2 * int(others.str.contains(r"^\s*[A-Z]{3}\s*$").sum()) < max(others.len(), 1)
+
+
+def _short_and_long(name: str, known: pl.DataFrame) -> list[dict]:
+    """One letter beside one word that begins with it, such as M and Male. Only a person knows whether they are the
+    same, so there is no ready step."""
+    each = known.group_by("same").agg(pl.col("rows").sum(), pl.col("best").first())
+    if each.height > MOST_ANSWERS:
+        return []
+    words = {same: (best, rows) for same, rows, best in each.iter_rows()}
+    pairs = []
+    for same, (best, _) in words.items():
+        longer = [w for w in words if len(w) > 2 and w.startswith(same)]
+        if len(same) == 1 and same.isalpha() and len(longer) == 1 and longer[0].isalpha():
+            pairs.append((*words[longer[0]], best))
+    if not pairs:
+        return []
+    pairs.sort(key=lambda p: (-p[1], p[0]))
+    listed = " and ".join(f'"{long}" beside "{short}"' for long, _, short in pairs[:2])
+    rows = sum(rows for _, rows, _ in pairs)
+    return [
+        {
+            "kind": "perhaps the same",
+            "columns": [name],
+            "rows": rows,
+            "text": f"{name} has {listed}. Is that the same?",
+            "why": "They count as different values now. If they mean the same, replace one with the other.",
+        }
+    ]
 
 
 def _nearly_numbers(counts: pl.DataFrame) -> dict | None:
@@ -445,10 +499,106 @@ def _in_numbers(name: str, values: pl.Series) -> list[dict]:
                 "rows": rows,
                 "text": f"{name} is {shown} in {rows:,} rows, while all others are {low:g} to {high:g}",
                 "why": "Such a number often means 'not known', and it pulls the average away.",
+                "between": (low, high),
                 "steps": [{"op": "blank", "columns": [name], "values": [shown]}],
             }
         )
-    return found
+    return found or _codes_beside_a_scale(name, values)
+
+
+def _codes_beside_a_scale(name: str, values: pl.Series) -> list[dict]:
+    """-9, -8 or -7 beside whole numbers that fill a short scale from 0 or 1. One such column can be honest, for
+    example points with a penalty, so `_per_family` keeps this only when several numbered columns have it."""
+    if not _family(name) or values.min() not in SCALE_CODES:
+        return []
+    is_code = values.is_in(SCALE_CODES)
+    rest, rows = values.filter(~is_code), int(is_code.sum())
+    if rest.len() < 10 or rows < FEWEST_CODES:
+        return []
+    steps = rest.unique().sort()
+    low, high = steps[0], steps[-1]
+    if (
+        low not in (0, 1)
+        or not 3 <= steps.len() <= 11
+        or steps.to_list() != list(range(int(low), int(high) + 1))
+    ):
+        return []
+    codes = [int(c) for c in values.filter(is_code).unique().sort()]
+    if low - codes[-1] <= high - low:
+        return []
+    return [
+        {
+            "kind": "unknown",
+            "columns": [name],
+            "rows": rows,
+            "of a family": True,
+            "between": (int(low), int(high)),
+            "steps": [{"op": "blank", "columns": [name], "values": codes}],
+        }
+    ]
+
+
+def sure_of(item: dict, lf: pl.LazyFrame) -> bool:
+    """Whether a finding about one column holds by itself. A code beside a scale needs its neighbours to have it too."""
+    if not item.get("of a family"):
+        return True
+    schema, family, own = lf.collect_schema(), _family(item["columns"][0]), item["columns"][0]
+    alike = [c for c in schema if c != own and schema[c].is_numeric() and _family(c) == family][: 2 * FAMILY]
+    if len(alike) < FAMILY - 1:
+        return False
+    frame = lf.select(alike).collect(engine="streaming")
+    return sum(bool(_codes_beside_a_scale(c, frame[c].drop_nulls())) for c in alike) >= FAMILY - 1
+
+
+def scale_words(item: dict) -> str:
+    codes, (low, high) = item["steps"][0]["values"], item["between"]
+    said = " or ".join(str(c) for c in codes)
+    return f"{item['columns'][0]} is {said} in {item['rows']:,} rows, while all others are {low} to {high}"
+
+
+def _per_family(found: list[dict]) -> list[dict]:
+    """One finding for numbered columns with the same code, at the place of the first of them."""
+    groups: dict[tuple, list[dict]] = {}
+    out: list[dict] = []
+    for item in found:
+        family = _family(item["columns"][0]) if "between" in item else ""
+        if not family:
+            out.append(_told(item))
+            continue
+        scale = item.get("of a family", False)
+        key = (family, None if scale else item["steps"][0]["values"][0])
+        if key not in groups:
+            groups[key] = []
+            out.append({"group": key})
+        groups[key].append(item)
+    return [x for item in out for x in (_one_finding(groups[item["group"]]) if "group" in item else [item])]
+
+
+def _one_finding(items: list[dict]) -> list[dict]:
+    """What is left of the findings about one family."""
+    if len(items) < FAMILY:
+        return [_told(i) for i in items if not i.get("of a family")]
+    columns = [c for i in items for c in i["columns"]]
+    codes = sorted({v for i in items for v in i["steps"][0]["values"]})
+    low, high = min(i["between"][0] for i in items), max(i["between"][1] for i in items)
+    counts = [i["rows"] for i in items]
+    rows = f"{min(counts):,}" if min(counts) == max(counts) else f"{min(counts):,} to {max(counts):,}"
+    said = f"{', '.join(map(str, codes[:-1]))} or {codes[-1]}" if codes[1:] else f"{codes[0]}"
+    return [
+        {
+            "kind": "unknown",
+            "columns": columns,
+            "rows": sum(counts),
+            "text": f"{_family(columns[0])} ({len(columns)} columns) is {said} in {rows} rows of each column, while "
+            f"all others are {low:g} to {high:g}",
+            "why": "Such a number often means 'not known', and it pulls the average away.",
+            "steps": [{"op": "blank", "columns": columns, "values": codes}],
+        }
+    ]
+
+
+def _told(item: dict) -> dict:
+    return {k: v for k, v in item.items() if k != "between"}
 
 
 def _quoted(words: list[str], most: int = 3) -> str:

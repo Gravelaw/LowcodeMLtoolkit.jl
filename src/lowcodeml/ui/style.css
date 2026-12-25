@@ -30,8 +30,8 @@
   --gold: #f2b134;
   --gold-bg: #fdf1d6;
   --gold-ink: #704700;
-  --warn: #704700;
-  --warn-bg: #fdf1d6;
+  --warn: #7a3300; /* not the gold of the target, blanks and test rows */
+  --warn-bg: #ffe6d3;
   --bad: #a5342c;
   --bad-bg: #fce8e7;
   --side: #0e3038;
@@ -58,8 +58,8 @@
   --gold: #f2b134;
   --gold-bg: #3a2f14;
   --gold-ink: #f6cf7c;
-  --warn: #f6cf7c;
-  --warn-bg: #3a2f14;
+  --warn: #ffb88a;
+  --warn-bg: #46260f;
   --bad: #ff9e92;
   --bad-bg: #45211f;
   --side: #081418;
@@ -230,6 +230,13 @@ textarea {
   border: 1px solid var(--control);
   border-radius: 8px;
 }
+select {
+  text-overflow: ellipsis;
+}
+.turns [aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--accent);
+}
 input[type="file"] {
   padding: 8px;
 }
@@ -276,7 +283,12 @@ button:hover,
 header > .tools > a:hover {
   background: var(--tint);
 }
-button:disabled {
+button:disabled,
+[aria-disabled="true"],
+input:disabled,
+select:disabled,
+textarea:disabled,
+label:has(> input:disabled) > span {
   opacity: 0.55;
   cursor: default;
 }
@@ -578,9 +590,7 @@ summary::marker {
 .adding {
   display: grid;
   gap: 10px;
-  max-height: 46vh;
   padding: 0;
-  overflow: auto;
   list-style: none;
 }
 .adding li {
@@ -632,7 +642,7 @@ summary::marker {
   color: #dbe9eb;
 }
 #top :focus-visible {
-  outline-color: var(--gold);
+  outline-color: #9fdce8;
 }
 .first {
   display: flex;
@@ -699,7 +709,7 @@ summary::marker {
   font-weight: 650;
 }
 .side[aria-current] .icon {
-  color: var(--gold);
+  color: #9fdce8;
 }
 .project > .side {
   border: 1px solid #3f6771;
@@ -791,10 +801,48 @@ summary::marker {
     padding-right: 42px;
   }
 }
+/* Room for three tables, and for four when there are more. */
+.tables:has(li:nth-child(3)) {
+  min-height: 170px;
+}
+.tables:has(li:nth-child(4)) {
+  min-height: 204px;
+}
 .tail {
   display: grid;
   gap: 2px;
   margin-top: auto;
+}
+/* On a low screen the last three are icons on one line, which leaves the room to the tables. */
+@media (width >= 1000px) and (height < 800px) {
+  #top {
+    gap: 12px;
+  }
+  :root:not([data-menu="folded"]) .tail {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  :root:not([data-menu="folded"]) #jobs {
+    grid-column: 1 / -1;
+  }
+  :root:not([data-menu="folded"]) .tail > .side {
+    justify-content: center;
+  }
+  :root:not([data-menu="folded"]) .tail > .side > :is(span, kbd) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (width >= 1000px) and (height < 660px) {
+  #top {
+    gap: 8px;
+    padding-block: 12px 10px;
+  }
+  #top .side {
+    min-height: 34px;
+  }
 }
 #jobs:has(.going) {
   display: grid;
@@ -874,6 +922,15 @@ section,
   gap: 12px;
   padding-block: 14px 16px;
 }
+.strip.alone {
+  display: block;
+  padding-block: 8px;
+}
+/* What one run did otherwise than another, below its name. */
+.differs {
+  display: block;
+  min-width: 22ch;
+}
 .strip-words {
   display: flex;
   flex-wrap: wrap;
@@ -892,6 +949,9 @@ section,
 .next a {
   font-weight: 600;
 }
+.alone .next {
+  margin: 0;
+}
 .strip-bar {
   display: flex;
   gap: 3px;
@@ -907,6 +967,10 @@ section,
   padding: 0 0 0 10px;
   overflow: hidden;
   white-space: nowrap;
+}
+.strip-bar > span > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .strip-bar > :first-child {
   border-radius: 7px 0 0 7px;
@@ -961,6 +1025,18 @@ section,
 }
 [tabindex="-1"]:focus {
   outline: none;
+}
+
+#main[aria-busy="true"] {
+  opacity: 0.55; /* the next page takes a moment */
+}
+/* Something on the Data page is not saved. */
+.waits {
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  background: currentcolor;
+  border-radius: 50%;
 }
 
 #main {
@@ -1069,6 +1145,19 @@ section,
 }
 section > header > .tools {
   margin-left: auto;
+}
+/* The arrow has a place of its own, so that tools on a second line do not take it along. */
+#main section:not(section section, .panel section, .pair section) > header:has(> .folder) {
+  position: relative;
+  padding-right: 40px;
+}
+#main section > header > .folder {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+#main section > header:has(> .tools > *) > .folder {
+  top: 5px;
 }
 :is(section section, dialog, .menu, .panel section, .steps, .pair) .folder {
   display: none;
@@ -1248,6 +1337,14 @@ section > header > .tools {
 .says > :empty:not([role]) {
   display: none;
 }
+/* The answer below belongs to earlier choices. */
+.stale > :not(.older) {
+  opacity: 0.5;
+  transition: opacity 0.12s;
+}
+.older {
+  font-weight: 600;
+}
 /* Lies over the old answer while the new one is worked out, so nothing jumps. */
 .working {
   position: absolute;
@@ -1323,6 +1420,7 @@ dialog section,
 }
 .pair > .form {
   padding: 16px 18px;
+  background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 10px;
 }
@@ -1387,6 +1485,16 @@ dialog section,
 .notice table {
   color: var(--ink);
 }
+.holds-savebar {
+  display: contents; /* so that the bar sticks to the window, not to a box of its own height */
+}
+html:has(.savebar) {
+  scroll-padding-bottom: 96px; /* what has the keyboard focus never lies behind the bar */
+}
+.savebar kbd {
+  margin-left: 8px;
+  color: inherit;
+}
 .savebar {
   position: sticky;
   bottom: 14px;
@@ -1405,7 +1513,7 @@ dialog section,
 /* ---- tables */
 
 .scroll.beyond {
-  mask-image: linear-gradient(to left, rgb(0 0 0 / 25%), #000 36px);
+  box-shadow: inset calc(-10px - var(--bar, 0px)) 0 8px -8px var(--control);
 }
 .scroll {
   max-width: 100%;
@@ -1444,7 +1552,10 @@ th:last-child,
 td:last-child {
   padding-right: 10px;
 }
-th {
+tbody th {
+  font-weight: 400;
+}
+thead th {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -1460,10 +1571,10 @@ th:first-child {
   padding-left: 10px;
   background: var(--bg);
 }
-th:first-child {
+thead th:first-child {
   z-index: 2;
 }
-tbody tr:last-child td {
+tbody tr:last-child > * {
   border-bottom: 0;
 }
 .num {
@@ -1475,7 +1586,7 @@ td.wrap {
   overflow-wrap: anywhere;
   white-space: normal;
 }
-th button {
+thead th button {
   display: inline;
   min-height: 24px;
   padding: 0;
@@ -1483,13 +1594,13 @@ th button {
   border: 0;
   color: inherit;
 }
-th button:hover {
+thead th button:hover {
   background: none;
   color: var(--ink);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-th button::after {
+thead th button::after {
   content: " ↕";
   font-weight: 400;
 }
@@ -1499,10 +1610,10 @@ th button::after {
 [aria-sort="descending"] button::after {
   content: " ↓";
 }
-tbody tr:not(.more):hover td {
+tbody tr:not(.more):hover > * {
   background: var(--panel);
 }
-tbody tr.on:not(.more) td {
+tbody tr.on:not(.more) > * {
   background: var(--tint);
 }
 tr.on td:first-child {
@@ -1602,6 +1713,18 @@ dialog {
   color: var(--ink);
   box-shadow: 0 20px 60px rgb(4 20 26 / 35%);
 }
+/* The scrollbar ends before the round corners. */
+dialog::-webkit-scrollbar {
+  width: 14px;
+}
+dialog::-webkit-scrollbar-track {
+  margin-block: 14px;
+}
+dialog::-webkit-scrollbar-thumb {
+  background: var(--control) content-box;
+  border: 4px solid transparent;
+  border-radius: 7px;
+}
 dialog::backdrop {
   background: rgb(6 20 25 / 55%);
 }
@@ -1638,13 +1761,20 @@ dialog.large {
   background: var(--accent);
   color: var(--on-accent);
 }
-/* Stays in sight below a long list, with what was chosen so far. */
+/* The foot of a dialog: the main button, Close beside it, and the progress. It stays in sight below a long list. */
 .onward {
   position: sticky;
   bottom: -26px;
+  z-index: 1;
   padding: 12px 0;
   background: var(--bg);
   border-top: 1px solid var(--line);
+}
+.leaving:empty {
+  display: none;
+}
+.go > .leaving {
+  flex-basis: 100%;
 }
 .onward.saved {
   justify-content: space-between;
@@ -1692,6 +1822,36 @@ dialog .changes li > .tools {
 .fixes button.text:hover {
   background: var(--tint);
   text-decoration: none;
+}
+/* Beside the tabs, on one line, so that the list does not move when the measuring ends. */
+.measuring {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.measuring > .stage {
+  flex-wrap: nowrap;
+}
+.measuring > .stage > [role="status"] {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.measuring progress {
+  flex: 0 1 80px;
+  min-width: 30px;
+}
+/* Two lines from the start, so that the table below stays where it is when something was found. */
+.found-line {
+  min-height: 3.2em;
+}
+/* Room for what is still being worked out, so that nothing below it moves under the mouse. */
+.looking {
+  align-content: start;
+  min-height: 50vh;
+}
+.drawing {
+  min-height: calc(var(--lines) * 30px + 150px);
 }
 .found {
   max-width: none;
@@ -1775,12 +1935,12 @@ dialog .changes li > .tools {
   border: 1px solid var(--bad);
   color: var(--bad);
 }
-.toast a {
+.toast a,
+.toast button.text {
   color: inherit;
 }
-.toast button.text {
+.toast > button.text {
   min-width: 24px;
-  color: inherit;
   text-align: center;
 }
 /* The app does not answer. It lies over open dialogs too. */
@@ -1828,6 +1988,13 @@ dialog .changes li > .tools {
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+  [data-menu="folded"] #top .side > .waits {
+    top: 6px;
+    right: 6px;
+    width: 8px;
+    height: 8px;
+    clip-path: none;
   }
   [data-menu="folded"] .project > .side {
     gap: 0;
@@ -2033,6 +2200,24 @@ dialog .changes li > .tools {
     min-height: 40px;
   }
 }
+/* On a low window, such as a laptop at 200%, everything that sticks would cover what has the focus. */
+@media (width >= 640px) and (width < 1000px) and (height >= 480px) {
+  html {
+    scroll-padding: 160px 0 150px;
+  }
+}
+@media (height < 480px) {
+  .panel > .stay,
+  .panel form > .go,
+  .savebar {
+    position: static;
+  }
+}
+@media (width < 1000px) and (height < 480px) {
+  #top {
+    position: static;
+  }
+}
 /* With the contrast themes of Windows all fills go, so what is chosen gets a line instead. */
 @media (forced-colors: active) {
   .pick:has(:checked),
@@ -2050,10 +2235,11 @@ dialog .changes li > .tools {
   .blank > span {
     border: 1px solid CanvasText;
   }
-  tr.on td {
+  tr.on > * {
     border-block: 2px solid Highlight;
   }
   .mark i,
+  .waits,
   .blank > span > span {
     background: CanvasText;
     forced-color-adjust: none;

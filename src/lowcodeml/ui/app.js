@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, button, checkbox, closer, connection, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, section, select, split, start, steady, table, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { addData } from "./pages-add.js";
@@ -7,7 +7,9 @@ import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
-import { reportPage } from "./pages-report.js";
+import { reportPage, unsavedWords } from "./pages-report.js";
+import { queryDone, unsavedQuery } from "./pages-sql.js";
+import { unsavedCombination } from "./pages-combine.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
 const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months" };
@@ -19,8 +21,15 @@ app.address = (page, query = {}, project = app.id) => {
   const rest = Object.entries(query).filter(([, v]) => v != null && String(v) !== "");
   return `#/${url(project)}/${page}${rest.length ? `?${new URLSearchParams(rest)}` : ""}`;
 };
-app.go = (page, query) => {
+/** The address of a page from the menu. Data and Explore stay with the table that was looked at last. */
+app.place = (page, query = {}) => {
+  const { id, name } = app.looked ?? {};
+  return app.address(page, { ...(["data", "explore"].includes(page) && id === app.id && app.view.tables[name] ? { table: name } : {}), ...query });
+};
+/** `words` are read out once the page is there. */
+app.go = (page, query, words = "") => {
   const next = app.address(page, query);
+  arrived = words;
   if (location.hash === next) return show(false);
   location.hash = next;
 };
@@ -43,14 +52,15 @@ app.act = (action, params) => post(`${app.home()}/actions/${action}`, params);
  * Run a job. Resolves with its result when the person is still on the same view, otherwise with undefined;
  * then the message in the corner links to `at`, an address or a function of the result. With `always`, the caller gets
  * the result either way and tells the person itself. With `stays`, there is a message and the result, for a page that is kept.
+ * `words`: what to say about the result instead of that it is done.
  */
-app.run = async (kind, params, title, { say, at, always, stays } = {}) => {
+app.run = async (kind, params, title, { say, at, always, stays, words } = {}) => {
   const mine = turn;
   const link = at ?? location.hash;
   try {
     const { result } = await start(app.id, kind, params, title, say);
     if (always || mine === turn) return result;
-    toast(result ? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
+    toast(result ? words?.(result) ?? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
     if (stays) return result;
   } catch (error) {
     if (always || mine === turn) throw error;
@@ -84,26 +94,30 @@ async function askToRun(project, file, sha256) {
     box.addEventListener("close", () => done(yes));
   });
 }
-/** Keep a result for the report. */
-app.keep = async (finding) => {
-  const id = app.id;
-  const { count } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, finding);
+/** Keep a result for the report. `note` is what stands under a chart; what the finding says already is left out. */
+app.keep = async ({ note, total, ...finding }) => {
+  const id = app.id, said = [finding.text, finding.scope, ...(finding.notes ?? [])].join(" ").toLowerCase();
+  const more = (note ?? "").split(/(?<=[.!?]) +(?=[A-Z])/).filter((one) => one && !said.includes(one.toLowerCase().replace(/[.]$/, ""))).join(" ");
+  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }) });
   if (app.id === id) {
     app.view.findings = count;
     bar();
     // Someone who opened the report before this was saved is looking at a list without it.
     if (location.hash.split("?")[0] === app.address("report").split("?")[0]) app.reload();
   }
-  toast("Added to the report.", false, app.address("report", {}, id));
+  toast(again ? "This is already in the report." : "Added to the report.", false, app.address("report", {}, id));
 };
 
-let turn = 0, broken = false;
+let turn = 0, broken = false, arrived = "";
 /** How far each visited page was scrolled, by the number its place in the browser's history has. */
 const places = new Map();
 let visits = 0;
 history.scrollRestoration = "manual";
 addEventListener("scroll", () => history.state?.visit != null && !leaving && places.set(history.state.visit, scrollY), { passive: true });
 let leaving = false; // the address is the next page, and the old one is still shown
+/** Where the shown page is in the browser's history: its address, and how many pages came before it. */
+const here = { hash: null, at: history.state?.at ?? 0 };
+let returning = false; // the address goes back to the shown page, because its dialog is not to be lost
 /** Scroll to where the page was. Charts still make it longer for a while, so try again until it is long enough. */
 function back(place) {
   scrollTo(0, place);
@@ -120,7 +134,20 @@ async function show(moveFocus = true) {
   const mine = ++turn;
   const [path, search] = location.hash.slice(2).split("?");
   const [id, page = "data"] = path.split("/").map(decodeURIComponent);
-  const main = document.getElementById("main");
+  const main = document.getElementById("main"), words = arrived;
+  arrived = "";
+  // The menu answers the click at once. Everything else changes together when the page is there.
+  if (moveFocus && id && id === app.id) for (const link of document.querySelectorAll('#top nav[aria-label="Pages"] a')) {
+    link.getAttribute("href").split("?")[0] === app.address(page) ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current");
+  }
+  const slow = moveFocus && setTimeout(() => {
+    main.setAttribute("aria-busy", "true");
+    tell("Opening…");
+  }, 300);
+  const there = () => {
+    clearTimeout(slow);
+    if (mine === turn) main.removeAttribute("aria-busy");
+  };
   try {
     const home = `projects/${url(id)}`;
     const [info, view, runs, models, findings] = await Promise.all([get("app"), ...(id ? [home, `${home}/runs`, `${home}/models`, `${home}/findings`].map(get) : [])]);
@@ -140,6 +167,7 @@ async function show(moveFocus = true) {
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
     moveFocus ? put_() : steady(main, put_);
+    there();
     if (asked && main.contains(asked)) asked.closest(".panel").scrollTop = scrolled;
     broken = false;
     titled = `${shown.title} – Ithax-ML`;
@@ -148,10 +176,13 @@ async function show(moveFocus = true) {
       title.focus({ preventScroll: true });
       const before = places.get(history.state?.visit); // known when somebody went back or forward to this page
       back(before ?? 0);
-      if (history.state?.visit == null) history.replaceState({ visit: (visits += 1) }, "");
+      if (history.state?.visit == null) history.replaceState({ visit: (visits += 1), at: here.hash === null ? here.at : here.at + 1 }, "");
+      Object.assign(here, { hash: location.hash, at: history.state.at ?? 0 });
       leaving = false;
     }
+    if (words) tell(words);
   } catch (error) {
+    there();
     if (mine !== turn) return;
     broken = true;
     leaving = false;
@@ -172,8 +203,9 @@ connection.changed = async () => {
     if (broken) show(false);
     return;
   }
-  lost.replaceChildren(h("b", null, why === "restarted" ? "Ithax-ML was started again, and this tab belongs to the earlier start." : "Ithax-ML is not answering."),
-    h("span", null, why === "restarted" ? "Go on in the tab that opened with it, or open the address in its window. Your projects are safe. Copy what you typed here and did not save."
+  lost.replaceChildren(h("b", null, why === "restarted" ? "Ithax-ML was started again, and this tab belongs to the earlier start." : why === "no key" ? "This address needs the private key at its end." : "Ithax-ML is not answering."),
+    h("span", null, why === "restarted" ? "Open the new address from its window in another tab. This tab then goes on by itself, and what you typed stays. Your projects are safe."
+      : why === "no key" ? "Open the whole address that the window of Ithax-ML shows. It ends with #token= and a key. After that, every tab works."
       : "Is its window still open? This page goes on by itself when the app answers, and what you typed stays. If you started the app again, go on in the tab that opened then."));
   if (!lost.matches(":popover-open")) lost.showPopover();
   while (connection.lost === "silent") {
@@ -204,15 +236,16 @@ function bar() {
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
   const others = app.info.projects.filter((p) => p.id !== id && !p.error).slice(0, 8);
-  const names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
+  const waits = id && unsaved(id), names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
   top.dataset.page = app.page ?? "";
+  if (id && app.query.table) app.looked = { id, name: app.query.table };
   top.replaceChildren(...[
     h("div", { class: "first" }, h("a", { class: "brand", href: "#/", "aria-label": "Ithax-ML, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "Ithax-ML")),
       button(icon("menu"), foldMenu, "side", { id: "fold-menu", "aria-label": shut ? "Open the menu" : "Fold the menu", "aria-expanded": String(!shut), "aria-keyshortcuts": "Control+B", title: `${shut ? "Open" : "Fold"} the menu (Ctrl+B)` })),
     id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), " ▾"], `Project ${id}`, "side",
       link(app.address("project"), "Project settings and log", app.page === "project"),
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
-    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text)], key === app.page, "side", side(text)))
+    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.place(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
       : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
     id && shut && h("div", { class: "rail" }, menu("tables", icon("table", 19), "Tables", "side", h("b", null, "Tables"),
       names.map((n) => link(app.address("data", { table: n }), [n, " ", h("small", null, plural(view.tables[n].rows, "row"))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open)), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
@@ -222,25 +255,30 @@ function bar() {
       button([icon("plus", 16), h("span", null, "Add data…")], () => addData(app), "side", side("Add data…"))),
     h("div", { class: "tail" }, id && [
       h("div", { id: "jobs" }),
-      button([icon("search"), h("span", null, "Search"), h("kbd", { "aria-hidden": "true" }, "Ctrl K")], jump, "side", { "aria-keyshortcuts": "Control+K", ...side("Search (Ctrl+K)") }),
-      link(app.address("data", { view: "space" }), [icon("disk"), h("span", null, "Disk space")], app.page === "data" && app.query.view === "space", "side", side("Disk space"))],
+      button([icon("search"), h("span", null, "Search"), h("kbd", { "aria-hidden": "true" }, "Ctrl K")], jump, "side", { "aria-keyshortcuts": "Control+K", title: "Search (Ctrl+K)" }),
+      link(app.address("data", { view: "space" }), [icon("disk"), h("span", null, "Disk space")], app.page === "data" && app.query.view === "space", "side", { title: "Disk space" })],
     button([icon(dark ? "sun" : "moon"), h("span", null, dark ? "Light colours" : "Dark colours")], () => {
       const next = dark ? "light" : "dark";
       document.documentElement.dataset.theme = next;
       localStorage.setItem("theme", next);
       bar();
       top.querySelector(".tail > :last-child").focus();
-    }, "side", side(dark ? "Light colours" : "Dark colours"))),
+    }, "side", { title: dark ? "Light colours" : "Dark colours" })),
   ].filter(Boolean));
-  const list = top.querySelector(".tables ul"), here = list?.querySelector("[aria-current]")?.parentElement;
+  const list = top.querySelector(".tables ul");
   if (list) list.scrollTop = scrolled;
-  if (here) { // keep the open table in sight, in the menu and in the line it becomes on a small screen
-    const below = here.offsetTop - list.offsetTop;
-    if (below < list.scrollTop || below + here.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = below - 40;
-    list.parentElement.scrollLeft = here.offsetLeft - 60;
-  }
-  working();
+  working(); // first, because its line takes room from the list
+  showTable();
 }
+/** Keep the open table in sight, in the menu and in the line it becomes on a small screen. */
+function showTable() {
+  const list = document.querySelector("#top .tables ul"), here = list?.querySelector("[aria-current]")?.parentElement;
+  if (!here) return;
+  const below = here.offsetTop - list.offsetTop, room = list.clientHeight - here.offsetHeight;
+  if (below < list.scrollTop || below > list.scrollTop + room) list.scrollTop = below - Math.max(0, Math.min(40, room));
+  list.parentElement.scrollLeft = here.offsetLeft - 60;
+}
+app.bar = bar;
 let titled = document.title;
 function working() {
   const box = document.getElementById("jobs");
@@ -251,16 +289,19 @@ function working() {
     const words = `${going.title}: ${going.stage}${going.share == null ? "" : `, ${pct(going.share, 0)}`}`;
     const old = box.querySelector(".going");
     if (old) old.textContent = words;
-    else box.replaceChildren(h("span", { class: "going" }, words), button("Cancel", () => going.cancel(), "text"));
+    else {
+      box.replaceChildren(h("span", { class: "going" }, words), button("Cancel", () => going.cancel(), "text"));
+      showTable();
+    }
   } else if (!box.querySelector("#recent")) box.replaceChildren(...menu("recent", [icon("jobs"), h("span", null, "Jobs")], "Recent jobs", "side", recentJobs()));
 }
 jobs.changed = working;
 function recentJobs() {
   const box = h("div", null, "Nothing yet.");
   const load = async () => {
-    const found = (await get(`${app.home()}/jobs`)).filter((j) => j.kind !== "profile").slice(0, 10);
+    const found = (await get(`${app.home()}/jobs`)).filter((j) => !QUIET.has(j.kind)).slice(0, 10);
     if (found.length) box.replaceChildren(table([
-      { key: "kind", label: "Job", render: (j) => jobWords(j.kind) }, { key: "created", label: "Started", render: (j) => when(j.created) },
+      { key: "kind", label: "Job", render: (j) => (j.run && j.state === "succeeded" ? h("a", { href: app.runAddress({ id: j.run }) }, named(j)) : named(j)) }, { key: "created", label: "Started", render: (j) => when(j.created) },
       { key: "state", label: "State", wrap: true, render: (j) => h("span", { class: j.state === "failed" || j.state === "interrupted" ? "bad" : "" }, j.error ? `${j.state}: ${j.error.message}` : j.state) },
     ], found));
   };
@@ -273,18 +314,26 @@ const JOBS = {
   find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
-const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " ");
+const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " "), named = (job) => job.title ?? jobWords(job.kind);
+jobs.words = jobWords;
 /** Pick up jobs that were already going when the page was opened. */
 const resumed = new Set();
 async function resume(id) {
   if (resumed.has(id)) return;
   resumed.add(id);
-  for (const job of await get(`projects/${url(id)}/jobs`)) {
+  const all = await get(`projects/${url(id)}/jobs`), told = new Set(JSON.parse(localStorage.getItem("interrupted") ?? "[]"));
+  // A job that ended because the app closed is told once. The list of jobs keeps it.
+  const cut = all.filter((j) => j.state === "interrupted" && j.kind !== "profile" && !told.has(j.id));
+  if (cut.length) {
+    localStorage.setItem("interrupted", JSON.stringify([...told, ...cut.map((j) => j.id)].slice(-200)));
+    toast(`${named(cut[0])}: interrupted, because the app closed. Nothing was written. Start it again if you still need it.`, true);
+  }
+  for (const job of all) {
     // The page that shows a profile asks for it itself. Following it here too would draw the page again under the user's hands.
-    if (job.kind !== "profile" && ["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) {
-      const title = jobWords(job.kind);
+    if (!QUIET.has(job.kind) && ["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) {
+      const title = named(job), { revision } = app.view;
       follow(id, job, title).then(({ result }) => {
-        toast(`${result ? "Done" : "Cancelled"}: ${title}.`, false, job.kind === "train" && result ? app.address("model", { run: result.id }, id) : null);
+        toast(`${result ? "Done" : "Cancelled"}: ${title}.`, false, !result ? null : job.kind === "train" ? app.address("model", { run: result.id }, id) : job.kind === "query" ? { words: "Open", act: () => queryDone(app, id, job.params.sql, result, revision) } : null);
         if (app.id === id) app.reload();
       }).catch((e) => toast(`Failed: ${title}. ${e.message}`, true));
     }
@@ -302,9 +351,9 @@ function jump() {
   if (!app.id || document.querySelector("dialog")) return;
   const places = [
     ...(Object.keys(app.view.tables).length ? [["page", "Combine tables", app.address("data", { view: "combine" })], ["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
-    ["page", "Disk space", app.address("data", { view: "space" })],
-    ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.address(page, query)]) : []),
-    ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.address(key)]),
+    ["page", "Disk space", app.address("data", { view: "space" })], ["page", "Project settings and audit log", app.address("project")],
+    ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.place(page, query)]) : []),
+    ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.place(key)]),
     ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
     ...[...app.view.runs, ...app.view.patterns].map((r) => ["run", `${r.id} ${r.label}`, app.runAddress(r)]),
   ];
@@ -342,7 +391,7 @@ function newProject() {
   const name = input("", { required: true, maxlength: 64, placeholder: "churn 2025" });
   const task = select(Object.entries(TASK_WORDS), "analysis");
   const { close } = dialog("New project", form("Create project", async () => {
-    const made = await post("projects", { name: name.value, task: task.value });
+    const made = await blame(name, post("projects", { name: name.value, task: task.value }));
     close();
     location.hash = `#/${url(made.project)}/data`;
   }, field("Name", name, "Used as the folder name."), field("What do you want to do?", task, "You can change this later.")), [closer("Cancel")]);
@@ -357,10 +406,10 @@ async function projectPage() {
     const found = await get("gpu");
     gpu.textContent = found.usable ? "NVIDIA GPU works" : found.reason;
   }, "text"));
-  const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k}: ${v}`).join(", ") }));
+  const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k.replaceAll("_", " ")}: ${Array.isArray(v) ? v.join("; ") : v}`).join(", ") }));
   return {
     title: "Project settings and log",
-    about: "What this project is for, and everything that was done in it.",
+    about: "What this project is for, and a log of its main events.",
     body: split([
       form("Save purpose", async () => {
         await app.act("task", { task: purpose.value });
@@ -371,18 +420,32 @@ async function projectPage() {
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
     ], section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
+      h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
+      audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them are in audit.jsonl in the project's folder.`)),
       !audit.intact && notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
-      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true }], events))),
+      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true, render: ({ detail }) => (detail.length > 300 ? fold(`${detail.slice(0, 160)}…`, detail) : detail) }], events))),
   };
 }
 
-addEventListener("beforeunload", (e) => unsaved() && e.preventDefault());
+addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedWords()) && e.preventDefault());
 addEventListener("hashchange", () => {
+  if (location.hash.startsWith("#token=")) return location.reload(); // the address of a new start, pasted into this tab
+  if (returning && location.hash === here.hash) return void (returning = false);
+  returning = false;
+  const open = [...document.querySelectorAll("dialog[open]")].reverse();
+  if (here.hash !== location.hash && open.some((box) => !box.mayClose("What you filled in here is not saved. Do the same again to leave without it."))) {
+    returning = true;
+    return history.go(here.at - (history.state?.at ?? here.at + 1));
+  }
   leaving = true;
-  for (const box of document.querySelectorAll("dialog[open]")) box.close(); // it belongs to the page that is left
+  for (const box of open) box.close(); // it belongs to the page that is left
   show();
 });
 addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "s" && document.querySelector(".savebar")) {
+    event.preventDefault();
+    if (!document.querySelector("dialog[open]")) document.querySelector(".savebar .main").click();
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     jump();

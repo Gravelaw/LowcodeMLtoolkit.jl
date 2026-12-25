@@ -173,8 +173,11 @@ def test_links_are_suggested_and_counted(clinic):
     assert link == {"to": "patients", "on": [["id", "id"]]}
     recipe = {"table": "patients", "joins": [LINK]}
     text = queries.write_query(clinic.store, recipe)["sql"]
-    fit = {"table": "ECG 2024", "to": "patients", "rows": 4, "matched": 2, "most": 2}
+    fit = {"table": "ECG 2024", "to": "patients", "rows": 4, "matched": 2, "most": 2, "most_back": 1}
     assert queries.try_query(clinic.store, text, recipe)["links"] == [fit]
+    back = {"table": "ECG 2024", "joins": [{"table": "patients", "to": "ECG 2024", "on": [["id", "id"]]}]}
+    text = queries.write_query(clinic.store, back)["sql"]
+    assert queries.try_query(clinic.store, text, back)["links"][0]["most_back"] == 2
 
 
 def test_values_to_choose_from(clinic):

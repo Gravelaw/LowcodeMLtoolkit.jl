@@ -36,6 +36,22 @@ def test_types_are_found_from_every_row(add):
     assert any("'a' looks like integer, but 1 value(s)" in n for n in meta["notes"])
 
 
+def test_the_log_names_cleaning_without_its_values(add):
+    p, _ = add("who,sex\nAnna,F\nBert,\nBert,\nCara,Femle\n")
+    first = [{"op": "replace", "column": "sex", "values": {"Femle": "F"}}, {"op": "dedupe", "columns": []}]
+    p.steps("t", first)
+    p.steps("t", first)  # nothing new
+    p.steps("t", [*first, {"op": "filter", "formula": 'who != "Anna"'}])
+    p.steps("t", first[:1])
+    keys = ("event", "steps", "rows_before", "rows_after")
+    assert [tuple(e[k] for k in keys) for e in p.store.audit_log()[2:]] == [
+        ("cleaning changed", ["replace values in sex", "remove repeated rows"], 4, 3),
+        ("cleaning changed", ["keep rows by a rule on who"], 3, 2),
+        ("cleaning undone", ["remove repeated rows", "keep rows by a rule on who"], 2, 4),
+    ]
+    assert not any(value in (p.store.path / "audit.jsonl").read_text() for value in ("Femle", "Anna"))
+
+
 def test_leading_zeros_stay_text(add):
     p, meta = add("zip,n\n00123,1\n04567,2\n")
     assert meta["types"]["zip"] == "category"
@@ -203,6 +219,13 @@ def test_formulas_cannot_do_anything_else(add, formula):
     with pytest.raises(PipelineError):
         p.steps("t", [{"op": "derive", "name": "out", "formula": formula}])
     assert p.store.table_entry("t")["steps"] == []
+
+
+def test_a_formula_that_calculates_with_text_says_what_to_do(add):
+    p, _ = add("channel,n\nweb,1\nshop,2\n")
+    with pytest.raises(PipelineError, match=r"channel holds text\. .* number\(channel\)") as error:
+        p.steps("t", [{"op": "derive", "name": "out", "formula": "channel * n"}])
+    assert "dtype" not in str(error.value)
 
 
 def test_a_step_may_not_use_the_target(project):
@@ -558,9 +581,16 @@ def test_an_upload_is_not_written_a_second_time(tmp_path, monkeypatch, links):
 
 def test_facts_match_numpy_and_are_kept(tmp_path):
     rng = np.random.default_rng(3)
-    for values in (rng.normal(size=999), rng.integers(0, 5, 400), np.array([2.0]), np.full(9, 3)):
+    for values, bars in (
+        (rng.normal(size=999), 20),
+        (rng.integers(0, 5, 400), np.arange(-0.5, 5)),
+        (np.r_[rng.integers(0, 5, 400), -9.0], np.arange(-9.5, 5)),  # no bar holds two answers
+        (np.r_[0, 9999, rng.integers(0, 9999, 400)], np.arange(-0.5, 10_000, 500)),
+        (np.array([2.0]), 1),
+        (np.full(9, 3), 1),
+    ):
         found, x = profile.describe(pl.Series(values)), values.astype(float)
-        counts, edges = np.histogram(x, bins=min(20, len(np.unique(x))))
+        counts, edges = np.histogram(x, bins=bars)
         assert found["histogram"] == {"edges": edges.tolist(), "counts": counts.tolist()}
         assert found["unique"] == len(np.unique(x)) and found["mean"] == x.mean()
         assert list(found["quantiles"].values()) == np.quantile(x, profile.QUANTILES).tolist()
@@ -664,3 +694,40 @@ def test_strong_real_measurements_are_not_called_the_answer(tmp_path):
         project.add(tmp_path / f"{name}.csv")
         project.roles(name, outcome="target")
         assert [w for w in project.profile(name)["warnings"] if w["kind"] == "answer"] == []
+
+
+def test_all_rows_are_sorted_not_only_those_on_the_page(tmp_path, monkeypatch):
+    rows = range(500)
+    pl.DataFrame(
+        {
+            "place": rows,
+            "spent": [None if i % 50 == 0 else (i * 37) % 500 for i in rows],
+            "name": [["bo", "Ann", "Cy"][i % 3] for i in rows],
+        }
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "t.csv")
+    wanted = p.frame("t").sort("spent", "place", descending=[True, False], nulls_last=True)
+    for most in (data.TOP_ROWS, 0):  # the quick way for the first rows, and the one for rows far down
+        monkeypatch.setattr(data, "TOP_ROWS", most)
+        shown = [
+            data.preview(p.store, "t", at, 100, sort="spent", down=True)["rows"] for at in range(0, 500, 100)
+        ]
+        assert [r["place"] for page in shown for r in page] == wanted["place"].to_list()
+        names = data.preview(p.store, "t", 0, 200, sort="name")["rows"]
+        assert [r["name"] for r in names[165:169]] == ["Ann", "Ann", "bo", "bo"]  # capitals do not count
+        assert [r["place"] for r in names[:3]] == [1, 4, 7]  # the same value: the order of the table
+    p.roles("t", spent="target")
+    p.steps("t", [{"op": "drop_missing", "columns": ["spent"]}])
+    p.split("t")
+    locked = pl.read_parquet(data.split_file(p.store, p.store.manifest()["active_split"]["id"], "test"))
+    for imported in (False, True):
+        seen = data.preview(p.store, "t", 0, 1000, imported, "spent", True)["rows"]
+        assert seen and not {r["place"] for r in seen} & set(locked["place"])
+    with pytest.raises(PipelineError, match="No column named nope"):
+        data.preview(p.store, "t", sort="nope")
+
+
+def test_the_number_of_different_ids_is_an_amount():
+    names = ("game_id", "different_game_id", "most_common_game_id", "different_playId", "playId")
+    assert [data.names_rows(n) for n in names] == [True, False, True, False, True]

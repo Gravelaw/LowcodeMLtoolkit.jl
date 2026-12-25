@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, patterns, registry, scores, training
+from . import __version__, data, patterns, registry, report, scores, training
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
@@ -240,14 +240,25 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
             "tables": {name: _table(store, name) for name in manifest["tables"]},
+            "known_before": {
+                n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
+            },
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")
-    def rows(project: str, table: str, offset: int = 0, limit: int = 100, imported: bool = False) -> dict:
-        return data.preview(workspace.store(project), table, offset, limit, imported)
+    def rows(
+        project: str,
+        table: str,
+        offset: int = 0,
+        limit: int = 100,
+        imported: bool = False,
+        sort: str | None = None,
+        down: bool = False,
+    ) -> dict:
+        return data.preview(workspace.store(project), table, offset, limit, imported, sort, down)
 
     @app.get("/api/projects/{project}/runs")
     def runs(project: str) -> list[dict]:
@@ -265,10 +276,17 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         )
         keep += ("task", "test_exposed", "table", "strategy", "device", "notes", "best_trial")
         out = []
-        for run in training.list_runs(workspace.store(project)):
+        store = workspace.store(project)
+        for run in training.list_runs(store):
             out.append(
                 {k: run[k] for k in keep}
                 | {"trials": len(run["trials"]), "features": len(run["spec"]["features"])}
+                | {"settings": _settings(run), "left_out": run.get("left_out", [])}
+                | {
+                    "suspects": training.open_suspects(store, run),
+                    "inputs": list(run["spec"].get("inputs", {})),
+                }
+                | {"calmer": training.calmer(run["spec"])}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
         return out
@@ -282,6 +300,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "folder": str(store.path / "runs" / found["id"]),
             "split_info": training.get_split(store, found["split"]) if found["split"] else None,
             "rows_deleted": data.rows_deleted(store, found),
+            "suspects": training.open_suspects(store, found),
+            "calmer": training.calmer(found["spec"]),
+            "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
+            if found["table"] in store.manifest()["tables"]
+            else [],
         }
 
     @app.get("/api/projects/{project}/models")
@@ -291,7 +314,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.get("/api/projects/{project}/audit")
     def audit(project: str) -> dict:
         store = workspace.store(project)
-        return {"intact": store.audit_intact(), "events": store.audit_log()[-500:]}
+        events = store.audit_log()
+        return {"intact": store.audit_intact(), "total": len(events), "events": events[-500:]}
 
     # ---- changing a project
 
@@ -325,7 +349,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {"upload": key, "name": name, "bytes": size}
 
     @app.post("/api/projects/{project}/jobs", status_code=202)
-    def start(project: str, kind: str = Body(), params: dict = Body(default={})) -> dict:
+    def start(
+        project: str, kind: str = Body(), params: dict = Body(default={}), title: str | None = Body(None)
+    ) -> dict:
         store = workspace.store(project)
         if kind not in BACKGROUND:
             raise PipelineError(f"Unknown job '{kind}'.", "not_found")
@@ -336,7 +362,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError("Choose a table of this project.")
         if kind == "import":
             params = _import_source(workspace, store, dict(params))
-        return runner.submit(store, kind, params)
+        return runner.submit(store, kind, params, title)
 
     @app.get("/api/projects/{project}/jobs")
     def jobs(project: str) -> list[dict]:
@@ -362,20 +388,28 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
 
     @app.get("/api/projects/{project}/findings")
     def findings(project: str) -> list[dict]:
-        return _findings(workspace.store(project))
+        store = workspace.store(project)
+        return [{**f, "changed": report.changed(store, f)} for f in _findings(store)]
 
     @app.put("/api/projects/{project}/findings/{key}")
-    def keep(project: str, key: str, finding: dict = Body()) -> dict:
-        def change(items: list[dict]) -> list[dict]:
-            old = next((f for f in items if f["id"] == key), None)
-            new = {**finding, "id": key, "created": old["created"] if old else now()}
-            return [new if f is old else f for f in items] if old else [*items, new]
-
-        return _change_findings(workspace.store(project), change)
+    def keep(project: str, key: str, finding: dict = Body(), at: int | None = None) -> dict:
+        """Keep a new result, or save the comment on a kept one. `at` is its place, for one that was removed."""
+        return keep_finding(workspace.store(project), key, finding, at)
 
     @app.delete("/api/projects/{project}/findings/{key}")
     def drop(project: str, key: str) -> dict:
         return _change_findings(workspace.store(project), lambda items: [f for f in items if f["id"] != key])
+
+    @app.get("/api/projects/{project}/report")
+    def report_words(project: str) -> dict:
+        path = workspace.store(project).path / "report.json"
+        return read_json(path) if path.is_file() else {}
+
+    @app.put("/api/projects/{project}/report")
+    def save_report_words(project: str, title: str = Body(""), summary: str = Body("")) -> dict:
+        words = {"title": title, "summary": summary}
+        write_json(workspace.store(project).path / "report.json", words)
+        return words
 
     app.mount("/", StaticFiles(directory=UI, html=True))
     return app
@@ -408,8 +442,16 @@ def _table(store: Store, name: str) -> dict:
         "steps": entry["steps"],
         "prep": entry.get("prep", {}),
         "derived": data.derived_columns(store, name),
+        "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
     }
+
+
+def _settings(run: dict) -> dict:
+    """What can differ between two runs on the same rows."""
+    spec = run["spec"]
+    names = ("features", "params", "prep", "threshold", "log_target", "seed")
+    return {k: spec.get(k) for k in names}
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
@@ -441,6 +483,28 @@ def _change_findings(store: Store, change) -> dict:
     return {"count": len(items)}
 
 
+def keep_finding(store: Store, key: str, finding: dict, at: int | None = None) -> dict:
+    """Put a result in the report, with the state of its tables. One that is there already is not added again."""
+    finding.pop("changed", None)  # said anew each time, never stored
+    # One that comes back with its date was kept before: what it was made from is not how the tables are now.
+    if "created" not in finding:
+        finding = {**finding, "created": now(), "made": report.made_from(store, finding)}
+    again = False
+
+    def change(items: list[dict]) -> list[dict]:
+        nonlocal again
+        new = {**finding, "id": key}
+        if old := next((f for f in items if f["id"] == key), None):
+            new |= {"created": old["created"], "made": old.get("made")}
+            return [new if f is old else f for f in items]
+        if at is not None:
+            return [*items[:at], new, *items[at:]]
+        again = any(report.same(f, new) and new.get("comment") in (None, "", f.get("comment")) for f in items)
+        return items if again else [*items, new]
+
+    return {**_change_findings(store, change), "again": again}
+
+
 def _tidy(project: Path) -> None:
     """Remove what uploads and stopped jobs left behind more than a day ago."""
     for path in (project / ".tmp").glob("*"):
@@ -454,6 +518,9 @@ def _tidy(project: Path) -> None:
 def free_port(wanted: int) -> int:
     for port in (wanted, 0):
         with socket.socket() as probe:
+            if os.name != "nt":  # there it would also take a port that is in use
+                # After a quick restart the port still waits for its old connections. The server may take it all the same.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind(("127.0.0.1", port))
                 return probe.getsockname()[1]
@@ -468,7 +535,13 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
     workspace, token, port = Workspace(folder, roots), secrets.token_urlsafe(24), free_port(port)
     address = f"http://127.0.0.1:{port}/#token={token}"
 
+    runner = JobRunner()
+
     class Server(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            runner.close()
+            super().handle_exit(sig, frame)
+
         async def startup(self, sockets=None) -> None:
             await super().startup(sockets)
             # Only now can a browser connect.
@@ -482,6 +555,6 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
             if open_browser:
                 threading.Thread(target=webbrowser.open, args=[address], daemon=True).start()
 
-    app = create_app(workspace, token, port)
+    app = create_app(workspace, token, port, runner=runner)
     with contextlib.suppress(KeyboardInterrupt):
         Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).run()

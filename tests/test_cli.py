@@ -8,6 +8,7 @@ import pytest
 from conftest import people
 
 from lowcodeml.cli import main
+from lowcodeml.project import Store
 
 
 @pytest.fixture
@@ -192,3 +193,21 @@ def test_python_scores_ask_first(cli, split, capsys):
     assert main([*words, "--allow-code"]) == 0
     assert main(["train", "logistic", "--metric", "Wrong"]) == 0
     assert "Wrong" in split.runs()[0]["summary"]
+
+
+def test_a_stale_way_back_and_a_question_about_a_column(cli, capsys):
+    cli("train", "logistic")
+    cli("model", "register", "1", "churn")
+    go = ("--by", "dana", "--reason", "test")
+    main(["model", "promote", "churn@1", *go])
+    assert "1 check failed" in (said := capsys.readouterr().err)
+    assert "Add --waive to promote anyway" in said
+    cli("model", "promote", "churn@1", *go, "--waive")
+    cli("model", "register", "1", "churn")
+    cli("model", "promote", "churn@2", *go, "--waive")
+    assert cli("model", "rollback", "churn", *go, "--from", "1")[0] == 3
+    assert cli("model", "rollback", "churn", *go, "--from", "2")[1]["production"] == 1
+    assert cli("roles", "people", "--known-before", "income")[0] == 0
+    assert cli("roles", "people", "--not-known-before", "income")[0] == 0
+    log = [e["event"] for e in Store(".").audit_log()]
+    assert log[-2:] == ["known before the outcome", "no longer known before the outcome"]

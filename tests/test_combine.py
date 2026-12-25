@@ -266,6 +266,7 @@ def test_an_id_of_every_row_is_not_summarized(tmp_path):
 @pytest.mark.parametrize("options", [{}, {"repeats": "each"}, {"keep": "matching"}])
 def test_a_sample_is_a_part_of_the_saved_table(league, options):
     league.combine("players", YEARS, save="all", **options)
+    assert league.store.audit_log()[-1]["event"] == "tables combined"
     saved = [tuple(r.values()) for r in data.json_rows(league.query('FROM "all"'))]
     for sample in (
         {"rows": 2},
@@ -389,11 +390,65 @@ def test_choices_follow_the_columns_that_a_far_table_passes_on(season):
     late = season.combine(
         "players", [], links=[{"tables": ["games"]}, track | {"measures": {"s": ["total"]}}]
     )
-    assert late["recipe"]["links"][1]["measures"] == {"s": ["total"], "week": ["average"]}
+    passed_on = {"week": ["average"], "home": ["most_common"]}  # a text that was added does not disappear
+    assert late["recipe"]["links"][1]["measures"] == {"s": ["total"]} | passed_on
     back = season.combine(
         "players", [], links=[games, {**track, "measures": {"s": ["highest"]}, "renew": True}]
     )
-    assert back["recipe"]["links"][1]["measures"] == {"s": ["highest"], "week": ["average"]}
+    assert back["recipe"]["links"][1]["measures"] == {"s": ["highest"]} | passed_on
+
+
+@pytest.fixture
+def shop(tmp_path):
+    """Two customers, their orders, the lines of each order, and the products on them."""
+    p = lc.create(tmp_path / "shop")
+    for name, text in {
+        "customers": "customer_id,name\n1,Ann\n2,Bo\n",
+        "orders": "order_id,customer_id\n10,1\n11,1\n12,2\n",
+        "lines": "order_id,product,price\n10,a,5.5\n10,b,1.5\n10,a,5.5\n11,b,1.5\n12,a,5.5\n",
+        "products": "product,kind,since\na,tool,2024-01-02\nb,book,2024-03-04\n",
+    }.items():
+        (tmp_path / f"{name}.csv").write_text(text)
+        p.add(tmp_path / f"{name}.csv")
+    return p
+
+
+def test_a_total_stays_a_total_one_table_further(shop):
+    links = shop.combine("customers", ["orders", "lines"])["recipe"]["links"]
+    orders, lines = (next(x for x in links if x["tables"] == [t]) for t in ("orders", "lines"))
+    asked = [{**orders, "renew": True}, {**lines, "measures": {"price": ["total", "highest", "average"]}}]
+    shop.combine("customers", [], links=asked, save="wide")
+    rows = shop.query("SELECT name, number_of_lines, total_price, highest_price FROM wide").rows()
+    assert rows == [("Ann", 4, 14.0, 5.5), ("Bo", 1, 5.5, 5.5)]
+    # The average per order, averaged over the orders, is not the average of the lines: 4.67, not 3.5.
+    assert "average_average_price" not in shop.frame("wide").columns
+    chosen = [asked[0] | {"measures": {"average_price": ["average"]}, "renew": False}, asked[1]]
+    warned = shop.combine("customers", [], links=chosen)["warnings"][-1]
+    assert warned.startswith("average_average_price counts every row of orders once")
+
+
+def test_the_way_to_a_summary_of_all_lines_that_the_warning_names(shop):
+    found = shop.combine("customers", ["orders", "lines"])
+    assert not any("average" in c or "common" in c for c in found["preview"]["columns"])
+    assert "combine lines with orders first, starting from lines" in found["warnings"][-1]
+    shop.combine("lines", ["orders"], save="lines_orders")
+    link = {
+        "tables": ["lines_orders"],
+        "on": [["customer_id", "customer_id"]],
+        "measures": {"price": ["average"]},
+    }
+    shop.combine("customers", [], links=[link], save="per_customer")
+    assert shop.query("SELECT average_price FROM per_customer").rows() == [(3.5,), (5.5,)]
+
+
+def test_chosen_columns_do_not_disappear_without_a_word(shop):
+    found = shop.combine("customers", ["orders", "lines", "products"])
+    assert not any("kind" in c for c in found["preview"]["columns"])  # the usual one of usual ones is no fact
+    kinds, dates = found["warnings"][-2:]
+    assert "since of products is not in the result" in dates
+    assert "Choose a summary under lines, or start from lines." in dates
+    assert "most_common_kind of lines are not in the result" in kinds
+    assert shop.combine("lines", ["products"])["warnings"] == []
 
 
 @pytest.mark.parametrize("keep", ["all", "matching"])

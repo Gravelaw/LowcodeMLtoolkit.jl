@@ -165,6 +165,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("roles", "Show or change column roles")
     p.add_argument("table")
     p.add_argument("roles", nargs="*", type=_pair, metavar="column=role")
+    p.add_argument(
+        "--known-before",
+        action="append",
+        metavar="COLUMN",
+        help="this column is known before the outcome, so do not ask again whether it gives the answer away",
+    )
+    p.add_argument(
+        "--not-known-before", action="append", metavar="COLUMN", help="take that answer back, so ask again"
+    )
 
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
@@ -371,6 +380,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", choices=["label", "probability", "both"], default="label")
     p.add_argument("--contract", help="example of the expected output file")
     p.add_argument("--reasons", type=int, default=0, help="add this many columns with the largest pushes")
+    p.add_argument(
+        "--with-ids",
+        action="store_true",
+        help="put columns that name the rows, such as customer_id, in front",
+    )
     p.add_argument("--data-contract", help="TOML contract the input must pass first")
     p.add_argument("--run-key", help="repeat the same key safely: finished work is not redone")
     watch_option(p)
@@ -432,11 +446,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--by", required=True)
     p.add_argument("--reason", required=True)
     p.add_argument(
-        "--waive", action="store_true", help="promote although a gate failed; recorded in the audit log"
+        "--waive", action="store_true", help="promote although a check failed; recorded in the audit log"
     )
     p = command("rollback", "Return to an earlier production version", actions)
     p.add_argument("model", help="name")
-    p.add_argument("--to", type=int)
+    p.add_argument("--to", type=int, help="this version, instead of the one that was live before")
+    p.add_argument(
+        "--from", dest="expected", type=int, help="only when this version is in production at that moment"
+    )
     p.add_argument("--by", required=True)
     p.add_argument("--reason", required=True)
     p = command("package", "Write a version as one .lcml file", actions)
@@ -467,6 +484,14 @@ def _model_path(project: str, reference: str) -> Path:
     from .registry import resolve
 
     return resolve(Store(project), reference)
+
+
+def _served(path: Path, reference: str) -> str:
+    """Which version answers: a plain name says nothing about it, and it stays the same until a restart."""
+    if not path.name.isdigit() or not path.is_dir():
+        return reference
+    live = "" if reference.partition("@")[2].isdigit() else " (production)"
+    return f"{path.parent.name} version {int(path.name)}{live}"
 
 
 def _name_version(reference: str) -> tuple[str, int]:
@@ -524,7 +549,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         path, key = _model_path(args.project, args.model), os.environ.get("ITHAX_ML_API_KEY")
         key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
-        print(f"Serving {args.model} on http://{args.host}:{args.port}", file=sys.stderr)
+        print(f"Serving {_served(path, args.model)} on http://{args.host}:{args.port}", file=sys.stderr)
         serve(path, args.host, args.port, api_key=key, allow_code=args.allow_code, watch=args.watch)
         return None, 0
     if name == "stream":
@@ -587,6 +612,10 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "roles":
         if args.roles:
             data.set_roles(store, args.table, dict(args.roles))
+        if args.known_before:
+            data.set_known_before(store, args.table, args.known_before)
+        if args.not_known_before:
+            data.set_known_before(store, args.table, args.not_known_before, known=False)
         return store.table_entry(args.table)["roles"], 0
     if name == "steps":
         if args.file:
@@ -833,9 +862,18 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         return gates, 0 if all(g["passed"] for g in gates) else 4
     if action == "promote":
         name, version = _name_version(args.model)
-        return registry.promote(store, name, version, by=args.by, reason=args.reason, waive=args.waive), 0
+        try:
+            done = registry.promote(store, name, version, by=args.by, reason=args.reason, waive=args.waive)
+        except PipelineError as error:
+            if error.code == "gate" and error.details and all(c["waivable"] for c in error.details):
+                text = f"{error} Add --waive to promote anyway. This is recorded."
+                raise PipelineError(text, error.code, error.details) from error
+            raise
+        return done, 0
     if action == "rollback":
-        return registry.rollback(store, args.model, by=args.by, reason=args.reason, to=args.to), 0
+        options = {"to": args.to, "expected": args.expected}
+        done = registry.rollback(store, args.model, by=args.by, reason=args.reason, **options)
+        return done, 0
     return {"file": str(registry.package(registry.resolve(store, args.model), args.out))}, 0
 
 
@@ -867,6 +905,7 @@ def _recorder(args: argparse.Namespace, bundle: Any) -> Any:
 
 def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
     from .check import check_file
+    from .export import note_scoring
     from .scoring import score_file
 
     if args.data_contract:
@@ -876,7 +915,7 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
             return checked, 3
     scorer, bundle = _scorer(args)
     with _recorder(args, bundle) as recorder:
-        return score_file(
+        result = score_file(
             scorer,
             args.source,
             args.out,
@@ -886,7 +925,20 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
             run_key=args.run_key,
             options=_file_options(args),
             recorder=recorder,
-        ), 0
+            with_ids=args.with_ids,
+            known_rows=lambda sha: _rows_known(args.project, scorer, sha),
+        )
+    if (Path(args.project) / "project.toml").is_file():  # a model can also be used away from its project
+        note_scoring(Store(args.project), scorer, Path(args.source).name, result)
+    return result, 0
+
+
+def _rows_known(project: str, scorer: Any, sha256: str) -> list[str]:
+    from .training import rows_known_to
+
+    with contextlib.suppress(PipelineError):  # a bundle needs no project
+        return rows_known_to(Store(project), scorer.run, sha256)
+    return []
 
 
 def _run_stream(args: argparse.Namespace) -> dict:
@@ -961,6 +1013,10 @@ def show(result: Any) -> str:
     if "explanation" in result:
         scores = ", ".join(f"{k} {v['mean']:.4g} ± {v['sd']:.2g}" for k, v in result["summary"].items())
         notes = [f"note: {n}" for n in result["notes"]]
+        notes += [
+            f"question: is {s['column']} known before {result['spec']['target']}? {s['evidence']}"
+            for s in result.get("suspects") or []
+        ]
         return "\n".join([f"Run {result['id']} · {result['label']} · {result['seconds']} s", scores, *notes])
     if "result" in result and "summary" in result:
         return show_pattern(result)
@@ -1137,11 +1193,14 @@ def show_clustermap(result: dict) -> str:
             )
     else:
         lines.append(f"Columns, alike ones together: {', '.join(result['columns'])}")
-        lines.append(f"Strongest pairs ({result['method']}):")
+        part = f" among the first {result['looked_at']} of {result['of_columns']} columns"
+        part = part if result["of_columns"] > result["looked_at"] else ""
+        lines.append(f"Strongest pairs{part} ({result['method']}):")
         lines += [
             f"  {p['value']:+.2f}  {p['first']} and {p['second']}" for p in result["pairs"][:15] if p["value"]
         ]
-    return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["scope"]["note"]])
+    notes = [*filter(None, [result["doubt"]]), *result["notes"]]
+    return "\n".join([*lines, *(f"note: {n}" for n in notes), result["scope"]["note"]])
 
 
 def show_combined(result: dict) -> str:
@@ -1187,7 +1246,9 @@ def show_rows(result: dict) -> str:
     shown = (
         f"The first {len(rows):,} rows. Use --limit for more." if result["more"] else f"{len(rows):,} row(s)."
     )
-    return "\n".join([*out, "", " ".join(filter(None, [shown, result["note"]])), *result["notes"]])
+    return "\n".join(
+        [*out, "", " ".join(filter(None, [shown, result["note"], result.get("apart")])), *result["notes"]]
+    )
 
 
 def show_live(result: dict) -> str:

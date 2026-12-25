@@ -12,6 +12,7 @@ Two kinds of step, never mixed:
 from __future__ import annotations
 
 import ast
+import difflib
 import hashlib
 import itertools
 import json
@@ -228,8 +229,16 @@ def _had_value(name: str, dtype: pl.DataType) -> pl.Expr:
 def require_columns(schema: pl.Schema, types: dict[str, str]) -> None:
     missing = [c for c in types if c not in schema]
     if missing:
+        text = f"Missing column{'s' if len(missing) > 1 else ''}: {', '.join(missing)}."
+        spare = [c for c in schema if c not in types and c != ROW]
+        close = [c for m in missing for c in difflib.get_close_matches(m, spare, 3, 0.5)]
+        close += [c for c in spare for m in missing if m.lower() in c.lower() or c.lower() in m.lower()]
+        if shown := list(dict.fromkeys([*close, *spare]))[:5]:
+            more = f" and {len(spare) - len(shown)} more" if len(spare) > len(shown) else ""
+            text += f" Not used by the model: {', '.join(shown)}{more}."
+            text += " If one of them is the same under another name, rename it." if close else ""
         raise PipelineError(
-            f"Missing column{'s' if len(missing) > 1 else ''}: {', '.join(missing)}.",
+            text,
             "column_missing",
             [{"column": c, "message": "column is missing"} for c in missing],
         )
@@ -348,13 +357,19 @@ _BRACKETS = re.compile(
 
 
 def _parse_formula(formula: str) -> ast.expr:
-    source = _BRACKETS.sub(lambda m: m.group(1) or f"col({m.group(2)!r})", formula.strip())
+    plain = formula.strip()
+    if plain.startswith("=") and not plain.startswith("=="):  # as in a spreadsheet
+        plain = plain[1:].lstrip()
+    source = _BRACKETS.sub(lambda m: m.group(1) or f"col({m.group(2)!r})", plain)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # a pattern such as "\." is fine here
             return ast.parse(source, mode="eval").body
     except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
-        raise PipelineError(f"Cannot read the formula: {formula[:200]}") from error
+        # A single = outside quotes. In a comparison it has to be two.
+        bare = re.sub(r"\"[^\"]*\"|'[^']*'", '""', plain)
+        hint = " Use == to compare, such as age == 30." if re.search(r"(?<![=!<>])=(?!=)", bare) else ""
+        raise PipelineError(f"Cannot read the formula: {formula[:200]}.{hint}") from error
 
 
 def formula_columns(formula: str) -> set[str]:
@@ -369,6 +384,16 @@ def formula_columns(formula: str) -> set[str]:
         elif isinstance(node, ast.Name) and id(node) not in called:
             found.add(node.id)
     return found
+
+
+def _text_in(formula: str, schema: pl.Schema) -> str:
+    """Which columns of a formula hold text, and how to calculate with them. Empty when none does."""
+    names = sorted(c for c in formula_columns(formula) if schema.get(c) == pl.String)
+    if not names:
+        return ""
+    first = names[0] if names[0].isidentifier() else f'col("{names[0]}")'
+    held = f"{' and '.join(names)} {'holds' if len(names) == 1 else 'hold'} text."
+    return f"{held} To read text as a number, write number({first})."
 
 
 def compile_formula(formula: str, schema: pl.Schema, functions: dict[str, Callable] = FUNCTIONS) -> pl.Expr:
@@ -467,7 +492,8 @@ def filter_rows(lf: pl.LazyFrame, formula: str) -> pl.LazyFrame:
         kind = pl.DataFrame(schema=schema).select(test.alias("test")).schema["test"]
     except pl.exceptions.PolarsError as error:
         raise PipelineError(
-            f"This filter mixes types that cannot be compared: {formula}. Text needs quotes, numbers do not."
+            f"This filter mixes types that cannot be compared: {formula}. Text needs quotes, numbers do not. "
+            f"{_text_in(formula, schema)}".strip()
         ) from error
     if kind != pl.Boolean:
         raise PipelineError(f"A filter must be true or false for each row, such as age > 30. Got: {formula}")
@@ -489,13 +515,13 @@ def step_columns(step: dict) -> set[str] | None:
     if op in ("derive", "filter"):
         return formula_columns(step["formula"])
     if op == "replace":
-        return {step["column"]}
+        return set(step.get("columns") or [step["column"]])
     return set(step.get("columns", [])) if op != "python" else None
 
 
 def only_for(step: dict, needed: set[str]) -> dict:
     """The part of a value step that concerns these columns, so that others need not be there."""
-    if step["op"] not in VALUE_STEPS:
+    if step["op"] not in VALUE_STEPS and not (step["op"] == "replace" and step.get("columns")):
         return step
     return {**step, "columns": [c for c in step["columns"] if c in needed]}
 
@@ -566,8 +592,8 @@ def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, c
                 df = filter_rows(df.lazy(), step["formula"]).collect()
             elif op == "replace":
                 old, new = list(step["values"]), list(step["values"].values())
-                column = pl.col(step["column"]).cast(pl.String)
-                df = df.with_columns(column.replace(old, new).alias(step["column"]))
+                changed = step.get("columns") or [step["column"]]
+                df = df.with_columns(pl.col(c).cast(pl.String).replace(old, new) for c in changed)
             elif op in VALUE_STEPS:
                 absent = [c for c in step["columns"] if c not in df.columns]
                 if absent:
@@ -583,6 +609,8 @@ def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, c
         except PipelineError as error:
             raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         except (pl.exceptions.PolarsError, KeyError) as error:
+            if op == "derive" and (text := _text_in(step["formula"], df.schema)):
+                raise PipelineError(f"Step {number}: this formula calculates with text. {text}") from error
             raise PipelineError(f"Step {number} ({op}) failed: {error}") from error
         log.append({"step": number, "op": op, "before": before, "after": df.height})
     return df, log
@@ -1881,7 +1909,7 @@ MODELS: dict[str, dict] = {
         "params": {"layers": 2, "units": 64, "alpha": 0.001, "learning_rate": 0.001, "max_epochs": 200},
     },
     "lightgbm": {
-        "label": "Gradient-boosted trees (LightGBM)",
+        "label": "LightGBM (gradient-boosted trees)",
         "tasks": ["regression", "classification"],
         "params": {
             "n_estimators": 200,
@@ -1897,7 +1925,7 @@ MODELS: dict[str, dict] = {
         "choices": {"objective": OBJECTIVES, "class_weight": CLASS_WEIGHTS},
     },
     "xgboost": {
-        "label": "Gradient-boosted trees (XGBoost, can use an NVIDIA GPU)",
+        "label": "XGBoost (gradient-boosted trees, can use an NVIDIA GPU)",
         "tasks": ["regression", "classification"],
         "params": {
             "n_estimators": 200,

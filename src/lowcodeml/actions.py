@@ -56,6 +56,8 @@ def set_task(store: Store, task: str) -> dict:
     if task not in TASKS:
         raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
 
+    before = store.manifest()["task"]
+
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
             for entry in manifest["tables"].values():
@@ -64,6 +66,8 @@ def set_task(store: Store, task: str) -> dict:
             manifest.pop("active_split", None)
 
     store.update(change)
+    if before != task:
+        store.audit("purpose changed", before=before, after=task)
     return {"task": task}
 
 
@@ -134,12 +138,31 @@ def score(
     if live:
         recorder = watch.recorder_for(folder)
     try:
-        return export.score_table_file(
-            store, scorer, source, out, output=output, contract=example, reasons=reasons, recorder=recorder
+        result = export.score_table_file(
+            store,
+            scorer,
+            source,
+            out,
+            output=output,
+            contract=example,
+            reasons=reasons,
+            recorder=recorder,
+            with_ids=True,
         )
+        export.note_scoring(store, scorer, source, result)
+        return result
     finally:
         if recorder:
             recorder.close()
+
+
+def missing_columns(store: Store, table: str, inputs: list[str]) -> dict:
+    """The columns of a model that a table lacks, and those of the table that may be the same ones under another
+    name."""
+    have = data.table_types(store, table)
+    missing, spare = [c for c in inputs if c not in have], [c for c in have if c not in inputs]
+    similar = list(dict.fromkeys(c for m in missing for c in check.similar_names(m, spare)))
+    return {"missing": missing, "similar": similar}
 
 
 def metric_code(store: Store) -> dict:
@@ -198,6 +221,7 @@ IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
+    "known_before": data.set_known_before,
     "steps": set_steps,
     "prep": set_prep,
     "query_words": queries.query_words,
@@ -224,6 +248,7 @@ IMMEDIATE: dict[str, Callable] = {
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
     "test_log": stats.test_log,
+    "missing_columns": missing_columns,
     "metrics": scores.list_metrics,
     "try_metric": scores.try_metric,
     "remove_metric": scores.remove_metric,

@@ -1,6 +1,7 @@
 """Versions, gates, rollback, bundles, drift and lineage."""
 
 import json
+import re
 import zipfile
 
 import numpy as np
@@ -44,6 +45,17 @@ def test_a_worse_version_is_stopped_and_can_be_waived_and_rolled_back(model):
     assert set(model.store.audit_log()[-1]["waived"]) == failed
     model.rollback("churn", **WHO)
     assert model.models()[0]["production"] == 1
+
+
+def test_a_version_that_comes_back_still_says_what_was_set_aside(model):
+    model.promote("churn", 1, waive=True, **WHO)
+    model.register(model.train("baseline"), "churn")
+    detail = next(g["detail"] for g in reg.gates(model.store, "churn", 2) if "production" in g["gate"])
+    assert re.fullmatch(r"Log loss: version 1 0\.\d{1,4}, version 2 0\.\d{1,4}", detail)
+    model.promote("churn", 2, waive=True, **WHO)
+    model.rollback("churn", **WHO)
+    live = model.models()[0]["live_since"]
+    assert (live["event"], live["version"], live["waived"]) == (reg.ROLLED_BACK, 1, ["final evaluation"])
 
 
 def test_a_changed_file_cannot_be_promoted_even_with_a_waiver(model):
@@ -182,3 +194,20 @@ def test_lineage_uses_the_recorded_run(split, csv, tmp_path):
     sidecar.write_text(json.dumps({**json.loads(sidecar.read_text()), "run_id": "0002", "model_version": 1}))
     found = reg.lineage(split.store, tmp_path / "out.csv")
     assert (found["run"]["id"], found["model_version"]) == ("0002", 1)
+
+
+def test_a_decision_about_another_version_changes_nothing(model):
+    """Two people look at version 3. The second one must not roll back what the first one just put there."""
+    with pytest.raises(PipelineError, match="Nothing is live, not 1"):
+        model.promote("churn", 1, waive=True, expected=1, **WHO)
+    model.promote("churn", 1, waive=True, expected=0, **WHO)
+    assert model.models()[0]["back_to"] is None  # so the workbench offers no way back
+    model.register(1, "churn")
+    model.promote("churn", 2, waive=True, expected=1, **WHO)
+    shown = model.models()[0]
+    assert (shown["back_to"], shown["live_since"]["version"], shown["live_since"]["by"]) == (1, 2, "dana")
+    assert "restarted" in model.rollback("churn", expected=2, **WHO)["note"]
+    with pytest.raises(PipelineError, match="Production is now version 1, not 2") as refused:
+        model.rollback("churn", expected=2, **WHO)
+    assert refused.value.code == "changed"
+    assert model.models()[0]["production"] == 1

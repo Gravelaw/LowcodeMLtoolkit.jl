@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import shutil
 import tempfile
 import threading
@@ -68,14 +69,15 @@ def query(store: Store, sql: str, limit: int = 200) -> dict:
     """The first rows of a query over the tables of the project. Nothing is stored."""
     limit = min(max(limit, 1), MAX_ROWS)
     with workspace(store) as folder:
-        result, notes, scope, _ = _run(store, sql, Path(folder), limit + 1)
+        result, notes, scope, names = _run(store, sql, Path(folder), limit + 1)
         df = pl.read_parquet(result, glob=False)
     return {
         "columns": df.columns,
         "rows": tables.json_rows(df.head(limit)),
         "more": df.height > limit,
         "note": scope,
-        "notes": notes,
+        "notes": notes + _old_notes(store, names),
+        "apart": tables.rows_apart(store, names),
     }
 
 
@@ -129,7 +131,7 @@ def quick(
                     del _waiting[me]
 
     with workspace(store) as folder:
-        result, notes, scope, _ = _run(store, sql, Path(folder), limit + 1, watched)
+        result, notes, scope, names = _run(store, sql, Path(folder), limit + 1, watched)
         df = pl.read_parquet(result, glob=False, memory_map=False)
     return {
         "columns": df.columns,
@@ -137,9 +139,14 @@ def quick(
         "more": df.height > limit,
         "total": extra.get("total", None if df.height > limit else df.height),
         "note": scope,
-        "notes": notes,
+        "notes": notes + _old_notes(store, names),
+        "apart": tables.rows_apart(store, names),
         **extra.get("more", {}),
     }
+
+
+def _old_notes(store: Store, names: list[str]) -> list[str]:
+    return [note for name in names for note in tables.outdated_note(store, name)]
 
 
 def _count(connection: duckdb.DuckDBPyConnection, sql: str) -> int:
@@ -201,7 +208,10 @@ def keep_result(
         meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = inputs
         meta["source"]["origins"] = _origins(store, names)
+        if without := _without(store, names):
+            meta["source"]["without"] = without
         kept = pl.scan_parquet(result, glob=False).collect_schema().names()
+        meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if store.manifest()["task"] != "analysis" and names:
@@ -238,6 +248,39 @@ def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) ->
             same = same | ((a - b).abs() <= 1e-9 * pl.max_horizontal(a.abs(), b.abs())).fill_null(False)
         checks.append(same.all().alias(column))
     return old if all(both.select(checks).collect(engine="streaming").row(0)) else None
+
+
+def _percent_notes(
+    store: Store,
+    names: list[str],
+    result: Path,
+    kept: list[str],
+    came_from: dict[str, tuple[str, str]] | None,
+) -> list[str]:
+    """What the import said about columns in percent, for those that came through unchanged. Without `came_from`, a
+    column of the same name counts as unchanged when it holds no value that the table has not."""
+    out = {}
+    for table in names:
+        for note in tables.table_meta(store, table)["notes"]:
+            if not (found := re.match(r"'(.+)' is in percent:", note)):
+                continue
+            old = found[1]
+            for column in kept:
+                if came_from is not None:
+                    same = came_from.get(column) == (table, old)
+                else:
+                    same = column == old and _no_new_values(tables.scoped_file(store, table)[0], result, old)
+                if same:
+                    out.setdefault(column, note.replace(f"'{old}'", f"'{column}'", 1))
+    return list(out.values())
+
+
+def _no_new_values(before: Path, after: Path, column: str) -> bool:
+    was, now = (pl.scan_parquet(p, glob=False) for p in (before, after))
+    if column not in was.collect_schema() or not now.collect_schema()[column].is_numeric():
+        return False
+    was, now = (f.select(pl.col(column).cast(pl.Float64)).drop_nulls().unique() for f in (was, now))
+    return now.join(was, on=column, how="anti").select(pl.len()).collect(engine="streaming").item() == 0
 
 
 def _still_found(
@@ -339,6 +382,19 @@ def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
             splits = set(left_out) | ({active["id"]} if active and active["table"] == name else set())
             found[sha] = found[sha] & splits if sha in found else splits
     return {sha: sorted(splits) for sha, splits in found.items()}
+
+
+def _without(store: Store, names: list[str]) -> list[str]:
+    """The test rows that a table made from these does not hold, in words. Its totals would otherwise pass for
+    totals of everything."""
+    from .training import get_split
+
+    active, found = store.manifest().get("active_split"), []
+    for name in names:
+        found += tables.table_meta(store, name)["source"].get("without", [])
+        if active and active["table"] == name and (test := get_split(store, active["id"])["rows"]["test"]):
+            found.append(f"{test:,} test rows of {name}")
+    return list(dict.fromkeys(found))
 
 
 def _test_row_notes(store: Store, names: list[str]) -> list[str]:

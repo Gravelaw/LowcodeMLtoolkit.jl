@@ -51,6 +51,7 @@ The rules for the screens, and where they come from, are in [docs/design.md](doc
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
+| `report.py` | what a kept result was made from, and whether its table has changed since |
 | `training.py` | splits, training, comparison, final evaluation |
 | `scores.py` | which scores exist, the user's own scores, and whether `metrics.py` may run |
 | `own_code.py` | which Python files of a project (`steps.py`, `metrics.py`) this user has allowed to run |

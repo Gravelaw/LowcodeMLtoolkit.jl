@@ -22,9 +22,13 @@ The strip on top shows the rows to learn from and the locked test rows. Its "Nex
 
 Add `--json` to any command to get the full result for a script.
 
-**What stays and what is saved.** Changes in the list of columns are saved with "Save changes". Until then they stay while you visit other pages, and the browser asks before you close the tab. A form for a new model, a chart or a query also stays as you left it until you reload the page. Escape closes a dialog; if you filled something in, press it twice.
+**What stays and what is saved.** Changes in the list of columns are saved with "Save" or Ctrl+S. Until then they stay while you visit other pages, and Data has a dot in the menu. A form for a new model, a chart, a query or a combination of tables also stays as you left it until you reload the page. The browser asks before you close or reload the tab if changes, a query you have not run, a combination you have begun or a comment you are typing would be lost. Every query you run is listed under "Saved and recent". Escape closes a dialog, and going back leaves its page; if you filled something in, do it twice.
 
-**If the app stops**, a message at the top of every page says so. Work goes on when the app answers again. After a restart, use the new address that the app shows when it starts.
+**The report.** "Add to report" keeps a result with its notes and cautions, and a zoomed chart with its range. Under each result you can read which table it came from, how many rows that table had and which cleaning steps it had been through. If the table has changed since, a line says so. The title, the summary and your comments are saved when you leave the box. "Remove" can be undone. "Save as HTML" makes one file that opens in any browser without the internet, and prints to PDF.
+
+**The log** is on the page "Project settings and log". It says when a table was added, cleaned, combined or removed, when the purpose changed, and when a model was trained, used or tested on the locked rows. Cleaning steps are listed by their kind and the names of their columns, with the rows before and after. The log names columns, never values from your data.
+
+**If the app stops**, a message at the top of every page says so. Work goes on when the app answers again. After a restart, open the new address that the app shows when it starts. It holds a private key. Your browser remembers the key, so links also work in other tabs, and it only goes to the app on your own computer.
 
 ## Working with charts
 
@@ -73,7 +77,7 @@ p.profile("passengers")
 
 **Add several files.** "Add data…" in the browser takes any number of files, by choosing, dropping or ticking them in an approved folder. You can change each table name before you import. A file that cannot be read says why in its own line, and the others still go in. On the command line, name the files after each other: `ithax-ml add a.csv b.csv`. There the first file that cannot be read stops the rest.
 
-**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month.
+**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month. The Explore page opens on the number of rows, by month, or by week or day when the dates span less than about eight months. It draws a date from its first to its last period, with a gap where there are no rows, and hollow points where the first or last period is not complete. A date and a label together make one line per label: the largest three, with the others named below. Codes such as 999 and different spellings of one label are named above the chart.
 
 ```python
 p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
@@ -81,7 +85,7 @@ p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
 
 **Explain why a number changed.** Give two filters. The change is split into *mix* (more rows in a group that differs from the average) and *rate* (the group itself changed). The parts add up to the total.
 
-Add `how="sum"` to explain a total: it is split into more or fewer rows and a different average. Dates in filters are plain text, such as `day >= "2024-03-01"`, or `date("2024-03-01")`. `p.last_periods("sales")` gives the filters for the last two full months.
+Add `how="sum"` to explain a total: it is split into more or fewer rows and a different average. Dates in filters are plain text, such as `day >= "2024-03-01"`, or `date("2024-03-01")`. `p.last_periods("sales")` gives the filters for the last two full months, and the months, quarters and years to choose from.
 
 ```python
 r = p.explain_change("passengers", "Survived", "Embarked == 'S'", "Embarked == 'C'", ["Pclass", "Sex"])
@@ -164,14 +168,14 @@ p.steps(
 | Step | What it does |
 | --- | --- |
 | `filter`, `derive` | keeps rows, or makes a column, by a formula. A result such as 1 / 0 is a blank. |
-| `replace`, `tidy` | swaps values; removes extra spaces and, with `case`, makes letters `lower`, `upper` or `title` |
+| `replace`, `tidy` | swaps values in a `column` or in several `columns`; removes extra spaces and, with `case`, makes letters `lower`, `upper` or `title` |
 | `fill` | puts a fixed `value` where `columns` are blank |
 | `blank` | turns `values`, or everything `below` or `above` a limit, into blanks |
 | `drop_missing`, `dedupe` | removes rows with a blank in `columns`; removes repeated rows |
 
 Write a column name with spaces as `[Total due]`.
 
-**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Each finding brings a ready step. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
+**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search can miss. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
 
 **Without a formula.** In the browser, open the Data page and press "Clean this table…". It lists what was found, and has a form for every common fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save. Every fix is a step under "2 Clean", where you can undo it. The file itself never changes.
 
@@ -218,12 +222,12 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Skewed values, two groups? | add `method="rank"` | Brunner-Munzel |
 | Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared, or Fisher for small 2 by 2 tables |
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
-| Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic |
+| Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
 | Rows come in clusters? | add `cluster="ward"` to `regression` | cluster-robust errors |
 
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.
-- **Repeated ids are refused**, because the rows are not independent.
+- **Repeated ids are refused**, because the rows are not independent. When the number is the same in all rows that share a value, such as one discount for all lines of an order, the checks say so.
 - **Every test is logged.** `p.test_log()` shows all of them with Holm-adjusted p-values. Use `family="fares"` to group the tests that belong together.
 
 ## Data scientist
@@ -296,7 +300,11 @@ Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the ot
 
 Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
 
-**Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, numbers that alone tell a yes from a no, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
+**Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, single values that always go with one outcome (every row that says "Withdrawn" is a non-responder), numbers that alone tell a yes from a no, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
+
+**Is it known before the outcome?** Only you can say. The workbench asks where you choose the inputs and again on a run, with "Yes, I know it before" and "No, leave it out", and does not suggest opening the test rows until you have answered. On the command line a run prints the question. Answer with `ithax-ml roles trial --known-before CLOSED_REASON` or `ithax-ml roles trial CLOSED_REASON=ignore`. The answer is remembered and written in the log. "Change" beside it, or `--not-known-before CLOSED_REASON`, takes it back, and so does leaving the column out.
+
+**Left out unless you say so.** Columns that name the rows, such as `customer_id`, and columns that were summarised from the same rows as the target are no inputs by default. Tick them, or give them the role `feature`, to use them.
 
 **Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same query, so import them and run it on those tables.
 
@@ -485,11 +493,13 @@ ithax-ml model check survival@1
 ithax-ml model promote survival@1 --by you --reason "first release"
 ```
 
-`check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
+`check` shows what must hold: files intact, one final evaluation on untouched rows, no input that may give the answer away, better than the average, and not worse than production. A failed check stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
 
 A name stands for one question: a run that predicts something else needs a new name.
 
 **Groups and unusual rows as a model.** Register, promote, score, serve, stream, export and check drift with the same commands. There is no test score, so the gates differ: stable when learned from other rows, clearer than in shuffled data and than in one cloud without groups (groups), and a warning that a new version gives the group numbers or scores a new meaning. The output has the group with `group_probability` or `group_distance`, or `unusual` with `unusual_score`. The limit stays the one that was learned, so more flagged rows than before is itself a signal.
+
+Services that are already running keep their version until they are restarted. `serve` prints its version at the start, and `/health` and every answer name it. `ithax-ml model rollback survival --from 3` does nothing when version 3 is not in production any more.
 
 **Move a model.** `ithax-ml model package survival@production --out survival.lcml` writes one file. On the other machine, `ithax-ml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. LightGBM models are also checked line by line before LightGBM reads them. Still, open models only from people you trust: XGBoost models do not get that check. A model with its own `steps.py` runs only with `--allow-code`.
 
@@ -499,7 +509,7 @@ A name stands for one question: a run that predicts something else needs a new n
 ithax-ml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
 ```
 
-A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
+A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. `--with-ids` puts columns that name the rows, such as `customer_id`, in front; the workbench always does. A note says when the model has learned from these very rows. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
 
 **Serve over HTTP.**
 
@@ -515,7 +525,7 @@ There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To list
 
 **Check drift.** `ithax-ml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
 
-**Watch a model in use.** Add `--watch` to `serve`, `stream` or `score`. The model then keeps a record in its project, and Deploy shows it under "In use":
+**Watch a model in use.** Add `--watch` to `serve`, `stream` or `score`. The model then keeps a record in its project, and Deploy shows it under "Record of use":
 
 ```
 ithax-ml serve --model survival@production --watch
@@ -557,7 +567,7 @@ For anyone with more than one file. Open Data and then "Combine tables".
 
 1. Choose the table to start from. Its rows are the rows of the result.
 2. Tick the tables to add. Each one appears as a box on the diagram, with a line to the table it belongs to. Tables of one kind, such as a table per year, share a box, because they are put under each other first.
-3. Check the suggested lines. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
+3. Check the suggested lines. If you choose other columns and far fewer rows match, the page offers the suggested ones again. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
 4. Click a box to see how many rows match, examples of those that do not, and what the table adds.
 5. Under "Try it on a sample", choose rows that you know. See below.
 6. Save. This always makes a new table with all rows; your other tables stay as they are. The new table remembers its sources. When one of them changes, it shows "Update this table".
@@ -573,7 +583,7 @@ p.combine("players", "tracking_2024", sample={"column": "name", "values": ["Ann"
 
 On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
-**Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
+**Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. A total or a number of rows that comes from a table further away is added up again, so the total of the order lines arrives as the total of the customer. Averages and most common values are not summarized a second time, because an average of averages is not the average of all lines. The page names what is left out and the way to get it: combine the order lines with the orders first, starting from the lines, then add that table to the customers. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
 
 **Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added.
 

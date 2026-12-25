@@ -1,5 +1,5 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
-import { ApiError, button, checkbox, closer, dialog, field, fold, form, get, h, input, notice, num, plural, problem, select, size, start, tick, toast, upload, url } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, notice, num, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
 
 const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
 const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
@@ -33,6 +33,7 @@ export function addData(app) {
     const wrong = [...chosen].filter((f) => !usable(f.name)).map((f) => f.name);
     for (const f of chosen) if (usable(f.name)) add(`${f.name}/${f.size}/${f.lastModified}`, { upload: f }, f.name, f.size);
     note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, Parquet, SQLite or DuckDB files. For a folder, open it and choose the files in it.`)] : []));
+    if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }
   const remove = (file) => {
@@ -40,21 +41,34 @@ export function addData(app) {
     draw();
   };
   const hint = (file) => {
-    file.hint.textContent = !file.done && names.includes(file.name.value.trim()) ? "Replaces the table with this name." : "";
+    const wanted = file.name.value.trim(), old = !file.done && names.includes(wanted) ? app.view.tables[wanted] : null;
+    file.replaces = old?.original.rows;
+    file.hint.className = old ? "warn" : "";
+    file.hint.replaceChildren(...(old ? [`Replaces the ${plural(old.original.rows, "row")} of ${wanted}. Its fixes, types and uses stay. `, button("Keep both", () => {
+      let free = 2;
+      while (names.includes(`${wanted}_${free}`) || files.some((f) => f.name.value.trim() === `${wanted}_${free}`)) free += 1;
+      file.name.value = `${wanted}_${free}`;
+      hint(file);
+      file.name.focus();
+    }, "text", { "aria-label": `Keep both ${wanted} and ${file.label}` })] : []));
+    label();
+  };
+  /** The button says what it will do. */
+  const label = () => {
+    const go = box?.querySelector(".go > .main"), open = files.filter((f) => !f.done), old = open.filter((f) => f.replaces != null);
+    if (go) go.textContent = open.length > 1 ? `Import ${open.length} files${old.length ? `, replace ${plural(old.length, "table")}` : ""}` : old.length ? `Replace ${old[0].name.value.trim()}` : "Import";
   };
 
   const rows = h("ul", { class: "adding", "aria-label": "Chosen files" });
   const note = h("div", { role: "status" });
   function draw() {
-    const open = files.filter((f) => !f.done);
     rows.hidden = !files.length;
     rows.replaceChildren(h("li", { "aria-hidden": "true" }, h("small", null, "File"), h("small", null, "Table name")), ...files.map((f) => {
       hint(f);
-      return h("li", null, h("span", null, f.label, h("small", null, f.done ? `Added, ${plural(f.done.rows, "row")}` : size(f.bytes))),
+      return h("li", null, h("span", null, f.label, h("small", null, f.done ? (f.old != null ? `Replaced, ${plural(f.done.rows, "row")} instead of ${num(f.old)}` : `Added, ${plural(f.done.rows, "row")}`) : size(f.bytes))),
         f.done ? h("span", null, f.done.table) : h("div", null, f.name, f.hint), !f.done && button("Remove", () => remove(f), "text", { "aria-label": `Remove ${f.label}` }), f.said);
     }));
-    const go = box?.querySelector(".go > .main");
-    if (go) go.textContent = open.length > 1 ? `Import ${open.length} files` : "Import";
+    label();
     folder.draw();
   }
 
@@ -96,7 +110,7 @@ export function addData(app) {
     if (!open.length) throw new ApiError({ title: "Choose a file first." });
     const wanted = files.map((f) => (f.done?.table ?? f.name.value).trim().toLowerCase());
     const twice = wanted.find((n, i) => wanted.indexOf(n) !== i);
-    if (twice) throw new ApiError({ title: `Two files have the table name "${twice}". Give each its own name.` });
+    if (twice) throw Object.assign(new ApiError({ title: `Two files have the table name "${twice}". Give each its own name.` }), { control: files.findLast((f) => f.name.value.trim().toLowerCase() === twice).name });
     const params = { like: like.value || null, sheet: sheet.value || null, sql: sql.value.trim() || null };
     const stay = (event) => event.preventDefault(); // the files that wait are only known to this page
     if (open.length > 1) addEventListener("beforeunload", stay);
@@ -112,6 +126,7 @@ export function addData(app) {
             stopped = true;
             break;
           }
+          file.old = file.replaces;
           file.done = result;
           if (files.length > 1 && app.id === project) app.menu().catch(() => {}); // the import went well, whatever the menu shows
         } catch (error) {
@@ -127,40 +142,49 @@ export function addData(app) {
       draw();
       files.find((f) => !f.done && f.said.childElementCount)?.said.scrollIntoView({ block: "nearest" });
     }
-    const added = files.filter((f) => f.done).map((f) => f.done);
+    const added = files.filter((f) => f.done).map((f) => f.done), replaced = files.filter((f) => f.done && f.old != null).length;
     const count = `${added.length} of ${files.length} files ${added.length === 1 ? "was" : "were"} added`;
-    if (!box.open) return away(added, stopped, wrong, count);
+    if (!box.open) return away(added, stopped, wrong, count, replaced);
     if (stopped) {
       if (files.length > 1) note.replaceChildren(h("p", null, `Stopped. ${count}.`));
     } else if (wrong) throw files.length > 1 ? new ApiError({ title: `${count}. The reason is below each file that is missing. Fix it or remove the file, then import again.` }) : hushed();
-    else if (added.length > 1) finished(added);
-    else leave("data", { table: added[0].table });
+    else if (added.length > 1) finished(added, replaced);
+    else {
+      if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`);
+      leave("data", { table: added[0].table });
+    }
   }
   /** One file that failed says so in its own line. */
   const hushed = () => new ApiError({ title: "The file was not added. The reason is below its name." });
 
   /** The dialog was closed in the meantime: say how it ended, and do not take the person away from their work. */
-  function away(added, stopped, wrong, count) {
+  function away(added, stopped, wrong, count, replaced) {
     const at = added.length ? app.address("data", { table: added[0].table }, project) : null;
     if (wrong) toast(`${files.length > 1 ? `${count}. ` : ""}${wrong.message}`, true, at);
     else if (stopped) toast(files.length > 1 ? `Stopped. ${count}.` : `Cancelled: Import ${files[0].label}.`, false, at);
-    else toast(added.length > 1 ? `${added.length} files were added.` : `Added ${added[0].table}.`, false, at);
+    else toast(added.length > 1 ? (replaced ? `${outcome(added, replaced)}.` : `${added.length} files were added.`) : `${replaced ? "Replaced" : "Added"} ${added[0].table}.${old(added) ? ` ${old(added)}` : ""}`, false, at);
     if (added.length && app.id === project) !names.length && location.hash === here ? app.reload() : app.menu();
   }
 
   // ---- what next
 
+  /** The tables that were made from replaced ones and still hold the old rows. */
+  const old = (added) => {
+    const tables = [...new Set(added.flatMap((r) => r.now_outdated ?? []))].filter((t) => !added.some((r) => r.table === t));
+    return tables.length ? `Now out of date: ${joined(tables)}. ${tables.length === 1 ? "It still holds" : "They still hold"} the old rows until you update ${tables.length === 1 ? "it" : "them"} on the Data page.` : "";
+  };
   function leave(page, query) {
     leaving = true;
     box.close();
     app.go(page, query);
   }
-  function finished(added) {
-    const alike = Object.values(Object.groupBy(added, columnsOf)).filter((group) => group.length > 1).map((group) => group.map((r) => r.table));
+  const outcome = (added, replaced) => [added.length > replaced && `${plural(added.length - replaced, "table")} added`, replaced > 0 && `${plural(replaced, "table")} replaced`].filter(Boolean).join(", ");
+  function finished(added, replaced) {
+    const alike = [...grouped(added, columnsOf).values()].filter((group) => group.length > 1).map((group) => group.map((r) => r.table));
     const only = added.length === 2 ? "Both files have" : "All files have";
-    box.setAttribute("aria-label", `${added.length} tables added`);
-    const title = h("h2", { tabindex: -1 }, `${added.length} tables added`);
-    box.replaceChildren(title,
+    box.setAttribute("aria-label", outcome(added, replaced));
+    const title = h("h2", { tabindex: -1 }, outcome(added, replaced));
+    box.replaceChildren(...[title, old(added) && notice("warn", old(added))].filter(Boolean),
       h("ul", { class: "files" }, added.map((r) => h("li", null, button(`${r.table}, ${plural(r.rows, "row")}`, () => leave("data", { table: r.table }))))),
       ...alike.map((group) => h("div", { class: "form" }, h("p", null, `${group.length === added.length ? only : `${joined(group)} have`} the same columns, so they can become one table. The tables you added stay as they are.`),
         h("div", { class: "row" }, button("Put them under each other…", () => leave("data", { view: "combine", under: group.join(",") }), "main")))),

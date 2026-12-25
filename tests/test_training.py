@@ -257,3 +257,25 @@ def test_a_small_table_or_a_short_grid_stops_no_trial(split, monkeypatch):
     monkeypatch.setattr(training, "SMALL_TABLE", 100)
     run = split.tune("lightgbm", {"num_leaves": [2, 3]}, params=params, stop_weak=True)
     assert any("at least 4 trials" in n for n in run["notes"])
+
+
+def test_the_verdict_names_its_score_and_tells_bold_chances_from_no_use(tmp_path):
+    """Many columns and few rows: the order is useful, the chances are far too bold."""
+    rng = np.random.default_rng(1)
+    noise = rng.normal(size=(300, 60))
+    yes = 2 * noise[:, 0] + rng.logistic(size=300) > 0
+    frame = pl.DataFrame({f"x{i}": noise[:, i] for i in range(60)} | {"yes": yes})
+    frame.write_csv(tmp_path / "wide.csv")
+    p = lc.create(tmp_path / "wide", task="classification")
+    p.add(tmp_path / "wide.csv")
+    p.roles("wide", yes="target")
+    p.split("wide")
+    run = p.train("logistic", params={"C": 1000.0})
+    assert run["summary"]["roc_auc"]["mean"] > 0.6
+    said = next(n for n in run["notes"] if n.startswith("By log loss, this model is not better"))
+    assert "chances are too bold" in said
+    assert "freedom to fit" in said
+    # The advice starts from the run's own settings, and trying it helps.
+    assert training.calmer(run["spec"]) == {"C": [1.0, 10.0, 100.0]}
+    better = p.tune("logistic", training.calmer({"model": "logistic", "params": {"C": 1.0}}))
+    assert better["summary"]["log_loss"]["mean"] < run["baseline"]["log_loss"]["mean"]

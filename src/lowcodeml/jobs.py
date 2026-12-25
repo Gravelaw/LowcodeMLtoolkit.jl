@@ -21,6 +21,10 @@ from .portable import PipelineError
 from .project import Store, now, read_json, write_json
 
 FINISHED = {"succeeded", "failed", "cancelled", "interrupted"}
+CLOSED = {"message": "The app closed while this was running."}
+# How a process ends that was told to stop, and did not break: SIGHUP, SIGINT and SIGTERM on Linux and macOS, and on
+# Windows STATUS_CONTROL_C_EXIT for Ctrl+C and for a closed window.
+TOLD_TO_STOP = {-1, -2, -15, 0xC000013A, 0xC000013A - 2**32}
 CANCELLED = "cancelled"  # a file in the folder of a job that somebody stopped
 
 
@@ -38,7 +42,16 @@ def get_job(store: Store, job_id: str) -> dict:
 def list_jobs(store: Store, limit: int = 50) -> list[dict]:
     jobs = [get_job(store, p.name) for p in (store.path / "jobs").iterdir() if (p / "status.json").is_file()]
     jobs.sort(key=lambda j: j["created"], reverse=True)
-    return [{k: v for k, v in j.items() if k != "result"} for j in jobs[:limit]]
+    return [_brief(j) for j in jobs[:limit]]
+
+
+def _brief(job: dict) -> dict:
+    """A job without its result, but with the run it made, for a link."""
+    out = {k: v for k, v in job.items() if k != "result"}
+    result = job.get("result")
+    if job["kind"] in ("train", "final_evaluation") and isinstance(result, dict):
+        out["run"] = result.get("id") or result.get("run")
+    return out
 
 
 def busy_elsewhere(store: Store) -> dict | None:
@@ -57,15 +70,19 @@ class JobRunner:
         # Leave a quarter of the machine free, so the system never has to kill anything itself.
         self.limit = (memory_limit_mb or int(psutil.virtual_memory().total * 0.75 / 2**20)) * 2**20
         self._queue: queue.Queue = queue.Queue()
+        self._closing = False
         self._cancelled: set[str] = set()
         self._running: dict[str, subprocess.Popen] = {}
         threading.Thread(target=self._loop, daemon=True).start()
 
-    def submit(self, store: Store, kind: str, params: dict) -> dict:
+    def submit(self, store: Store, kind: str, params: dict, title: str | None = None) -> dict:
         job_id = uuid.uuid4().hex[:12]
         folder = store.path / "jobs" / job_id
         folder.mkdir(parents=True)
-        write_json(folder / "request.json", {"kind": kind, "params": params, "created": _precise_now()})
+        named = {"title": title[:200]} if title else {}  # what the person who started it calls it
+        write_json(
+            folder / "request.json", {"kind": kind, "params": params, "created": _precise_now(), **named}
+        )
         # The workbench and an assistant can work on one project at once. Each must know whose job is waiting.
         owner = {"owner": os.getpid(), "owner_started": psutil.Process().create_time()}
         write_json(folder / "status.json", {"state": "queued", "stage": "Waiting", "share": None, **owner})
@@ -96,13 +113,17 @@ class JobRunner:
                 continue
             waiting = _same_process(job.get("owner"), job.get("owner_started"))
             if not waiting and not _same_process(job.get("pid"), job.get("process_started")):
-                _finish(
-                    store, job["id"], "interrupted", {"message": "The app closed while this was running."}
-                )
+                _finish(store, job["id"], "interrupted", CLOSED)
+
+    def close(self) -> None:
+        """The app is stopping: start nothing more. What waits is marked at the next start."""
+        self._closing = True
 
     def _loop(self) -> None:
         while True:
             store, job_id = self._queue.get()
+            if self._closing:
+                return
             try:
                 # Another app may have cancelled it in the project folder.
                 if job_id not in self._cancelled and get_job(store, job_id)["state"] not in FINISHED:
@@ -134,7 +155,12 @@ class JobRunner:
             limit = f"{self.limit / 2**30:.1f} GB"
             message = f"Stopped: it needed more than the {limit} memory limit. Use fewer columns or rows."
             _finish(store, job_id, "failed", {"message": message, "code": "memory"})
-        elif get_job(store, job_id)["state"] not in FINISHED:
+        elif get_job(store, job_id)["state"] in FINISHED:
+            pass
+        elif self._closing or process.returncode in TOLD_TO_STOP:
+            # Ctrl+C reaches the job and the app at once, and the job is often gone first.
+            _finish(store, job_id, "interrupted", CLOSED)
+        else:
             message = f"The process ended unexpectedly (exit code {process.returncode}). See the job log."
             _finish(store, job_id, "failed", {"message": message, "code": "crash"})
 

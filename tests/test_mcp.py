@@ -313,9 +313,13 @@ async def test_questions_and_the_report(home):
         assert (await call("relate_columns", **at, first="age", second="income"))["estimate"]
         assert (await call("relate_columns", **at, first="city", second="left", method="pearson"))["p"]
         assert (await call("regression", **at, outcome="income", factors=["age"]))["terms"]
+        against = await call(
+            "regression", **at, outcome="income", factors=["city"], references={"city": "Rome"}
+        )
+        assert against["references"] == {"city": "Rome"}
         assert (await call("clustermap", **at))["pairs"]
         assert (await call("time_pattern", **at, value="income", time="day", every="week"))["sentence"]
-        assert len(await call("test_log", project="demo")) == 5
+        assert len(await call("test_log", project="demo")) == 6
         groups = await call("find_groups", **at, groups=3)
         assert len(groups["result"]["groups"]) == 3
         assert "map" not in groups["result"]

@@ -299,10 +299,14 @@ def test_a_forecast_chart_does_not_show_locked_values(sales):
     before = forecast_view(sales.store, "sales", run=run["id"], series="Rome")
     assert before["history"][-1]["time"] == "2023-08-01"
     assert "test rows" in before["notes"][0]
+    assert before["not_shown"] == [
+        {"time": f"2023-{m:02d}-01"} for m in (9, 10, 11, 12)
+    ]  # a gap in the chart
     assert [p["time"] for p in before["forecast"]] == ["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01"]
     sales.final_evaluation(run)
     after = forecast_view(sales.store, "sales", run=run["id"], series="Rome")
     assert after["history"][-1]["time"] == "2023-12-01" and not after["notes"]
+    assert after["not_shown"] == []
 
 
 def test_the_forecast_starts_after_the_history_it_is_given(sales, tmp_path):
@@ -427,17 +431,28 @@ def test_trend_season_and_autocorrelation(tmp_path):
     assert r["every"] == "month" and r["names"] == ["Rome", "Oslo", "Lima"]
     top = max(r["effects"], key=lambda e: e["effect"])
     assert top["place"] == "April" and top["effect"] == pytest.approx(25, abs=4)
-    assert r["strength"]["trend"] > 0.9 and r["strength"]["season"] > 0.9
+    assert r["strength"]["trend"] > 0.9 and r["strength"]["season"] > 0.9 and r["season_shown"]
     assert "rose" in r["sentence"] and "April" in r["sentence"]
     assert r["autocorrelation"][0]["value"] > r["chance_limit"]
     point = r["points"][10]
     assert point["value"] == pytest.approx(point["trend"] + point["season"] + point["rest"])
+    assert r["scope"]["note"].endswith("rows, shop Oslo") and r["scope"]["note"].startswith(
+        f"{r['scope']['total']:,} of "
+    )
+    part = p.time_pattern("sales", "sales", "month", group="shop", series="Oslo", where="sales > 0")
+    assert "rows where sales > 0, shop Oslo" in part["scope"]["note"]
 
 
 def test_noise_has_no_pattern(tmp_path):
     noise = np.random.default_rng(3).normal(100, 5, 120)
     df = pl.DataFrame({"year": np.arange(1900, 2020), "level": noise})
     p = start(tmp_path, df, "river", level="target", year="time")
+    days = pl.date_range(pl.date(2024, 1, 1), pl.date(2024, 4, 29), eager=True)
+    pl.DataFrame({"day": days, "level": noise}).write_parquet(tmp_path / "daily.parquet")
+    p.add(tmp_path / "daily.parquet", "daily")
+    r = p.time_pattern("daily", "level", "day")
+    assert r["effects"] and not r["season_shown"] and "no clear season" in r["sentence"]
+    assert all(q["rest"] == pytest.approx(q["value"] - q["trend"]) for q in r["points"])
     r = p.time_pattern("river", "level", "year")
     assert r["every"] == "number" and not r["effects"]
     assert "no clear trend" in r["sentence"]

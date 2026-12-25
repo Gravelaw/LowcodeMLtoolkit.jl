@@ -1,5 +1,5 @@
 // Columns by name: many of them in a few words, and choosing among a few up to many hundreds.
-import { button, checkbox, h, input, pct, plural, tick } from "./core.js";
+import { button, checkbox, describedBy, h, input, pct, plural, tick } from "./core.js";
 
 /** What numbered columns share: "SAE" for SAE_1 to SAE_40, or "". `_family` in clean.py says the same. */
 export const familyOf = (column) => column.match(/^(.*[^\d_ .-])[_ .-]*\d+$/)?.[1] ?? "";
@@ -65,6 +65,7 @@ export function columnPicker(legend, options, start = [], { hint, notes = {}, on
     const parts = members.map((c) => {
       const mark = box(chosen.has(c), (on) => choose([c], on)), words = h("small");
       mark.value = c;
+      describedBy(mark, words);
       return { c, mark, words, node: h("div", { class: "option" }, tick(c, mark), words) };
     });
     if (!family) return { parts, node: parts[0].node };

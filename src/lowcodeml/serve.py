@@ -64,7 +64,8 @@ def create_app(
     """`watch` keeps a record of live use: True in the project of the model, or a folder."""
     bundle = OpenBundle(path, allow_code=allow_code)
     manifest, scorer, lock = bundle.manifest, bundle.scorer, threading.Lock()
-    model = {"name": manifest["name"], "run": manifest["run"], "sha256": scorer.sha256}
+    model = {"name": manifest["name"], "version": scorer.version}
+    model |= {"run": manifest["run"], "sha256": scorer.sha256}
     counts: Counter = Counter()
     recorder = recorder_for(Path(path), None if watch is True else watch, bundle) if watch else None
 
@@ -183,7 +184,11 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict:
-        return {"status": "ok", "model": manifest["name"]}
+        return {
+            "status": "ok",
+            "model": manifest["name"],
+            **{k: model[k] for k in ("version", "run", "sha256")},
+        }
 
     @app.get("/metrics", response_class=PlainTextResponse)
     def metrics() -> str:

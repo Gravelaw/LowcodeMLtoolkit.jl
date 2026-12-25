@@ -12,7 +12,7 @@ from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
 from .scoring import Scorer, score_file
-from .training import get_run, get_split
+from .training import get_run, get_split, rows_known_to
 
 # Both scripts are templates: names in single braces are filled in, double braces stay.
 SCRIPT_START = '''\
@@ -318,6 +318,7 @@ def score_table_file(
     reasons=0,
     run_key=None,
     recorder=None,
+    with_ids=False,
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
     meta = tables.table_meta(store, table)
@@ -329,8 +330,16 @@ def score_table_file(
         "reasons": reasons,
         "run_key": run_key,
         "recorder": recorder,
+        "with_ids": with_ids,
+        "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
     }
     return score_file(scorer, source, out, **chosen, options=options)
+
+
+def note_scoring(store: Store, scorer: Scorer, source: str, result: dict) -> None:
+    """Write in the project's log that rows were scored. Repeating the same request scores nothing."""
+    if not result["unchanged"]:
+        store.audit("rows scored", model=scorer.name, source=source, rows=result["rows"])
 
 
 def _pyproject(run: dict) -> str:

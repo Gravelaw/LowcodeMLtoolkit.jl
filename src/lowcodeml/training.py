@@ -24,6 +24,7 @@ from .data import MAX_CLASSES
 from .features import describe as features_used
 from .folds import PeakMemory
 from .portable import FOLD, ROW, TEST, PipelineError
+from .profile import suspects
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
 
@@ -287,6 +288,7 @@ def feature_choice(
     frame = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False)
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
+    unusual = tables.left_out(store, split["table"], split["target"])
     found = tables.found_columns(tables.table_meta(store, split["table"]))
     if features:
         unknown = [f for f in features if f not in columns]
@@ -312,6 +314,13 @@ def feature_choice(
             notes.append(
                 f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
             )
+            continue
+        if why := unusual.get(column):
+            words = {
+                "names rows": "it only names the rows, and new rows have other names",
+                "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
+            }[why]
+            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
             continue
         if split["target"] in found.get(column, []):
             notes.append(
@@ -506,6 +515,10 @@ def train(
     mine, left_out = scores.for_training(store, metric, task, split["classes"])
     scores.check_metric(metric, task, split["classes"], mine)
     chosen, notes = feature_choice(store, split, features)
+    unticked = []
+    if features:
+        with contextlib.suppress(PipelineError):  # a table can have only columns that must be chosen by hand
+            unticked = [c for c in feature_choice(store, split)[0] if c not in chosen]
     notes += left_out
     if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
         notes.append(f"Used the preparation saved for '{split['table']}'.")
@@ -673,7 +686,7 @@ def train(
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
-        notes.append("This model is not better than always predicting the average.")
+        notes.append(_no_better(metric, spec, summary))
 
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
@@ -711,6 +724,8 @@ def train(
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
                 "preparation": preparation,
+                "suspects": [] if model == "baseline" else suspects(df, target, chosen),
+                "left_out": unticked,
                 "curves": _curves(best["actual"][used], best["oof"][used], spec, own),
                 "rows": df.height,
                 "test_exposed": bool(split["evaluations"]),
@@ -724,7 +739,14 @@ def train(
                 "notes": notes,
             },
         )
-    return get_run(store, store.last_folder)
+    return trained(store, "model trained")
+
+
+def trained(store: Store, event: str) -> dict:
+    """The run that was just finished, noted in the project's log."""
+    run = get_run(store, store.last_folder)
+    store.audit(event, run=run["id"], table=run["table"], model=run["model"])
+    return run
 
 
 class _Race:
@@ -904,6 +926,103 @@ def _beats(summary: dict, baseline: dict, metric: str, spec: dict) -> bool:
     if metric not in baseline:
         return True
     return core.mean_loss(metric, summary, spec) < core.mean_loss(metric, baseline, spec)
+
+
+_SHORT = {
+    "log_loss": "log loss",
+    "brier": "Brier score",
+    "roc_auc": "ROC AUC",
+    "mcc": "MCC",
+    "r2": "R²",
+    "bias": "bias",
+}
+
+
+def score_words(metric: str, spec: dict) -> str:
+    """The name of a score inside a sentence."""
+    if metric in (spec.get("metrics") or {}):
+        return f"'{metric}'"
+    return _SHORT.get(metric) or (metric.upper() if len(metric) < 6 else metric.replace("_", " "))
+
+
+# Settings that make chances less bold: the words for them, how far to go from the present value, and where to stop.
+CALMER = {
+    "C": ("less freedom to fit the rows", (0.001, 0.01, 0.1), 1e-6),
+    "n_estimators": ("fewer trees", (0.1, 0.25, 0.5), 5),
+    "min_child_samples": ("more rows per leaf", (3, 10), None),
+}
+_CALMS = {
+    "logistic": ["C"],
+    "random_forest": ["min_child_samples"],
+    "lightgbm": ["n_estimators", "min_child_samples"],
+    "xgboost": ["n_estimators"],
+}
+
+
+def calmer(spec: dict) -> dict[str, list]:
+    """Values to try for a run whose chances are too bold, starting from its own. Empty when no setting is known to
+    help, or when they are as low as they go."""
+    out = {}
+    for name in _CALMS.get(spec.get("model"), []):
+        _, steps, least = CALMER[name]
+        now_ = spec["params"].get(name, core.MODELS[spec["model"]]["params"][name])
+        values = [float(f"{now_ * s:.6g}") if name == "C" else round(now_ * s) for s in steps]
+        if least is not None:
+            values = [v for v in values if v >= least]
+        if values:
+            out[name] = values
+    return out
+
+
+def open_suspects(store: Store, run: dict) -> list[dict]:
+    """Inputs of a run that may give the answer away and that nobody has vouched for. `out`: the table leaves the
+    column out now, so only this run still has it."""
+    found, entries = run.get("suspects") or [], store.manifest()["tables"]
+    if not found or run["table"] not in entries:
+        return [{**s, "out": False} for s in found]
+    known = tables.known_before(store, run["table"], run["spec"]["target"])
+    roles = entries[run["table"]]["roles"]
+    return [{**s, "out": roles.get(s["column"]) == "ignore"} for s in found if s["column"] not in known]
+
+
+def suspect_words(store: Store, run: dict) -> str | None:
+    """One sentence about the inputs that may give the answer away, with no value of the data in it, or None."""
+    names = [s["column"] for s in open_suspects(store, run)]
+    if not names:
+        return None
+    some = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return f"This run learned from {some}, which may give {run['spec']['target']} away. Its scores may be too good."
+
+
+def _no_better(metric: str, spec: dict, summary: dict) -> str:
+    """By which score a model loses against the average. A model can lose because its chances are too bold and still
+    put the rows in a useful order: then other settings help, and the inputs are not the problem."""
+    text = f"By {score_words(metric, spec)}, this model is not better than always predicting the average."
+    order = summary.get("roc_auc")
+    if metric not in ("log_loss", "brier") or not order or order["mean"] - 2 * (order["sd"] or 0) <= 0.5:
+        return text
+    words = [f"{CALMER[p][0]} ({', '.join(map(str, v))})" for p, v in calmer(spec).items()]
+    advice = f"Try {' and '.join(words)}." if words else "Try a simpler model or fewer inputs."
+    return (
+        f"{text} It does put the rows in a useful order (ROC AUC {order['mean']:.2f}), but its chances are too bold. "
+        f"{advice}"
+    )
+
+
+def rows_known_to(store: Store, run_id: str | None, sha256: str, snapshot: str | None = None) -> list[str]:
+    """A note for predictions on the very rows that a run was made from. They look better than they will later."""
+    try:
+        run = get_run(store, run_id)
+        split = get_split(store, run["split"]) if run["split"] and run["task"] != "forecasting" else None
+    except PipelineError:
+        return []  # the run or its split is not in this project
+    if split is None or (snapshot != split["snapshot"] and sha256 != split["source_sha256"]):
+        return []
+    dev, test = split["rows"]["dev"], split["rows"]["test"]
+    text = f"{dev:,} of these rows taught the model, so their predictions look better than they will on new rows."
+    if test:
+        text += f" {test:,} are test rows set aside: do not judge the model by them, use 'Score test rows' instead."
+    return [text]
 
 
 def _best_f1(actual: np.ndarray, predicted: np.ndarray) -> float:
@@ -1196,6 +1315,28 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
     }
 
 
+def _fifths(values: pl.Series) -> tuple[pl.Series, dict[str, int]]:
+    """A number cut into five parts of about the same size, named in plain words, and the order of those names."""
+    from .stats import show
+
+    known = values.fill_nan(None)
+    ends = sorted({float(q) for q in (known.quantile(k / 5) for k in range(1, 5)) if q is not None})
+    ends = [e for e in ends if e < known.max()]
+    if not ends:
+        return known.cast(pl.String), {}
+    said = [show(e) for e in ends]
+    if len(set(said)) < len(said):
+        said = [repr(e) for e in ends]
+    names = [
+        f"up to {said[0]}",
+        *(f"over {a} to {b}" for a, b in itertools.pairwise(said)),
+        f"over {said[-1]}",
+    ]
+    at = np.searchsorted(ends, known.fill_null(0).to_numpy())  # a value on the edge belongs to the lower part
+    cut = pl.Series([None if gone else names[i] for i, gone in zip(at, known.is_null(), strict=True)])
+    return cut, {name: i for i, name in enumerate(names)}
+
+
 def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dict:
     """Validation scores for each value of a column, for example per hospital or per region."""
     run = get_model_run(store, run_id)
@@ -1207,8 +1348,9 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
         raise PipelineError(f"No column named '{column}'.", "column_missing")
     asked = dev.select(ROW, pl.col(column).alias("__value")).collect()  # it may be called "predicted"
     values = oof.select(ROW).join(asked, on=ROW, how="left", maintain_order="left")["__value"]
+    order = None
     if values.dtype.is_float() or (values.dtype.is_numeric() and values.n_unique() > limit):
-        values = values.qcut(5, allow_duplicates=True).cast(pl.String)
+        values, order = _fifths(values)
     spec = run["spec"]
     if core.is_multiclass(spec):
         actual = core.encode_target(oof["actual"], spec)
@@ -1224,7 +1366,10 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     places = pl.DataFrame({"value": values, "at": range(len(values))})
     groups = places.group_by("value", maintain_order=True).agg("at", pl.len().alias("rows"))
     out = []
-    for value, at, rows in groups.sort("rows", descending=True).head(limit).iter_rows():
+    groups = groups.sort("rows", descending=True)
+    if order:  # five ranges of a number are read from low to high
+        groups = groups.sort(pl.col("value").replace_strict(order, default=len(order), return_dtype=pl.Int64))
+    for value, at, rows in groups.head(limit).iter_rows():
         found = core.score_metrics(actual[at], predicted[at], run["task"], spec["threshold"], own=own)
         out.append({"value": "(missing)" if value is None else str(value), "rows": rows, **found})
     return {"column": column, "metric": metric, "groups": out, "total_groups": groups.height}

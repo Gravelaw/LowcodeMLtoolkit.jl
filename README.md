@@ -49,7 +49,7 @@ The models are linear, ridge and logistic regression, random forest, support vec
 
 ```
 0001  Logistic regression                  log_loss 0.4661 ± 0.068
-0002  Gradient-boosted trees (LightGBM)    log_loss 0.4251 ± 0.079  difference -0.041, better in 4 of 5, within noise
+0002  LightGBM (gradient-boosted trees)    log_loss 0.4251 ± 0.079  difference -0.041, better in 4 of 5, within noise
 ```
 
 Now use the test rows once, then score a file and export the run:

@@ -10,6 +10,7 @@
   position: relative;
   width: max-content;
   min-width: 100%;
+  -webkit-user-select: none;
   user-select: none;
 }
 .board > svg {

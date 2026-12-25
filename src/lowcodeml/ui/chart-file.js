@@ -49,13 +49,25 @@ export function picture(svg, legend, { wide, tips = false } = {}) {
   }
   copy.removeAttribute("class");
   copy.setAttribute("font-family", FONT);
-  copy.setAttribute("viewBox", `0 ${-y} ${view.wide} ${height + y}`);
-  copy.setAttribute("width", view.wide);
-  copy.setAttribute("height", height + y);
-  copy.prepend(s("rect", { x: 0, y: -y, width: view.wide, height: height + y, fill: "#ffffff" }));
+  const size = (from, wider) => {
+    copy.setAttribute("viewBox", `${from} ${-y} ${wider} ${height + y}`);
+    copy.setAttribute("width", wider);
+    copy.setAttribute("height", height + y);
+  };
+  size(0, view.wide);
+  // The margins are guessed from the number of letters. Wide letters, such as capitals, need more, or they are cut off.
+  const [left, right] = reach(copy, view.wide);
+  size(left, right - left);
+  copy.prepend(s("rect", { x: left, y: -y, width: right - left, height: height + y, fill: "#ffffff" }));
   stage.remove();
   // Long fractions only make the file larger.
   return new XMLSerializer().serializeToString(copy).replace(/<[^>]+>/g, (tag) => tag.replace(/(\d\.\d{3})\d+/g, "$1"));
+}
+/** How far the words go to the left and the right. What a zoomed chart cuts off on purpose does not count. */
+function reach(copy, wide) {
+  const box = copy.getBoundingClientRect(), scale = box.width / wide || 1, words = [...copy.querySelectorAll("text")].filter((t) => !t.closest("[clip-path]")).map((t) => t.getBoundingClientRect()).filter((b) => b.width);
+  const left = Math.min(0, ...words.map((b) => (b.left - box.left) / scale)), right = Math.max(wide, ...words.map((b) => (b.right - box.left) / scale));
+  return [left < 0 ? Math.floor(left) - 4 : 0, right > wide ? Math.ceil(right) + 4 : wide];
 }
 /** On a chart of time the pointer only needs the right period, so each period gets the whole height. */
 function upright(layer, { targets, box }) {

@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from .watch import Recorder
 
 
+FIRST_ROWS = 20  # of the predictions, for the page
+
+
 class Scorer:
     """A fitted pipeline in a folder: a run folder or a registered model version."""
 
@@ -267,12 +270,16 @@ def score_file(
     run_key: str | None = None,
     options: dict | None = None,
     recorder: Recorder | None = None,
+    with_ids: bool = False,
+    known_rows: Callable[[str], list[str]] | None = None,
 ) -> dict:
     """Score a file and write predictions in one step: either the complete file appears or nothing does.
 
     `contract` is an example of the expected output, such as a Kaggle sample submission. With `run_key`,
     repeating the same request returns the earlier result instead of scoring again. `reasons` adds that many
     columns with what pushed each prediction most. A `recorder` counts the rows as live use of the model.
+    `with_ids` puts the columns that name the rows in front, for a model without an id column. `known_rows` gets the
+    checksum of the input and returns notes when the model has learned from these rows.
     """
     source, out = Path(source), Path(out)
     if out.suffix.lower() not in (".csv", ".parquet"):
@@ -293,6 +300,7 @@ def score_file(
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
             same = same and earlier.get("reasons", 0) == reasons
+            same = same and earlier.get("with_ids", False) == with_ids
             if same and earlier["output_sha256"] == core.sha256_file(out):
                 return {**earlier, "unchanged": True}
         frame = scorer.frame(lf)
@@ -304,6 +312,10 @@ def score_file(
             from .insight import add_reasons
 
             result = add_reasons(scorer, frame, result, reasons)
+        if with_ids and not contract and not scorer.forecasts and not scorer.spec.get("id"):
+            result = _named(lf, result, scorer.spec["target"])
+        if known_rows:
+            notes = [*known_rows(origin["sha256"]), *notes]
     id_column = scorer.spec.get("id")
     if id_column:
         _check_ids(result[id_column])
@@ -313,6 +325,7 @@ def score_file(
     if contract:
         result, renamed = apply_contract(result, contract, id_column, scorer.spec)
     out.parent.mkdir(parents=True, exist_ok=True)
+    replaced = out.exists()
     temporary = out.with_name(f".{out.name}.part")
     try:
         if out.suffix.lower() == ".csv":
@@ -336,6 +349,7 @@ def score_file(
         "run_id": scorer.run,
         **request,
         "reasons": reasons,
+        "with_ids": with_ids,
         "input": origin["name"],
         "rows": result.height,
         "output_sha256": sha,
@@ -347,7 +361,20 @@ def score_file(
     write_json(manifest_path, manifest)
     if recorder:  # only now, so a file that was not written does not count
         recorder.add(*live)
-    return {**manifest, "path": str(out), "unchanged": False}
+    first = tables.json_rows(result.head(FIRST_ROWS)) if with_ids else None
+    return {**manifest, "path": str(out), "unchanged": False, "replaced": replaced, "first": first}
+
+
+def _named(lf: pl.LazyFrame, result: pl.DataFrame, target: str | None) -> pl.DataFrame:
+    """The predictions with the columns of the input that name its rows in front, such as customer_id. An id may
+    occur twice here: nobody said that it must not."""
+    names = [
+        c for c in lf.collect_schema() if tables.names_rows(c) and c not in (ROW, target, *result.columns)
+    ]
+    if not names:
+        return result
+    rows = lf.select(ROW, *names).sort(ROW).drop(ROW).collect()
+    return rows.hstack(result) if rows.height == result.height else result
 
 
 def refuse_same_file(out: str | Path, *inputs: str | Path) -> None:
