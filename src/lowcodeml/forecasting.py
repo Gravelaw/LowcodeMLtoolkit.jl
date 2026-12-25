@@ -742,6 +742,10 @@ def time_pattern(
             df = df.filter(pl.col(group).cast(pl.String) == series)
             if not df.height:
                 raise PipelineError(f"There is no series '{series}'.", "not_found")
+            chosen = f"where {where}, {group} {series}" if where else f"{group} {series}"
+            _, _, left_out = scope["note"].partition("; ")
+            note = f"{df.height:,} of {scope['total']:,} rows{' ' if where else ', '}{chosen}"
+            scope |= {"total": df.height, "note": f"{note}; {left_out}" if left_out else note}
     df = df.drop_nulls([time, value])
     codes = doubts(df.lazy(), [value])
     if not df.height:
@@ -850,6 +854,9 @@ def time_pattern(
     related = acf(raw, nlags=lags, fft=True, missing="conservative")[1:] if varies else np.zeros(0)
     found = {"trend": strength(trend), "season": strength(cycle) if seasonal else None}
     chance = _season_p(y, season) if seasonal and varies else None
+    shown = seasonal and _season_shown(found, chance)
+    if seasonal and not shown:  # what is left must not lose a season that nobody is shown
+        cycle, rest = np.zeros(n), rest + cycle
     left = np.where(known, rest, np.nan)
     return out | {
         "points": _rows(times[show], value=raw[show], trend=trend[show], season=cycle[show], rest=left[show]),
@@ -860,7 +867,7 @@ def time_pattern(
         "chance_limit": float(1.96 / np.sqrt(known.sum())),
         "strength": found,
         "season_p": chance,
-        "season_shown": seasonal and _season_shown(found, chance),
+        "season_shown": shown,
         "sentence": _sentence(measure, settings["every"], trend, found, effects if seasonal else [], chance),
     }
 

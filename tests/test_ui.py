@@ -2095,6 +2095,13 @@ def test_every_tab_gets_in_and_a_new_address_works_in_an_open_one(page, workbenc
     other.goto(f"{base}#/tabs/data")
     expect(other.get_by_role("heading", name="Add your first table")).to_be_visible()
 
+    # An address of an earlier start does not take the key away from the open tabs.
+    old = page.context.new_page()
+    old.goto(f"{base}#token=of-an-earlier-start")
+    expect(old.get_by_role("link", name="tabs")).to_be_visible()
+    assert old.evaluate("localStorage.getItem('token')") == key.removeprefix("token=")
+    old.close()
+
     # After a restart the old key is refused, until some tab was opened with the new address.
     other.evaluate("localStorage.setItem('token', 'of an earlier start')")
     page.reload()
@@ -2164,6 +2171,10 @@ def test_the_end_of_work_is_told_in_one_sentence(page, workbench, csv, tmp_path)
 
     # The menu answers a click at once, also when the page takes a while.
     held = []
+    page.goto(f"{base}#/told/data?table=people")  # from here on, the menu leads to this table
+    expect(page.get_by_role("heading", level=1)).to_have_text("people")
+    page.goto(f"{base}#/told/data?view=sql")
+    expect(page.get_by_role("heading", level=1)).to_have_text("Query with SQL")
     page.route("**/api/projects/told/runs", lambda route: held.append(route))
     page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
     current = page.locator('nav[aria-label="Pages"] [aria-current]')
@@ -2193,6 +2204,10 @@ def test_a_filled_dialog_is_not_lost_and_keeps_the_keyboard(page, workbench, csv
     page.go_back()
     expect(dialog.locator("#toasts")).to_contain_text("is not saved")
     assert "/held/" in page.url
+    expect(dialog.get_by_label("New column")).to_have_value("twice")
+    dialog.get_by_label("New column").fill("twice")
+    click("Close")
+    expect(dialog.locator("#toasts")).to_contain_text("Press Close again")
     expect(dialog.get_by_label("New column")).to_have_value("twice")
 
     # A formula with text says so. A save is busy at once, and afterwards the keyboard is on the title.
@@ -2539,8 +2554,12 @@ def test_explore_draws_time_whole_and_marks_an_older_answer(page, workbench, tmp
     page.get_by_role("button", name="Test", exact=True).click()
     expect(answer.locator(".lead").first).to_be_visible()
     expect(page.get_by_text("your earlier choices")).to_be_hidden()
-    page.locator(".panel select").nth(1).select_option("region")
+    group = page.locator(".panel select").nth(1)
+    before = group.input_value()
+    group.select_option("region")
     expect(page.get_by_text("your earlier choices")).to_be_visible()
+    group.select_option(before)
+    expect(page.get_by_text("your earlier choices")).to_be_hidden()
 
 
 def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
@@ -2603,6 +2622,30 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
         expect(page.get_by_text(text).first).to_be_visible()
     assert page.evaluate("document.fonts.check('16px \"Hanken Grotesk\"')")
     assert not page.evaluate("performance.getEntriesByType('resource').filter((r) => /^http/.test(r.name))")
+
+
+def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, workbench, tmp_path):
+    scores = pl.Series([20.0 + i % 9 for i in range(200)] + [999.0] * 8)
+    frame = pl.DataFrame({"yr": [2022 + i % 3 for i in range(208)], "score": scores})
+    frame.write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "years").add(tmp_path / "t.parquet")
+    page.goto(workbench)
+    home = f"{page.url.split('#')[0]}#/years"
+    page.goto(f"{home}/explore?table=t")
+    page.locator(".panel select").nth(1).select_option("mean")
+    expect(page.locator(".says .notice")).to_contain_text("score is 999 in 8 rows")
+    page.locator(".chart-box").get_by_role("button", name="Add to report").click()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+    page.goto(f"{home}/report")
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Save as HTML").click()
+    saved.value.save_as(tmp_path / "report.html")
+    page.goto((tmp_path / "report.html").as_uri())
+    care = page.locator(".care")
+    expect(care).to_contain_text("score is 999 in 8 rows")
+    assert "Clean this table" not in page.content()
+    assert care.bounding_box()["y"] < page.locator("svg.kept").bounding_box()["y"]
+    expect(page.locator("section").first.locator("tbody td").first).to_have_text(re.compile(r"^202\d$"))
 
 
 def test_a_query_and_a_combination_are_not_lost_without_a_question(page, workbench, tmp_path):

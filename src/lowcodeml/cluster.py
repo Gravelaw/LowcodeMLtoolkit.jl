@@ -64,14 +64,13 @@ def clustermap(
     found = len(chosen)
     if not columns and len(usual) < len(usable):
         left = ", ".join(c for c in usable if c not in usual)
-        notes.append(f"Left out, because they only name the rows: {left}. Choose them by name to see them.")
+        notes.append(f"Left out, because they only name the rows: {left}.")
     if len(chosen) > MAX_COLUMNS:
         if columns:
             raise PipelineError(f"Choose at most {MAX_COLUMNS} columns.")
-        notes.append(f"The first {MAX_COLUMNS} of {len(chosen)} columns. Choose others by name.")
+        notes.append(f"The first {MAX_COLUMNS} of {len(chosen)} columns.")
         chosen = chosen[:MAX_COLUMNS]
-    if text := doubts(lf, [*([by] if by else []), *chosen]):
-        notes.append(text)
+    doubt = doubts(lf, [*([by] if by else []), *chosen])
     result = _groups(lf, chosen, by) if by else _pairs(lf, chosen, method, scope["total"])
     return {
         "by": by,
@@ -80,6 +79,7 @@ def clustermap(
         "looked_at": len(chosen),
         "of_columns": found,
         "notes": notes + result["notes"],
+        "doubt": doubt,
         "scope": scope,
     }
 

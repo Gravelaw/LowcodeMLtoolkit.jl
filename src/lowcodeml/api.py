@@ -518,6 +518,9 @@ def _tidy(project: Path) -> None:
 def free_port(wanted: int) -> int:
     for port in (wanted, 0):
         with socket.socket() as probe:
+            if os.name != "nt":  # there it would also take a port that is in use
+                # After a quick restart the port still waits for its old connections. The server may take it all the same.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind(("127.0.0.1", port))
                 return probe.getsockname()[1]

@@ -1,6 +1,7 @@
 """The local API answers only its own page, opens only approved folders and never runs browser input as code."""
 
 import os
+import socket
 import time
 
 import pytest
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 
 import lowcodeml as lc
 from lowcodeml import PipelineError
-from lowcodeml.api import Workspace, create_app
+from lowcodeml.api import Workspace, create_app, free_port
 
 TOKEN = "t0ken"
 
@@ -211,6 +212,19 @@ def test_create_project(client, home):
     assert client.post("/api/projects", json={"name": "../out"}).status_code == 422
     assert client.post("/api/projects", json={"name": "demo"}).status_code == 409
     assert {p["id"] for p in client.get("/api/app").json()["projects"]} == {"demo", "new one"}
+
+
+def test_a_quick_restart_keeps_its_port():
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        assert free_port(port) != port  # somebody else is there
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            server.accept()[0].close()  # the side that closes first keeps the port waiting
+            assert client.recv(1) == b""
+    assert free_port(port) == port
 
 
 def test_a_missing_folder_is_refused(tmp_path):

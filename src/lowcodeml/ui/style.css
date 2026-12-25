@@ -1146,6 +1146,19 @@ section,
 section > header > .tools {
   margin-left: auto;
 }
+/* The arrow has a place of its own, so that tools on a second line do not take it along. */
+#main section:not(section section, .panel section, .pair section) > header:has(> .folder) {
+  position: relative;
+  padding-right: 40px;
+}
+#main section > header > .folder {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+#main section > header:has(> .tools > *) > .folder {
+  top: 5px;
+}
 :is(section section, dialog, .menu, .panel section, .steps, .pair) .folder {
   display: none;
 }
@@ -1699,6 +1712,18 @@ dialog {
   border-radius: 14px;
   color: var(--ink);
   box-shadow: 0 20px 60px rgb(4 20 26 / 35%);
+}
+/* The scrollbar ends before the round corners. */
+dialog::-webkit-scrollbar {
+  width: 14px;
+}
+dialog::-webkit-scrollbar-track {
+  margin-block: 14px;
+}
+dialog::-webkit-scrollbar-thumb {
+  background: var(--control) content-box;
+  border: 4px solid transparent;
+  border-radius: 7px;
 }
 dialog::backdrop {
   background: rgb(6 20 25 / 55%);

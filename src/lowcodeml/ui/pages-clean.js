@@ -1,5 +1,5 @@
 // Cleaning one table: what was found in it, fixes to pick without a formula, and the preparation for models.
-import { ApiError, asStored, button, closer, dialog, field, fold, form, h, input, jobs, notice, num, pct, picks, plural, problem, select, table, tell, toast } from "./core.js";
+import { ApiError, asStored, button, closer, dialog, field, fold, form, grouped, h, input, jobs, notice, num, pct, picks, plural, problem, select, table, tell, toast } from "./core.js";
 import { bars, blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { fillDialog } from "./pages-fill.js";
@@ -372,7 +372,7 @@ export function cleanDialog(app, name, start = {}) {
     const several = start.columns?.length > 1, usable = ([key, fix]) => fix.group && (key !== "python" || app.view.has_code) && (!fix.needs || of(context, ...fix.needs).length);
     const fixes = Object.entries(FIXES).filter(usable);
     /** Buttons for the fixes, by group. */
-    const buttons = (some, blanks = models) => h("div", { class: "fixes" }, Object.entries(Object.groupBy(some, ([, fix]) => fix.group)).map(([group, fixes]) => h("div", null, h("h4", null, group),
+    const buttons = (some, blanks = models) => h("div", { class: "fixes" }, [...grouped(some, ([, fix]) => fix.group)].map(([group, fixes]) => h("div", null, h("h4", null, group),
       blanks && group === "Blanks" && [button("Fill blanks by statistics…", () => fills(several ? start.columns : []), "text"), h("small", null, "Only for models. The table keeps its blanks.")], fixes.map(([key, fix]) => button(`${fix.title}…`, () => go(key), "text")))));
     const found = h("div", { class: "form looking" }); // keeps room, so that the fixes below do not move away under the mouse
     const go = (key, from = {}) => edit(context, key, { ...start, ...from });

@@ -150,6 +150,45 @@ def test_a_number_keeps_its_own_order_and_an_id_does_not(orders):
     assert not summarize(orders, "t", ["order_id"], value="amount", how="sum")["ordered_by_number"]
 
 
+def test_steps_called_id_are_a_scale_and_customers_are_not(tmp_path):
+    frames = [f for play in range(5) for f in range(1, 61 - play)]
+    customers = [1 + i * i % 20 for i in range(len(frames))]
+    s = store(
+        tmp_path,
+        pl.DataFrame({"frameId": frames, "customer_id": customers, "x": [f * 7 % 13 for f in frames]}),
+    )
+    r = summarize(s, "t", ["frameId"], value="x", how="mean", chart=True)
+    assert r["ordered_by_number"] and [row["frameId"] for row in r["rows"]] == list(range(1, 61))
+    assert not summarize(s, "t", ["customer_id"], value="x", how="mean")["ordered_by_number"]
+
+
+def test_the_period_fits_the_span_until_somebody_chooses(tmp_path):
+    def fits(days):
+        first = dt.date(2022, 9, 8)
+        frame = pl.DataFrame({"day": [first + dt.timedelta(days=i) for i in range(days)]})
+        return summarize(store(tmp_path / str(days), frame), "t", ["day:fit"], chart=True)
+
+    assert [fits(n)["by"] for n in (4, 70, 400)] == [["day:day"], ["day:week"], ["day:month"]]
+    frame = pl.DataFrame({"day": [dt.date(2022, 9, 8 + i) for i in range(4)]})
+    r = summarize(store(tmp_path, frame), "t", ["day:month"], chart=True)
+    assert r["unfinished"] and r["notes"] == [
+        "Sep 2022 is not complete: its rows are from 2022-09-08 to 2022-09-11."
+    ]
+
+
+def test_a_change_to_a_period_that_is_cut_short_says_so_in_the_answer(orders):
+    old, whole, cut = (y["formula"] for y in last_periods(orders, "t")["years"])
+    r = explain_change(orders, "t", "amount", whole, cut, ["channel"], how="sum")
+    assert r["sentence"].endswith("2025 is not complete: its rows end on 2025-06-17.")
+    r = explain_change(orders, "t", "amount", old, whole, [], how="mean")
+    assert r["sentence"].endswith("2023 is not complete: its rows begin on 2023-01-20.")
+    months = last_periods(orders, "t")
+    r = explain_change(
+        orders, "t", "amount", months["before"]["formula"], months["after"]["formula"], [], how="sum"
+    )
+    assert "not complete" not in r["sentence"] and any("equally long" in w for w in r["warnings"])
+
+
 def test_a_summary_names_codes_and_spellings_in_its_columns_only(tmp_path):
     v = [20.0 + i % 9 for i in range(90)] + [999.0] * 4
     s = store(tmp_path, pl.DataFrame({"v": v, "w": v, "g": ["West", "west", "East"] * 31 + ["East"]}))

@@ -1,5 +1,5 @@
 // Report: the results someone chose to keep, a comment on each, and one HTML file to send.
-import { button, copyText, del, empty, field, fold, form, get, h, input, num, pText, plural, put, save, section, split, table, toast, url } from "./core.js";
+import { button, copyText, del, empty, field, fold, form, get, h, input, num, pText, plural, precision, put, save, section, split, table, toast, url } from "./core.js";
 import { drawn, enliven } from "./chart-file.js";
 import { describeStep } from "./pages-clean.js";
 
@@ -40,7 +40,8 @@ function sourceOf(f) {
   const scope = (f.scope ?? "").split("; ").filter((one) => one && !all.includes(one)).join("; ");
   return [...(made.length ? made : [f.table && `Table ${f.table}`]), /^(all|rows|the) /.test(scope) ? scope[0].toUpperCase() + scope.slice(1) : scope, f.method].filter(Boolean).map((one) => one.replace(/[.]$/, "")).join(". ") + ".";
 }
-const careful = (f) => f.notes?.length > 0 && `Read with care: ${f.notes.join(" ")}`;
+// Results that were kept earlier name a button that a reader of the file does not have.
+const careful = (f) => f.notes?.length > 0 && `Read with care: ${f.notes.join(" ").replaceAll(" 'Clean this table' can repair it.", "")}`;
 
 export async function reportPage(app) {
   const home = app.home(), [findings, words] = await Promise.all([get(`${home}/findings`), get(`${home}/report`)]);
@@ -64,7 +65,7 @@ export async function reportPage(app) {
         f.comment = now;
         return put(`${home}/findings/${url(f.id)}`, f);
       });
-      return section(f.title, button("Remove", () => remove(app, f, place), "text", { "aria-label": `Remove ${f.title}` }), f.changed && h("p", { class: "warn" }, f.changed), h("p", null, f.text), f.image && liveImage(f), small(f.note), small(careful(f)), numbers(f),
+      return section(f.title, button("Remove", () => remove(app, f, place), "text", { "aria-label": `Remove ${f.title}` }), f.changed && h("p", { class: "warn" }, f.changed), h("p", null, f.text), careful(f) && h("p", { class: "warn" }, careful(f)), f.image && liveImage(f), small(f.note), numbers(f),
         (f.more ?? []).map((part) => h("div", { class: "form" }, h("h3", null, part.title), part.image && liveImage(part), small(part.note), numbers(part))),
         small(sourceOf(f)), f.code && fold("Code to repeat it", h("pre", null, f.code), h("p", null, button("Copy code", () => copyText(f.code), "text"))),
         h("div", { style: { "max-width": "640px" } }, field("Your comment", comment, "Saved when you leave the box.")));
@@ -117,7 +118,8 @@ a:hover{color:var(--accent);text-decoration:underline}
 a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 section>*+*,.part>*+*{margin-top:16px}
 .part{margin-top:28px}
-.changed{color:#704700;font-weight:600}
+.changed,.care{color:#704700}
+.changed{font-weight:600}
 .comment{padding:14px 18px;background:var(--tint);border-radius:10px;white-space:pre-line}
 .comment b{display:block;color:var(--soft);font-size:13px}
 .s{color:var(--soft);font-size:14px;line-height:1.5}
@@ -137,7 +139,7 @@ pre{margin:0;padding:14px 18px;background:var(--tint);border-radius:10px;font-si
 .kept-tip{position:fixed;max-width:300px;padding:6px 10px;background:var(--ink);border-radius:8px;color:#fff;font-size:13px;line-height:1.4;white-space:pre-line;pointer-events:none}
 @media(width>=1000px){.with-list{grid-template-columns:220px minmax(0,1fr)}.with-list nav{position:sticky;top:28px;align-self:start;max-height:calc(100vh - 56px);overflow:auto}}
 @page{margin:18mm 16mm}
-@media print{body{font-size:10.5pt}header{padding:0 0 18px;background:none;border-bottom:2px solid var(--ink);color:var(--ink)}header>div,.body{width:100%}.by{margin-bottom:14px;color:var(--soft)}.mark i{print-color-adjust:exact;-webkit-print-color-adjust:exact}.body{display:block;padding:20px 0 0}nav{margin-bottom:24px}nav a{padding:2px 0}h1{font-size:26pt}h2{font-size:15pt}.lead{font-size:13pt}.s,summary,table,nav{font-size:9pt}main>*+*{margin-top:22px;padding-top:22px}.comment,pre{border:1px solid var(--line)}.comment,.kept,tr{break-inside:avoid}thead{display:table-header-group}th,td{padding-right:12px;overflow-wrap:anywhere}.wide{overflow:visible}.kept{max-width:150mm}.kept-tip{display:none}}
+@media print{body{font-size:10.5pt}header{padding:0 0 18px;background:none;border-bottom:2px solid var(--ink);color:var(--ink)}header>div,.body{width:100%}.by{margin-bottom:14px;color:var(--soft)}.mark i{print-color-adjust:exact;-webkit-print-color-adjust:exact}.body{display:block;padding:20px 0 0}nav{margin-bottom:24px}nav a{padding:2px 0}h1{font-size:26pt}h2{font-size:15pt}.lead{font-size:13pt}.s,summary,table,nav{font-size:9pt}main>*+*{margin-top:22px;padding-top:22px}.comment,pre{border:1px solid var(--line)}.comment,.kept,tr{break-inside:avoid}thead{display:table-header-group}h2+p,h2+p+p:has(+.wide),h3+p,.care,p:has(+.kept){break-after:avoid}th,td{padding-right:12px;overflow-wrap:break-word}.many :is(th,td){overflow-wrap:anywhere}.wide{overflow:visible}.kept{max-width:150mm}.kept-tip{display:none}}
 `;
 // In a mail program that stops scripts, the charts stay readable and the browser still shows the values.
 const LIVE = `const enliven = ${enliven};\nfor (const svg of document.querySelectorAll("svg.kept")) enliven(svg);`;
@@ -156,11 +158,12 @@ async function fonts() {
   return faces.join("\n");
 }
 
-const show = (v, number) => (v == null ? "" : typeof v === "number" ? (number || !Number.isInteger(v) ? num(v) : String(v)) : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
+const show = (v, words) => (v == null ? "" : typeof v === "number" ? (words ? words(v) : Number.isInteger(v) ? String(v) : num(v)) : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
 function grid(columns, rows) {
   const kind = (c) => (c.num ? "n" : rows.some((r) => String(r[c.key] ?? "").length > 40) ? "long" : null);
+  const words = new Map(columns.map((c) => [c, c.num && precision(rows.map((r) => r[c.key]), String(c.label ?? c.key))]));
   const line = (tag, words) => h("tr", null, columns.map((c) => h(tag, { class: kind(c) }, words(c))));
-  return h("div", { class: "wide" }, h("table", null, h("thead", null, line("th", (c) => c.label ?? c.key)), h("tbody", null, rows.map((r) => line("td", (c) => show(r[c.key], c.num))))));
+  return h("div", { class: columns.length > 8 ? "wide many" : "wide" }, h("table", null, h("thead", null, line("th", (c) => c.label ?? c.key)), h("tbody", null, rows.map((r) => line("td", (c) => show(r[c.key], words.get(c)))))));
 }
 /** A long table is folded. */
 const folded = (words, columns, rows) => (rows.length <= 15 ? grid(columns, rows) : h("details", null, h("summary", null, words), grid(columns, rows)));
@@ -175,7 +178,7 @@ export async function buildReport(app, title, summary, findings, tests) {
   page.head.append(h("meta", { charset: "utf-8" }), h("meta", { name: "viewport", content: "width=device-width" }));
   const small = (text) => text && h("p", { class: "s" }, text), long = findings.length > 2;
   const result = (f, i) => h("section", { id: `result-${i + 1}` }, h("h2", null, f.title), f.changed && h("p", { class: "changed" }, f.changed), f.text && h("p", null, f.text), f.comment?.trim() && h("div", { class: "comment" }, h("b", null, "Comment"), f.comment.trim()),
-    f.image && imageOf(f), small(f.note), small(careful(f)), f.rows && numbersOf(f),
+    careful(f) && h("p", { class: "care" }, careful(f)), f.image && imageOf(f), small(f.note), f.rows && numbersOf(f),
     (f.more ?? []).map((part) => h("div", { class: "part" }, h("h3", null, part.title), part.image && imageOf(part), small(part.note), part.rows && numbersOf(part))),
     small(sourceOf(f)), f.code && h("details", null, h("summary", null, "Code to repeat it"), h("pre", null, f.code)));
   const sources = Object.entries(app.view.tables).map(([name, t]) => ({ name, file: t.source.name, before: t.original.rows, rows: t.rows, steps: t.steps.map((s) => describeStep(s, true)).join("; ") || "none", sha256: t.source.sha256.slice(0, 16) }));

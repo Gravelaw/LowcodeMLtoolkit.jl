@@ -1,5 +1,5 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
-import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, get, h, input, notice, num, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, notice, num, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
 
 const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
 const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
@@ -180,7 +180,7 @@ export function addData(app) {
   }
   const outcome = (added, replaced) => [added.length > replaced && `${plural(added.length - replaced, "table")} added`, replaced > 0 && `${plural(replaced, "table")} replaced`].filter(Boolean).join(", ");
   function finished(added, replaced) {
-    const alike = Object.values(Object.groupBy(added, columnsOf)).filter((group) => group.length > 1).map((group) => group.map((r) => r.table));
+    const alike = [...grouped(added, columnsOf).values()].filter((group) => group.length > 1).map((group) => group.map((r) => r.table));
     const only = added.length === 2 ? "Both files have" : "All files have";
     box.setAttribute("aria-label", outcome(added, replaced));
     const title = h("h2", { tabindex: -1 }, outcome(added, replaced));

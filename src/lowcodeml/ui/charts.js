@@ -149,11 +149,11 @@ export function scatterPlot(title, points, labels, { diagonal, zero } = {}) {
 }
 
 const hollow = (cx, cy, r, tone) => s("circle", { cx, cy, r, style: { fill: "var(--bg)", stroke: ink(tone) }, "stroke-width": 2 });
-/** One line through ordered labels, such as months. points: [{label, value, tip, open}], `open` when a period is not complete. `range` fixes the vertical axis. */
-export const line = (title, points, labels, range) => plot(title, (view) => {
+/** One line through ordered labels, such as months. points: [{label, value, tip, open}], `open` when a period is not complete. `range` fixes the vertical axis, `zero` starts it at zero. */
+export const line = (title, points, labels, range, { zero = false } = {}) => plot(title, (view) => {
   const valuesIn = ([a, b]) => points.filter((p, i) => p.value != null && i >= a && i <= b).map((p) => p.value), values = valuesIn([0, points.length]);
-  const standing = view.form === "bars", half = standing ? 0.5 : 0, xs = [-half, Math.max(points.length - 1, 1) + half];
-  const { x, y, box, height, parts, most, within } = frame(view, xs, range ?? airy(values, standing), 300, labels, { names: points.map((p) => p.label), least: { y: smallest(values) }, yOf: range ? null : (part) => (valuesIn(part).length ? airy(valuesIn(part), standing) : null) });
+  const standing = view.form === "bars", grounded = standing || zero, half = standing ? 0.5 : 0, xs = [-half, Math.max(points.length - 1, 1) + half];
+  const { x, y, box, height, parts, most, within } = frame(view, xs, range ?? airy(values, grounded), 300, labels, { names: points.map((p) => p.label), least: { y: smallest(values) }, yOf: range ? null : (part) => (valuesIn(part).length ? airy(valuesIn(part), grounded) : null) });
   let path = "", pen = "M";
   points.forEach((p, i) => {
     if (p.value == null) pen = "M";

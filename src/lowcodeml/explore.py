@@ -29,6 +29,8 @@ AGGREGATES = {
 PERIODS = {"day": "1d", "week": "1w", "month": "1mo", "quarter": "1q", "year": "1y"}
 MAX_POINTS = 2000
 MAX_PLACES = 20_000  # periods or groups in one chart
+USEFUL = 8  # so few periods make a chart over time worth reading
+MAX_SCALE = 200  # a scale such as the frames of a play has no more values than this
 MAX_LINES = 3  # as many as there are colours that are easy to tell apart
 
 
@@ -81,7 +83,7 @@ def doubts(lf: pl.LazyFrame, columns: list[str]) -> str | None:
     text = ". ".join(found[:2]) + "."
     if more > 0:
         text += f" The same kind of thing is in {more} more place{'s' if more > 1 else ''}."
-    return text + " 'Clean this table' can repair it."
+    return text
 
 
 def _missing_days(start: datetime.date, first: datetime.date, last: datetime.date, period: str) -> tuple:
@@ -104,24 +106,47 @@ def unfinished_ends(spans: list[tuple], period: str) -> dict[str, datetime.date]
 
     A gap of a few days is a weekend. Data with few rows has larger gaps in every period, so an end only counts when
     its gap is also larger than nearly all others."""
-    if period == "day" or len(spans) < 2:
+    if period == "day" or not spans:
         return {}
     gaps = [_missing_days(*span, period) for span in spans]
     usual, out = 2 if period == "week" else 3, {}
     for side, at, name in ((0, 0, "first"), (1, -1, "last")):
         others = [g[side] for g in (gaps[1:] if at == 0 else gaps[:-1])]
-        if gaps[at][side] > max(usual, float(np.quantile(others, 0.9))):
+        if gaps[at][side] > max(usual, float(np.quantile(others, 0.9)) if others else 0):
             out[name] = spans[at][1 + side]
     return out
 
 
-def _ends_words(ends: dict[str, datetime.date], period: str) -> str | None:
+def _ends_words(ends: dict[str, datetime.date], period: str, spans: list[tuple]) -> str | None:
     """The same in a sentence."""
+    if ends and len(spans) == 1:
+        [(start, first, last)] = spans
+        return f"{period_name(start, period)} is not complete: its rows are from {first} to {last}."
     parts = [
         f"The {name} {period} is not complete: its rows {'begin' if name == 'first' else 'end'} on {day}"
         for name, day in ends.items()
     ]
     return ". ".join(parts) + "." if parts else None
+
+
+def period_name(start: datetime.date, period: str) -> str:
+    """Such as Sep 2022, Q3 2022 or 2022."""
+    return {
+        "month": f"{calendar.month_abbr[start.month]} {start.year}",
+        "quarter": f"Q{(start.month + 2) // 3} {start.year}",
+        "year": f"{start.year}",
+    }.get(period, str(start))
+
+
+def _is_scale(sizes: pl.DataFrame, column: str) -> bool:
+    """Whether numbers in a column called something like frameId count steps, such as 1 to 60 in every play. Then
+    there are no holes, and a later step never has more rows than the one before. The rows of an id go up and down."""
+    known = sizes.drop_nulls(column).sort(column)
+    if not known.schema[column].is_integer() or not 2 < known.height <= MAX_SCALE:
+        return False
+    steps, rows = known[column], known["rows"].cast(pl.Int64)
+    whole = steps[-1] - steps[0] + 1 == known.height and rows[0] > 1
+    return whole and not (rows.diff() > 0.01 * rows[0]).any()
 
 
 def summarize(
@@ -139,6 +164,7 @@ def summarize(
 
     With `chart` nothing of a time series is cut off: there is room for every period, a longer period is taken when
     there are too many, and a date with a second column also gives `lines`, one for each of the largest groups.
+    A date written as `signup:fit` then gets the month, or the week or the day when there are few months.
     """
     if how not in AGGREGATES:
         raise PipelineError(f"Unknown summary '{how}'. Use one of: {', '.join(AGGREGATES)}.")
@@ -166,7 +192,9 @@ def summarize(
     dated = [b for b in by if b not in schema]
     timed = bool(dated) or schema[by[0]].is_temporal()
     # A number that is not an id has an order of its own, such as an age.
-    counted = len(by) == 1 and not timed and schema[by[0]].is_numeric() and not tables.names_rows(by[0])
+    counted = len(by) == 1 and not timed and schema[by[0]].is_numeric()
+    if counted and tables.names_rows(by[0]):
+        counted = _is_scale(df, by[0])
     if counted and df.height > limit:
         counted = False
     ordered = timed or counted
@@ -192,8 +220,9 @@ def summarize(
     }
     if dated:
         column, _, period = dated[0].rpartition(":")
-        ends = unfinished_ends(_spans(lf, column, period), period)
-        notes += [text] if (text := _ends_words(ends, period)) else []
+        spans = _spans(lf, column, period)
+        ends = unfinished_ends(spans, period)
+        notes += [text] if (text := _ends_words(ends, period, spans)) else []
         out["unfinished"] = list(ends)
         if chart:
             out |= _lines(df, dated[0], next((b for b in by if b != dated[0]), None), name, how)
@@ -227,9 +256,14 @@ def _fitting(lf: pl.LazyFrame, by: list[str], schema: pl.Schema) -> tuple[list[s
     out, notes, names = [], [], list(PERIODS)
     for item in by:
         column, _, period = item.rpartition(":")
-        if item not in schema and column in schema and period in PERIODS and schema[column].is_temporal():
+        known = period in PERIODS or period == "fit"
+        if item not in schema and column in schema and known and schema[column].is_temporal():
             day = pl.col(column).cast(pl.Date)
             first, last = lf.select(day.min().alias("a"), day.max().alias("b")).collect().row(0)
+            if period == "fit":  # nobody chose, so nothing has to be said
+                some = (p for p in ("month", "week") if first and _places(first, last, p) >= USEFUL)
+                period = next(some, "day" if first else "month")
+                item = f"{column}:{period}"
             fits = period
             while first and fits != "year" and _places(first, last, fits) > MAX_PLACES:
                 fits = names[names.index(fits) + 1]
@@ -399,8 +433,6 @@ def explain_change(
         )
     if len(rows) > 10:
         warnings.append(f"{len(rows)} segment values were checked. Some will stand out by chance.")
-    if how == "sum":
-        warnings.append("A longer period has a larger total. Check that both periods are equally long.")
     warnings.append("This shows where the change happened. It does not prove what caused it.")
 
     used = old["rows"] + new["rows"]
@@ -420,6 +452,10 @@ def explain_change(
         family,
     )
     warnings += [c["detail"] for c in recorded["checks"]]
+    # Which of the two is cut short changes how the answer is read, so the sentence itself says it.
+    cut = "".join(f" {text}" for formula in (before, after) if (text := _cut_short(lf, formula)))
+    if how == "sum" and not cut:
+        warnings.insert(-1, "A longer period has a larger total. Check that both periods are equally long.")
     result = {
         "value": value,
         "how": how,
@@ -427,7 +463,7 @@ def explain_change(
         "after": new,
         **average,
         "average": average,
-        "sentence": _change_sentence(value, is_share, average),
+        "sentence": _change_sentence(value, is_share, average) + cut,
         "parts": None,
         "segments": sorted(rows, key=lambda r: -abs(r["contribution"])),
         "warnings": warnings,
@@ -440,8 +476,34 @@ def explain_change(
         parts = _total_parts(old["rows"], old["mean"], new["rows"], new["mean"])
         change = new["sum"] - old["sum"]
         result |= {"estimate": change, "interval": None, "statistic": None, "df": None, "p": None}
-        result |= {"parts": parts, "sentence": _total_sentence(value, old, new, change, parts, average)}
+        result |= {"parts": parts, "sentence": _total_sentence(value, old, new, change, parts, average) + cut}
     return result
+
+
+_ONE_PERIOD = re.compile(r'(.+) >= "(\d{4}-\d\d-\d\d)" and (.+) < "(\d{4}-\d\d-\d\d)"')
+
+
+def _cut_short(lf: pl.LazyFrame, formula: str) -> str | None:
+    """A sentence when `formula` is one of the ready periods of `last_periods` and has rows for a part of it only."""
+    found = _ONE_PERIOD.fullmatch(formula.strip())
+    if not found or found[1] != found[3]:
+        return None
+    try:
+        start, end = (datetime.date.fromisoformat(found[i]) for i in (2, 4))
+        [column] = core.formula_columns(formula)
+    except ValueError:
+        return None
+    period = next(
+        (p for p in ("month", "quarter", "year") if start.day == 1 and _next(start, p) == end), None
+    )
+    if period is None or not lf.collect_schema()[column].is_temporal():
+        return None
+    spans = _spans(lf, column, period)
+    here, ends = [s[0] for s in spans], unfinished_ends(spans, period)
+    parts = [("begin", ends.get("first") if here[:1] == [start] else None)]
+    parts += [("end", ends.get("last") if here[-1:] == [start] else None)]
+    said = " and ".join(f"{verb} on {day}" for verb, day in parts if day)
+    return f"{period_name(start, period)} is not complete: its rows {said}." if said else None
 
 
 def _mixed_years(rows: pl.LazyFrame, formula: str) -> list[str]:
@@ -592,15 +654,10 @@ def _filters(lf: pl.LazyFrame, column: str, period: str) -> list[dict]:
     counted = lf.group_by(day.dt.truncate(PERIODS[period]).alias("start")).agg(pl.len()).collect()
     rows = dict(counted.iter_rows())
     for i, (start, _, _) in enumerate(spans):
-        label = {
-            "month": f"{calendar.month_abbr[start.month]} {start.year}",
-            "quarter": f"Q{(start.month + 2) // 3} {start.year}",
-            "year": f"{start.year}",
-        }[period]
         cut = (i == 0 and "first" in ends) or (i == len(spans) - 1 and "last" in ends)
         out.append(
             {
-                "label": label,
+                "label": period_name(start, period),
                 "formula": f'{name} >= "{start}" and {name} < "{_next(start, period)}"',
                 "rows": rows[start],
                 "full": not cut,
