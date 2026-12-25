@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import check, cluster, data, explore, export, insight, registry, sql, stats, training
+from . import check, cluster, data, explore, export, features, insight, registry, sql, stats, training
 from .portable import PipelineError
 from .profile import profile
 from .project import TASKS, Store
@@ -129,6 +129,7 @@ BACKGROUND: dict[str, Callable] = {
     "save_query": sql.save_query,
     "profile": profile,
     "split": training.make_split,
+    "preview_prep": features.preview,
     "train": training.train,
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,

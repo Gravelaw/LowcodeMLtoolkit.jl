@@ -771,9 +771,10 @@ def bin_labels(edges: list[float]) -> list[str]:
 
 
 def _word_counter(**options: Any):
+    """Words of two letters or more. Bare numbers, such as order numbers, are not words."""
     from sklearn.feature_extraction.text import CountVectorizer
 
-    return CountVectorizer(lowercase=True, token_pattern=r"(?u)\b\w\w+\b", **options)
+    return CountVectorizer(lowercase=True, token_pattern=r"(?u)\b(?!\d+\b)\w\w+\b", **options)
 
 
 def _fit_words(column: pl.Series, limit: int) -> dict | None:
@@ -828,6 +829,18 @@ def _averages(codes: np.ndarray, y: np.ndarray, levels: int, classes: int) -> np
         total = np.bincount(codes, weights=y, minlength=size)[:, None]
     overall = total.sum(axis=0) / max(len(codes), 1)
     return (total + SMOOTHING * overall) / (rows + SMOOTHING)
+
+
+def _honest_averages(
+    codes: np.ndarray, y: np.ndarray, part: np.ndarray, levels: int, classes: int
+) -> np.ndarray:
+    """Average target per label for each row, taken over the rows of the other parts only."""
+    out = np.empty((len(codes), classes))
+    for p in np.unique(part):
+        here = part == p
+        rest = ~here if not here.all() else here
+        out[here] = _averages(codes[rest], y[rest], levels, classes)[codes[here]]
+    return out
 
 
 def fit_prep(
@@ -1041,7 +1054,11 @@ def _select(
     """
     import lightgbm as lgb
 
-    columns: list[tuple[dict, np.ndarray, bool]] = []
+    n, part = sample.height, np.random.default_rng([seed, 7]).permutation(sample.height) % 5
+    items: list[dict] = []
+    columns: list[np.ndarray] = []
+    owner: list[int] = []  # which item each column belongs to
+    labels: list[int] = []  # columns that hold label numbers instead of amounts
     for s in state:
         if s["kind"] in ("empty", "words", "dropped"):
             continue
@@ -1049,14 +1066,21 @@ def _select(
         if s["kind"] in ("number", "bins"):
             values = np.array(_as_float(column), dtype=np.float64)
             values[column.is_null().to_numpy()] = np.nan
-            columns.append((s, values, False))
+            values = values[:, None]
         else:
             levels = s["levels"] if s.get("reference") is None else [*s["levels"], s["reference"]]
-            columns.append((s, _label_codes(column, levels[:250]).astype(np.float64), True))
-    if not columns:
+            code = _label_codes(column, levels)
+            if len(levels) > 10:  # with many labels a tree fits noise, and the shuffled copy looks as good
+                values = _honest_averages(code, y, part, len(levels), classes)
+            else:
+                values = code.astype(np.float64)[:, None]
+                labels.append(len(owner))
+        owner += [len(items)] * values.shape[1]
+        columns.append(values)
+        items.append(s)
+    if not items:
         return
-    x, p, n = np.column_stack([v for _, v, _ in columns]), len(columns), sample.height
-    labels = [i for i, c in enumerate(columns) if c[2]]
+    x, p, place_of, count = np.hstack(columns), len(items), np.array(owner), len(owner)
     several, yes_no = classes > 1, set(np.unique(y)) <= {0.0, 1.0}
     settings = {
         "objective": "multiclass" if several else "binary" if yes_no else "regression",
@@ -1075,20 +1099,23 @@ def _select(
     for attempt in range(tries):
         rng = np.random.default_rng([seed, attempt])
         part = np.sort(rng.choice(n, max(2, int(n * 0.6)), replace=False))
-        shuffled = np.column_stack([x[rng.permutation(part), i] for i in range(p)])
+        shuffled = np.empty((len(part), count))
+        for i in range(p):  # the columns of one input are shuffled together
+            shuffled[:, place_of == i] = x[rng.permutation(part)][:, place_of == i]
         data = lgb.Dataset(
             np.hstack([x[part], shuffled]),
             y[part],
-            categorical_feature=[*labels, *(i + p for i in labels)] or "auto",
+            categorical_feature=[*labels, *(i + count for i in labels)] or "auto",
             params={"verbosity": -1},
         )
         found = lgb.train({**settings, "seed": seed + attempt}, data, rounds).feature_importance("gain")
         found = found / (found.sum() or 1.0)
-        gain, noise = gain + found[:p] / tries, noise + found[p:] / tries
-        wins += found[:p] > found[p:]
+        real, copy = (np.bincount(place_of, f, minlength=p) for f in (found[:count], found[count:]))
+        gain, noise = gain + real / tries, noise + copy / tries
+        wins += real > copy
     order = np.argsort(-gain, kind="stable")
     place = {int(i): rank for rank, i in enumerate(order)}
-    for i, (s, _, _) in enumerate(columns):
+    for i, s in enumerate(items):
         s["gain"], s["noise"] = float(gain[i]), float(noise[i])
         if keep == "auto":
             clear = wins[i] >= tries - 1 and gain[i] > 1.2 * noise[i]
@@ -1325,12 +1352,8 @@ def training_matrix(
         if s["kind"] == "target":
             column = df[s["name"]] if keep_rows is None else df[s["name"]].filter(keep_rows)
             code = _label_codes(column, s["levels"])
-            for p in range(5):
-                here = part == p
-                if not here.any() or here.all():
-                    continue
-                values = _averages(code[~here], y[~here], len(s["levels"]), classes)[code[here]]
-                x[here, j : j + width] = (values - np.array(s["center"])) / np.array(s["spread"])
+            values = _honest_averages(code, y, part, len(s["levels"]), classes)
+            x[:, j : j + width] = (values - np.array(s["center"])) / np.array(s["spread"])
         j += width
     return x
 

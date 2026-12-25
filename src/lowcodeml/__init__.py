@@ -142,6 +142,12 @@ class Project:
 
         return make_split(self.store, table, strategy, **options)
 
+    def preview_prep(self, model: str, prep: dict | str | None = "auto", **options: Any) -> dict:
+        """What preparation settings would do to each column. Nothing is trained or stored."""
+        from .features import preview
+
+        return preview(self.store, model, prep, **options)
+
     def train(self, model: str, **options: Any) -> dict:
         from .training import train
 

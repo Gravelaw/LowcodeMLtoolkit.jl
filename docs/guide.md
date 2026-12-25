@@ -135,6 +135,31 @@ p.compare(a, b)
 
 **Choose the split that matches real use.** Give a column the role `group` (patient, well, customer) and its rows stay together. Give a column the role `time` and validation rows always come after the training rows. The split then follows the role unless you name another strategy.
 
+**Prepare the columns.** Missing numbers are filled, labels are encoded and numbers are scaled without asking. For more, let the training rows decide, or set it yourself. Look first:
+
+```python
+p.preview_prep("logistic")  # what automatic preparation would do to each column
+a = p.train("logistic", prep="auto")
+b = p.train("logistic", prep={"outliers": "iqr", "columns": {"Fare": {"transform": "power"}}})
+a["preparation"]  # what was done, and in how many folds each column was kept
+```
+
+| Setting | Values | What it does |
+| --- | --- | --- |
+| `outliers` | `keep`, `iqr`, `far`, `percentile` | pulls extreme numbers in to a limit: 1.5 or 3 times the middle range, or the outer 1% |
+| `transform` | `none`, `auto`, `power` | pulls in a long tail (Yeo-Johnson); `auto` only for skewed columns; trees ignore it |
+| `bins` | 0, or 2 to 20 | puts a number in groups of about equal size |
+| `categories` | `labels`, `target`, `auto` | one column per label, or the average target per label; `auto` averages above 20 labels |
+| `text` | `auto`, `words`, `labels` | counts words (TF-IDF); `auto` for columns that hold sentences |
+| `interactions` | 0 to 50 | adds up to this many products of two numbers, if they add something |
+| `select` | `all`, `auto`, a number | drops constants, near copies and columns that do no better than a shuffled copy; or keeps the best few |
+| `pca` | a share or a number | mixes the numbers into fewer components |
+| `numeric_missing`, `missing_flag`, `scale`, `max_categories`, `max_words` | | filling, marking, scaling, and how many labels and words to keep |
+
+`outliers`, `transform`, `bins`, `categories`, `text` and `numeric_missing` can differ per column. A free text column needs the role `feature`. On the command line: `lowcodeml prepare logistic --auto-prep`, then `lowcodeml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+
+Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
+
 **Check for leakage.** `lowcodeml profile passengers --scoring-table new` warns about columns that nearly equal the target, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
 **Join before you split.** Make the training table with `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same query, so import them and run it on those tables.
