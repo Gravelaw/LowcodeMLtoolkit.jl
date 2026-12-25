@@ -318,3 +318,12 @@ def test_from_the_command_line(store, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["spec"]["prep"]["columns"] == {
         "income": {"transform": "power"}
     }
+
+
+def test_groups_and_unusual_rows_take_the_settings_that_need_no_target(store):
+    settings = {"outliers": "far", "transform": "auto", "columns": {"visits": {"bins": 4}}}
+    found = store.find_unusual("shop", prep=settings, features=["age", "income", "visits"])
+    assert found["spec"]["prep"]["columns"] == {"visits": {"bins": 4}}
+    for wrong in ({"pca": 2}, {"select": "auto"}, {"columns": {"shop": {"categories": "target"}}}):
+        with pytest.raises(core.PipelineError, match="only works when a model learns a target"):
+            store.find_groups("shop", prep=wrong)

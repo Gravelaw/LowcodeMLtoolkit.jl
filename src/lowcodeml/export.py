@@ -13,7 +13,8 @@ from .project import Store, read_json, replace, write_json
 from .scoring import Scorer, score_file
 from .training import get_run, get_split
 
-RUN_SCRIPT = '''\
+# Both scripts are templates: names in single braces are filled in, double braces stay.
+SCRIPT_START = '''\
 """Reproduce {label} (run {run}) of project "{project}" from the data files.
 
     uv run run.py        or: pip install . && python run.py
@@ -43,8 +44,10 @@ if pipeline.sha256_file(train_file) != plan["train"]["sha256"]:
 
 # 2. Read every row, apply the chosen types and the table steps.
 rows = pipeline.scan(train_file, plan["train"]["dialect"])
-table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], spec["target"], code)
+table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["target"], code)
 
+'''
+SPLIT_AGAIN = """\
 # 3. Recreate the split: the same rows are set aside for the test.
 folds = pipeline.assign_folds(table, spec["split"], spec["target"])
 if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), folds) != expected["split_checksum"]:
@@ -53,17 +56,8 @@ table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
     pipeline.pl.col(pipeline.FOLD) != pipeline.TEST
 )
 
-# 4. Cross-validate. Preparation is learned from the training rows of each fold.
-scores, *_ = pipeline.cross_validate(table, spec)
-problems = 0
-for metric, value in pipeline.summarize(scores).items():
-    before = expected["validation"][metric]["mean"]
-    same = abs(value["mean"] - before) <= 1e-9 * max(1.0, abs(before))
-    problems += not same
-    print(f"{{metric:10}} {{value['mean']:.6f}}  {{'matches the run' if same else f'DIFFERS from {{before:.6f}}'}}")
-
-# 5. Refit on all development rows and predict.
-fitted = pipeline.fit_pipeline(table, spec)
+"""
+SCORE_AGAIN = """\
 if plan["score"]:
     new_rows = pipeline.load_for_scoring(HERE / "data" / plan["score"]["file"], plan["score"]["dialect"], spec, code)
     predictions, _ = pipeline.predictions_table(fitted, new_rows, plan["score"]["output"])
@@ -78,7 +72,50 @@ if problems:
     print("Byte-identical results are promised for the same package versions, operating system and processor type:")
     print(json.dumps(expected["environment"], indent=2))
 sys.exit(1 if problems else 0)
-'''
+"""
+RUN_SCRIPT = (
+    SCRIPT_START
+    + SPLIT_AGAIN
+    + """\
+# 4. Cross-validate. Preparation is learned from the training rows of each fold.
+scores, *_ = pipeline.cross_validate(table, spec)
+problems = 0
+for metric, value in pipeline.summarize(scores).items():
+    before = expected["validation"][metric]["mean"]
+    same = abs(value["mean"] - before) <= 1e-9 * max(1.0, abs(before))
+    problems += not same
+    print(f"{{metric:10}} {{value['mean']:.6f}}  {{'matches the run' if same else f'DIFFERS from {{before:.6f}}'}}")
+
+# 5. Refit on all development rows and predict.
+fitted = pipeline.fit_pipeline(table, spec)
+"""
+    + SCORE_AGAIN
+)
+PATTERN_SCRIPT = (
+    SCRIPT_START
+    + """\
+# 3. Leave out the rows that were set aside for a test, if there were any.
+if spec["split"]:
+    folds = pipeline.assign_folds(table, spec["split"], plan["target"])
+    table = table.filter(pipeline.pl.Series(folds != pipeline.TEST))
+if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), 0.0 * table[pipeline.ROW].to_numpy()) != expected["rows_checksum"]:
+    sys.exit("The rows differ from the original run.")
+
+# 4. Learn from all rows, then again from random halves to see how stable the answer is.
+fitted = pipeline.fit_pipeline(table, spec)
+problems = 0
+for metric, value in pipeline.summarize(pipeline.check_patterns(table, spec, fitted)).items():
+    before = expected["validation"][metric]["mean"]
+    same = abs(value["mean"] - before) <= 1e-9 * max(1.0, abs(before))
+    problems += not same
+    print(f"{{metric:10}} {{value['mean']:.6f}}  {{'matches the run' if same else f'DIFFERS from {{before:.6f}}'}}")
+answers, _ = pipeline.predictions_table(fitted, table, "both")
+pipeline.write_csv(answers, HERE / "answers.csv")
+print(f"answers.csv: {{answers.height}} rows")
+
+"""
+    + SCORE_AGAIN
+)
 
 README = """\
 # {label}
@@ -87,7 +124,7 @@ Exported from the lowcodeml project "{project}", run {run}. It does not need low
 
     uv run run.py
 
-The script reads `data/`, repeats the split, validation and training, and {what}.
+The script reads `data/`, repeats the training and its checks, and {what}.
 It ends with exit code 0 only if everything matches the original run.
 
 | File | What it is |
@@ -138,7 +175,8 @@ def export_run(
 
 
 def _build(store: Store, run: dict, out: Path, score_table: str | None, output: str, contract) -> list[str]:
-    split = get_split(store, run["split"])
+    pattern = run["task"] in core.PATTERN_TASKS
+    split = run if pattern else get_split(store, run["split"])
     source = store.path / "runs" / run["id"]
     (out / "data").mkdir(parents=True)
     spec = read_json(source / "model.json")["spec"]
@@ -151,6 +189,8 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
         "spec": spec,
         "types": split["types"],
         "steps": split["steps"],
+        # Without a split, rows with a missing target were used too.
+        "target": split["target"] if run["split"] else None,
         "train": {
             "file": train_name,
             "sha256": core.sha256_file(out / "data" / train_name),
@@ -159,7 +199,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
         },
         "score": None,
         "expected": {
-            "split_checksum": split["checksum"],
+            **({"rows_checksum": run["rows_checksum"]} if pattern else {"split_checksum": split["checksum"]}),
             "validation": run["summary"],
             "environment": run["environment"],
         },
@@ -190,7 +230,8 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
     write_json(out / "pipeline.json", plan)
     names = {"label": run["label"], "run": run["id"], "project": store.manifest()["name"]}
     what = "writes the same `predictions.csv`" if score_table else "checks the validation scores"
-    (out / "run.py").write_text(RUN_SCRIPT.format(**names), encoding="utf-8", newline="\n")
+    script = PATTERN_SCRIPT if pattern else RUN_SCRIPT
+    (out / "run.py").write_text(script.format(**names), encoding="utf-8", newline="\n")
     (out / "README.md").write_text(README.format(**names, what=what), encoding="utf-8", newline="\n")
     (out / "pyproject.toml").write_text(_pyproject(run), encoding="utf-8", newline="\n")
     files = sorted(p for p in out.rglob("*") if p.is_file())

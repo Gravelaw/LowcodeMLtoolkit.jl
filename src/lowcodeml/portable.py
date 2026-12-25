@@ -987,6 +987,8 @@ def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.ra
     if power:
         full = _bend(full, power)
     scale = bool(own["scale"]) and not tree
+    if model in PATTERNS and column.dtype == pl.Boolean:  # stays 0/1 like labels, or it would outweigh them
+        scale = False
     spread = float(np.std(full)) if scale else 1.0
     return {
         "name": name,
@@ -1782,6 +1784,8 @@ def fit_pipeline(
 
     `state` is a preparation already learned from the same rows with the same settings, to save time.
     """
+    if spec["task"] in PATTERN_TASKS:
+        return fit_patterns(df, spec, mask)
     target = df[spec["target"]] if mask is None else df[spec["target"]].filter(pl.Series(mask))
     y = encode_target(target, spec)
     if spec["task"] == "classification" and len(np.unique(y)) < 2:
@@ -1812,8 +1816,11 @@ def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = N
     """Predicted probability of the positive class, or predicted value. Also reports unseen labels.
 
     With three or more classes: a table with one probability per class, in the order of `classes`.
+    Without a target: how well each row fits each group, or how unusual each row is.
     """
     x, unseen = apply_prep(df, fitted["prep"], mask)
+    if fitted["spec"]["task"] in PATTERN_TASKS:
+        return predict_patterns(fitted["model"], x), unseen
     if is_multiclass(fitted["spec"]):
         out = np.zeros((x.shape[0], len(fitted["spec"]["classes"])))
         out[:, fitted["model"]["seen"]] = predict_model(fitted["model"], x)
@@ -1930,7 +1937,9 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
     target, columns = spec["target"], []
     if spec.get("id"):
         columns.append(df[spec["id"]])
-    if spec["task"] == "classification":
+    if spec["task"] in PATTERN_TASKS:
+        columns += _pattern_columns(values, spec, output)
+    elif spec["task"] == "classification":
         label = predicted_labels(values, spec)
         if spec["target_type"] == "integer":
             label = label.cast(pl.Int64)
@@ -2001,3 +2010,290 @@ def summarize(scores: list[dict[str, float]]) -> dict[str, dict[str, float]]:
                 "sd": float(np.std(values, ddof=1)) if len(values) > 1 else 0.0,
             }
     return out
+
+
+# ---------------------------------------------------------------- patterns: no target to predict
+
+PATTERN_TASKS = {"clustering": "groups of similar rows", "anomaly": "unusual rows"}
+PATTERNS: dict[str, dict] = {
+    "kmeans": {
+        "label": "Groups around a centre (k-means)",
+        "task": "clustering",
+        "params": {"groups": None},
+        "measure": "group_distance",
+    },
+    "gaussian_mixture": {
+        "label": "Overlapping groups (Gaussian mixture)",
+        "task": "clustering",
+        "params": {"groups": None},
+        "measure": "group_probability",
+    },
+    "distance": {
+        "label": "Far from the average row (Mahalanobis distance)",
+        "task": "anomaly",
+        "params": {},
+        "measure": "score",
+    },
+    "isolation_forest": {
+        "label": "Easy to separate from the rest (isolation forest)",
+        "task": "anomaly",
+        "params": {"trees": 200, "rows_per_tree": 256},
+        "measure": "score",
+    },
+}
+MAX_GROUPS = 50
+FIT_ROWS = 200_000  # groups and distances are learned from at most this many rows; every row gets an answer
+CHECK_ROWS = 5_000  # the silhouette compares every pair of rows
+CHECK_ROWS_ANOMALY = 50_000
+WIDE = 300  # matrix columns; the size of these models grows with the square of it
+BLOCK = 65_536
+
+
+def check_pattern(name: str, task: str, params: dict) -> dict:
+    """Fill in defaults and reject unknown methods and settings."""
+    allowed = [k for k, m in PATTERNS.items() if m["task"] == task]
+    if name not in allowed:
+        raise PipelineError(
+            f"Method '{name}' does not find {PATTERN_TASKS[task]}. Use one of: {', '.join(allowed)}."
+        )
+    defaults = PATTERNS[name]["params"]
+    if unknown := set(params) - set(defaults):
+        raise PipelineError(
+            f"{PATTERNS[name]['label']} has no setting {', '.join(sorted(unknown))}. "
+            f"Settings: {', '.join(defaults) or 'none'}."
+        )
+    params = {**defaults, **params}
+    limits = {"groups": (2, MAX_GROUPS), "trees": (10, 2000), "rows_per_tree": (16, 65_536)}
+    for key, value in params.items():
+        low, high = limits[key]
+        if key == "groups" and value is None:  # chosen from the data before the fit
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise PipelineError(f"{key} must be a whole number from {low:,} to {high:,}.")
+    return params
+
+
+def some_rows(n: int, limit: int, seed: int) -> np.ndarray:
+    """At most `limit` row positions, in order. The same ones each time for one seed."""
+    if n <= limit:
+        return np.arange(n)
+    return np.sort(np.random.default_rng(seed).choice(n, limit, replace=False))
+
+
+def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> dict:
+    """Learn preparation and groups, or what a usual row looks like. No target is involved."""
+    state = fit_prep(df, spec["features"], spec["prep"], spec["model"], mask)
+    x, _ = apply_prep(df, state, mask)
+    if x.shape[1] == 0 or not np.any(np.ptp(x, axis=0) > 0):
+        raise PipelineError("Every row has the same values in these columns, so there is nothing to find.")
+    params = check_pattern(spec["model"], spec["task"], spec["params"])
+    if spec["model"] in ("gaussian_mixture", "distance") and x.shape[1] > WIDE:
+        raise PipelineError(
+            f"These inputs become {x.shape[1]:,} columns after encoding; this method takes at most {WIDE}. "
+            "Leave out columns with many labels, or use k-means or an isolation forest."
+        )
+    model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"])
+    if spec["task"] == "clustering":
+        return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
+    share = float(spec["share"])
+    if not 0 < share < 0.5:
+        raise PipelineError("The share of unusual rows must be above 0 and below 0.5.")
+    scores = predict_patterns(model, x)
+    count = min(max(1, round(len(scores) * share)), len(scores))
+    threshold = float(np.partition(scores, len(scores) - count)[len(scores) - count])
+    spec = {**spec, "params": params, "threshold": threshold}
+    return {"format": FORMAT, "spec": spec, "prep": state, "model": model}
+
+
+def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int) -> dict:
+    from threadpoolctl import threadpool_limits
+
+    with threadpool_limits(threads), warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        if name == "isolation_forest":
+            return _fit_forest(params, x, seed)
+        rows = x[some_rows(len(x), FIT_ROWS, seed)].astype(np.float64)
+        if name == "distance":
+            from sklearn.covariance import LedoitWolf
+
+            found = LedoitWolf().fit(rows)
+            whiten = np.linalg.inv(np.linalg.cholesky(found.covariance_)).T
+            return {
+                "kind": "distance",
+                "center": found.location_.tolist(),
+                "whiten": whiten.tolist(),
+                "notes": [],
+            }
+        k = params["groups"]
+        if k is None:
+            raise PipelineError("Choose the number of groups.")
+        different = len(np.unique(rows, axis=0)) if len(rows) <= 100_000 else k
+        if different < k:
+            raise PipelineError(f"There are only {different} different rows, too few for {k} groups.")
+        if name == "kmeans":
+            from sklearn.cluster import KMeans
+
+            found = KMeans(k, n_init=10, random_state=seed).fit(rows)
+            order = np.argsort(
+                -np.bincount(found.labels_, minlength=k), kind="stable"
+            )  # group 1 is the largest
+            return {"kind": "centers", "centers": found.cluster_centers_[order].tolist(), "notes": []}
+        from sklearn.mixture import GaussianMixture
+
+        # The added variance keeps a group from closing in on a yes/no column that never varies inside it.
+        found = GaussianMixture(k, reg_covar=0.01, n_init=3, max_iter=300, random_state=seed).fit(rows)
+        order = np.argsort(-np.bincount(found.predict(rows), minlength=k), kind="stable")
+        late = any("converge" in str(w.message) for w in caught)
+        return {
+            "kind": "mixture",
+            "weights": found.weights_[order].tolist(),
+            "centers": found.means_[order].tolist(),
+            "whiten": found.precisions_cholesky_[order].tolist(),
+            "bic": float(found.bic(rows)),
+            "notes": ["The groups did not fully settle. Try fewer groups."] if late else [],
+        }
+
+
+def _path_length(rows: np.ndarray) -> np.ndarray:
+    """Average number of splits needed to separate one of `rows` random rows."""
+    rows = np.asarray(rows, dtype=np.float64)
+    many = np.maximum(rows, 3)
+    usual = 2 * (np.log(many - 1) + np.euler_gamma) - 2 * (many - 1) / many
+    return np.where(rows <= 1, 0.0, np.where(rows <= 2, 1.0, usual))
+
+
+def _fit_forest(params: dict, x: np.ndarray, seed: int) -> dict:
+    from sklearn.ensemble import IsolationForest
+
+    size = min(params["rows_per_tree"], len(x))
+    forest = IsolationForest(n_estimators=params["trees"], max_samples=size, random_state=seed).fit(x)
+    trees, steps = [], 0
+    for estimator in forest.estimators_:
+        tree = estimator.tree_
+        leaf, own = tree.children_left < 0, np.arange(tree.node_count)
+        depth = np.zeros(tree.node_count)
+        for node in np.flatnonzero(~leaf):  # parents come before their children
+            depth[[tree.children_left[node], tree.children_right[node]]] = depth[node] + 1
+        steps = max(steps, int(depth.max()))
+        trees.append(
+            {  # a leaf points to itself, so a row can take the same number of steps in every tree
+                "feature": np.where(leaf, 0, tree.feature).tolist(),
+                "threshold": np.where(leaf, 0.0, tree.threshold).tolist(),
+                "left": np.where(leaf, own, tree.children_left).tolist(),
+                "right": np.where(leaf, own, tree.children_right).tolist(),
+                "length": (depth + _path_length(tree.n_node_samples)).tolist(),
+            }
+        )
+    return {"kind": "forest", "trees": trees, "steps": steps, "usual": float(_path_length(size)), "notes": []}
+
+
+def predict_patterns(model: dict, x: np.ndarray) -> np.ndarray:
+    """For groups: a table with one number per group, the highest where the row belongs. That is the
+    probability of the group, or minus the distance to its centre. For unusual rows: a score, higher is
+    more unusual. A row gets the same answer alone or in a batch of millions."""
+    parts = [_predict_block(model, x[i : i + BLOCK]) for i in range(0, max(len(x), 1), BLOCK)]
+    return np.concatenate(parts)
+
+
+def _predict_block(model: dict, x: np.ndarray) -> np.ndarray:
+    if model["kind"] == "forest":
+        return _forest_scores(model, x)
+    x = x.astype(np.float64)
+    if model["kind"] == "distance":
+        return np.sqrt(_squares(x, model["center"], model["whiten"]))
+    if model["kind"] == "centers":
+        return -np.sqrt(np.column_stack([_squares(x, c, None) for c in model["centers"]]))
+    logs = []
+    for weight, center, whiten in zip(model["weights"], model["centers"], model["whiten"], strict=True):
+        spread = float(np.sum(np.log(np.diag(whiten)))) - 0.5 * len(center) * math.log(2 * math.pi)
+        logs.append(math.log(max(weight, 1e-300)) + spread - 0.5 * _squares(x, center, whiten))
+    logs = np.column_stack(logs)
+    odds = np.exp(logs - logs.max(axis=1, keepdims=True))
+    return odds / odds.sum(axis=1, keepdims=True)
+
+
+def _squares(x: np.ndarray, center: list, whiten: list | None) -> np.ndarray:
+    """Squared distance to a centre. Column by column, because matrix products depend on the batch size."""
+    total = np.zeros(len(x))
+    if whiten is None:
+        for j, middle in enumerate(center):
+            total += (x[:, j] - middle) ** 2
+        return total
+    for j in range(len(center)):  # `whiten` is upper triangular
+        part = np.zeros(len(x))
+        for i in range(j + 1):
+            if whiten[i][j]:
+                part += (x[:, i] - center[i]) * whiten[i][j]
+        total += part**2
+    return total
+
+
+def _forest_scores(model: dict, x: np.ndarray) -> np.ndarray:
+    x, rows, total = x.astype(np.float32), np.arange(len(x)), np.zeros(len(x))
+    if not 0 <= model["steps"] <= 64:
+        raise PipelineError("The model file is damaged.", "integrity")
+    try:
+        for tree in model["trees"]:
+            feature, threshold = np.array(tree["feature"]), np.array(tree["threshold"])
+            left, right, node = (
+                np.array(tree["left"]),
+                np.array(tree["right"]),
+                np.zeros(len(x), dtype=np.int64),
+            )
+            for _ in range(model["steps"]):
+                node = np.where(x[rows, feature[node]] <= threshold[node], left[node], right[node])
+            total += np.array(tree["length"])[node]
+    except IndexError as error:
+        raise PipelineError("The model file is damaged.", "integrity") from error
+    return 2.0 ** (-total / (len(model["trees"]) * max(model["usual"], 1e-12)))
+
+
+def group_numbers(values: np.ndarray) -> np.ndarray:
+    """The group of each row, counted from 1."""
+    return values.argmax(axis=1) + 1
+
+
+def _pattern_columns(values: np.ndarray, spec: dict, output: str) -> list[pl.Series]:
+    """`label`: the group, or yes/no. `probability`: the number behind it. `both`: the two together."""
+    name, measure = spec["target"], PATTERNS[spec["model"]]["measure"]
+    if spec["task"] == "clustering":
+        answer, number = group_numbers(values), np.abs(values.max(axis=1))
+    else:
+        answer, number = values >= spec["threshold"], values
+        measure = f"{name}_{measure}"
+    found = {"label": pl.Series(name, answer), "probability": pl.Series(measure, number)}
+    return list(found.values()) if output == "both" else [found[output]]
+
+
+def check_patterns(df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, repeats: int = 5) -> list[dict]:
+    """How much the answer depends on which rows were seen: learn again from random halves of the rows.
+
+    `stability` compares both answers for the same rows. For groups it is the adjusted Rand index: 1 is the
+    same grouping, 0 is chance. For unusual rows it is the share of flagged rows that both flag.
+    `silhouette` says how much closer rows are to their own group than to the next one, from -1 to 1.
+    """
+    from sklearn.metrics import adjusted_rand_score, silhouette_score
+
+    groups, seed, n = spec["task"] == "clustering", spec["seed"], df.height
+    sample = df[some_rows(n, CHECK_ROWS if groups else CHECK_ROWS_ANOMALY, seed)]
+    x, _ = apply_prep(sample, fitted["prep"])
+    usual = predict_patterns(fitted["model"], x)
+    rounds = []
+    for number in range(repeats):
+        rng = np.random.default_rng([seed, number])
+        half = np.zeros(n, dtype=bool)
+        half[rng.choice(n, min(n // 2, FIT_ROWS), replace=False)] = True
+        again, _ = predict_pipeline(fit_patterns(df, {**spec, "seed": seed + number + 1}, half), sample)
+        if groups:
+            first, second = group_numbers(usual), group_numbers(again)
+            scores = {"stability": float(adjusted_rand_score(first, second))}
+            several = 1 < len(np.unique(second)) < len(second)
+            scores["silhouette"] = float(silhouette_score(x, second)) if several else 0.0
+        else:
+            count = max(1, round(len(usual) * spec["share"]))
+            first, second = (set(np.argsort(-v, kind="stable")[:count].tolist()) for v in (usual, again))
+            scores = {"stability": len(first & second) / len(first | second)}
+        rounds.append(scores)
+        if on_round:
+            on_round(number + 1, repeats)
+    return rounds

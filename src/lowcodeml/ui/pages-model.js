@@ -8,6 +8,7 @@ const METRIC = {
   log_loss: ["Log loss", "how far the predicted chances are from what happened"], roc_auc: ["ROC AUC", "how often a yes is ranked above a no"], pr_auc: ["PR AUC", "precision over all thresholds, useful when yes is rare"],
   brier: ["Brier score", "average squared error of the chances"], accuracy: ["Accuracy", "share of right answers"], f1: ["F1", "balance of precision and recall"], precision: ["Precision", "share of predicted yes that is right"], recall: ["Recall", "share of real yes that is found"],
   roc_auc_macro: ["ROC AUC, average of classes", "how often a row of a class is ranked above the others"], balanced_accuracy: ["Balanced accuracy", "share of right answers, every class counts the same"], f1_macro: ["F1, average of classes", "balance of precision and recall, every class counts the same"],
+  silhouette: ["Silhouette", "how much closer rows are to their own group than to the next"], stability: ["Stability", "how alike the answers are when learned from other rows"],
   rmse: ["RMSE", "typical error, large errors count more"], mae: ["MAE", "average error"], r2: ["R²", "share of variation explained"], rmsle: ["RMSLE", "typical relative error"],
 };
 export const metricName = (m) => METRIC[m]?.[0] ?? m;
@@ -385,7 +386,7 @@ function scoreTest(app, run, rows) {
   ], [closer("Cancel")]);
 }
 
-function register(app, run) {
+export function register(app, run) {
   const name = input(app.view.models[0]?.name ?? app.id.replace(/[^A-Za-z0-9 _-]/g, ""), { required: true });
   const { close } = dialog(`Register run ${run.id}`, form("Register", async (say) => {
     const made = await app.run("register", { run_id: run.id, name: name.value }, `Register ${name.value}`, { say, at: app.address("deploy") });
@@ -396,7 +397,7 @@ function register(app, run) {
   }, h("p", null, "Makes a numbered version that never changes, with checksums, known answers and a model card."), field("Model name", name)), [closer("Cancel")]);
 }
 
-function exportRun(app, run) {
+export function exportRun(app, run) {
   const others = Object.keys(app.view.tables).filter((t) => t !== run.table), made = h("div");
   const scored = select([["", "Only the validation scores"], ...others.map((t) => [t, `Also predictions for "${t}"`])], "");
   dialog(`Export run ${run.id} as Python`, [form("Export", async (say) => {
