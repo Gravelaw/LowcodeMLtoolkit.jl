@@ -163,6 +163,16 @@ def describe(column: pl.Series) -> dict:
     }
 
 
+def _bar_edges(order: np.ndarray, unique: int) -> np.ndarray:
+    """At most 20 bars of one width. For whole numbers each bar holds as many possible values as the next one: with
+    any other width some bars would hold one value and some two, which looks like a step in the data."""
+    low, high = order[0], order[-1]
+    if unique < 2 or high - low >= 2**52 or (order != np.floor(order)).any():
+        return np.histogram_bin_edges(order[[0, -1]], bins=min(20, unique) if unique > 1 else 1)
+    each = max(1, int(np.ceil((high - low + 1) / 20)))
+    return low - 0.5 + each * np.arange(int(np.ceil((high - low + 1) / each)) + 1)
+
+
 def _describe_numbers(present: pl.Series) -> dict:
     """Sorts once, and reads the quantiles, the bars and the number of different values from that."""
     values = present.cast(pl.Float64).to_numpy()
@@ -175,7 +185,7 @@ def _describe_numbers(present: pl.Series) -> dict:
     if sd:
         z = (values - mean) / sd
         skew = float(np.mean(z * z * z))
-    edges = np.histogram_bin_edges(order[[0, -1]], bins=min(20, unique) if unique > 1 else 1)
+    edges = _bar_edges(order, unique)
     below = np.append(np.searchsorted(order, edges[:-1], side="left"), len(order))
     return {
         "unique": unique,

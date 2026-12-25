@@ -893,7 +893,8 @@ def _questions(app: Server) -> None:
     def month_filters(
         project: Project, table: Table, date_column: Annotated[str | None, Field()] = None
     ) -> dict:
-        """Ready filters for every month in the data and for the last two full ones, for explain_change."""
+        """Ready filters for every month, quarter and year in the data and for the last two full months, for
+        explain_change."""
         return app.act(project, "last_periods", table=table, date_column=date_column)
 
     @app.tool("Explain a change")
@@ -971,12 +972,19 @@ def _questions(app: Server) -> None:
         outcome: str,
         factors: list[str],
         cluster: Annotated[str | None, Field(description="Column of rows that are not independent")] = None,
+        references: Annotated[
+            dict[str, str] | None,
+            Field(
+                description="{factor: label} the other labels are compared with. Usually placebo or control, "
+                "if there is one, or the most common label"
+            ),
+        ] = None,
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """The effect of each factor with the others held equal, with intervals. Logistic for yes/no. It is
         logged. To predict new rows use train_model."""
-        options = {"cluster": cluster, "where": where, "family": family}
+        options = {"cluster": cluster, "references": references, "where": where, "family": family}
         return app.act(project, "regression", table=table, outcome=outcome, factors=factors, **options)
 
     @app.tool("List the tests done", reads=True)
@@ -1109,7 +1117,8 @@ def _finding(app: Server, project: str, tool: str, arguments: dict) -> dict:
         "method": result.get("method"),
         "notes": [c["detail"] for c in result.get("checks", []) if not c["ok"]]
         + result.get("warnings", [])
-        + result.get("notes", []),
+        + result.get("notes", [])
+        + ([result["doubt"]] if result.get("doubt") else []),
         "code": arguments.get("sql") or result.get("code"),
     }
     if tool in ("query", "summarize"):

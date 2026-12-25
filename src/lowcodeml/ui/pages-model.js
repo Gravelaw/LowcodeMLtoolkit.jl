@@ -527,8 +527,12 @@ function manyRows(app, run, keep) {
       const tone = (level) => (level == null ? "--c-rest" : level < 1 / 3 ? "--c1" : level > 2 / 3 ? "--c2" : "--c-rest");
       const lanes = shown.map((f) => ({ label: f.feature, points: f.pushes.map((push, i) => ({ x: push, tone: tone(f.levels?.[i]), tip: `${f.feature} = ${wordOf(f.values[i])}\npush ${num(push, 3)}\n${name(r, i)}` })) }));
       const text = `Every dot is a row. Right of the line, the column raises ${about}; left of it, the column lowers it.`;
-      return [chart({ title, keep: keep(title, text, scope(r), r.notes), svg: swarm(title, lanes, `Push (${unit})`), legend: legendOf([["Low value", "--c1"], ["Middle, label or missing", "--c-rest"], ["High value", "--c2"]]),
-        data: { columns: [{ key: "feature", label: "Column" }, { key: "average_push", label: `Average size (${unit})`, num: true, sort: true }, { key: "direction", label: "Value against push (−1 to 1)", num: true }], rows: r.features }, note: `${text} ${from(r)}` })];
+      return [chart({ title, keep: keep(title, text, scope(r), r.notes), svg: swarm(title, lanes, `Push (${unit})`), legend: legendOf([["Low value", "--c1"], ["Middle value, or a label: point at a dot", "--c-rest"], ["High value", "--c2"]]),
+        data: { columns: [{ key: "feature", label: "Column" }, { key: "average_push", label: `Average size (${unit})`, num: true, sort: true }, { key: "direction", label: "Value against push (−1 to 1)", num: true }], rows: r.features }, note: `${text} ${from(r)}` }),
+        ...shown.filter((f) => f.kind === "label").slice(0, 3).map((f) => h("p", null, button(`Show the labels of ${f.feature}`, () => {
+          [view.value, column.value] = ["column", f.feature];
+          draw();
+        }, "text")))];
     },
     map(r, unit, about) {
       if (!r.map) return [h("p", null, "No column changes the prediction.")];

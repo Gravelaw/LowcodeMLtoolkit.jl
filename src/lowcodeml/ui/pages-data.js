@@ -1,9 +1,9 @@
 // Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
 import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tell, tick, toast, typeWords, url, when } from "./core.js";
-import { bars, chart, histogram } from "./charts.js";
+import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
-import { cleanDialog, cleanFirst, foundWords, lookThrough, prepDialog, prepWords } from "./pages-clean.js";
+import { cleanDialog, cleanFirst, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
 import { combinePage } from "./pages-combine.js";
 import { beforeAfter, changesList, changesOf, saveAsDialog, sinceImport, whereDialog } from "./pages-saved.js";
 import { spacePage } from "./pages-space.js";
@@ -92,6 +92,7 @@ function made(app, name, info, blanks, things) {
   const target = targetOf(info), choose = (at) => () => targetDialog(app, name, at);
   return [
     h("div", { class: "part" }, step(1, made ? "Combined tables" : info.source.inputs ? "SQL query" : info.source.copied ? "Copy" : "File"), h("p", null, info.source.name),
+      info.source.without && notice("warn", `Made without the ${info.source.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${made ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, made && button("Update this table", update)),
       info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.original.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => whereDialog(app, name, () => removeTable(app, name)), "text")),
     h("div", { class: "part" }, step(2, "Clean"), blanks, things,
@@ -277,6 +278,7 @@ function columnsView(app, name, info, measured, tabs) {
   const words = !model ? ROW_WORDS : app.view.task === "forecasting" ? SERIES_WORDS : ROLE_WORDS;
   const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : namesRows(c.column) && app.view.task !== "forecasting" ? "Not used (names the rows)" : model ? (info.left_out[c.column] ? "Not used (from the same rows as the target)" : "Input (automatic)") : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
+  const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
 
   const draw = () => steady(grid, drawAll);
@@ -307,7 +309,7 @@ function columnsView(app, name, info, measured, tabs) {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
       }, "text", { "aria-expanded": String(open.has(c.column)) })), (found.get(c.column) ?? []).map((w) => h("small", { class: "warn", title: w.evidence }, FINDINGS[w.kind] ?? w.kind))] },
-      { key: "type", label: "Type", render: (c) => c.type ? select(typeOptions, now(c).type, (type) => { edit(c, { type }); again(c); }, { "aria-label": `Type of ${c.column}`, ...(edits.get(c.column)?.type ? CHANGED : {}) }) : h("i", null, "calculated") },
+      { key: "type", label: "Type", render: (c) => c.type ? [select(typeOptions, now(c).type, (type) => { edit(c, { type }); again(c); }, { "aria-label": `Type of ${c.column}`, ...(edits.get(c.column)?.type ? CHANGED : {}) }), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },
       { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); role === "target" ? draw() : again(c); }, { "aria-label": `${c.column} is used as`, ...(edits.get(c.column)?.role != null ? CHANGED : {}), class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (f.histogram ? [histogram("", f.histogram, "", true), h("span", { class: "unseen" }, `${num(f.min ?? f.histogram.edges[0])} to ${num(f.max ?? f.histogram.edges.at(-1))}`)] : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
       { key: "missing", label: "Blank", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
@@ -402,7 +404,8 @@ function columnsView(app, name, info, measured, tabs) {
 function detail(app, p, f, warnings = [], c, edit, draw, info) {
   const title = `${f.name} in ${p.table}`, unused = info.roles[c.column] === "ignore";
   const keep = (extra) => app.keep({ title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
-  const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: f.histogram.edges[i], to: f.histogram.edges[i + 1], rows: n }))
+  const ends = f.histogram && binEnds(f.histogram.edges);
+  const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: ends[i][0], to: ends[i][1], rows: n }))
     : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
   return h("div", { class: "form" },
     warnings.map((w) => notice("warn", `${FINDINGS[w.kind] ?? w.kind}. ${w.evidence}`, app.view.task !== "analysis" && !unused && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),

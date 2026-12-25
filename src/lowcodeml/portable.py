@@ -357,13 +357,19 @@ _BRACKETS = re.compile(
 
 
 def _parse_formula(formula: str) -> ast.expr:
-    source = _BRACKETS.sub(lambda m: m.group(1) or f"col({m.group(2)!r})", formula.strip())
+    plain = formula.strip()
+    if plain.startswith("=") and not plain.startswith("=="):  # as in a spreadsheet
+        plain = plain[1:].lstrip()
+    source = _BRACKETS.sub(lambda m: m.group(1) or f"col({m.group(2)!r})", plain)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # a pattern such as "\." is fine here
             return ast.parse(source, mode="eval").body
     except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
-        raise PipelineError(f"Cannot read the formula: {formula[:200]}") from error
+        # A single = outside quotes. In a comparison it has to be two.
+        bare = re.sub(r"\"[^\"]*\"|'[^']*'", '""', plain)
+        hint = " Use == to compare, such as age == 30." if re.search(r"(?<![=!<>])=(?!=)", bare) else ""
+        raise PipelineError(f"Cannot read the formula: {formula[:200]}.{hint}") from error
 
 
 def formula_columns(formula: str) -> set[str]:

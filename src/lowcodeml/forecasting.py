@@ -719,7 +719,7 @@ def time_pattern(
     from statsmodels.tsa.seasonal import STL
     from statsmodels.tsa.stattools import acf
 
-    from .explore import filtered
+    from .explore import doubts, filtered
 
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
@@ -730,20 +730,21 @@ def time_pattern(
         raise PipelineError(f"'{value}' is not a number, so it has no trend.")
     df = lf.select(list(dict.fromkeys(filter(None, (time, value, group))))).collect()
     names: list[str] = []
+    series_total = 0
     if group:
         sizes = df.group_by(pl.col(group).cast(pl.String)).agg(pl.col(value).abs().sum().alias("n"))
-        names = (
-            sizes.drop_nulls(group).sort(["n", group], descending=[True, False])[group].head(500).to_list()
-        )
+        sizes = sizes.drop_nulls(group).sort(["n", group], descending=[True, False])
+        names, series_total = sizes[group].head(500).to_list(), sizes.height
         if series is not None:
             df = df.filter(pl.col(group).cast(pl.String) == series)
             if not df.height:
                 raise PipelineError(f"There is no series '{series}'.", "not_found")
     df = df.drop_nulls([time, value])
+    codes = doubts(df.lazy(), [value])
     if not df.height:
         raise PipelineError("There are no rows with both a date and a value.", "empty")
     period = pf.period_settings(df[time], every)
-    notes, longer = [], None
+    notes, longer = [codes] if codes else [], None
     if gaps == "missing" and period["every"] != "number":
         moments = df[time]
         if isinstance(moments.dtype, pl.Datetime):  # no period is shorter, and far fewer moments are left
@@ -786,6 +787,7 @@ def time_pattern(
         "season_name": pf.EVERY[settings["every"]][1],
         "series": series,
         "names": names,
+        "series_total": series_total,
         "periods": n,
         "filled": share,
         "enough": share >= ENOUGH,
@@ -808,6 +810,7 @@ def time_pattern(
             "chance_limit": None,
             "strength": {"trend": None, "season": None},
             "season_p": None,
+            "season_shown": False,
             "sentence": sentence,
         }
     y = raw
@@ -854,6 +857,7 @@ def time_pattern(
         "chance_limit": float(1.96 / np.sqrt(known.sum())),
         "strength": found,
         "season_p": chance,
+        "season_shown": seasonal and _season_shown(found, chance),
         "sentence": _sentence(measure, settings["every"], trend, found, effects if seasonal else [], chance),
     }
 
@@ -956,6 +960,11 @@ def _wave(y: np.ndarray, season: int) -> float:
     return float(f_distribution.sf(ratio, extra, free))
 
 
+def _season_shown(found: dict, chance: float | None) -> bool:
+    """Whether a season may be called one. The strength alone misleads: noise reaches a third of it."""
+    return found["season"] >= 0.3 and chance is not None and chance < SEASON_LEVEL
+
+
 def _sentence(
     value: str, every: str, trend: np.ndarray, found: dict, effects: list[dict], chance: float | None
 ) -> str:
@@ -967,9 +976,9 @@ def _sentence(
         if found["trend"] >= 0.3
         else f"There is no clear trend in {value}."
     )
-    if effects and found["season"] >= 0.3 and (chance is None or chance >= SEASON_LEVEL):
+    if effects and found["season"] >= 0.3 and not _season_shown(found, chance):
         out += " The averages per season differ, but not more than chance alone can give, so no season is shown to repeat."
-    elif effects and found["season"] >= 0.3:
+    elif effects and _season_shown(found, chance):
         top, bottom = (f(effects, key=lambda e: e["effect"]) for f in (max, min))
         out += (
             f" It repeats with the season: highest at {top['place']} ({top['effect']:+,.4g}), lowest at "

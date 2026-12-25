@@ -261,3 +261,122 @@ def test_pairs_of_groups_are_those_of_scipy():
         found = [difference, difference - reach, difference + reach, p]
         expected = [m[i, j] for m in (whole.statistic, interval.low, interval.high, whole.pvalue)]
         assert found == pytest.approx(expected, rel=1e-12)
+
+
+@pytest.fixture
+def trial(tmp_path):
+    """Labels, yes/no, dates, blanks, a code and awkward names, as a real export has them."""
+    rng, n = np.random.default_rng(5), 600
+    arm = rng.choice(["High dose", "Control", "Low dose"], n, p=[0.5, 0.25, 0.25])
+    better = rng.random(n) < np.where(arm == "Control", 0.3, 0.6)
+    frame = pl.DataFrame(
+        {
+            "ARM": arm,
+            "it's": rng.choice(["007", "7"], n),
+            "smoker": rng.random(n) < 0.4,
+            "day": pl.Series(np.datetime64("2024-01-01") + rng.integers(0, 90, n)).cast(pl.Date),
+            "RACE_CD": rng.integers(1, 7, n),
+            "bmi (kg)": np.round(27 + rng.normal(0, 4, n) + 2 * (arm == "Control"), 1),
+            "visit": rng.integers(0, 60, n).astype(str),
+            "side": np.where(np.arange(n) % 2, "left", "right"),
+            "person": np.arange(n) // 2,
+            "better": better,
+        }
+    ).with_columns(pl.when(pl.col("bmi (kg)") > 22).then("bmi (kg)"))
+    return table(tmp_path, frame)
+
+
+def _run(code: str, trial, monkeypatch) -> dict:
+    monkeypatch.chdir(trial.store.path.parent)
+    names: dict = {}
+    exec(code, names)
+    return names
+
+
+def test_the_code_of_every_test_runs_and_gives_the_numbers_of_the_answer(trial, monkeypatch, capsys):
+    said = lambda: capsys.readouterr().out  # noqa: E731
+    bmi, where = "bmi (kg)", 'day >= "2024-02-01" and [it\'s] == "007"'
+    cases = [
+        trial.compare_groups("t", bmi, "ARM", groups=["Control", "Low dose"], where=where),
+        trial.compare_groups("t", bmi, "smoker"),
+        trial.compare_groups("t", bmi, "side", pair="person"),
+    ]
+    for r in cases:
+        found = _run(r["code"], trial, monkeypatch)["result"]
+        interval = found.confidence_interval()
+        assert (found.pvalue, interval.low) == pytest.approx((r["p"], r["interval"][0]))
+    said()
+    for r, text in (
+        (trial.compare_groups("t", bmi, "smoker", method="rank"), "pvalue="),
+        (trial.compare_groups("t", bmi, "side", pair="person", method="rank"), "pvalue="),
+        (trial.compare_groups("t", bmi, "ARM"), "pvalue="),
+        (trial.relate("t", "ARM", "better"), "pvalue="),
+        (trial.relate("t", bmi, "RACE_CD"), "pvalue="),
+    ):
+        _run(r["code"], trial, monkeypatch)
+        assert float(said().split(text)[1].split(")")[0].split(",")[0].removeprefix("np.float64(")) == (
+            pytest.approx(r["p"])
+        )
+    factors = ["ARM", "it's", "smoker", "day", "RACE_CD"]
+    for r in (
+        trial.regression("t", bmi, factors),
+        trial.regression("t", bmi, ["ARM"], cluster="visit", where=where),
+        trial.regression("t", "better", factors, references={"ARM": "Low dose"}),
+        trial.regression("t", "better", ["ARM"], cluster="visit"),
+    ):
+        model = _run(r["code"], trial, monkeypatch)["model"]
+        for part, numbers in (("estimate", model.params), ("se", model.bse), ("p", model.pvalues)):
+            assert sorted(t[part] for t in r["terms"]) == pytest.approx(sorted(numbers), rel=1e-4, abs=1e-6)
+
+
+def test_labels_are_compared_with_the_untreated_ones(trial):
+    r = trial.regression("t", "better", ["ARM", "it's", "RACE_CD"])
+    assert r["references"]["ARM"] == "Control"  # not the most common one
+    assert "ARM = Control" in r["sentence"]
+    assert [c["check"] for c in r["checks"] if not c["ok"]] == ["a code used as a number"]
+    other = trial.regression("t", "better", ["ARM", "it's", "RACE_CD"], references={"ARM": "High dose"})
+    assert other["references"]["ARM"] == "High dose"
+    # The same model seen from another side counts once, and the log does not hold the label.
+    assert other["repeat_of"] == r["number"]
+    assert "High dose" not in (trial.store.path / "tests.jsonl").read_text()
+    with pytest.raises(PipelineError, match="no label 'Placebo'"):
+        trial.regression("t", "better", ["ARM"], references={"ARM": "Placebo"})
+
+
+def test_a_range_across_zero_is_said_in_words(trial):
+    assert stats.ranged(-9.068, 1.048, -4.01, "lower", "higher") == "95% range: 9.068 lower to 1.048 higher"
+    assert stats.ranged(-9, -1, -4, "lower", "higher") == "95% range 1 to 9"
+    r = trial.compare_groups("t", "bmi (kg)", "ARM")
+    first = min(r["pairs"], key=lambda p: p["p"])
+    assert r["sentence"].startswith("The groups differ (p ")
+    assert f"'{first['first']}' averages" in r["sentence"]
+
+
+def test_codes_spellings_and_repeated_values_are_named(tmp_path):
+    rng = np.random.default_rng(1)
+    order = np.repeat(np.arange(300), 4)
+    p = table(
+        tmp_path,
+        pl.DataFrame(
+            {
+                "order_id": order,
+                "discount": np.where(order < 6, 999.0, 5.0 + order % 7),
+                "price": rng.gamma(2, 5, len(order)),
+                "region": rng.choice(["West", "West", "west", "East"], len(order)),
+            }
+        ),
+    )
+    found = {c["check"]: c["detail"] for c in p.compare_groups("t", "discount", "region")["checks"]}
+    assert "discount is 999 in 24 rows" in found["codes and spellings"]
+    assert '"west" and "West"' in found["codes and spellings"]
+    assert "1,200 rows have only 300 different values of order_id" in found["repeated values"]
+    found = {c["check"] for c in p.compare_groups("t", "price", "region", where='region != "west"')["checks"]}
+    assert not found & {"codes and spellings", "repeated values"}
+    # A logarithm needs amounts above zero.
+    below = pl.DataFrame(
+        {"g": ["a", "b", "c"] * 60, "v": [-1.0] * 90 + [0.1 * i for i in range(88)] + [1e5] * 2}
+    )
+    below.write_parquet(tmp_path / "u.parquet")
+    p.add(tmp_path / "u.parquet", "u")
+    skew = next(c for c in p.compare_groups("u", "v", "g")["checks"] if c["check"] == "skew")
+    assert "logarithm" not in skew["detail"]

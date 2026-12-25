@@ -19,6 +19,11 @@ app.address = (page, query = {}, project = app.id) => {
   const rest = Object.entries(query).filter(([, v]) => v != null && String(v) !== "");
   return `#/${url(project)}/${page}${rest.length ? `?${new URLSearchParams(rest)}` : ""}`;
 };
+/** The address of a page from the menu. Data and Explore stay with the table that was looked at last. */
+app.place = (page, query = {}) => {
+  const { id, name } = app.looked ?? {};
+  return app.address(page, { ...(["data", "explore"].includes(page) && id === app.id && app.view.tables[name] ? { table: name } : {}), ...query });
+};
 /** `words` are read out once the page is there. */
 app.go = (page, query, words = "") => {
   const next = app.address(page, query);
@@ -231,13 +236,14 @@ function bar() {
   const others = app.info.projects.filter((p) => p.id !== id && !p.error).slice(0, 8);
   const waits = id && unsaved(id), names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
   top.dataset.page = app.page ?? "";
+  if (id && app.query.table) app.looked = { id, name: app.query.table };
   top.replaceChildren(...[
     h("div", { class: "first" }, h("a", { class: "brand", href: "#/", "aria-label": "Ithax-ML, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "Ithax-ML")),
       button(icon("menu"), foldMenu, "side", { id: "fold-menu", "aria-label": shut ? "Open the menu" : "Fold the menu", "aria-expanded": String(!shut), "aria-keyshortcuts": "Control+B", title: `${shut ? "Open" : "Fold"} the menu (Ctrl+B)` })),
     id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), " ▾"], `Project ${id}`, "side",
       link(app.address("project"), "Project settings and log", app.page === "project"),
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
-    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
+    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.place(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
       : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
     id && shut && h("div", { class: "rail" }, menu("tables", icon("table", 19), "Tables", "side", h("b", null, "Tables"),
       names.map((n) => link(app.address("data", { table: n }), [n, " ", h("small", null, plural(view.tables[n].rows, "row"))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open)), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
@@ -344,8 +350,8 @@ function jump() {
   const places = [
     ...(Object.keys(app.view.tables).length ? [["page", "Combine tables", app.address("data", { view: "combine" })], ["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
     ["page", "Disk space", app.address("data", { view: "space" })],
-    ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.address(page, query)]) : []),
-    ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.address(key)]),
+    ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.place(page, query)]) : []),
+    ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.place(key)]),
     ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
     ...[...app.view.runs, ...app.view.patterns].map((r) => ["run", `${r.id} ${r.label}`, app.runAddress(r)]),
   ];

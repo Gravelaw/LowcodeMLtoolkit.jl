@@ -82,6 +82,8 @@ const pickOne = (options, wanted = [], onchange) => {
 const math = { "+": "plus", "-": "minus", "*": "times", "/": "divided by" };
 const PARTS = { year: "Year", month: "Month (1 to 12)", day: "Day of the month", weekday: "Day of the week (Monday is 1)", hour: "Hour" };
 
+/** Columns that the import read as percentages. Its note says so; a formula has to know. */
+export const percents = (info) => info.notes.flatMap((n) => n.match(/^'(.+)' is in percent:/)?.[1] ?? []);
 const formulaHelp = (app) => fold("How formulas work", h("p", null, "Use column names as they are, or in square brackets when they contain spaces."),
   h("pre", null, '[Total due] / items\nif_else(age < 18, "child", "adult")\nsignup >= "2024-01-01" and country == "NO"\nextract(Name, ", ([A-Za-z ]+)[.]")'), h("small", null, `Functions: ${app.info.functions.join(", ")}`));
 
@@ -505,8 +507,8 @@ export function cleanDialog(app, name, start = {}) {
       } });
       if (!seen || mine !== asked) return undefined;
       const said = h("div", { role: "alert" });
-      const [lead, ...evidence] = effect(app, name, step, seen);
-      result.replaceChildren(lead, h("div", { class: "row" }, button("Save this fix", async () => {
+      const [lead, ...evidence] = effect(app, name, step, seen), shares = percents(info).filter((c) => step.formula?.includes(c));
+      result.replaceChildren(lead, ...shares.map((c) => h("p", { class: "warn" }, `${c} is in percent: 5 means 5%. Divide it by 100 to calculate with it, such as 1 - ${names(app, c)} / 100.`)), h("div", { class: "row" }, button("Save this fix", async () => {
         try {
           await saveStep(step);
         } catch (error) {

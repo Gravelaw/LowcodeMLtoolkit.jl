@@ -1320,6 +1320,14 @@ section > header > .tools {
 .says > :empty:not([role]) {
   display: none;
 }
+/* The answer below belongs to earlier choices. */
+.stale > :not(.older) {
+  opacity: 0.5;
+  transition: opacity 0.12s;
+}
+.older {
+  font-weight: 600;
+}
 /* Lies over the old answer while the new one is worked out, so nothing jumps. */
 .working {
   position: absolute;
@@ -1395,6 +1403,7 @@ dialog section,
 }
 .pair > .form {
   padding: 16px 18px;
+  background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 10px;
 }

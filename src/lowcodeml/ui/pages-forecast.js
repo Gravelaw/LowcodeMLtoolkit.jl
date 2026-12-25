@@ -1,5 +1,5 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
-import { button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, plural, rowsGone, section, select, table, tick, when } from "./core.js";
+import { aged, button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, plural, rowsGone, section, select, table, tick, when } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { countFits, exportRun, inPlainWords, register, scoreTest, trained } from "./pages-model.js";
 import { testRowsNext } from "./strip.js";
@@ -94,7 +94,16 @@ function axis(...parts) {
   const days = times.map((t) => t.replace(/[ T]00:00:00.*$/, "").replace(/(:\d\d):00(\.0+)?$/, "$1")), months = days.every((t) => /^\d{4}-\d\d-01$/.test(t));
   return [months ? days.map((t) => t.slice(0, 7)) : days, (p) => place.get(String(p.time))];
 }
-const picker = (r, change) => r.names.length > 1 && field("Series", select(r.names, r.series, change, { style: { width: "auto", "max-width": "100%" } }), r.series_total > r.names.length && `The ${r.names.length} largest of ${num(r.series_total)}.`);
+/** A list has room for the largest series. Any other one can be typed. */
+const seriesList = (r, change, first = []) => {
+  const names = r.series && !r.names.includes(r.series) ? [r.series, ...r.names] : r.names, look = { width: "auto", "max-width": "100%" };
+  return [select([...first, ...names], r.series ?? "", change, { "aria-label": "Series", style: look }),
+    r.series_total > r.names.length && [input("", { "aria-label": "Another series", placeholder: "Type another one", style: look, onchange: (e) => {
+      e.stopPropagation();
+      if (e.target.value.trim()) change(e.target.value.trim());
+    } }), h("small", null, `The list has the ${num(r.names.length)} largest of ${num(r.series_total)}.`)]].filter(Boolean);
+};
+const picker = (r, change) => r.names.length > 1 && h("div", { class: "row" }, h("span", null, "Series"), seriesList(r, change));
 
 export function forecastDetail(app, run, metric) {
   const { split_info: rows, explanation: why, curves } = run, { settings } = rows, mine = rows.evaluations.find((e) => e.run === run.id && e.scores), unit = periodWords(settings.every);
@@ -188,7 +197,7 @@ export function trendForm({ app, name, columns, holder }) {
   const every = select(periodChoices(app), ""), combine = select([COMBINE[2], COMBINE[1], COMBINE[3]], (app.view.split?.table === name && app.view.split.settings.combine) || "mean"), gaps = select(GAPS, "missing"), where = input("", { class: "mono", placeholder: 'country == "NO"' });
   let latest = 0, series = null;
   const draw = async () => {
-    const mine = ++latest;
+    const mine = ++latest, late = setTimeout(() => mine === latest && aged(holder, "Working on the new answer. This is the one before it."), 400);
     let shown;
     try {
       const r = await app.act("time_pattern", { table: name, value: value.value, time: time.value, group: group.value || null, series: group.value ? series : null, every: every.value || null, combine: combine.value, gaps: gaps.value, where: where.value.trim() || null });
@@ -202,7 +211,10 @@ export function trendForm({ app, name, columns, holder }) {
     } catch (error) {
       shown = [notice("bad", error.message)];
     }
-    if (mine === latest) holder.replaceChildren(...shown);
+    clearTimeout(late);
+    if (mine !== latest) return;
+    aged(holder);
+    holder.replaceChildren(...shown);
   };
   const change = (event) => {
     if (event.target === group) series = null;
@@ -218,12 +230,13 @@ function patternResult(app, name, r, pick, lengthen) {
   const points = (key) => r.points.map((p) => [at(p), p[key]]), over = { x: eachIs(r.every) || r.time };
   const main = `${about} over time`, season = `What the ${r.season_name || "season"} does to ${about}`, acf = `How ${about} goes with its own past`, rest = `What trend and season do not explain in ${about}`;
   const said = r.measure === r.value ? r.value : r.measure[0].toUpperCase() + r.measure.slice(1), trend = r.enough;
+  const seasonWords = r.season_shown ? `The season explains ${pct(r.strength.season, 0)} of what the trend leaves open.` : "Differences of this size can come from chance.";
   const strong = r.autocorrelation.filter((a) => Math.abs(a.value) > r.chance_limit).length;
   return [
-    section(main, r.names.length > 0 && select([["", "All together"], ...r.names], r.series ?? "", pick, { "aria-label": "Series", style: { width: "auto" } }), h("p", { class: "lead" }, r.sentence), r.longer && h("p", null, button(`Use periods of ${/^\d/.test(r.longer) ? "" : "one "}${r.longer}`, () => lengthen(r.longer), "main")), r.notes.length > 0 && notice("warn", r.notes.join(" ")),
+    section(main, r.names.length > 0 && seriesList(r, pick, [["", "All together"]]), h("p", { class: "lead" }, r.sentence), r.longer && h("p", null, button(`Use periods of ${/^\d/.test(r.longer) ? "" : "one "}${r.longer}`, () => lengthen(r.longer), "main")), r.notes.length > 0 && notice("warn", r.notes.join(" ")),
       chart({ title: main, legend: legendOf([[said, "--ink"], ...(trend ? [["Trend", "--c1"]] : [])]), svg: timeline(main, { times, lines: [{ name: r.measure, tone: "--ink", points: points("value") }, ...(trend ? [{ name: "trend", tone: "--c1", points: points("trend") }] : [])] }, { ...over, y: said }), keep: keep(main), data: { columns: [{ key: "time", label: r.time }, T("value", said), ...(trend ? [T("trend", "Trend"), T("season", "Season"), T("rest", "Left over")] : [])], rows: trend ? r.points : r.points.filter((p) => p.value != null) }, note: `${r.scope.note[0].toUpperCase()}${r.scope.note.slice(1)}. ${num(r.periods)} ${unit}.` })),
     trend && h("div", { class: "pair" },
-      r.effects.length > 0 && h("div", { class: "form" }, h("h3", null, season), chart({ title: season, tableFirst: false, keep: keep(season), svg: r.effects.length > 24 ? timeline(season, { times: r.effects.map((e) => e.place), lines: [{ name: "effect", tone: "--c1", points: r.effects.map((e, i) => [i, e.effect]) }] }, { x: "", y: "Above or below the trend" }) : bars(season, r.effects.map((e) => ({ label: e.place, value: e.effect })), { format: (v) => `${v > 0 ? "+" : ""}${num(v, 3)}` }), data: { columns: [{ key: "place", label: "Part of the season" }, T("effect", "Above or below the trend")], rows: r.effects }, note: `Average distance from the trend. The season explains ${pct(r.strength.season, 0)} of what the trend leaves open.` })),
+      r.effects.length > 0 && h("div", { class: "form" }, h("h3", null, r.season_shown ? season : "No season is shown to repeat"), (r.season_shown ? (one) => one : (one) => fold("Averages per part of the season", one))(chart({ title: season, tableFirst: false, keep: (extra) => keep(season)({ ...extra, text: `${r.sentence} ${seasonWords}` }), svg: r.effects.length > 24 ? timeline(season, { times: r.effects.map((e) => e.place), lines: [{ name: "effect", tone: "--c1", points: r.effects.map((e, i) => [i, e.effect]) }] }, { x: "", y: "Above or below the trend" }) : bars(season, r.effects.map((e) => ({ label: e.place, value: e.effect })), { format: (v) => `${v > 0 ? "+" : ""}${num(v, 3)}` }), data: { columns: [{ key: "place", label: "Part of the season" }, T("effect", "Above or below the trend")], rows: r.effects }, note: `Average distance from the trend. ${seasonWords}` }))),
       r.autocorrelation.length > 0 && h("div", { class: "form" }, h("h3", null, acf), chart({ title: acf, keep: keep(acf), svg: spikes(acf, r.autocorrelation.map((a) => ({ ...a, tip: `${a.lag} ${periodWords(r.every, a.lag)} apart\ncorrelation ${a.value.toFixed(2)}` })), r.chance_limit, { x: `${unit[0].toUpperCase()}${unit.slice(1)} apart`, y: "Correlation" }), data: { columns: [T("lag", "Apart"), T("value", "Correlation")], rows: r.autocorrelation }, note: `Autocorrelation. Bars inside the dashed lines can be chance. ${strong ? "Bars outside them mean that past values help to forecast." : "None is outside, so past values will hardly help to forecast."}` })),
       h("div", { class: "form" }, h("h3", null, rest), chart({ title: rest, keep: keep(rest), svg: timeline(rest, { times, lines: [{ name: "left over", tone: "--c1", points: points("rest") }] }, { ...over, y: "Left over" }, { zero: true }), data: { columns: [{ key: "time", label: r.time }, T("rest", "Left over")], rows: r.points }, note: "A single large spike is an unusual period worth a look." }))),
   ].filter(Boolean);
