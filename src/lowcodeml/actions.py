@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import check, data, explore, export, insight, registry, sql, stats, training
+from . import check, data, explore, export, insight, patterns, registry, sql, stats, training
 from .portable import PipelineError
 from .profile import profile
 from .project import TASKS, Store
@@ -127,6 +127,9 @@ BACKGROUND: dict[str, Callable] = {
     "profile": profile,
     "split": training.make_split,
     "train": training.train,
+    "find_groups": patterns.find_groups,
+    "find_unusual": patterns.find_unusual,
+    "save_result": patterns.save_result,
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,
     "register": registry.register,
@@ -168,7 +171,7 @@ def run_action(store: Store, name: str, params: dict, progress: Progress | None 
         inspect.signature(function).bind(store, **params)
     except TypeError as error:
         raise PipelineError(f"{name}: {error}.", "usage") from error
-    if name == "train":
+    if "progress" in inspect.signature(function).parameters:
         return function(store, progress=progress or training.silent, **params)
     if progress:
         progress("Working", None)

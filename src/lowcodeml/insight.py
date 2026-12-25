@@ -12,11 +12,12 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import patterns
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store
 from .scoring import Scorer
-from .training import get_run
+from .training import get_model_run, get_run, raw_inputs
 
 BACKGROUND_ROWS = 20_000  # rows behind the average that linear models are compared with
 MAX_LABELS = 15
@@ -40,6 +41,8 @@ def explain_row(
     the table the run learned from, without the test rows, or from another `table` with the same columns.
     With three or more classes, `outcome` is the class to explain. The default is the predicted one.
     """
+    if (known := get_run(store, run_id))["task"] in core.PATTERN_TASKS:
+        return _explain_pattern(store, known, id, row, table)
     run, scorer = _open(store, run_id)
     fitted, spec = scorer.fitted, scorer.spec
     if (id is None) == (row is None):
@@ -91,9 +94,34 @@ def explain_row(
     }
 
 
+def _explain_pattern(
+    store: Store, run: dict, id: str | int | None, row: int | None, table: str | None
+) -> dict:
+    """Why a row is unusual. For groups, the profile of the group is the explanation."""
+    if run["task"] == "clustering":
+        raise PipelineError(
+            "Only unusual rows are explained one by one. For groups, read their profile.", "usage"
+        )
+    scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
+    if (id is None) == (row is None):
+        raise PipelineError("Give either the id of the row or its number.", "usage")
+    if id is not None and not scorer.spec["id"]:
+        raise PipelineError("This run has no id column. Give the row number instead.", "usage")
+    if table not in (None, run["table"]):
+        return patterns.explain_unusual(run, scorer.fitted, _find_other(store, scorer, table, id, row), table)
+    rows = patterns.learned_rows(store, run)[ROW]
+    if id is None:
+        rows = rows.filter(rows == row - 1)
+    found = scorer.frame(raw_inputs(store, run, scorer.spec["inputs"], rows).lazy())
+    if id is not None:
+        found = found.filter(pl.col(scorer.spec["id"]).cast(pl.String) == str(id).strip())
+    found = _single(found, id, row, f" among the rows run {run['id']} learned from")
+    return patterns.explain_unusual(run, scorer.fitted, found, run["table"])
+
+
 def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dict]:
     """Validation rows the model got most wrong while they were held out: the first ones worth explaining."""
-    run = get_run(store, run_id)
+    run = get_model_run(store, run_id)
     spec = run["spec"]
     folder = store.path / "runs" / run["id"]
     oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
@@ -205,7 +233,7 @@ def _grid(present: pl.Series, points: int) -> pl.Series:
 
 
 def _open(store: Store, run_id: str | int) -> tuple[dict, Scorer]:
-    run = get_run(store, run_id)
+    run = get_model_run(store, run_id)
     scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
     if run["model"] == "baseline" or not core.prep_names(scorer.fitted["prep"]):
         raise PipelineError("This model gives every row the same answer, so there is nothing to explain.")

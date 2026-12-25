@@ -37,6 +37,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 | `sql.py` | SQL over the project's tables, and what a query may do |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `training.py` | splits, training, comparison, final evaluation |
+| `patterns.py` | groups of similar rows and unusual rows, without a target |
 | `insight.py` | why a run gives its answers: one row, one column |
 | `scoring.py`, `stream.py`, `serve.py` | batch, stream and HTTP scoring, one code path |
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |

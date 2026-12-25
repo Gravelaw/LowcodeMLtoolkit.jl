@@ -202,7 +202,8 @@ export function curve(title, points, labels, ends) {
     points.map((p) => s("circle", { ...(points.length <= 20 ? mark(p.tip) : { "data-tip": p.tip }), cx: x(p.x), cy: y(p.y), r: points.length <= 20 ? 4 : 5, ...(points.length <= 20 ? { style: color("--c1") } : { fill: "transparent" }) })));
 }
 
-export function histogram(title, { edges, counts }, name, small = false) {
+/** With `from`, the bars from that value on get the second colour. */
+export function histogram(title, { edges, counts }, name, small = false, from = Infinity) {
   const height = small ? 34 : 250, dated = typeof edges[0] === "string";
   const top = Math.max(...counts, 1);
   if (small) {
@@ -216,7 +217,7 @@ export function histogram(title, { edges, counts }, name, small = false) {
   return drawing(height, title, parts, counts.map((c, i) => {
     const [a, b] = dated ? [x(i), x(i + 1)] : [x(edges[i]), x(edges[i + 1])];
     const span = dated ? `${edges[i]} to ${edges[i + 1]}` : `${num(edges[i])} to ${num(edges[i + 1])}`;
-    return c > 0 && s("path", { ...mark(`${span}\n${num(c)} rows`), d: barPath(a + 1, y(c), Math.max(b - a - 2, 1), y(0) - y(c), "up"), style: color("--c1") });
+    return c > 0 && s("path", { ...mark(`${span}\n${num(c)} rows`), d: barPath(a + 1, y(c), Math.max(b - a - 2, 1), y(0) - y(c), "up"), style: color(edges[i] >= from ? "--c2" : "--c1") });
   }));
 }
 

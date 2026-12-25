@@ -736,6 +736,17 @@ def get_run(store: Store, run_id: str | int) -> dict:
     return {"id": run_id, **read_json(path)}
 
 
+def get_model_run(store: Store, run_id: str | int) -> dict:
+    """A run that predicts a target. Groups and unusual rows have no right answer to compare with."""
+    run = get_run(store, run_id)
+    if run["task"] in core.PATTERN_TASKS:
+        raise PipelineError(
+            f"Run {run['id']} looks for {core.PATTERN_TASKS[run['task']]} and has no target, so this does not apply.",
+            "no_target",
+        )
+    return run
+
+
 def list_runs(store: Store) -> list[dict]:
     folders = sorted(p.name for p in (store.path / "runs").iterdir() if (p / "run.json").is_file())
     return [get_run(store, name) for name in folders]
@@ -748,7 +759,7 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
     """
     from scipy import stats
 
-    runs = [get_run(store, r) for r in run_ids]
+    runs = [get_model_run(store, r) for r in run_ids]
     if len(runs) < 2:
         raise PipelineError("Choose at least two runs to compare.")
     metric = metric or runs[0]["metric"]
@@ -792,7 +803,7 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
 
 def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dict:
     """Validation scores for each value of a column, for example per hospital or per region."""
-    run = get_run(store, run_id)
+    run = get_model_run(store, run_id)
     oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
     dev = pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
     if column not in dev.collect_schema():
@@ -819,7 +830,7 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
 
 def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     """Score a run on the test rows. Recorded before the rows are opened, so it cannot happen unnoticed."""
-    run = get_run(store, run_id)
+    run = get_model_run(store, run_id)
     folder = store.path / "splits" / run["split"]
     path, lock = store.path / "evaluations.json", store.path / ".evaluations.lock"
     with file_lock(lock):

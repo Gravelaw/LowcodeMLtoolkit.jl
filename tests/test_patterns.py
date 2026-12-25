@@ -1,0 +1,331 @@
+"""Groups of similar rows and unusual rows: right answers, honest warnings, and every step after the search."""
+
+import json
+
+import numpy as np
+import polars as pl
+import pytest
+from fastapi.testclient import TestClient
+from sklearn.ensemble import IsolationForest
+from sklearn.metrics import adjusted_rand_score
+from sklearn.mixture import GaussianMixture
+from test_export import execute
+
+import lowcodeml as lc
+from lowcodeml import PipelineError, registry
+from lowcodeml import portable as core
+from lowcodeml.cli import main
+from lowcodeml.serve import create_app
+from lowcodeml.stream import FileSource, JsonlSink, run_stream
+
+ROWS = 600
+
+
+def shoppers(seed: int = 0) -> tuple[pl.DataFrame, np.ndarray]:
+    """Three clear kinds of customers. Customer 7 spends far too much."""
+    rng = np.random.default_rng(seed)
+    kind = rng.choice(3, ROWS, p=[0.5, 0.3, 0.2])
+    spend = np.array([20, 60, 120])[kind] + rng.normal(0, 6, ROWS)
+    spend[6] = 900
+    table = pl.DataFrame(
+        {
+            "id": np.arange(1, ROWS + 1),
+            "spend": spend.round(2),
+            "visits": (np.array([2, 12, 5])[kind] + rng.normal(0, 1, ROWS)).round(2),
+            "basket": (np.array([10, 30, 80])[kind] + rng.normal(0, 3, ROWS)).round(2),
+            "city": np.where(rng.random(ROWS) < 0.8, np.array(["Oslo", "Rome", "Lima"])[kind], "Paris"),
+            "member": np.where(rng.random(ROWS) < 0.4, "yes", "no"),
+            "joined": pl.Series(np.datetime64("2024-01-01") + rng.integers(0, 365, ROWS)).cast(pl.Date),
+        }
+    )
+    return table, kind
+
+
+@pytest.fixture
+def shop(tmp_path):
+    shoppers()[0].write_csv(tmp_path / "shoppers.csv")
+    p = lc.create(tmp_path / "shop")
+    p.add(tmp_path / "shoppers.csv")
+    p.roles("shoppers", id="id")
+    return p
+
+
+@pytest.fixture
+def groups(shop):
+    return shop.find_groups("shoppers", 3, features=["spend", "visits", "city"])
+
+
+@pytest.fixture
+def unusual(shop):
+    return shop.find_unusual("shoppers")
+
+
+def answers(p, run) -> pl.DataFrame:
+    return pl.read_parquet(p.store.path / "runs" / run["id"] / "rows.parquet")
+
+
+# ---- the methods
+
+
+@pytest.mark.parametrize("method", ["kmeans", "gaussian_mixture"])
+def test_known_groups_are_found(shop, method):
+    run = shop.find_groups("shoppers", 3, method=method, features=["visits", "basket", "city"])
+    assert adjusted_rand_score(shoppers()[1], answers(shop, run)["answer"]) > 0.95
+    sizes = [g["rows"] for g in run["result"]["groups"]]
+    assert sizes == sorted(sizes, reverse=True) and sum(sizes) == ROWS
+    assert run["summary"]["stability"]["mean"] > 0.9
+    assert run["summary"]["silhouette"]["mean"] > run["result"]["shuffled_silhouette"]
+    first = run["result"]["groups"][0]["traits"]
+    assert any("city is Oslo" in t for t in first) and any("visits is low" in t for t in first)
+
+
+def test_the_number_of_groups_is_chosen_and_every_trial_is_kept(shop):
+    run = shop.find_groups("shoppers", features=["visits", "basket", "city"])
+    assert run["spec"]["params"]["groups"] == 3
+    assert [t["groups"] for t in run["trials"]] == list(range(2, 11))
+    assert [t["groups"] for t in run["trials"] if t["chosen"]] == [3]
+
+
+def test_noise_gets_a_warning(tmp_path):
+    rng = np.random.default_rng(3)
+    pl.DataFrame(rng.normal(size=(500, 5)), schema=list("abcde")).write_csv(tmp_path / "noise.csv")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "noise.csv")
+    run = p.find_groups("noise", 4)
+    assert "clearer than in shuffled data" in " ".join(run["notes"]) or "groups change" in " ".join(
+        run["notes"]
+    )
+
+
+def test_scores_equal_the_libraries():
+    from scipy.spatial.distance import mahalanobis
+    from sklearn.covariance import LedoitWolf
+
+    x = np.random.default_rng(0).normal(size=(400, 4)) @ np.array(
+        [[1, 0.5, 0, 0], [0, 1, 0, 0], [0, 0, 2, 1], [0, 0, 0, 1.0]]
+    )
+    forest = core._fit_pattern("isolation_forest", {"trees": 50, "rows_per_tree": 256}, x, 3, 1)
+    theirs = IsolationForest(n_estimators=50, max_samples=256, random_state=3).fit(x)
+    np.testing.assert_allclose(core.predict_patterns(forest, x), -theirs.score_samples(x), rtol=1e-12)
+
+    distance = core.predict_patterns(core._fit_pattern("distance", {}, x, 0, 1), x)
+    found = LedoitWolf().fit(x)
+    expected = [mahalanobis(row, found.location_, found.precision_) for row in x]
+    np.testing.assert_allclose(distance, expected, rtol=1e-9)
+
+    mixture = core._fit_pattern("gaussian_mixture", {"groups": 3}, x, 5, 1)
+    same = GaussianMixture(3, reg_covar=0.01, n_init=3, max_iter=300, random_state=5).fit(x)
+    ours, order = core.predict_patterns(mixture, x), np.argsort(-np.bincount(same.predict(x)), kind="stable")
+    np.testing.assert_allclose(ours, same.predict_proba(x)[:, order], atol=1e-9)
+
+
+@pytest.mark.parametrize("method", core.PATTERNS)
+def test_a_row_gets_the_same_answer_alone_and_in_a_batch(shop, method):
+    task = core.PATTERNS[method]["task"]
+    run = (
+        shop.find_groups("shoppers", 3, method=method)
+        if task == "clustering"
+        else shop.find_unusual("shoppers", method=method)
+    )
+    fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text("utf-8"))
+    table = shop.frame("shoppers")
+    batch, _ = core.predict_pipeline(fitted, table)
+    for i in (0, 6, 599):
+        np.testing.assert_array_equal(core.predict_pipeline(fitted, table[i])[0][0], batch[i])
+
+
+@pytest.mark.parametrize("method", ["distance", "isolation_forest"])
+def test_an_impossible_value_is_flagged_with_its_reason(shop, method):
+    run = shop.find_unusual("shoppers", 0.02, method=method)
+    found = run["result"]
+    row = next(t for t in found["top"] if t["id"] == 7)
+    assert row["reasons"][0]["column"] == "spend" and row["reasons"][0]["value"] == 900
+    assert found["flagged"] == 12 and sum(found["scores"]["counts"]) == ROWS
+    above = [
+        c
+        for c, e in zip(found["scores"]["counts"], found["scores"]["edges"], strict=False)
+        if e >= found["threshold"]
+    ]
+    assert sum(above) == found["flagged"]  # the limit is the edge of a bar
+    why = shop.explain_row(run, id=7)
+    assert why["unusual"] and why["reasons"][0]["column"] == "spend"
+    assert why["score"] == pytest.approx(row["score"], abs=1e-12)
+
+
+# ---- before the search
+
+
+def test_roles_decide_which_columns_count(shop):
+    shop.roles("shoppers", city="target", member="ignore")
+    run = shop.find_groups("shoppers", 3)
+    assert run["spec"]["features"] == ["spend", "visits", "basket", "joined"]
+    assert any("'city' is the column to predict" in n for n in run["notes"])
+
+
+def test_test_rows_stay_out(tmp_path, split):
+    active = split.store.manifest()["active_split"]["id"]
+    (split.store.path / "splits" / active / "test.parquet").unlink()
+    run = split.find_groups("people", 3)
+    assert run["rows"] == 320 and run["split"] == active and "left" not in run["spec"]["inputs"]
+    dev = pl.read_parquet(split.store.path / "splits" / active / "dev.parquet")
+    locked = next(i for i in range(400) if i not in set(dev["__row"]))
+    odd = split.find_unusual("people")
+    with pytest.raises(PipelineError, match="learned from"):
+        split.explain_row(odd, row=locked + 1)
+    split.export(run, tmp_path / "out")
+    done = execute(tmp_path / "out")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_wrong_settings_say_what_to_do(shop):
+    for call, words in (
+        (lambda: shop.find_groups("shoppers", 1), "from 2 to 50"),
+        (lambda: shop.find_groups("shoppers", method="distance"), "Use one of: kmeans"),
+        (lambda: shop.find_groups("shoppers", features=["nope"]), "No column named nope"),
+        (lambda: shop.find_unusual("shoppers", 0.7), "below 0.5"),
+        (lambda: shop.find_unusual("shoppers", prep={"numeric_missing": "keep"}), "Fill missing numbers"),
+        (lambda: shop.find_unusual("shoppers", params={"trees": 5}, method="isolation_forest"), "from 10 to"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            call()
+
+
+def test_columns_without_values_or_differences(tmp_path):
+    n = 60
+    flat = pl.DataFrame({"same": [1] * n, "blank": [None] * n, "x": np.arange(n) % 7 * 1.5})
+    flat.write_csv(tmp_path / "flat.csv")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "flat.csv")
+    assert p.find_groups("flat", 2, features=["same", "blank", "x"])["rows"] == n
+    assert p.find_unusual("flat", features=["same", "blank", "x"])["result"]["flagged"] >= 1
+    with pytest.raises(PipelineError, match="nothing to find"):
+        p.find_groups("flat", 2, features=["same"])
+    with pytest.raises(PipelineError, match="only 7 different rows"):
+        p.find_groups("flat", 9, features=["x"])
+
+
+# ---- after the search
+
+
+def test_questions_that_need_a_target_are_refused(shop, groups):
+    for call in (
+        lambda: shop.final_evaluation(groups),
+        lambda: shop.slices(groups, "city"),
+        lambda: shop.compare(groups, groups),
+        lambda: shop.largest_errors(groups),
+        lambda: shop.partial_dependence(groups, "spend"),
+    ):
+        with pytest.raises(PipelineError, match="has no target"):
+            call()
+    with pytest.raises(PipelineError, match="read their profile"):
+        shop.explain_row(groups, row=1)
+
+
+def test_new_rows_and_steps(shop, tmp_path):
+    shop.steps(
+        "shoppers",
+        [
+            {"op": "filter", "formula": "spend < 500"},
+            {"op": "derive", "name": "per_visit", "formula": "spend / max(visits, 1)"},
+        ],
+    )
+    run = shop.find_groups("shoppers", 3, features=["per_visit", "visits"])
+    assert run["rows"] == ROWS - 1
+    out = shop.predict(run, tmp_path / "shoppers.csv", tmp_path / "out.csv", output="both")
+    assert out["columns"] == ["id", "group", "group_distance"] and out["rows"] == ROWS
+    scored = pl.read_csv(tmp_path / "out.csv").filter(pl.col("id") != 7)
+    assert scored["group"].to_list() == answers(shop, run)["answer"].to_list()
+
+
+def test_kept_as_a_table(shop, groups, unusual):
+    made = shop.save_result(groups, "kinds")
+    assert made["rows"] == ROWS and made["added"] == ["group", "group_distance"]
+    assert shop.store.table_entry("kinds")["roles"] == {"id": "id"}
+    assert shop.frame("kinds")["group"].dtype == pl.String  # a name, not an amount
+    assert shop.summarize("kinds", "group", value="spend", how="mean")["groups"] == 3
+    assert shop.save_result(unusual, "odd")["added"] == ["unusual", "unusual_score"]
+    assert shop.query("SELECT count(*) AS n FROM odd WHERE unusual")["n"][0] == 6
+    with pytest.raises(PipelineError, match="already a table"):
+        shop.save_result(groups, "odd")
+
+
+def test_versions_gates_and_drift(shop, groups, unusual, tmp_path):
+    shop.register(groups, "kinds")
+    gates = {g["gate"]: g["passed"] for g in registry.gates(shop.store, "kinds", 1)}
+    assert gates == {"intact": True, "stable": True, "clearer than in shuffled data": True}
+    shop.promote("kinds", 1, by="sam", reason="first")
+    shop.register(shop.find_groups("shoppers", 4), "kinds")
+    assert not {g["gate"]: g["passed"] for g in registry.gates(shop.store, "kinds", 2)}[
+        "same meaning as production"
+    ]
+    card = (shop.store.path / "models" / "kinds" / "0001" / "CARD.md").read_text("utf-8")
+    assert "no accuracy to report" in card and "Group 1" in card
+
+    assert shop.drift("kinds", "shoppers", min_rows=100)["prediction"]["psi"] == pytest.approx(0)
+    shoppers()[0].filter(pl.col("city") == "Rome").write_csv(tmp_path / "rome.csv")
+    assert shop.drift("kinds", tmp_path / "rome.csv", min_rows=100)["prediction"]["status"] == "alert"
+    shop.register(unusual, "odd")
+    assert shop.drift("odd@1", "shoppers", min_rows=100)["prediction"]["status"] == "ok"
+
+    shop.predict(groups, tmp_path / "shoppers.csv", tmp_path / "scored.csv")
+    trace = registry.lineage(shop.store, tmp_path / "scored.csv")
+    assert trace["split"] is None and trace["registered"][0]["model"] == "kinds"
+
+
+def test_http_and_stream(shop, groups, unusual, tmp_path):
+    rows = (
+        shoppers()[0]
+        .select("id", "spend", "visits", "basket", "city", "member", pl.col("joined").cast(pl.String))
+        .to_dicts()
+    )
+    for run, name in ((groups, "kinds"), (unusual, "odd")):
+        shop.register(run, name)
+        client = TestClient(create_app(shop.store.path / "models" / name / "0001"))
+        found = client.post("/v1/predict", json={"rows": rows[:7]}).json()["predictions"]
+        if name == "odd":
+            assert [r["unusual"] for r in found] == [False] * 6 + [True]
+        else:
+            assert [r["group"] for r in found] == answers(shop, groups)["answer"][:7].to_list()
+        assert client.get("/v1/schema").json()["task"] == run["task"]
+    (tmp_path / "in.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows[:20]))
+    scorer = registry.OpenBundle(shop.store.path / "models" / "odd" / "0001").scorer
+    source = FileSource(tmp_path / "in.jsonl", tmp_path / "at.json")
+    run_stream(
+        scorer, source, JsonlSink(tmp_path / "out.jsonl"), JsonlSink(tmp_path / "bad.jsonl"), follow=False
+    )
+    assert len((tmp_path / "out.jsonl").read_text().splitlines()) == 20
+
+
+@pytest.mark.parametrize("kind", ["groups", "unusual"])
+def test_an_export_repeats_the_result(shop, tmp_path, kind, request):
+    run = request.getfixturevalue(kind)
+    shop.export(run, tmp_path / "out", score_table="shoppers", output="both")
+    done = execute(tmp_path / "out")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "identical to the original" in done.stdout and "stability" in done.stdout
+
+
+def test_a_damaged_forest_is_refused(shop):
+    run = shop.find_unusual("shoppers", method="isolation_forest", params={"trees": 10})
+    fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text("utf-8"))
+    fitted["model"]["trees"][0]["left"][0] = 10**6
+    with pytest.raises(PipelineError, match="damaged"):
+        core.predict_pipeline(fitted, shop.frame("shoppers"))
+
+
+def test_command_line(shop, capsys):
+    folder = ["-p", str(shop.store.path)]
+    assert main(["groups", "shoppers", "--groups", "3", "--save", "kinds", *folder]) == 0
+    assert "Group 1:" in (said := capsys.readouterr().out) and "Kept as table 'kinds'" in said
+    assert main(["unusual", "shoppers", "--share", "0.02", *folder]) == 0
+    assert "id 7: spend = 900" in capsys.readouterr().out
+    assert main(["explain", "2", "--id", "7", *folder]) == 0
+    assert "unusual" in capsys.readouterr().out
+    assert main(["runs", *folder]) == 0
+    assert "stability" in capsys.readouterr().out
+
+
+def test_same_seed_same_answer(shop):
+    first, second = (shop.find_groups("shoppers", 3) for _ in range(2))
+    read = [(shop.store.path / "runs" / r["id"] / "model.json").read_bytes() for r in (first, second)]
+    assert read[0] == read[1] and first["summary"] == second["summary"]

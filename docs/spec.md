@@ -61,6 +61,9 @@ No requirement has been accepted on the reference machine yet. "Met" therefore m
 | PR-27 Lineage | From a prediction file back to model, approval, split and source file. | Met | `tests/test_registry.py` |
 | PR-28 Report | Saved findings become one HTML file that opens without the tool. | Met | `tests/test_ui.py` |
 | PR-29 SQL | A query over the tables of a project, joins included, shows its rows or becomes a table that remembers the query and its inputs. It sees typed rows after the steps, never the locked test rows, and cannot read files or change anything. | Met | `tests/test_sql.py` tries to get out in 15 ways and compares the checksums of all data files. Browser: `tests/test_ui.py`. 10 million rows by 12 columns: a join with totals in 0.1 s after a first use of 1.7 s, the whole join sorted and saved in 3.1 s with 1.9 GB. |
+| PR-30 Groups | Similar rows are put into groups, in any project and without a target: k-means or a Gaussian mixture. The number is given, or 2 to 10 are tried. The result shows what sets each group apart, how stable the groups are and whether shuffled data gives groups as clear. | Met | `tests/test_patterns.py`; browser in `tests/test_ui.py` |
+| PR-31 Unusual rows | Rows are ranked by how unusual they are and a chosen share is flagged, with the columns that make each one stand out: Mahalanobis distance or an isolation forest. | Met | `tests/test_patterns.py` compares the forest with scikit-learn and the distance with SciPy. Rows that lie between two groups are not found by either method. |
+| PR-32 Patterns downstream | Groups and unusual rows are stored like runs. Batch, stream and HTTP scoring, versions, gates, drift, lineage, the report and the export work with them. Test rows that were set aside stay out. | Met | `tests/test_patterns.py`. Not for groups: an explanation of one row. Not for either: grids, comparison and the final evaluation, which need a target. |
 
 ## 5. Quality requirements
 

@@ -89,6 +89,17 @@ lowcodeml query "SELECT * FROM passengers WHERE Age < 18" --save children
 
 `--save` keeps the result as a table you can chart, test and train on. In Python, use `p.query(...)` and `p.save_query(...)`. In the browser, open Data and then "Query with SQL". Test rows stay locked in SQL too.
 
+## Groups and unusual rows
+
+Neither needs a column to predict, and both work in any project.
+
+```
+lowcodeml groups passengers
+lowcodeml unusual passengers --share 0.02 --save "odd passengers"
+```
+
+`groups` puts similar rows together and says what sets each group apart. It also tells you when the groups are no clearer than in shuffled data. `unusual` flags the share of rows you ask for and names the columns that make each one stand out. Both results can score new rows, be registered, served and exported like a model. In the browser they are two questions on Explore.
+
 ## Browser workbench
 
 ```

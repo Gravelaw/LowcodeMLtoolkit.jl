@@ -1,6 +1,7 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
 import { button, checks, copyTable, copyText, facts, field, fold, form, h, input, list, notice, num, pText, pct, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
 import { bars, chart, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
+import { patternForm } from "./pages-patterns.js";
 
 const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
 const DATES = new Set(["date", "date_dmy", "date_mdy", "datetime"]);
@@ -10,6 +11,8 @@ const QUESTIONS = {
   relate: ["Do two things go together?", relateForm],
   change: ["Why did a number change?", changeForm],
   regression: ["What goes with an outcome, all else equal?", regressionForm],
+  alike: ["Which rows are alike?", (context) => patternForm(context, "clustering")],
+  unusual: ["Which rows are unusual?", (context) => patternForm(context, "anomaly")],
 };
 
 export async function explorePage(app) {
