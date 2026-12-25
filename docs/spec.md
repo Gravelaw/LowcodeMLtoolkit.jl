@@ -79,14 +79,14 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 
 | Id | Target | Status | Measured |
 | --- | --- | --- | --- |
-| NFR-01 Data size | 1 GB file, or 10 million rows by 50 columns | Partly | 10 million by 50 as Parquet (1.19 GB): import, profile, split, logistic regression and LightGBM all finish |
-| NFR-02 Import speed | 1 GB CSV in 60 s | Met | A 0.92 GB CSV of 2.5 million rows in 39 s, with other work running. The same 10 million rows as Parquet: 2 s. |
-| NFR-03 Profile speed | 10 million by 50 in 60 s | Partly | 59.8 s, with other work running. That is too close to the limit to promise. |
+| NFR-01 Data size | 1 GB file, or 10 million rows by 50 columns | Partly | 10 million by 50 as Parquet (1.19 GB): import, profile, split, logistic regression and LightGBM all finish. The default of 5 folds is not measured at this size. |
+| NFR-02 Import speed | 1 GB CSV in 60 s | Met | A 0.92 GB CSV of 2.5 million rows in 19 s. The 10 million rows as Parquet: 3 s. |
+| NFR-03 Profile speed | 10 million by 50 in 60 s | Met | 24 s. The first look at a table measures it; later looks read what was found. |
 | NFR-04 Interaction | Preview, role change and chart in 2 s on 10,000 rows | Met | 10,000 rows by 24 columns: preview, role change and first chart under 0.1 s each |
 | NFR-05 Cold start | Usable in 30 s | Met | 2.1 s from the command to a usable page, from an installed package |
-| NFR-06 Training speed | Logistic regression, 10 million by 50, in 5 minutes | Met | 101 s for 2 folds and the refit. The default is 5 folds, which was not measured at this size. LightGBM with 100 trees: 341 s. |
-| NFR-07 Reproducibility | Identical output for the same package versions, operating system and processor type. Elsewhere, scores within 1e-9. | Partly | Same machine: identical. Across machines: not tried. |
-| NFR-08 Memory | At most 12 GB for the NFR-01 work, and a clear message before the system stops the process | Partly | Peak memory: import 0.2 GB, profile 0.9 GB, split 1.1 GB, logistic regression 10.5 GB, LightGBM 6.6 GB. The limit for background jobs is tested (`tests/test_jobs.py`). The command line has no limit. |
+| NFR-06 Training speed | Logistic regression, 10 million by 50, in 5 minutes | Met | 93 s for 2 folds and the refit. LightGBM with 100 trees: 258 s. |
+| NFR-07 Reproducibility | Identical output for the same package versions, operating system and processor type. Elsewhere, scores within 1e-9. | Partly | Same machine: identical, also with another number of threads or workers (`tests/test_folds.py`). Across machines: not tried. |
+| NFR-08 Memory | At most 12 GB for the NFR-01 work, and a clear message before the system stops the process | Partly | Peak memory: import 0.9 GB, profile 1.0 GB, split 1.1 GB, logistic regression 8.8 GB, LightGBM 6.7 GB. Workers start only when the free memory allows it. The limit for background jobs counts them and is tested (`tests/test_jobs.py`). The command line has no limit. |
 | NFR-09 Offline | No network after install, no telemetry | Met | No code opens an outside connection. An AI assistant that the user connects sends the results it reads to its own provider; the setup says so. |
 | NFR-10 Accessibility | Keyboard only, WCAG 2.1 AA contrast, tables for charts | Partly | axe finds no WCAG 2.1 A or AA violation on the pages, light and dark. No full keyboard-only or screen reader run yet. |
 | NFR-11 Pinned dependencies | Builds use the versions in `uv.lock` | Met | CI runs `uv sync --locked`. CI keeps a download cache, so an unchanged lock file normally downloads nothing. |
