@@ -1,5 +1,6 @@
-// The row strip: which rows are used for what, drawn once above every page, and the one next step.
+// The row strip: which rows are used for what, drawn once at the top of every page, and the one next step.
 import { h, num, plural } from "./core.js";
+import { icon } from "./icons.js";
 
 /** The first thing that still has to happen, as [text, address], or null. */
 export function nextStep(app) {
@@ -28,7 +29,7 @@ export function strip(app, table) {
   if (!info) return null;
   const next = nextStep(app);
   const link = next && h("p", { class: "next" }, "Next: ", h("a", { href: next[1] }, next[0]));
-  const bar = (left, right, ...parts) => h("div", { class: "strip" }, h("div", { class: "strip-words" }, h("p", null, left), right && h("p", null, right), link), h("div", { class: "strip-bar", "aria-hidden": "true" }, parts));
+  const bar = (left, right, ...parts) => h("div", { class: "strip" }, h("div", { class: "strip-words" }, h("p", { class: "learn" }, left), right && h("p", null, right), link), h("div", { class: "strip-bar", "aria-hidden": "true" }, parts));
   if (split?.table !== table) return bar(`${plural(info.rows, "row")} in ${table}${app.view.task !== "analysis" && !split ? ", none set aside" : ""}`, null, h("span", { class: "fold" }));
   const { folds, test, dev } = split.rows, looks = split.evaluations;
   const by = [...new Set(looks.map((e) => e.run))].join(" and ");
@@ -36,5 +37,5 @@ export function strip(app, table) {
   const early = ["time", "horizon"].includes(split.settings.strategy), word = split.settings.strategy === "horizon" ? "window" : "fold"; // these never validate their earliest block
   const parts = folds.map((n, i) => h("span", { class: "fold", style: { flex: String(n) } }, early && !i ? "history" : `${word} ${early ? i : i + 1}`));
   const left = split.stale ? h("span", { class: "warn" }, "This split is out of date: the table changed after it was made") : `${plural(dev, "row")} to learn from${split.excluded ? `, ${num(split.excluded)} without a target left out` : ""}`;
-  return bar(left, locked, parts, test > 0 && h("span", { class: `test ${looks.length ? "open" : ""}`, style: { flex: String(test) } }));
+  return bar(left, locked, parts, test > 0 && h("span", { class: `test ${looks.length ? "open" : ""}`, style: { flex: String(test) } }, icon("lock", 15), h("span", null, looks.length ? "Test rows, opened" : "Test rows, locked")));
 }

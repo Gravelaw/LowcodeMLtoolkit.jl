@@ -1,5 +1,5 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
-import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
+import { button, checkbox, checks, closer, copyTable, dialog, empty, facts, field, fold, form, get, h, input, list, modelPick, namesRows, notice, num, pct, picks, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
@@ -21,16 +21,17 @@ export const person = () => input(localStorage.getItem("person") ?? "", { requir
 export const remember = (box) => localStorage.setItem("person", box.value);
 
 export async function modelPage(app) {
-  const { view } = app, { runs } = view, now = view.split, page = { title: "Model", quiet: true };
-  if (view.task === "analysis") return { ...page, body: h("p", null, "This project answers questions about data. To train models, ", h("a", { href: app.address("project") }, "change its purpose"), " to predicting something.") };
+  const { view } = app, { runs } = view, now = view.split, page = { title: "Model" };
+  if (view.task === "analysis") return { ...page, body: empty("Models need something to predict", h("p", null, "This project answers questions about data. To train models, ", h("a", { href: app.address("project") }, "change its purpose"), " to predicting something.")) };
   const names = Object.keys(view.tables), target = (t) => Object.keys(view.tables[t].roles).find((c) => view.tables[t].roles[c] === "target");
   const name = (now && view.tables[now.table] ? now.table : null) ?? names.find(target);
   const chosen = app.query.run && runs.some((r) => r.id === app.query.run) ? await get(`${app.home()}/runs/${app.query.run}`) : null;
-  if (!name) return { ...page, body: [h("p", null, names.length ? "First choose the column to predict: set it to Target on the " : "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), "."), ...(runs.length ? await ranking(app, runs, now, chosen) : [])] };
+  if (!name) return { ...page, body: [empty(names.length ? "What do you want to predict?" : "Add a table first", h("p", null, names.length ? "First choose the column to predict: set it to Target on the " : "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), ".")), ...(runs.length ? await ranking(app, runs, now, chosen) : [])] };
   const left = !now || now.stale || !view.tables[now.table]
     ? [h("h2", null, now ? "Make a new split" : "Set test rows aside"), now && h("p", null, "The table changed after the split was made. Runs below stay valid for the rows they used."), splitForm(app, name, view.tables[name], app.reload)]
     : now.settings.strategy === "horizon" ? forecastTrainForm(app, now, app.query.reuse ? chosen : null) : trainForm(app, now, view.tables[now.table], app.query.reuse ? chosen : null);
-  return { ...page, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : h("p", null, now ? `No runs yet. Start with the simplest model; ${view.task === "forecasting" ? "repeating the last season" : "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`)) };
+  const about = `${view.task === "forecasting" ? "Forecasting" : "Predicting"} ${now?.target ?? target(name)} in ${name}`;
+  return { ...page, about, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : empty(now ? "Train your first model" : "First, set test rows aside", h("p", null, now ? `No runs yet. Start with the simplest model; ${view.task === "forecasting" ? "repeating the last season" : "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`))) };
 }
 
 // ---- splitting, also used on the Data page
@@ -52,6 +53,11 @@ export function splitForm(app, name, info, done) {
 }
 
 // ---- training
+
+const WHY = {
+  linear: "A straight line through the data.", ridge: "A straight line that copes with many columns. A good first model.", logistic: "Simple and fast. A good first model.",
+  random_forest: "Many small trees that vote.", svm: "For smaller tables with curved patterns.", neural_network: "For many rows and curved patterns.", lightgbm: "Often the strongest on tables.", stack: "Combines the models you pick.",
+};
 
 function trainForm(app, now, info, old) {
   const { task } = app.view, several = now.classes?.length > 2;
@@ -123,7 +129,7 @@ function trainForm(app, now, info, old) {
     holder.replaceChildren(...(any ? [...own.nodes, tip] : []));
   };
   const first = spec && app.info.models[spec.model] ? spec.model : task === "classification" ? "logistic" : "ridge";
-  const model = select(models.map(([k, m]) => [k, m.label]), first, show);
+  const model = picks("Model", "model", models.map((m) => modelPick(m, WHY)), first, show);
   show(first);
   const prep = prepForm(app.info.prep, spec?.prep ?? info.prep, usable, async () => {
     const title = "Preparation preview", shown = h("p", { role: "status" }, "Looking at the training rows…"), { box } = dialog(title, h("div", { class: "form" }, shown));
@@ -144,7 +150,7 @@ function trainForm(app, now, info, old) {
       ...(several ? {} : task === "classification" ? { threshold: threshold.value === "best_f1" ? "best_f1" : 0.5 } : { log_target: logTarget.checked }),
     }, `Train ${app.info.models[model.value].label}`, { say, at: app.address("model") });
     if (run) app.go("model", { run: run.id, reuse: 1 }); // the form keeps these settings, so one can be changed at a time
-  }, field("Model", model), holder, field("Choose by", metric), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
+  }, model.node, holder, field("Choose by", metric), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   prep.node, tries.node,
   fold("More", field("Name of this run", name), several ? null : task === "classification" ? field("Yes or no", threshold) : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)))];
 }

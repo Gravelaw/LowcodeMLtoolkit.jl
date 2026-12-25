@@ -43,7 +43,7 @@ export function sqlPage(app) {
         fold(plural(list.length, "column"), h("ul", { class: "files" }, list.map(([column, type]) => h("li", null, button([column, h("small", null, ` ${type.replaceAll("_", " ")}`)], () => insert(quoted(column))))))));
     }),
     h("small", null, "The SQL is DuckDB's. Tables show their steps already applied. Once test rows are set aside, they are left out here too."),
-  ], [run, answer]);
+  ], [h("section", null, run), answer]);
 }
 
 function shown(app, sql, result) {

@@ -1,5 +1,5 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
-import { ApiError, button, checkbox, field, fold, form, h, input, notice, num, plural, problem, s, section, select, split, table, tick, toast } from "./core.js";
+import { ApiError, button, checkbox, empty, field, fold, form, h, input, notice, num, plural, problem, s, section, select, split, step, table, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
 import { sqlFrom } from "./pages-sql.js";
 
@@ -23,7 +23,7 @@ function picture(how) {
 
 export function combinePage(app) {
   const { tables } = app.view, names = Object.keys(tables);
-  if (names.length < 2) return h("div", { class: "says" }, h("p", null, "This needs two tables. Press “+ Add data…” above and add the second file, then come back."));
+  if (names.length < 2) return empty("One more table is needed", h("p", null, "This needs two tables. Press “Add data…” in the menu and add the second file, then come back."));
   const from = tables[app.query.from]?.options.combine ? app.query.from : null;
   const key = JSON.stringify([app.id, from]);
   let state = drafts.get(key);
@@ -34,7 +34,7 @@ export function combinePage(app) {
     drafts.set(key, state);
   } else if (!from && app.query.table && tables[app.query.table] && state.base !== app.query.table && !state.tables.length) state.base = app.query.table;
 
-  const pick = h("div", { class: "form" }), match = h("div", { class: "form" }), status = h("div", { role: "status", style: { "min-height": "21px" } }), answer = h("div", { class: "says" }), adding = h("div"), first = h("div", { class: "says" }), keepAs = h("div", { class: "part" });
+  const pick = h("div", { class: "form" }), match = h("div", { class: "form" }), status = h("div", { role: "status", class: "working" }), answer = h("div", { class: "says" }), adding = h("div"), first = h("div", { class: "says" }), keepAs = h("div", { class: "part" });
   const complete = () => (state.how === "rows" ? state.tables.length > 1 : state.base && state.tables.length > 0);
   const columnsOf = (name) => [...Object.keys(tables[name].types), ...tables[name].derived].map((c) => c.toLowerCase()).sort().join("\n");
 
@@ -64,7 +64,7 @@ export function combinePage(app) {
       status.replaceChildren();
       first.replaceChildren();
       for (const node of [answer, first]) node.style.opacity = 1;
-      answer.replaceChildren(h("p", null, state.how === "rows" ? "Tick the tables that hold the same kind of rows, such as one file per year." : `Tick the table whose columns you want to add to ${state.base}. You will see the result here before anything is saved.`));
+      answer.replaceChildren(empty(state.how === "rows" ? "Which tables belong under each other?" : "Which table has the other columns?", h("p", null, state.how === "rows" ? "Tick the tables that hold the same kind of rows, such as one file per year." : `Tick the table whose columns you want to add to ${state.base}. You will see the result here before anything is saved.`)));
       return;
     }
     for (const node of [answer, first]) node.style.opacity = 0.45;
@@ -131,7 +131,7 @@ export function combinePage(app) {
 
   function drawMatch() {
     if (state.how === "rows") return match.replaceChildren();
-    if (!found?.options) return match.replaceChildren(h("div", { class: "part" }, h("h2", null, "3 Match rows"), h("small", null, "The columns that belong together are suggested once you tick a table.")));
+    if (!found?.options) return match.replaceChildren(h("div", { class: "part" }, step(3, "Match rows"), h("small", null, "The columns that belong together are suggested once you tick a table.")));
     const { left, right, other } = found.options;
     const pairs = state.on?.length ? state.on : [["", ""]];
     const drawn = (on) => {
@@ -151,7 +151,7 @@ export function combinePage(app) {
     const pairsBox = h("div", { class: "form" }, rows(pairs));
     const text = pairs.some(([a, b]) => left[a] === "text" && right[b] === "text");
     const hint = h("small", null, `Left: ${state.base}. Right: ${other}. ${found.ready && found.suggested ? "Suggested, because the names and values fit. Change it if it is wrong." : ""}`);
-    const parts = [h("div", { class: "part" }, h("h2", null, "3 Match rows where"), hint, pairsBox,
+    const parts = [h("div", { class: "part" }, step(3, "Match rows where"), hint, pairsBox,
       text && tick("Ignore capitals and spaces", checkbox(state.loose, { onchange: (e) => change({ loose: e.target.checked }) })))];
     if (found.ready) {
       const keys = joined(pairs.map(([a]) => a));
@@ -167,13 +167,13 @@ export function combinePage(app) {
   }
 
   function saving() {
-    if (!found?.ready) return keepAs.replaceChildren(h("h2", null, `${state.how === "rows" ? 3 : 4} Save`), h("small", null, "Possible as soon as the result is shown on the right."));
+    if (!found?.ready) return keepAs.replaceChildren(step(state.how === "rows" ? 3 : 4, "Save"), h("small", null, "Possible as soon as the result is shown on the right."));
     const name = input(typed ?? from ?? suggestion(), { maxlength: 64, required: true, oninput: () => {
       typed = name.value;
       words();
     } });
     const hint = h("small");
-    keepAs.replaceChildren(h("h2", null, `${state.how === "rows" ? 3 : 4} Save`), form("Save as table", async (say) => {
+    keepAs.replaceChildren(step(state.how === "rows" ? 3 : 4, "Save"), form("Save as table", async (say) => {
       if (!found) throw new ApiError({ title: "Wait until the new result is shown." });
       const result = await app.run("save_combine", { name: name.value, ...recipe() }, `Save ${name.value}`, { say, at: app.address("data", { table: name.value }) });
       if (!result) return;
@@ -199,10 +199,10 @@ export function combinePage(app) {
 
   function shown() {
     const keep = (extra) => app.keep({ title: `Combined: ${joined([state.base, ...state.tables].filter(Boolean))}`, text: found.sentence, scope: found.scope.note, notes: found.warnings, code: found.sql, ...extra });
-    const parts = [h("p", { class: "lead" }, found.sentence), found.warnings.map((w) => notice("warn", w, found.would_match > 0 && w.includes("if capitals") && button("Match them too", () => {
+    const parts = [h("section", null, h("p", { class: "lead" }, found.sentence), found.warnings.map((w) => notice("warn", w, found.would_match > 0 && w.includes("if capitals") && button("Match them too", () => {
       change({ loose: true });
       match.replaceChildren();
-    }, "text")))];
+    }, "text"))))];
     if (state.how === "rows") {
       const rows = found.tables.map((t) => ({ label: t.table, value: t.rows }));
       parts.push(chart({ title: "Rows from each table", keep, svg: bars("Rows from each table", rows), data: { columns: [{ key: "label", label: "table" }, { key: "value", label: "rows", num: true }], rows } }));
@@ -259,12 +259,12 @@ export function combinePage(app) {
   drawMatch();
   look();
   return split([
-    h("div", { class: "part" }, h("h2", null, "1 What do you want?"), h("fieldset", { class: "form", "aria-label": "What do you want?" },
+    h("div", { class: "part" }, step(1, "What do you want?"), h("fieldset", { class: "form", "aria-label": "What do you want?" },
       [["columns", "Add columns from another table", "The same people or things, with more facts about each"], ["rows", "Put tables under each other", "The same columns, with more rows: a file per year"]].map(([how, label, hint]) =>
-        h("label", { class: "check" }, h("input", { type: "radio", name: "how", checked: state.how === how, onchange: () => {
+        h("label", { class: "pick" }, h("input", { type: "radio", name: "how", checked: state.how === how, onchange: () => {
           change({ how, base: state.base ?? names[0], tables: [], ...LATER }, true);
           drawPick();
-        } }), h("span", null, label, h("br"), h("small", null, hint), h("br"), picture(how)))))),
-    h("div", { class: "part" }, h("h2", null, "2 Which tables?"), pick), match, keepAs,
+        } }), h("b", null, label), " ", h("small", null, hint), picture(how))))),
+    h("div", { class: "part" }, step(2, "Which tables?"), pick), match, keepAs,
   ], [status, answer, adding, first]);
 }
