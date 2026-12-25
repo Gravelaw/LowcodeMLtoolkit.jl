@@ -292,13 +292,40 @@ def test_a_large_table_answered_in_parts_gets_the_same_answers(monkeypatch, mode
     assert new == unseen
 
 
-def test_long_numbers_stay_exact_in_a_large_table(monkeypatch):
+def lossy_columns():
+    """Values that lie close together, in a place or a company where 32 bits cannot tell them apart."""
+    rng = np.random.default_rng(0)
+    one_far = lambda values, far: np.where(np.arange(len(values)) == 7, far, values)  # noqa: E731
+    seconds = np.datetime64("2024-09-01T00:00:00") + rng.integers(0, 120 * 86_400, 3000)
+    return {
+        "game": 2024090100 + np.arange(3000),
+        "when": pl.Series(np.repeat(seconds[::3], 3) + np.tile([0, 5, 9], 1000).astype("m8[ms]") * 1000),
+        "unix": one_far(1_725_000_000 + np.arange(3000), 0),
+        "amount": one_far(5_000_000 + np.arange(3000) / 100, 9e9),
+        "place": one_far(52.37 + np.arange(3000) * 1e-7, 0.0),
+    }
+
+
+@pytest.mark.parametrize("model", ["lightgbm", "xgboost"])
+@pytest.mark.parametrize("name", lossy_columns())
+def test_trees_tell_long_numbers_apart_also_in_32_bits(monkeypatch, name, model):
+    df = pl.DataFrame({name: lossy_columns()[name]})
+    state = core.fit_prep(df, [name], {}, model, None, None)
     monkeypatch.setattr(core, "LARGE_CELLS", 100)
-    game = 2024090100 + np.arange(200)
-    df = pl.DataFrame({"game": game, "yards": np.arange(200) / 7, "short": np.arange(200)})
-    for name, kind in (("game", np.float64), ("yards", np.float32), ("short", np.float32)):
+    x = core.training_matrix(df, state, None, None)
+    alone = core.apply_prep(df[5:6], state)[0]
+    assert alone.dtype == np.float64 and x.dtype.type(alone[0, 0]) == x[5, 0]
+    assert len(np.unique(x.astype(np.float32))) >= 0.95 * df[name].n_unique()
+
+
+def test_a_large_table_is_learned_from_in_32_bits_when_nothing_is_lost(monkeypatch):
+    monkeypatch.setattr(core, "LARGE_CELLS", 100)
+    spread = np.random.default_rng(0).normal(size=3000)
+    df = pl.DataFrame({"yards": spread, "short": np.arange(3000)} | lossy_columns())
+    for name, kind in (("yards", np.float32), ("short", np.float32), ("game", np.float64)):
         state = core.fit_prep(df, [name], {}, "lightgbm", None, None)
-        assert core.training_matrix(df, state, None, None).dtype == kind
+        assert state[0]["center"] == (0 if kind == np.float32 else np.median(df[name]))
+        assert core.training_matrix(df, [{**state[0], "center": 0.0}], None, None).dtype == kind
 
 
 def fake_card(monkeypatch, fits_on_the_card):

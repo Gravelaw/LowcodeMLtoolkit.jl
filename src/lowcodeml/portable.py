@@ -750,6 +750,7 @@ OTHER, MISSING = "(other)", "(missing)"
 TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes and need no scaling
 MANY_LABELS = 20
 SMOOTHING = 10  # a label needs this many rows before its own average counts as much as the overall one
+SEEN_ROWS = 200_000  # values that tell whether 32 bits are enough; LightGBM makes its steps from as many
 LEARN_ROWS = 20_000  # rows used to choose columns, products and components
 
 
@@ -1188,6 +1189,9 @@ def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.ra
     if model in PATTERNS and column.dtype == pl.Boolean:  # stays 0/1 like labels, or it would outweigh them
         scale = False
     spread = float(np.std(full)) if scale else 1.0
+    center = float(np.mean(full)) if scale else 0.0
+    if tree and _blurred(full):  # XGBoost and large tables use 32 bits, which are finest near 0
+        center = float(np.median(full[np.isfinite(full)]))
     return {
         "name": name,
         "kind": "number",
@@ -1195,7 +1199,7 @@ def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.ra
         "fill": None if how == "keep" and had_missing else float(fill),
         "power": power,
         "flag": bool(own["missing_flag"]) and had_missing and how != "keep",
-        "center": float(np.mean(full)) if scale else 0.0,
+        "center": center,
         "spread": spread if spread > 0 else 1.0,
         "plain": plain,
     }
@@ -1536,23 +1540,25 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
     return x, unseen
 
 
-def _learning_type(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None) -> type:
-    """Large tables are learned from in half the memory, if no column loses what tells its values apart.
+def _blurred(values: np.ndarray) -> bool:
+    """Whether 32 bits would give the same number to values that differ. Looks at some of the values."""
+    if len(values) > SEEN_ROWS:
+        values = values[np.random.default_rng(0).integers(0, len(values), SEEN_ROWS)]
+    values = values[np.isfinite(values)]
+    with np.errstate(over="ignore"):
+        short = values.astype(np.float32)
+    return not np.array_equal(short, values) and len(np.unique(short)) < 0.95 * len(np.unique(values))
 
-    Ten-digit numbers of games or customers would: 32 bits can only hold steps of 128 there."""
-    if (df.height if mask is None else int(mask.sum())) * len(prep_names(state)) <= LARGE_CELLS:
+
+def _learning_type(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None) -> type:
+    """Large tables are learned from in half the memory, if no column loses what tells its values apart."""
+    width = max(1, len(prep_names(state)))
+    rows = df.height if mask is None else int(mask.sum())
+    if rows * width <= LARGE_CELLS:
         return np.float64
-    for s in state:
-        if s["kind"] == "number" and not s.get("hidden") and s["center"] == 0:
-            column = df[s["name"]] if mask is None else df[s["name"]].filter(pl.Series(mask))
-            values = _numbers(column, s)
-            values = values[np.isfinite(values)]
-            if not len(values) or np.array_equal(values, values.astype(np.float32)):
-                continue
-            low, high = values.min(), values.max()
-            if max(-low, high) > 256 * (high - low) or np.array_equal(values, np.floor(values)):
-                return np.float64
-    return np.float32
+    some = np.random.default_rng(0).integers(0, rows, min(SEEN_ROWS, LARGE_CELLS // 5 // width))
+    x, _ = apply_prep(df[some if mask is None else np.flatnonzero(mask)[some]], state)
+    return np.float64 if any(_blurred(x[:, j]) for j in range(x.shape[1])) else np.float32
 
 
 def _matrices(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None):
