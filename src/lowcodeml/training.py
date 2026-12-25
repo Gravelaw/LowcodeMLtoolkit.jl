@@ -19,6 +19,7 @@ import psutil
 
 from . import data as tables
 from . import portable as core
+from .features import describe as features_used
 from .portable import FOLD, ROW, TEST, PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
 
@@ -276,12 +277,27 @@ def feature_choice(
         if column == split["target"] or role in ("id", "ignore", "group", "time", "target"):
             continue
         if role is None and split["types"].get(column) == "text":
-            notes.append(f"'{column}' is free text and was left out. Give it the role 'feature' to use it.")
+            notes.append(
+                f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
+            )
             continue
         chosen.append(column)
     if not chosen:
         raise PipelineError("There are no feature columns left to train on.", "no_features")
     return chosen, notes
+
+
+def prep_settings(prep: dict | str | None) -> dict:
+    if prep == "auto":
+        return dict(core.AUTO_PREP)
+    if isinstance(prep, str):
+        raise PipelineError('prep must be settings by name, or "auto".')
+    return prep or {}
+
+
+def _group_column(split: dict) -> list[str]:
+    """Target averages must not mix rows of one group, so the group column is read with the inputs."""
+    return [split["settings"]["group"]] if split["settings"]["strategy"] == "group" else []
 
 
 def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
@@ -348,7 +364,7 @@ def train(
     *,
     params: dict | None = None,
     grid: dict[str, list] | None = None,
-    prep: dict | None = None,
+    prep: dict | str | None = None,
     features: list[str] | None = None,
     metric: str | None = None,
     log_target: bool = False,
@@ -361,7 +377,8 @@ def train(
 ) -> dict:
     """Cross-validate one setting, or every combination in `grid`, then refit the best on all development rows.
 
-    `threshold` is a number, or "best_f1" to choose it from out-of-fold predictions.
+    `threshold` is a number, or "best_f1" to choose it from out-of-fold predictions. `prep` holds preparation
+    settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide.
     """
     started, clock = now(), time.perf_counter()
     split = get_split(store, split_id)
@@ -377,9 +394,6 @@ def train(
     core.check_model(model, task, trials_params[0])
     if log_target and task != "regression":
         raise PipelineError("A log target only makes sense for regression.")
-    unknown = set(prep or {}) - set(core.DEFAULT_PREP)
-    if unknown:
-        raise PipelineError(f"Unknown preparation setting: {', '.join(sorted(unknown))}.")
     if not (threshold == "best_f1" or (isinstance(threshold, int | float) and 0 < threshold < 1)):
         raise PipelineError('threshold must be between 0 and 1, or "best_f1".')
     if multiclass and threshold != 0.5:
@@ -387,6 +401,7 @@ def train(
             "A threshold only works with two classes. With more, the most likely class is the answer."
         )
     chosen, notes = feature_choice(store, split, features)
+    prep = core.check_prep(prep_settings(prep), chosen)
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")
     inputs, steps = scoring_plan(
@@ -405,7 +420,7 @@ def train(
         "features": chosen,
         "inputs": inputs,
         "steps": steps,
-        "prep": {**core.DEFAULT_PREP, **(prep or {})},
+        "prep": prep,
         "model": model,
         "log_target": log_target,
         "threshold": None if multiclass else threshold if isinstance(threshold, int | float) else 0.5,
@@ -417,11 +432,12 @@ def train(
     folder = store.path / "splits" / split["id"]
     code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     progress("Loading rows", None)
-    df = pl.read_parquet(folder / "dev.parquet", columns=[ROW, FOLD, target, *chosen], glob=False)
+    wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *chosen])
+    df = pl.read_parquet(folder / "dev.parquet", columns=list(wanted), glob=False)
     k, total = split["settings"]["folds"], len(trials_params)
 
     with PeakMemory() as memory:
-        trials, best = [], None
+        trials, best, learned = [], None, {}  # the preparation does not depend on the settings of a trial
         for number, trial_params in enumerate(trials_params):
             trial_spec = {**spec, "params": core.check_model(model, task, trial_params)}
             trial_clock = time.perf_counter()
@@ -434,7 +450,7 @@ def train(
                 )
                 progress(stage, (number * k + done) / (total * k + 1))
 
-            scores, oof, actual, last = core.cross_validate(df, trial_spec, on_fold)
+            scores, oof, actual, last = core.cross_validate(df, trial_spec, on_fold, learned)
             summary = core.summarize(scores)
             if metric not in summary:
                 raise PipelineError(
@@ -476,6 +492,7 @@ def train(
         explanation = explain(df, best["last"], best["actual"], metric)
         progress("Refitting on all development rows", None)
         fitted = core.fit_pipeline(df, spec)
+        preparation = None if model == "baseline" else features_used(df, fitted, list(learned.values()))
     if spec["steps"]:
         progress("Checking that raw rows can be scored", None)
         _check_scoring(store, split, df, fitted, code)
@@ -517,6 +534,7 @@ def train(
                 "best_trial": best["number"],
                 "suggested_threshold": suggestion,
                 "explanation": explanation,
+                "preparation": preparation,
                 "curves": _curves(best["actual"][used], best["oof"][used], spec),
                 "rows": df.height,
                 "test_exposed": bool(split["evaluations"]),
