@@ -2,7 +2,7 @@
 
 RULE: import nothing from lowcodeml here. This file is stored with every run and copied unchanged into
 every exported project, which is why the app and the exported script cannot give different answers.
-Only the standard library, numpy, polars, scikit-learn, lightgbm and (optionally) xgboost are allowed.
+Only the standard library, numpy, polars, scipy, scikit-learn, lightgbm and (optionally) xgboost are allowed.
 
 Two kinds of step, never mixed:
   table steps  (derive, filter, replace, fill, blank, tidy, drop_missing, dedupe, python) run before the split and learn nothing from data
@@ -807,7 +807,10 @@ def _is_numeric(dtype: pl.DataType) -> bool:
 
 def skewness(values: np.ndarray) -> float:
     spread = float(np.std(values))
-    return float(np.mean(((values - np.mean(values)) / spread) ** 3)) if spread > 0 else 0.0
+    if spread == 0:
+        return 0.0
+    away = (values - np.mean(values)) / spread
+    return float(np.mean(away * away * away))  # many times faster than a power
 
 
 def _limits(values: np.ndarray, how: str) -> list[float] | None:
@@ -836,8 +839,10 @@ def _bend(values: np.ndarray, power: dict) -> np.ndarray:
 
 
 def _fit_power(values: np.ndarray, how: str, rng: np.random.Generator) -> dict | None:
+    if how == "none":
+        return None
     skew = abs(skewness(values))
-    if how == "none" or (how == "auto" and skew <= 1):
+    if how == "auto" and skew <= 1:
         return None
     from sklearn.preprocessing import PowerTransformer
 
@@ -986,13 +991,31 @@ def fit_prep(
             raise PipelineError(f"{what} needs a target column.", "no_target")
         return y
 
+    def rows_of(name: str) -> pl.Series:
+        return df[name] if keep_rows is None else df[name].filter(keep_rows)
+
+    def number(name: str) -> dict:
+        column = rows_of(name)
+        if column.null_count() == column.len():
+            return {"name": name, "kind": "empty"}
+        return _fit_number(column, {**prep, **prep["columns"].get(name, {})}, tree, model, rng)
+
+    numbers = [name for name in features if _is_numeric(df.schema[name])]
+    # A curve is learned from a random sample, so then the columns must keep their turn.
+    curves = {prep["transform"], *(own.get("transform", "none") for own in prep["columns"].values())}
+    if threads > 1 and df.height > 100_000 and curves == {"none"}:
+        with ThreadPoolExecutor(threads) as pool:
+            found = pool.map(number, numbers)
+    else:
+        found = map(number, numbers)
+    learned = dict(zip(numbers, found, strict=True))
     for name in features:
-        own = {**prep, **prep["columns"].get(name, {})}
-        column = df[name] if keep_rows is None else df[name].filter(keep_rows)
+        if name in learned:
+            state.append(learned[name])
+            continue
+        own, column = {**prep, **prep["columns"].get(name, {})}, rows_of(name)
         if column.null_count() == column.len():
             state.append({"name": name, "kind": "empty"})
-        elif _is_numeric(column.dtype):
-            state.append(_fit_number(column, own, tree, model, rng))
         else:
             words = own["text"] == "words" or (
                 own["text"] == "auto" and _is_prose(column, own["max_categories"])
@@ -1076,7 +1099,7 @@ def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.ra
     name, values, had_missing = column.name, _as_float(column.drop_nulls()), column.null_count() > 0
     how = own["numeric_missing"]
     # Limits and curves make no sense for dates, yes/no and columns with only two values.
-    plain = column.dtype.is_numeric() and column.drop_nulls().n_unique() > 2
+    plain = column.dtype.is_numeric() and (len(np.unique(values[:1000])) > 2 or len(np.unique(values)) > 2)
     if plain and own["bins"]:
         edges = np.unique(np.quantile(values, np.linspace(0, 1, int(own["bins"]) + 1)[1:-1]))
         edges = edges[edges > values.min()]

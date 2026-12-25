@@ -702,7 +702,7 @@ def _rescore(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray) 
 
 def _baseline_scores(df: pl.DataFrame, spec: dict, best_f1: bool) -> list[dict]:
     """The plain average on the same folds. It gets its own best threshold when the model got one."""
-    spec = {**spec, "model": "baseline", "params": {}, "prep": {}, "log_target": False}
+    spec = {**spec, "features": [], "model": "baseline", "params": {}, "prep": {}, "log_target": False}
     scores, oof, actual, _ = core.cross_validate(df, spec)
     if best_f1:
         used = ~np.isnan(oof)

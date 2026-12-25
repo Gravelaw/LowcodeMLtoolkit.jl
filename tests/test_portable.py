@@ -13,7 +13,7 @@ import pytest
 
 from lowcodeml import portable as core
 
-ALLOWED = {"numpy", "polars", "sklearn", "lightgbm", "xgboost", "threadpoolctl"}
+ALLOWED = {"numpy", "polars", "scipy", "sklearn", "lightgbm", "xgboost", "threadpoolctl"}
 
 
 def imported_modules(path: str) -> set[str]:
