@@ -45,7 +45,7 @@ export function buildReport(app, title, summary, findings, tests) {
   page.documentElement.lang = "en";
   page.head.append(h("meta", { charset: "utf-8" }));
   const small = (text) => h("p", { class: "s" }, text);
-  const sources = Object.entries(app.view.tables).map(([name, t]) => ({ name, file: t.source.name, rows: t.rows, steps: t.steps.map(describeStep).join("; ") || "none", sha256: t.source.sha256.slice(0, 16) }));
+  const sources = Object.entries(app.view.tables).map(([name, t]) => ({ name, file: t.source.name, rows: t.rows, steps: t.steps.map((s) => describeStep(s, true)).join("; ") || "none", sha256: t.source.sha256.slice(0, 16) }));
   const show = (v) => (v == null ? "" : typeof v === "number" ? num(v) : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
   const grid = (columns, rows) => h("table", null, h("tr", null, columns.map((c) => h("th", null, c.label ?? c.key))), rows.map((r) => h("tr", null, columns.map((c) => h("td", null, show(r[c.key]))))));
   const numbers = (f) => (f.rows.length <= 15 ? grid(f.columns, f.rows) : h("details", null, h("summary", null, `Numbers (${plural(f.rows.length, "row")})`), grid(f.columns, f.rows.slice(0, 200))));

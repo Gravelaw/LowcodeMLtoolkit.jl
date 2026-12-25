@@ -6,6 +6,9 @@ taken back. What must be learned from many rows, such as an average to fill in, 
 
 from __future__ import annotations
 
+import re
+
+import numpy as np
 import polars as pl
 
 from . import data as tables
@@ -24,6 +27,8 @@ UNKNOWN_NUMBERS = [s * n for n in (99, 999, 9999, 99999, 999999) for s in (-1, 1
 MANY_VALUES = 50_000  # a text column with more different values than this is not searched for spellings
 MOST_SPELLINGS = 200
 EXAMPLES = 6
+SLICES = 100  # how many pieces the picture of the blanks cuts the rows into
+MOST_LINES = 12  # and how many groups of columns it shows
 
 
 def _rows(store: Store, table: str) -> tuple[pl.LazyFrame, str]:
@@ -49,6 +54,8 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
     total = lf.select(pl.len()).collect().item()
     found: list[dict] = []
     blanks: dict[tuple[int, int], list[str]] = {}
+    useless: dict[str, list[str]] = {"empty": [], "constant": []}
+    unused = 0  # columns with blanks that nobody uses, so nothing has to be decided
 
     progress("Looking for repeated rows", 0.0)
     # A checksum per row keeps memory low, because the whole table is never held at once.
@@ -72,15 +79,26 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         count = int(missing.sum())
         if count == total:
             if task != "analysis" and roles.get(name) not in ("ignore", "target"):
-                found.append(_leave_out(name, "empty", total, f"{name} is empty"))
+                useless["empty"].append(name)
             continue
-        if count:  # columns that are blank in the same rows belong together
-            place = int(column.filter(missing)[ROW].sum())
+        if count and name == fixed:
+            found.append(
+                {
+                    "kind": "no target",
+                    "columns": [name],
+                    "rows": count,
+                    "text": f"{name}, the column to predict, is blank in {count:,} of {total:,} rows",
+                    "why": "A model cannot learn from these rows and leaves them out by itself.",
+                }
+            )
+        elif count and task != "analysis" and roles.get(name) == "ignore":
+            unused += 1
+        elif count:  # columns that are blank in the same rows belong together
+            place = int(column.filter(missing)[ROW].hash().sum())
             blanks.setdefault((count, place), []).append(name)
         values = column[name].drop_nulls()
         if not count and task != "analysis" and not roles.get(name) and values.n_unique() == 1:
-            text = f"{name} has the same value in every row"
-            found.append(_leave_out(name, "constant", total, text))
+            useless["constant"].append(name)
             continue
         if name == fixed:
             continue
@@ -88,21 +106,9 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
             found += _in_text(name, values, imported.get(name))
         elif values.dtype.is_numeric():
             found += _in_numbers(name, values)
+    found += [_leave_out(kind, columns, total) for kind, columns in useless.items() if columns]
     if blanks:
-        groups = [
-            {"columns": columns, "rows": count, "share": count / total}
-            for (count, _), columns in sorted(blanks.items(), key=lambda b: -b[0][0])
-        ]
-        found.append(
-            {
-                "kind": "blanks",
-                "columns": [c for g in groups for c in g["columns"]],
-                "groups": groups,
-                "text": f"{sum(len(g['columns']) for g in groups):,} column(s) have blanks",
-                "why": "A blank can mean something, such as 'has not happened'. Decide per column. Models fill "
-                "blanks by themselves, from the rows they learn from.",
-            }
-        )
+        found.append(_blanks(lf, blanks, total) | {"unused": unused})
     kinds = {c: _kind(schema[c]) for c in names}
     return {"table": table, "rows": total, "note": note, "kinds": kinds, "target": fixed, "found": found}
 
@@ -119,14 +125,136 @@ def kinds(store: Store, table: str) -> dict[str, str]:
     return {c: _kind(schema[c]) for c in schema if c != ROW}
 
 
-def _leave_out(name: str, kind: str, rows: int, text: str) -> dict:
+def _leave_out(kind: str, columns: list[str], rows: int) -> dict:
+    """One finding for all such columns: a wide table can have hundreds."""
+    one = len(columns) == 1
+    who = columns[0] if one else f"{len(columns):,} columns"
+    says = {"empty": "is empty" if one else "are empty"}
+    says["constant"] = f"{'has' if one else 'have'} the same value in every row"
     return {
         "kind": kind,
-        "columns": [name],
+        "columns": columns,
         "rows": rows,
-        "text": text,
-        "why": "A model cannot learn anything from it.",
-        "roles": {name: "ignore"},
+        "text": f"{who} {says[kind]}",
+        "why": f"A model cannot learn anything from {'it' if one else 'them'}.",
+        "roles": dict.fromkeys(columns, "ignore"),
+    }
+
+
+def _family(name: str) -> str:
+    """What numbered columns share: "SAE" for SAE_1 to SAE_40. `familyOf` in core.js says the same."""
+    numbered = re.match(r"^(.*[^\d_ .-])[_ .-]*\d+$", name)
+    return numbered[1] if numbered else ""
+
+
+def _any_blank(columns: list[str]) -> pl.Expr:
+    return pl.any_horizontal(pl.col(c).is_null() for c in columns)
+
+
+def _blanks(lf: pl.LazyFrame, blanks: dict[tuple[int, int], list[str]], total: int) -> dict:
+    """The columns with blanks, in as few groups as the data allows: those that are blank in the same rows, and
+    numbered columns such as visit_1, visit_2 that are blank in different ones."""
+    alone: dict[str, list[tuple[int, str]]] = {}
+    for (count, _), columns in blanks.items():
+        if len(columns) == 1 and (family := _family(columns[0])):
+            alone.setdefault(family, []).append((count, columns[0]))
+    alone = {family: members for family, members in alone.items() if len(members) > 2}
+    merged = {name for members in alone.values() for _, name in members}
+    groups = [
+        {"columns": columns, "rows": count, "share": count / total, "together": True}
+        for (count, _), columns in blanks.items()
+        if columns[0] not in merged
+    ]
+    one_each = [columns[0] for columns in blanks.values()]
+    counted = lf.select(
+        _any_blank(one_each).sum().alias("rows"),
+        *(_any_blank([c for _, c in m]).sum().alias(f"{i}") for i, m in enumerate(alone.values())),
+    ).collect(engine="streaming")
+    for i, members in enumerate(alone.values()):
+        counts = [count for count, _ in members]
+        groups.append(
+            {
+                "columns": [name for _, name in members],
+                "rows": counted[f"{i}"].item(),  # rows with a blank in any of them
+                "share": sum(counts) / len(counts) / total,
+                "together": False,
+                "lowest": min(counts) / total,
+                "highest": max(counts) / total,
+            }
+        )
+    groups.sort(key=lambda g: -g["share"])
+    columns = [c for g in groups for c in g["columns"]]
+    return {
+        "kind": "blanks",
+        "columns": columns,
+        "rows": counted["rows"].item(),
+        "groups": groups,
+        "text": f"{len(columns):,} column{'' if len(columns) == 1 else 's'} with blanks",
+        "why": "A blank can mean something, such as 'has not happened'. Models fill blanks by themselves, from the "
+        "rows they learn from. `rows` counts what would go if rows with a blank were removed.",
+    }
+
+
+def count_blanks(store: Store, table: str, columns: list[str] | None = None) -> dict:
+    """The blanks of each column, and the rows with a blank in at least one of them."""
+    lf, _ = _rows(store, table)
+    known = [c for c in lf.collect_schema() if c != ROW]
+    columns = known if columns is None else columns
+    _known(columns, known)
+    counts = [pl.col(c).is_null().sum().alias(f"{i}") for i, c in enumerate(columns)]
+    any_blank = [_any_blank(columns).sum().alias("any")] if columns else []
+    seen = (
+        lf.select(pl.len().alias("rows"), *any_blank, *counts).collect(engine="streaming").row(0, named=True)
+    )
+    each = {c: seen[f"{i}"] for i, c in enumerate(columns)}
+    return {"rows": seen["rows"], "any": seen.get("any", 0), "each": each}
+
+
+def _known(columns: list[str], known: list[str]) -> None:
+    if absent := [c for c in columns if c not in known]:
+        raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
+
+
+def blank_map(store: Store, table: str, groups: list[list[str]]) -> dict:
+    """Where the blanks are, for a picture: the share of blanks per group of columns in up to 100 slices of the
+    rows. `alike` puts rows with the same blanks side by side, `order` keeps them as they are in the table."""
+    if not 0 < len(groups) <= MOST_LINES or not all(groups):
+        raise PipelineError(f"Give 1 to {MOST_LINES} groups of columns.")
+    lf, note = _rows(store, table)
+    _known([c for g in groups for c in g], lf.collect_schema().names())
+    total = lf.select(pl.len()).collect().item()
+    if not total:
+        raise PipelineError("The table has no rows.")
+    slices, names = min(SLICES, total), [f"{i}" for i in range(len(groups))]
+    shares = lf.select(
+        pl.mean_horizontal(pl.col(c).is_null().cast(pl.Float64) for c in g).alias(n)
+        for g, n in zip(groups, names, strict=True)
+    )
+    place = (pl.col("row").cast(pl.Int64) * slices // total).alias("slice")
+    order = (shares.with_row_index("row").group_by(place).agg(pl.col(names).mean()).sort("slice")).collect(
+        engine="streaming"
+    )
+    # Rows count as alike when the same groups are more blank than not. That is at most 4,096 kinds of rows.
+    mostly = [(pl.col(n) > 0.5).alias(f"mostly {n}") for n in names]
+    keys = [f"mostly {n}" for n in names]
+    alike = (
+        shares.with_columns(mostly)
+        .group_by(keys)
+        .agg(pl.len().alias("rows"), pl.col(names).mean())
+        .sort(keys, descending=True)
+    ).collect(engine="streaming")
+    ends = np.concatenate([[0], np.cumsum(alike["rows"].to_numpy())])
+    cuts = np.linspace(0, total, slices + 1)
+
+    def per_slice(name: str) -> list[float]:
+        so_far = np.concatenate([[0], np.cumsum(alike[name].to_numpy() * alike["rows"].to_numpy())])
+        return np.round(np.diff(np.interp(cuts, ends, so_far)) * slices / total, 4).tolist()
+
+    return {
+        "rows": total,
+        "note": note,
+        "alike": [per_slice(n) for n in names],
+        "order": [order[n].round(4).to_list() for n in names],
     }
 
 
