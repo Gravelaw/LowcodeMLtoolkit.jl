@@ -1737,7 +1737,7 @@ def test_what_was_typed_stays_and_nothing_jumps(page, workbench, tmp_path):
     page.get_by_role("button", name="Change split…").click()
     page.get_by_label("Test rows (%)").fill("30")
     page.keyboard.press("Escape")
-    expect(page.get_by_role("dialog").get_by_text("Press Escape again")).to_be_visible()
+    expect(page.get_by_role("dialog").locator(".leaving").get_by_text("Press Escape again")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).to_have_count(0)
 
