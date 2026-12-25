@@ -19,7 +19,7 @@ export function families(columns) {
 
 /** Columns in a few words, such as "SAE (40 columns), age and 3 more". */
 export function brief(columns, most = 4) {
-  const parts = families(columns), shown = parts.length === most + 1 ? parts : parts.slice(0, most);
+  const parts = columns.length <= most ? columns.map((c) => ["", [c]]) : families(columns), shown = parts.length === most + 1 ? parts : parts.slice(0, most);
   const words = shown.map(([family, all]) => (family ? `${family} (${all.length} columns)` : all[0]));
   const rest = columns.length - shown.reduce((n, [, all]) => n + all.length, 0);
   if (rest) words.push(`${rest} more`);

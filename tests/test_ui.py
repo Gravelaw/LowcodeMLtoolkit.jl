@@ -874,6 +874,68 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     assert not problems
 
 
+def test_blanks_in_a_wide_table_are_decided_per_group(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rows = range(60)
+    data = {"id": [f"P{i}" for i in rows], "made": [["yes", "no"][i % 2] for i in rows]}
+    data |= {f"SAE_{k}": [k + i if i < 9 else None for i in rows] for k in range(1, 41)}
+    data |= {f"lab{k}": [None if i % 12 < k else i / 7 for i in rows] for k in range(1, 5)}
+    data |= {f"same_{k}": [k] * 60 for k in range(1, 4)}
+    pl.DataFrame(data).write_csv(tmp_path / "train.csv")
+    p = lc.create(tmp_path / "projects" / "trial", task="classification")
+    p.add(tmp_path / "train.csv")
+    p.roles("train", made="target", id="id")
+    dialog = page.get_by_role("dialog")
+
+    def click(name):
+        dialog.get_by_role("button", name=name).click()
+
+    page.goto(workbench)
+    page.get_by_role("link", name="trial").first.click()
+    page.get_by_role("button", name="Clean this table…").click()
+    expect(dialog.get_by_role("figure", name="Where the blanks are")).to_be_visible()
+    expect(dialog.get_by_role("region", name="Mostly blank")).to_contain_text("SAE (40 columns)")
+    click("Do not use same_1, same_2 and same_3")
+    expect(dialog.get_by_text("have the same value in every row")).to_have_count(0)
+
+    # The cost is told before anything is chosen, and the choice arrives in the next form.
+    click("What to do about blanks in SAE (40 columns)")
+    expect(dialog).to_contain_text("51 of 60 rows would go (85.0%). 9 would stay.")
+    expect(dialog.get_by_role("radio", name="Leave them blank (suggested)")).to_be_checked()
+    dialog.get_by_role("radio", name="Remove the rows").check()
+    click("Show what changes")
+    expect(dialog.get_by_role("button", name="Save this fix")).to_be_visible()
+    expect(dialog.get_by_text("40 of 49 columns chosen")).to_be_visible()
+    click("Take away SAE (40)")
+    expect(dialog.get_by_role("button", name="Save this fix")).to_have_count(0)
+    dialog.get_by_label("Search in Remove a row").fill("lab1")
+    dialog.get_by_label("lab1", exact=True).check()
+    expect(dialog.locator(".lead")).to_have_text("5 of 60 rows would go (8.3%). 55 would stay.")
+    click("← All fixes")
+
+    click("What to do about blanks in SAE (40 columns)")
+    dialog.get_by_role("radio", name="Do not use these columns").check()
+    click("Do not use these columns")
+    expect(dialog).to_contain_text("40 columns that you do not use are not counted.")
+    click("What to do about blanks in lab1, lab2, lab3 and lab4")
+    click("Leave as it is")
+    click("Fill in one value by hand…")
+    expect(dialog.get_by_label("Only columns with blanks")).to_be_checked()
+    expect(dialog.get_by_label("id", exact=True)).to_have_count(0)  # an id is never filled
+    dialog.get_by_label("lab, 4 columns").check()
+    dialog.get_by_label("Fill blanks with").fill("0")
+    click("Show what changes")
+    expect(dialog.locator(".lead")).to_have_text(
+        "50 values in lab1, lab2, lab3 and lab4 would change. No row is lost."
+    )
+    click("Close")
+    roles = p.store.table_entry("train")["roles"]
+    assert sum(r == "ignore" for r in roles.values()) == 43
+    assert not problems
+
+
 def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
     """The form keeps what was trained, a chart can be read on a phone, warnings reach the report, and going
     back closes a dialog."""

@@ -4,6 +4,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml.clean import blank_map, count_blanks
 from lowcodeml.forecasting import history_plan
 from lowcodeml.portable import PipelineError, formula_columns
 
@@ -186,3 +187,55 @@ def test_a_forecast_keeps_only_the_columns_it_needs():
     inputs, kept = history_plan(steps, {"day", "sales"}, types)
     assert set(inputs) == {"day", "sales", "shop"}
     assert kept == [{"op": "fill", "columns": ["sales"], "value": 0}, steps[1]]
+
+
+@pytest.fixture
+def wide(tmp_path):
+    """Like a clinical table: 40 rows, columns that are blank together, and a family that is not."""
+    rows = range(40)
+    data = {"id": [f"P{i}" for i in rows], "made": [None if i == 3 else ["yes", "no"][i % 2] for i in rows]}
+    data |= {f"SAE_{k}": [k + i if i < 5 else None for i in rows] for k in range(1, 21)}
+    data |= {f"lab{k}": [None if i % 10 < k else i / 7 for i in rows] for k in range(1, 5)}
+    data |= {f"same_{k}": [k] * 40 for k in range(1, 4)}
+    pl.DataFrame(data).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", made="target", id="id")
+    return p
+
+
+def test_a_wide_table_gives_few_findings(wide):
+    found = {f["kind"]: f for f in wide.suggest_cleaning("t")["found"]}
+    assert found["constant"]["roles"] == {f"same_{k}": "ignore" for k in range(1, 4)}
+    assert found["no target"]["rows"] == 1 and "made" not in found["blanks"]["columns"]
+    sae, lab = found["blanks"]["groups"]
+    assert sae["together"] and len(sae["columns"]) == 20 and sae["rows"] == 35
+    assert not lab["together"] and lab["columns"] == [f"lab{k}" for k in range(1, 5)]
+    assert (lab["lowest"], lab["share"], lab["highest"], lab["rows"]) == (0.1, 0.25, 0.4, 16)
+    # What is said to go is what goes.
+    for group in (sae, lab):
+        seen = wide.preview_step("t", {"op": "drop_missing", "columns": group["columns"]})
+        assert seen["rows_before"] - seen["rows_after"] == group["rows"]
+    assert (
+        found["blanks"]["rows"] == wide.frame("t").height - wide.frame("t").drop("made").drop_nulls().height
+    )
+
+    wide.roles("t", **dict.fromkeys(sae["columns"], "ignore"))
+    blanks = wide.suggest_cleaning("t")["found"][-1]
+    assert [g["columns"] for g in blanks["groups"]] == [lab["columns"]] and blanks["unused"] == 20
+
+
+def test_blanks_are_counted_and_drawn_as_they_are(wide):
+    df = wide.frame("t")
+    seen = count_blanks(wide.store, "t", ["SAE_1", "lab4"])
+    assert seen == {"rows": 40, "any": 39, "each": {"SAE_1": 35, "lab4": 16}}
+    assert count_blanks(wide.store, "t", [])["any"] == 0
+    drawn = blank_map(wide.store, "t", [["SAE_1", "SAE_2"], ["lab1", "lab4"]])
+    assert drawn["rows"] == 40
+    assert drawn["order"][0] == df["SAE_1"].is_null().cast(float).to_list()
+    both = ((df["lab1"].is_null().cast(float) + df["lab4"].is_null().cast(float)) / 2).to_list()
+    assert drawn["order"][1] == both
+    assert drawn["alike"][0] == [1.0] * 35 + [0.0] * 5
+    assert sum(drawn["alike"][1]) == pytest.approx(sum(both), abs=0.01)
+    with pytest.raises(PipelineError, match="No column named nope"):
+        blank_map(wide.store, "t", [["nope"]])

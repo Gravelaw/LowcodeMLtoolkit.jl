@@ -394,7 +394,9 @@ def preview_step(store: Store, table: str, step: dict) -> dict:
     out = {"note": note, "rows_before": before.height, "rows_after": after.height, "changed": []}
     if step["op"] in core.ROW_REMOVING:
         gone = before.select(ROW).join(after.select(ROW), on=ROW, how="anti")[ROW].sort().head(EXAMPLES)
-        shown = [*used, *(c for c in names if c not in used)][:8]
+        # A few of the blank columns are enough; the others say which rows these are.
+        reasons = used[:3] if step["op"] == "drop_missing" else used
+        shown = [*reasons, *(c for c in names if c not in used)][:8]
         examples = lf.filter(pl.col(ROW).is_in(gone.implode())).select(shown).collect()
         return out | {"examples": tables.json_rows(examples), "examples_are": "rows that go"}
     main, most, places = None, 0, None
