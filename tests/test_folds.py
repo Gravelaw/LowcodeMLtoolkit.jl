@@ -147,6 +147,24 @@ def test_a_gpu_is_not_shared_by_workers():
     assert not folds._on_gpu({"params": {"device": "cpu", "n_estimators": 5}})
 
 
+@pytest.mark.parametrize("classes", [1, 2, 4])
+def test_logistic_regression_in_blocks_is_that_of_scikit_learn(classes):
+    from sklearn.linear_model import LogisticRegression
+
+    rng, wide = np.random.default_rng(0), 400
+    x = rng.normal(size=(12_000, wide))  # more than one group of blocks
+    goal = x[:, : max(2, classes)] * 2 + rng.gumbel(size=(len(x), max(2, classes)))
+    y = goal.argmax(axis=1)
+    found = [core._fit_logistic(x, y, classes, 0.5, 1000, threads) for threads in (1, 3)]
+    assert all(np.array_equal(a, b) for a, b in zip(*found, strict=True))
+    weights, start, settled = found[0]
+    plain = LogisticRegression(C=0.5, max_iter=1000).fit(x, y)
+    assert settled
+    np.testing.assert_allclose(weights[-len(plain.coef_) :], plain.coef_, atol=1e-6)
+    np.testing.assert_allclose(start[-len(plain.coef_) :], plain.intercept_, atol=1e-5)
+    assert not core._fit_logistic(x, y, classes, 0.5, 2, 1)[2]
+
+
 # ---- importance
 
 
