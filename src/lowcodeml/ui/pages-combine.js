@@ -1,5 +1,5 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
-import { ApiError, button, checkbox, empty, field, fold, form, goTo, h, input, jumps, notice, num, plural, problem, s, section, select, split, step, table, tick, toast } from "./core.js";
+import { ApiError, button, checkbox, empty, field, fold, form, goTo, h, input, jumps, notice, num, plural, problem, s, section, select, split, step, table, tell, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
 import { SUMMARIES as WORDS } from "./builder.js";
 import { diagram } from "./diagram.js";
@@ -23,7 +23,7 @@ function pages(columns, rows, label) {
   const box = h("div"), from = (at) => {
     const last = Math.min(at + PAGE, rows.length);
     box.replaceChildren(table(columns, rows.slice(at, last), { label }), ...(rows.length > PAGE ? [h("div", { class: "row" },
-      button("Back", () => from(at - PAGE), "", { disabled: at === 0 }), h("span", { role: "status" }, `Rows ${num(at + 1)} to ${num(last)} of ${num(rows.length)}`), button("Next", () => from(last), "", { disabled: last === rows.length }))] : []));
+      button("Back", () => from(at - PAGE), "", { "aria-disabled": at === 0 && "true" }), h("span", { role: "status" }, `Rows ${num(at + 1)} to ${num(last)} of ${num(rows.length)}`), button("Next", () => from(last), "", { "aria-disabled": last === rows.length && "true" }))] : []));
   };
   from(0);
   return box;
@@ -149,8 +149,10 @@ export function combinePage(app) {
         else if (!trying.children.length) drawTrying();
         answer.replaceChildren(...shown().flat());
         first.replaceChildren(...preview());
+        tell(answer.querySelector(".lead")?.textContent ?? "The answer is ready.");
       } catch (error) {
         if (mine !== asked) return;
+        tell(error.message);
         // A column that was chosen here is gone, for example because the step that made it was undone.
         const again = error.code === "column_missing" && state.how === "columns" && button("Suggest the columns again", () => change({ links: state.links.map((l) => ({ ...l, ...LATER })) }, true));
         answer.replaceChildren(problem(error), ...(again ? [h("p", null, "The table changed after you made these choices. Your tables stay ticked. What to match on and what to add is suggested anew. ", again)] : []));

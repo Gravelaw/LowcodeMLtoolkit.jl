@@ -1,5 +1,5 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { button, closer, dialog, field, h, num, plural, problem, progress, select, toast } from "./core.js";
+import { button, busy, dialog, field, h, num, plural, problem, progress, select, tell, toast } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { splitForm } from "./pages-model.js";
 import { factsOf } from "./pages-data.js";
@@ -23,22 +23,41 @@ export const inputsOf = (info) => [...Object.keys(info.types), ...info.derived].
 /** `at`: "target", "inputs" or "rows", the step to begin with. */
 export function targetDialog(app, name, at = "target") {
   const ahead = app.view.task === "forecasting", box = h("div", { class: "form" });
-  const { box: frame, close } = dialog(`Choose what to predict from ${name}`, box, [closer("Close")]);
+  const leaving = h("div", { class: "row leaving" });
+  const { box: frame, close } = dialog(`Choose what to predict from ${name}`, box, [() => leaving, () => button("Close", () => frame.mayClose() && close())]);
+  const { mayClose } = frame;
+  /** Say once what is not saved, for the button, for Escape and for a step back. */
+  frame.mayClose = (words) => {
+    const what = pending();
+    if (!what) return mayClose(words);
+    if (leaving.children.length) return true;
+    leaving.replaceChildren(h("p", null, `${what} not saved. Close again to drop it.`), button("Save and close", async () => {
+      await keep();
+      close();
+    }));
+    tell(leaving.firstChild.textContent);
+    return false;
+  };
+  const forgive = () => leaving.replaceChildren(); // it was changed again, or saved
+  for (const kind of ["input", "change"]) box.addEventListener(kind, forgive);
   frame.classList.add("large");
   const steps = { target: ["What to predict", target], inputs: [ahead ? "Dates" : "Columns to learn from", ahead ? dates : inputs], rows: ["Test rows", rows] };
   const table = () => app.view.tables[name];
-  let turn = 0, keep = null; // `keep` saves what was chosen in the step that is shown
+  let turn = 0, keep = null, pending = () => ""; // `keep` saves what was chosen in the step that is shown, `pending` says what that is
 
   function go(step) {
     const mine = ++turn, chosen = targetOf(table());
     keep = null;
+    pending = () => "";
+    forgive();
     const body = h("div", { class: "form" });
-    box.replaceChildren(h("ol", { class: "path" }, Object.entries(steps).map(([key, [words]], i) => h("li", { "aria-current": key === step ? "step" : null }, h("span", { class: "number", "aria-hidden": "true" }, String(i + 1)),
+    box.replaceChildren(h("ol", { class: "path" }, Object.entries(steps).map(([key, [words]], i) => h("li", { "aria-current": key === step ? "step" : null, tabindex: key === step ? -1 : null }, h("span", { class: "unseen" }, `Step ${i + 1} of 3: `), h("span", { class: "number", "aria-hidden": "true" }, String(i + 1)),
       key === step || (key !== "target" && !chosen) ? h("span", null, words) : button(words, async () => {
         await keep?.();
         go(key);
       }, "text")))), body);
     frame.scrollTop = 0;
+    box.querySelector("[aria-current]").focus({ preventScroll: true });
     steps[step][1](body, () => mine === turn && frame.open).catch((error) => body.replaceChildren(problem(error)));
   }
   /** Save, then draw the page behind the dialog again, so that both show the same. */
@@ -51,14 +70,14 @@ export function targetDialog(app, name, at = "target") {
   function onward(words, act) {
     const said = h("div", { role: "alert" });
     const next = button(words, async () => {
-      next.disabled = true;
+      const free = busy(next);
       said.replaceChildren();
       try {
         await act();
       } catch (error) {
         said.replaceChildren(problem(error));
       } finally {
-        next.disabled = false;
+        free();
       }
     }, "main");
     return { next, node: (...more) => h("div", { class: "onward" }, h("div", { class: "row" }, next, more), said) };
@@ -77,6 +96,7 @@ export function targetDialog(app, name, at = "target") {
       if (chosen && chosen !== before) await roles({ [chosen]: "target" });
     };
     keep = store;
+    pending = () => (picker.chosen[0] && picker.chosen[0] !== before ? `${picker.chosen[0]} as the column to predict is` : "");
     const { next, node } = onward("Next", async () => {
       await store();
       go("inputs");
@@ -133,6 +153,7 @@ export function targetDialog(app, name, at = "target") {
       await roles(change());
     };
     keep = store;
+    pending = () => (Object.keys(change()).length ? "Your choice of columns is" : "");
     const { next, node } = onward("Next", async () => {
       await store();
       go("rows");
@@ -155,6 +176,7 @@ export function targetDialog(app, name, at = "target") {
     body.replaceChildren(h("p", null, "A model learns ", h("b", null, goal), " from the columns you tick. Keep those you will also have for new rows."), found, picker.node,
       ...(jobs.length ? [h("small", null, `Not in the list: ${jobs.map((c) => `${c} (${OTHER_JOBS[info.roles[c]]})`).join(", ")}.`)] : []), node(count), outdates());
     show();
+    tell(count.textContent); // it took a moment
   }
 
   /** Tick the number columns that are really names, and turn them into categories in one go. */
@@ -191,15 +213,17 @@ export function targetDialog(app, name, at = "target") {
     const all = Object.keys(info.types).filter((c) => c !== goal), dated = all.filter((c) => info.types[c].startsWith("date"));
     const time = select([["", "Choose a column"], ...dated, ...all.filter((c) => !dated.includes(c))], by.time ?? (dated.length === 1 ? dated[0] : ""), () => show());
     const series = select([["", "The table is one series"], ...all], by.group ?? "");
+    const change = () => ({
+      ...(time.value && time.value !== by.time ? { [time.value]: "time" } : {}),
+      ...(series.value !== (by.group ?? "") ? { [series.value || by.group]: series.value ? "group" : null } : {}),
+    });
     const store = async () => {
       if (!time.value) return;
       if (time.value === series.value) throw new Error("The date and the series cannot be the same column.");
-      const change = {};
-      if (time.value !== by.time) change[time.value] = "time";
-      if (series.value !== (by.group ?? "")) change[series.value || by.group] = series.value ? "group" : null;
-      await roles(change);
+      await roles(change());
     };
     keep = store;
+    pending = () => (time.value && Object.keys(change()).length ? "Your choice of dates is" : "");
     const { next, node } = onward("Next", async () => {
       await store();
       go("rows");

@@ -1,7 +1,7 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, plural, rowsGone, section, select, table, tick, when } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { exportRun, register, scoreTest } from "./pages-model.js";
+import { exportRun, register, scoreTest, trained } from "./pages-model.js";
 import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
 
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
@@ -76,8 +76,8 @@ export function forecastTrainForm(app, now, old) {
   return [h("h2", null, "New forecast"), old && h("small", null, `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
-      const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, `Train ${all[model.value].label}`, { say, at: app.address("model") });
-      if (run) app.go("model", { run: run.id, reuse: 1 });
+      const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, `Train ${all[model.value].label}`, { say, at: app.address("model"), words: trained });
+      if (run) app.go("model", { run: run.id, reuse: 1 }, trained(run));
     }, model.node, holder, metric.node, tick("Work with the logarithm (when swings grow with the level)", log), fold("More", field("Name of this run", name), field("Seed", seed)))];
 }
 
@@ -96,7 +96,7 @@ const picker = (r, change) => r.names.length > 1 && field("Series", select(r.nam
 export function forecastDetail(app, run, metric) {
   const { split_info: rows, explanation: why, curves } = run, { settings } = rows, mine = rows.evaluations.find((e) => e.run === run.id && e.scores), unit = periodWords(settings.every);
   const keep = (title, text) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, text, scope: `Validation windows of split ${run.split.slice(0, 8)}`, method: `${run.label}, ${plural(run.folds.length, "window")}`, ...extra });
-  const windows = h("div", { class: "form", "aria-live": "polite" });
+  const windows = h("div", { class: "form" });
   const draw = async (series) => windows.replaceChildren(...backtestChart(run, await app.act("backtest_view", { run_id: run.id, series }), draw, keep));
   draw(null).catch((error) => windows.replaceChildren(notice("bad", error.message)));
   const steps = curves.steps, last = steps.at(-1), parts = [];
@@ -150,7 +150,7 @@ function backtestChart(run, r, draw, keep) {
 // ---- Deploy: the next periods, and whether the accuracy held
 
 /** `about` is {run} or {model}; `source` a table of the project. */
-export async function futureChart(app, about, source, series = null, holder = h("div", { class: "form", "aria-live": "polite" })) {
+export async function futureChart(app, about, source, series = null, holder = h("div", { class: "form" })) {
   const r = await app.act("forecast_view", { source, ...about, series }), title = `Forecast of ${r.target}${r.names.length ? `, ${r.series}` : ""}`;
   const [times, at] = axis(r.history, r.forecast), end = r.history.findLast((p) => p.value != null);
   // The forecast starts at the last known value, so the eye can follow the line.

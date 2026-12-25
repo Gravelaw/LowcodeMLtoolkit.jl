@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { button, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, namesRows, notice, num, pText, pct, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
+import { button, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, namesRows, notice, num, pText, pct, plural, problem, range, section, select, split, table, tell, tick, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { cleanDialog } from "./pages-clean.js";
@@ -86,7 +86,9 @@ function chartForm({ app, name, columns, holder }) {
       } catch (error) {
         shown = [problem(error)];
       }
-      if (mine === latest) holder.replaceChildren(...shown);
+      if (mine !== latest) return;
+      holder.replaceChildren(...shown);
+      if (mine > 1) tell(holder.querySelector(".notice p, h2").textContent); // the first chart comes with the page
     };
     options.replaceChildren(h("form", { onchange: redraw, onsubmit: (e) => { e.preventDefault(); redraw(); } }, fields));
     redraw();
@@ -293,6 +295,7 @@ function changeForm({ app, name, columns, holder, log }) {
     holder.replaceChildren(
       section("Answer", null, h("p", { class: "lead" }, r.sentence), facts(periods), list(r.warnings)),
       section(title, null, chart({ title, svg: bars(title, top), data, note: "Within one column, the parts add up to the whole change.", keep: (extra) => app.keep({ title, table: name, text, scope: r.scope.note, notes: r.warnings, ...extra }) })));
+    tell(r.sentence);
     log();
   }, field("Explain", how), field("Of", value), months, own, segments);
 }
@@ -327,6 +330,7 @@ function answer({ app, name, holder, log }, r, figures, data = figures[0]?.data,
       failed.length > 0 && notice("warn", "Check before you rely on it:", list(failed.map((c) => `${c.check}: ${c.detail}`)))),
     ...figures.map((f) => section(f.title, null, chart(f))), ...more,
     fold("Method, checks and code", h("p", null, method), h("p", null, `What is estimated: ${r.estimand}`), list(r.checks.map((c) => `${c.ok ? "OK" : "Look"}: ${c.check}. ${c.detail}`)), r.quantile_plot && quantiles(r.quantile_plot), h("pre", null, r.code), h("p", null, button("Copy code", () => copyText(r.code), "text"))));
+  tell([r.sentence, r.verdict].filter(Boolean).join(" "));
   log();
 }
 const quantiles = (q) => chart({ title: "Are the values roughly bell-shaped?", svg: scatterPlot("Normal quantile plot", q.expected.map((x, i) => ({ x, y: q.observed[i] })), { x: "Expected if bell-shaped", y: "Observed" }, { diagonal: true }), data: { columns: [{ key: "expected", num: true }, { key: "observed", num: true }], rows: q.expected.map((expected, i) => ({ expected, observed: q.observed[i] })) }, note: "Points near the dashed line mean yes. With many rows this matters little for averages." });

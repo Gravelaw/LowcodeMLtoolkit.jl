@@ -26,7 +26,7 @@ export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$/.te
 
 const fromAddress = new URLSearchParams(location.hash.slice(1)).get("token");
 if (fromAddress) {
-  sessionStorage.setItem("token", fromAddress);
+  localStorage.setItem("token", fromAddress); // for every tab of this address. It is only ever sent as a header, never as a cookie.
   history.replaceState(null, "", location.pathname + "#/");
 }
 
@@ -51,18 +51,20 @@ async function asking(project, work) {
   }
 }
 
-/** Whether the app answers. `changed` is set by app.js, which tells the person and asks again. */
+/** Whether the app answers: null, "silent", "restarted" (it refuses our key) or "no key". `changed` is set by app.js, which tells the person and asks again. */
 export const connection = { lost: null, changed: () => {} };
 const answers = (lost) => {
-  if (connection.lost === lost || connection.lost === "restarted") return; // a page of an earlier start never gets in again
+  if (connection.lost === lost) return;
   connection.lost = lost;
   connection.changed();
 };
 const OFFLINE = { title: "The app is not answering. Check that 'ithax-ml ui' is still running.", code: "offline" };
-const signedIn = () => ({ Authorization: `Bearer ${sessionStorage.getItem("token") ?? ""}` });
+const signedIn = () => ({ Authorization: `Bearer ${localStorage.getItem("token") ?? ""}` });
+// Another tab was opened with the address of a new start, so this one gets in again too.
+addEventListener("storage", (e) => e.key === "token" && connection.lost && get("app").catch(() => {}));
 const send = (method, path, body) => asking(path.match(/^projects\/([^/]+)\//)?.slice(1).map(decodeURIComponent)[0], () => sendOnce(method, path, body));
 async function sendOnce(method, path, body) {
-  const headers = signedIn();
+  const headers = signedIn(), known = localStorage.getItem("token");
   const raw = body instanceof Blob;
   if (body !== undefined && !raw) headers["Content-Type"] = "application/json";
   let response;
@@ -72,7 +74,7 @@ async function sendOnce(method, path, body) {
     answers("silent");
     throw new ApiError(OFFLINE);
   }
-  answers(response.status === 401 ? "restarted" : null);
+  answers(response.status !== 401 ? null : known ? "restarted" : "no key");
   if (response.ok) return response;
   let problem = { title: `The request failed (${response.status}).` };
   try {
@@ -136,19 +138,68 @@ export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 
 
 /** Enough to find the same control again after it was drawn anew. */
 const describe = (node) => ({ tag: node.tagName, name: node.getAttribute("aria-label") ?? node.closest("label")?.textContent ?? node.textContent });
-/** Draw a part of the page anew. The keyboard stays on the same control, and each table stays where it was scrolled to. */
+/** Draw a part of the page anew. Each table stays where it was scrolled to, and `mend` keeps the keyboard on the same control. */
 export function steady(root, draw) {
-  const active = document.activeElement, focused = root.contains(active) && active !== root && active.tagName !== "H1" ? describe(active) : null;
   const places = [...root.querySelectorAll(".scroll")].map((b) => [b.getAttribute("aria-label"), b.scrollTop, b.scrollLeft]);
   draw();
   for (const box of root.querySelectorAll(".scroll")) {
     const place = places.find(([label]) => label === box.getAttribute("aria-label"));
     if (place) [, box.scrollTop, box.scrollLeft] = place;
   }
-  if (!focused || root.contains(document.activeElement)) return;
-  const again = [...root.querySelectorAll(focused.tag)].find((n) => describe(n).name === focused.name) ?? root.querySelector("h1");
-  again?.focus({ preventScroll: true });
 }
+const usable = (node) => node.isConnected && !node.disabled && node.checkVisibility();
+/** The control that had the keyboard focus last, and everything around it. Nothing, once somebody left it on purpose. */
+let held = null;
+document.addEventListener("focusin", ({ target }) => {
+  const around = [];
+  for (let at = target.parentElement; at; at = at.parentElement) around.push(at);
+  held = { node: target, around };
+});
+document.addEventListener("focusout", ({ target }) => queueMicrotask(() => {
+  if (held?.node === target && document.activeElement !== target && usable(target)) held = null;
+}));
+/**
+ * The control with the focus is gone, because its part of the page was drawn again or it did its work. The focus goes
+ * to the control that took its place, or else to the heading of that part, so nobody starts again at the top.
+ */
+function mend() {
+  const now = document.activeElement ?? document.body;
+  if (!held || usable(held.node) || (now !== document.body && now !== held.node)) return;
+  const near = held.around.filter((n) => n.isConnected), { tag, name } = describe(held.node);
+  let next = near.length && [...near[0].querySelectorAll(tag)].find((n) => usable(n) && describe(n).name === name);
+  for (const part of near) {
+    if (next || part === document.body) break;
+    next = [...part.querySelectorAll('h1, h2, h3, h4, [aria-current="step"]')].find(usable);
+    if (part.matches("main, dialog")) break;
+  }
+  next ||= document.querySelector("main h1");
+  if (next && !next.matches("a, button, input, select, textarea, [tabindex]")) next.tabIndex = -1;
+  next?.focus({ preventScroll: true });
+}
+new MutationObserver(mend).observe(document.body, { childList: true, subtree: true, attributeFilter: ["hidden", "disabled"] });
+/**
+ * A button that is at work takes no clicks and keeps the focus, which `disabled` would take away. Returns the function
+ * that gives it back.
+ */
+export function busy(node) {
+  node.setAttribute("aria-disabled", "true");
+  return () => node.removeAttribute("aria-disabled");
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest?.('[aria-disabled="true"]')) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+
+/** Say one short sentence to people who listen to the page. Everybody else sees the same in its place. */
+export function tell(text) {
+  // Behind an open dialog nothing is read out, so each dialog has a line of its own.
+  const place = [...document.querySelectorAll("dialog[open]")].at(-1), words = h("p", null, text);
+  (place ? place.querySelector(":scope > .spoken") ?? place.appendChild(spoken()) : document.getElementById("spoken")).append(words);
+  setTimeout(() => words.remove(), 8000);
+}
+const spoken = () => h("div", { class: "spoken unseen", role: "status", "aria-atomic": "false" });
+
 const parts = new Map();
 /** A form with what was chosen in it and its answer. Coming back to `key` gives the same one, as it was left. */
 export function kept(key, make) {
@@ -162,19 +213,26 @@ export const forget = (key) => parts.delete(JSON.stringify(key));
 
 // ---- small pieces
 
-/** A button that says so when its action fails. */
-export const button = (label, onclick, kind = "", more = {}) =>
-  h("button", {
+/** A button that says so when its action fails, and takes no second click while it is at work. */
+export const button = (label, onclick, kind = "", more = {}) => {
+  let free;
+  const node = h("button", {
     type: "button", class: kind, ...more,
     onclick: async (event) => {
       try {
-        await onclick(event);
+        const work = onclick(event);
+        if (work instanceof Promise) free = busy(node);
+        await work;
       } catch (error) {
         if (!(error instanceof ApiError)) console.error(error);
         toast(error.message, true);
+      } finally {
+        free?.();
       }
     },
   }, label);
+  return node;
+};
 /** What is folded, by page: remembered in this browser. The address without its project and table says which page it is. */
 const folds = JSON.parse(localStorage.getItem("folds") ?? "{}");
 const place = () => {
@@ -333,7 +391,30 @@ export function goTo(part) {
 }
 
 export function field(label, control, hint) {
-  return h("label", { class: "field" }, h("span", null, label), control, hint && h("small", null, hint));
+  const words = h("span", null, label), more = hint && h("small", null, hint);
+  if (more && control.matches("input, select, textarea")) { // the hint is read after the name, not as a part of it
+    [words.id, more.id] = [newId(), newId()];
+    control.setAttribute("aria-labelledby", words.id);
+    describedBy(control, more);
+  }
+  return h("label", { class: "field" }, words, control, more);
+}
+let ids = 0;
+const newId = () => `words-${(ids += 1)}`;
+/** `words` are read after the name of `control`. With `on` false they no longer are. */
+export function describedBy(control, words, on = true) {
+  words.id ||= newId();
+  const all = new Set((control.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean));
+  on ? all.add(words.id) : all.delete(words.id);
+  all.size ? control.setAttribute("aria-describedby", [...all].join(" ")) : control.removeAttribute("aria-describedby");
+}
+/** When `work` fails, it is because of what stands in `control`. The form marks that field and goes to it. */
+export async function blame(control, work) {
+  try {
+    return await work;
+  } catch (error) {
+    throw error.code === "offline" ? error : Object.assign(error, { control });
+  }
 }
 export const tick = (label, box) => h("label", { class: "check" }, box, h("span", null, label));
 export const checkbox = (checked = false, more = {}) => h("input", { type: "checkbox", checked, ...more });
@@ -437,20 +518,33 @@ export function form(label, submit, ...body) {
   return h("form", {
     onsubmit: async (event) => {
       event.preventDefault();
+      if (go.ariaDisabled === "true") return;
       said.replaceChildren();
       if (go.closest(".split > .panel")) openAnswers();
-      go.disabled = true;
+      const free = busy(go);
       try {
         await submit(say);
       } catch (error) {
         said.replaceChildren(problem(error));
         said.scrollIntoView({ block: "nearest" });
+        if (error.control) wrong(error.control, said);
       } finally {
-        go.disabled = false;
+        free();
         say("");
       }
     },
   }, body, h("div", { class: "row go" }, go, stage), said);
+}
+
+/** Mark the field that `said` is about, until something else is typed there. */
+function wrong(control, said) {
+  control.setAttribute("aria-invalid", "true");
+  describedBy(control, said);
+  control.focus();
+  control.addEventListener("input", () => {
+    control.removeAttribute("aria-invalid");
+    describedBy(control, said, false);
+  }, { once: true });
 }
 
 export function problem(error) {
@@ -463,16 +557,20 @@ export function problem(error) {
 export function toast(text, bad = false, link = null) {
   const node = h("div", { class: `toast ${bad ? "bad" : ""}` }, h("span", null, text, link && [" ", h("a", { href: link }, "Open")]),
     (bad || link) && h("button", { type: "button", class: "text", "aria-label": "Close this message", onclick: () => node.remove() }, "×"));
-  const box = document.getElementById("toasts");
-  // What lies behind an open dialog is dimmed, cannot be clicked and is not read out.
+  // What lies behind an open dialog is dimmed and cannot be clicked.
   const place = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body;
-  if (box.parentElement !== place) place.append(box);
-  box.replaceChildren(node);
+  if (messages.parentElement !== place) place.append(messages);
+  messages.replaceChildren(node);
   if (!bad) setTimeout(() => node.remove(), link ? 10000 : 4000);
 }
+const messages = document.getElementById("toasts"); // held here, because a dialog that draws itself anew takes it out of the page
 
+/**
+ * `box.mayClose(words)` is asked before Escape or a step back closes it: it says `words` once when something would be lost.
+ * It opens on the first field of a short form, else on its title, so that it is read from the beginning.
+ */
 export function dialog(title, body, actions = [closer()]) {
-  const box = h("dialog", { "aria-label": title }, h("h2", null, title), body);
+  const opener = held, name = h("h2", { tabindex: -1 }, title), box = h("dialog", { "aria-label": title }, name, spoken(), body);
   const close = () => box.close();
   const row = box.querySelector("form > .go"); // Cancel belongs beside the button that sends the form
   if (row) row.append(...actions.map((a) => a(close)));
@@ -484,19 +582,25 @@ export function dialog(title, body, actions = [closer()]) {
     if (e.target.type !== "search") filled.add(e.target);
     warned = false;
   });
-  box.addEventListener("cancel", (e) => {
-    if (e.target !== box || warned || ![...filled].some((n) => n.isConnected)) return;
-    e.preventDefault();
+  box.mayClose = (words) => {
+    if (warned || ![...filled].some((n) => n.isConnected)) return true;
     warned = true;
-    toast("Press Escape again to close this without what you filled in.");
-  });
+    toast(words);
+    return false;
+  };
+  box.addEventListener("cancel", (e) => e.target === box && !box.mayClose("Press Escape again to close this without what you filled in.") && e.preventDefault());
   box.addEventListener("close", () => {
-    const messages = box.querySelector("#toasts");
-    if (messages) document.body.append(messages);
+    if (box.contains(messages)) document.body.append(messages);
     box.remove();
+    if (document.activeElement !== document.body) return;
+    held = opener; // the button that opened it may have been drawn again since
+    mend();
   });
   document.body.append(box);
   box.showModal();
+  const fields = [...box.querySelectorAll("form :is(input, select, textarea)")], [first] = fields;
+  const short = first && usable(first) && fields.filter(usable).length <= 6 && !first.matches("[type=checkbox], [type=radio], [type=file], [type=search]");
+  (short ? first : name).focus({ preventScroll: true });
   return { box, close };
 }
 export const closer = (label = "Close") => (close) => button(label, close);
@@ -524,7 +628,8 @@ const sizes = new ResizeObserver((seen) => {
   for (const { target: box } of seen) box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
 });
 /**
- * columns: [{key, label, num, render, wrap, sort}]; sort: a key or a function of the row. `order` remembers
+ * columns: [{key, label, num, render, wrap, sort, head}]; sort: a key or a function of the row; head: this column names
+ * the row, so it is read out with every other cell. Give each table a `label`, its name. `order` remembers
  * {key, down} for a table that is drawn again. The result has again(row), which draws one line anew, and
  * listed(), the rows in the order they have now.
  */
@@ -535,7 +640,7 @@ export function table(columns, rows, { picked, label, more, order = {} } = {}) {
   const made = (row) => {
     const line = h("tr", { class: picked?.(row) ? "on" : "" }, shown.map((c) => {
       const value = c.render ? c.render(row) : typeof row[c.key] === "number" ? c.words(row[c.key]) : cell(row[c.key]);
-      return h("td", { class: `${c.num ? "num" : ""} ${c.wrap ? "wrap" : ""}`, title: typeof value === "string" && value.length > 30 ? value : null }, value);
+      return h(c.head ? "th" : "td", { scope: c.head ? "row" : null, class: `${c.num ? "num" : ""} ${c.wrap ? "wrap" : ""}`, title: typeof value === "string" && value.length > 30 ? value : null }, value);
     }));
     const extra = more?.(row);
     const all = extra ? [line, h("tr", { class: "more" }, h("td", { colspan: shown.length }, extra))] : [line];
@@ -603,8 +708,15 @@ export function save(content, name) {
 // ---- background jobs
 
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
-/** Jobs that are still going, by id. The top bar draws them; `changed` is set by app.js. */
-export const jobs = { going: new Map(), changed: () => {} };
+/** Jobs that are still going, by id. The top bar draws them; `changed` and `words`, the name of a kind of job, are set by app.js. */
+export const jobs = { going: new Map(), changed: () => {}, words: (kind) => kind };
+/** One job runs at a time. The title of the one that `job` waits for, which may have been started in another tab. */
+async function ahead(project, job) {
+  const before = Date.parse(job.created), here = [...jobs.going.values()].find((j) => j.queued < before);
+  if (here) return here.title;
+  const there = (await get(`projects/${url(project)}/jobs`)).findLast((j) => !FINISHED.has(j.state) && Date.parse(j.created) < before);
+  return there && jobs.words(there.kind);
+}
 
 /**
  * Follow a job to its end. Resolves with {result}, or with {} when it was cancelled.
@@ -613,12 +725,13 @@ export const jobs = { going: new Map(), changed: () => {} };
 export async function follow(project, job, title, say = () => {}) {
   const home = `projects/${url(project)}/jobs/${job.id}`;
   const cancel = () => post(`${home}/cancel`);
-  const entry = { title, stage: "Waiting", share: null, cancel, quiet: job.kind === "profile", project };
+  const entry = { title, stage: "Waiting", share: null, cancel, quiet: job.kind === "profile", project, queued: Date.parse(job.created) };
   jobs.going.set(job.id, entry);
   let state = job, missed = 0;
   try {
     while (!FINISHED.has(state.state)) {
-      const words = state.stage ?? "Waiting";
+      const first = state.state === "queued" && await ahead(project, job).catch(() => null);
+      const words = first ? `Waits for: ${first}` : state.stage ?? "Waiting";
       Object.assign(entry, { stage: words, share: state.share });
       say(words, cancel, state.share);
       jobs.changed();

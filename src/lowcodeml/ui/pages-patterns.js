@@ -1,6 +1,6 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { button, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, toast, when } from "./core.js";
+import { button, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, tell, toast, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { exportRun, register } from "./pages-model.js";
@@ -37,7 +37,7 @@ export function patternForm({ app, name, holder }, task) {
     const made = groups
       ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null, metric: number.value ? null : by.value }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
       : await app.run("find_unusual", { ...shared, share: Number(share.value) / 100 }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
-    if (made) app.go("explore", { table: name, q, run: made.id });
+    if (made) app.go("explore", { table: name, q, run: made.id }, groups ? "The groups are found." : "The unusual rows are found.");
   }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : field("Rows to flag (%)", share, "Your choice. The data cannot say how many rows are wrong."),
   groups && field("Clearest by", by), field("Method", method), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   fold("Options", field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
@@ -158,7 +158,7 @@ function numberChart(app, run) {
 // ---- unusual rows
 
 function unusualShown(app, run) {
-  const r = run.result, title = `Unusual rows in ${run.table}`, id = run.spec.id, spread = "Spread of the scores", which = "Columns that make rows unusual", why = h("div", { class: "form", "aria-live": "polite" });
+  const r = run.result, title = `Unusual rows in ${run.table}`, id = run.spec.id, spread = "Spread of the scores", which = "Columns that make rows unusual", why = h("div", { class: "form" });
   const explain = async (row) => {
     const found = await app.act("explain_row", { run_id: run.id, row }), name = found.id == null ? `row ${found.row}` : `${id} ${found.id}`, words = `Why ${name} is unusual`;
     why.replaceChildren(h("h3", null, words), chart({
@@ -167,6 +167,7 @@ function unusualShown(app, run) {
       keep: keeper(app, run, words, `Score ${num(found.score, 3)}; rows are flagged from ${num(found.threshold, 3)}.`), note: "How much the score falls when one column gets its usual value and the others stay. The falls do not add up: some rows are unusual only as a combination.",
     }));
     why.scrollIntoView({ block: "nearest" });
+    tell(`Shown: ${words}.`);
   };
   return [
     heading(app, run, title, `${plural(r.flagged, "row")} flagged of ${num(run.rows)} (${pct(r.flagged_share, 2)})`, `Stability ${num(run.summary.stability.mean, 2)}: how much the flagged rows overlap when the method learns from other rows; 1 means the same rows, 0 none.`),

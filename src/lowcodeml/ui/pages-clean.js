@@ -1,5 +1,5 @@
 // Cleaning one table: what was found in it, fixes to pick without a formula, and the preparation for models.
-import { ApiError, button, closer, dialog, field, fold, form, h, input, notice, num, pct, picks, plural, problem, select, table, toast } from "./core.js";
+import { ApiError, button, closer, dialog, field, fold, form, h, input, notice, num, pct, picks, plural, problem, select, table, tell, toast } from "./core.js";
 import { bars, blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { fillDialog } from "./pages-fill.js";
@@ -269,8 +269,18 @@ export function cleanDialog(app, name, start = {}) {
     const { count, unused } = changesOf(info), last = info.log.length, parts = [count > 0 && `${plural(count, "change")} saved in ${name}`, unused.length > 0 && `${plural(unused.length, "column")} not used`, count > 0 && info.counted && (info.rows < info.original.rows ? `${num(info.rows)} of ${plural(info.original.rows, "row")} left` : `all ${plural(info.rows, "row")} kept`)].filter(Boolean);
     state.replaceChildren(...(words ? [h("b", null, words), " "] : []), ...(parts.length ? [words ? "" : `${parts.join(", ")}. `, ...(last ? [button("Undo the last fix", undoLast, "text")] : [])] : words ? [] : [`Nothing is changed in ${name} yet.`]));
   };
+  /** Say at once that it is being saved. Afterwards `changed` says what was saved. */
+  async function saving(work) {
+    state.replaceChildren(h("b", null, "Saving…"));
+    try {
+      return await work();
+    } catch (error) {
+      drawState();
+      throw error;
+    }
+  }
   async function undoLast() {
-    const { steps } = await app.act("steps", { table: name, steps: info.steps.slice(0, -1), revision: app.view.revision });
+    const { steps } = await saving(() => app.act("steps", { table: name, steps: info.steps.slice(0, -1), revision: app.view.revision }));
     await changed(steps.length ? `Undone. ${plural(steps.at(-1).after, "row")} now.` : `Undone. ${name} has no fixes left.`);
   }
   drawState();
@@ -283,7 +293,7 @@ export function cleanDialog(app, name, start = {}) {
     await home();
   }
   async function saveStep(step) {
-    const { steps } = await app.act("steps", { table: name, steps: [...info.steps, step], revision: app.view.revision });
+    const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps, step], revision: app.view.revision }));
     await changed(savedWords(name, steps));
   }
 
@@ -306,7 +316,7 @@ export function cleanDialog(app, name, start = {}) {
     const models = !["analysis", "forecasting"].includes(app.view.task);
     const usable = ([key, fix]) => fix.group && (key !== "python" || app.view.has_code) && (!fix.needs || of(context, ...fix.needs).length);
     const groups = Object.groupBy(Object.entries(FIXES).filter(usable), ([, fix]) => fix.group);
-    const found = h("div", { class: "form" });
+    const found = h("div", { class: "form looking" }); // keeps room, so that the fixes below do not move away under the mouse
     const go = (key, from = {}) => edit(context, key, { ...start, ...from });
     box.replaceChildren(...[
       changesOf(info).any ? fold("What you changed so far", beforeAfter(info), changesList(app, name, info, changed), h("p", null, button("Save as a new table or file…", () => away(() => saveAsDialog(app, name)), "text")))
@@ -316,8 +326,8 @@ export function cleanDialog(app, name, start = {}) {
       h("h3", null, start.columns?.length ? `Choose a fix for ${brief(start.columns)}` : "Or choose a fix"),
       h("div", { class: "fixes" }, Object.entries(groups).map(([group, fixes]) => h("div", null, h("h4", null, group), models && group === "Blanks" && button("Fill blanks by statistics…", () => fills(), "text"), fixes.map(([key, fix]) => button(`${fix.title}…`, () => go(key), "text"))))),
       app.view.task !== "forecasting" && h("p", null, h("small", null, "Scaling, filling with averages, turning labels into numbers and limiting extreme numbers are not here. ", app.view.task === "analysis" ? "Models need those, and this project only explores. " : "They are in "), app.view.task !== "analysis" && button("Preparation…", prepare, "text"))].filter(Boolean));
-    box.querySelector("button")?.focus({ preventScroll: true });
     await look(context, found, go);
+    found.classList.remove("looking");
     atHome = true;
     frame.scrollTop = scrolled; // back to the finding one came from
   }
@@ -331,7 +341,7 @@ export function cleanDialog(app, name, start = {}) {
     frame.scrollTop = 0;
   }
   async function leaveOut(columns) {
-    await app.act("roles", { table: name, roles: Object.fromEntries(columns.map((c) => [c, "ignore"])), revision: app.view.revision });
+    await saving(() => app.act("roles", { table: name, roles: Object.fromEntries(columns.map((c) => [c, "ignore"])), revision: app.view.revision }));
     await changed(`Saved. ${brief(columns)} ${columns.length > 1 ? "are" : "is"} not used.`);
   }
   /** Leave out many columns at once, except those one wants to keep. */
@@ -369,8 +379,9 @@ export function cleanDialog(app, name, start = {}) {
       return h("section", { "aria-label": title }, h("header", null, h("h4", null, `${title}: ${plural(columns.length, "column")}`), from === 0.5 && app.view.task !== "analysis" && columns.length > 1 && button("Do not use them…", () => chooseUnused(context, columns, "Leave out mostly blank columns", "Models skip the columns you tick."), "text")),
         h("small", null, text), h("ul", { class: "found" }, firstFew(here.map(line), 8)));
     };
-    const picture = h("div", null, h("p", { role: "status" }, "Drawing where the blanks are…"));
+    const picture = h("div", { class: "drawing" }, h("p", { role: "status" }, "Drawing where the blanks are…"));
     const shown = [...groups].sort((a, b) => b.share * b.columns.length - a.share * a.columns.length).slice(0, 12).sort((a, b) => b.share - a.share);
+    picture.style.setProperty("--lines", shown.length); // the room the drawing will need
     app.run("blank_map", { table: name, groups: shown.map((g) => g.columns) }, title, { always: true }).then((map) => {
       if (!map) return picture.replaceChildren();
       const holder = h("div"), order = select([["alike", "Rows with the same blanks side by side"], ["order", "In the order of the table"]], "alike", () => draw());
@@ -383,7 +394,7 @@ export function cleanDialog(app, name, start = {}) {
       };
       draw();
       return picture.replaceChildren(field("Rows", order), holder);
-    }).catch((error) => picture.replaceChildren(problem(error)));
+    }).catch((error) => picture.replaceChildren(problem(error))).finally(() => picture.classList.remove("drawing"));
     return h("section", { class: "blanks", "aria-label": "Blanks" }, h("header", null, h("h3", null, "Blanks")),
       h("p", { class: "lead" }, `${num(item.columns.length)} of ${plural(total, "column")} ${item.columns.length === 1 ? "has" : "have"} blanks. ${whole ? `${num(whole)} of ${plural(rows, "row")} ${whole === 1 ? "is" : "are"} complete.` : "No row is complete."}`),
       item.unused > 0 && h("small", null, `${plural(item.unused, "column")} that you do not use ${item.unused === 1 ? "is" : "are"} not counted.`),
@@ -395,14 +406,15 @@ export function cleanDialog(app, name, start = {}) {
 
   async function look(context, found, go) {
     const key = JSON.stringify([app.id, name, info, app.view.split?.id, app.view.split?.stale, app.view.task]);
-    if (!looked.has(key)) {
+    const fresh = !looked.has(key);
+    if (fresh) {
       const said = h("p", { role: "status" }, "Looking through the table…");
       found.replaceChildren(said);
       let result;
       try {
         result = await app.run("suggest_cleaning", { table: name }, `Look through ${name}`, { always: true, say: (text, cancel) => {
           stop = text ? cancel : null;
-          if (text) said.textContent = text === "Waiting" ? "Looking through the table…" : `${text}…`;
+          if (text) said.textContent = `${text}…`;
         } });
       } catch (error) {
         return found.replaceChildren(problem(error));
@@ -411,12 +423,13 @@ export function cleanDialog(app, name, start = {}) {
       looked.set(key, result);
     }
     const { found: items, note, rows } = looked.get(key), blanks = items.find((i) => i.kind === "blanks");
+    if (fresh) tell(items.length ? `${plural(items.length, "thing")} found in ${name}.` : `Nothing stands out in ${name}.`);
     if (!items.length) return found.replaceChildren(h("p", null, `Nothing stands out. Looked at ${note} for repeated rows, blanks, stand-ins for "unknown", different spellings and numbers kept as text.`));
     const line = (text, why, ...tools) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tools));
     const lines = items.filter((i) => i !== blanks).map((item) => {
       if (item.steps) return line(item.text, item.why, button("Fix…", () => (item.steps[0].op === "dedupe" ? go("dedupe", { step: item.steps[0], now: true }) : go(item.steps[0].op, { columns: item.columns, step: item.steps[0], now: true })), "", { "aria-label": `Fix: ${item.text}` }));
       if (item.types) return line(item.text, item.why, button("Make it a number", async () => {
-        await app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision });
+        await saving(() => app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision }));
         await changed(`Saved. ${item.columns[0]} is now a number.`);
       }));
       if (!item.roles) return line(item.text, item.why);
@@ -428,7 +441,7 @@ export function cleanDialog(app, name, start = {}) {
   }
 
   function edit(context, key, from) {
-    const fix = FIXES[key], result = h("div", { class: "form", "aria-live": "polite" });
+    const fix = FIXES[key], result = h("div", { class: "form" });
     const [read, ...fields] = fix.make(context, from);
     let asked = 0;
     const clear = () => {
@@ -455,7 +468,7 @@ export function cleanDialog(app, name, start = {}) {
         }
       }, "main")), said, ...evidence);
       result.scrollIntoView({ block: "nearest" });
-      return undefined;
+      return tell(lead.textContent);
     }, fields);
     entry.addEventListener("input", clear);
     entry.addEventListener("change", clear);
@@ -463,7 +476,7 @@ export function cleanDialog(app, name, start = {}) {
     entry.querySelector("select, input, textarea")?.focus();
     if (from.now) entry.requestSubmit();
   }
-  home();
+  home().catch((error) => box.replaceChildren(problem(error)));
 }
 
 /** Long lists begin with a few lines, and one button for the others. */
@@ -520,7 +533,7 @@ export function prepDialog(app, name) {
   const info = app.view.tables[name], { split } = app.view, ready = split?.table === name && !split.stale;
   const target = Object.keys(info.roles).find((c) => info.roles[c] === "target");
   const usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== target);
-  const result = h("div", { class: "form", "aria-live": "polite" });
+  const result = h("div", { class: "form" });
   const start = { Basic: "basic", Automatic: "auto" }[prepWords(app, info)[0]] ?? "own";
   let mode = start;
   const read = () => (mode === "basic" ? {} : mode === "auto" ? app.info.prep.automatic : prep.read());
@@ -540,6 +553,7 @@ export function prepDialog(app, name) {
       const keep = (title, text) => (extra) => app.keep({ title, table: name, text, scope: "Rows to learn from, without the test rows", method: "Preparation preview", ...extra });
       result.replaceChildren(...(seen ? [h("h3", null, "What this does to your columns"), prepResult(seen, target, keep), h("small", null, "Shown for a linear model. Tree models skip scaling.")] : []));
       result.scrollIntoView({ block: "start" });
+      if (seen) tell("What this does to your columns is shown below.");
     } catch (error) {
       shown.replaceWith(problem(error));
     }

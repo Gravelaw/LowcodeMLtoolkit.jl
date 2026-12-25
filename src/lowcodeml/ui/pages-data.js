@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
-import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tick, toast, url, when } from "./core.js";
+import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tell, tick, toast, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
@@ -139,7 +139,7 @@ async function rowsView(app, name) {
     draw();
     holder.replaceChildren(...[which, section(`Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}`, [
       page.columns.length > 12 && find,
-      button("Previous", () => open(Math.max(0, offset - many)), "", { disabled: offset === 0 }), button("Next", () => open(offset + many), "", { disabled: offset + many >= page.total }),
+      button("Previous", () => open(Math.max(0, offset - many)), "", { "aria-disabled": offset === 0 && "true" }), button("Next", () => open(offset + many), "", { "aria-disabled": offset + many >= page.total && "true" }),
     ], page.note && h("p", null, h("small", null, page.note)), grid)].filter(Boolean));
   }
   await open(0);
@@ -163,8 +163,10 @@ const listOf = (app, name) => {
   if (!lists.has(key)) lists.set(key, { edits: new Map(), open: new Set(), order: {}, find: "", only: false });
   return lists.get(key);
 };
-/** Whether closing the tab would lose changes. */
-export const unsaved = () => [...lists.values()].some((l) => l.edits.size > 0);
+/** Whether closing the tab would lose changes, in any project or in this one. */
+export const unsaved = (id) => [...lists].some(([key, l]) => l.edits.size > 0 && (id === undefined || JSON.parse(key)[0] === id));
+/** How many changes in the list of columns of this table are not saved. */
+export const waiting = (app, name) => [...(lists.get(JSON.stringify([app.id, name]))?.edits.values() ?? [])].reduce((n, e) => n + Object.keys(e).length, 0);
 const stateOf = (app, name) => JSON.stringify([app.id, app.view.task, name, app.view.tables[name], app.view.split?.id]);
 /** What was measured of each column, or undefined when that was cancelled. Shares the work with the list of columns. */
 export async function factsOf(app, name, say) {
@@ -182,6 +184,7 @@ export async function factsOf(app, name, say) {
   return profiles.get(key);
 }
 
+const CHANGED = { class: "changed", "aria-description": "changed, not saved" };
 /** What a column holds, at a glance. The words are in the Type column. */
 const KINDS = { category: "Ab", text: "T", boolean: "Y/N" };
 const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith("date") ? "31" : "12"));
@@ -195,10 +198,10 @@ function columnsView(app, name, info, measured, tabs) {
     mine.find = app.query.find;
     open.add(app.query.find);
   }
-  const grid = h("div", { class: "wide" }), bar = h("div"), top = h("div", { class: "tools" });
+  const grid = h("div", { class: "wide" }), bar = h("div", { class: "holds-savebar" }), top = h("div", { class: "tools" });
   const find = input(mine.find, { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => { mine.find = find.value; draw(); }, style: { width: "200px" } });
   const only = checkbox(mine.only, { onchange: () => { mine.only = only.checked; draw(); } }), blanks = checkbox();
-  let profile = profiles.get(key), last = null, lines;
+  let profile = profiles.get(key), last = null, lines, told = waiting(app, name);
 
   const now = (c) => ({ type: c.type, role: info.roles[c.column] ?? "", ...edits.get(c.column) });
   const edit = (c, change) => {
@@ -242,13 +245,13 @@ function columnsView(app, name, info, measured, tabs) {
         between.length > 1 ? draw() : drawTop(rows, found);
         e.target.closest("tr")?.classList.toggle("on", e.target.checked);
       } }) },
-      { key: "column", label: "Column", sort: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
+      { key: "column", label: "Column", sort: true, head: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
       }, "text", { "aria-expanded": String(open.has(c.column)) })), (found.get(c.column) ?? []).map((w) => h("small", { class: "warn", title: w.evidence }, FINDINGS[w.kind] ?? w.kind))] },
-      { key: "type", label: "Type", render: (c) => c.type ? select(typeOptions, now(c).type, (type) => { edit(c, { type }); again(c); }, { "aria-label": `Type of ${c.column}`, class: edits.get(c.column)?.type ? "changed" : "" }) : h("i", null, "calculated") },
-      { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); role === "target" ? draw() : again(c); }, { "aria-label": `${c.column} is used as`, class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
-      { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (f.histogram ? histogram("", f.histogram, "", true) : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
+      { key: "type", label: "Type", render: (c) => c.type ? select(typeOptions, now(c).type, (type) => { edit(c, { type }); again(c); }, { "aria-label": `Type of ${c.column}`, ...(edits.get(c.column)?.type ? CHANGED : {}) }) : h("i", null, "calculated") },
+      { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); role === "target" ? draw() : again(c); }, { "aria-label": `${c.column} is used as`, ...(edits.get(c.column)?.role != null ? CHANGED : {}), class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
+      { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (f.histogram ? [histogram("", f.histogram, "", true), h("span", { class: "unseen" }, `${num(f.min ?? f.histogram.edges[0])} to ${num(f.max ?? f.histogram.edges.at(-1))}`)] : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
       { key: "missing", label: "Blank", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
       { key: "unique", label: "Different", num: true, sort: value((f) => f.unique), render: (c) => fact(c, (f) => num(f.unique)) },
       { key: "average", label: "Average", num: true, render: (c) => fact(c, (f) => num(f.mean)) },
@@ -268,13 +271,17 @@ function columnsView(app, name, info, measured, tabs) {
       : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
   }
   function drawBar() {
-    if (!edits.size) return bar.replaceChildren();
+    const count = waiting(app, name), before = told;
+    told = count;
+    if (!count !== !before) app.bar(); // the menu marks Data while something waits
+    if (count && count !== before) tell(`${plural(count, "change")} not saved yet. Press Ctrl+S to save.`);
+    if (!count) return bar.replaceChildren();
     const types = Object.fromEntries([...edits].filter(([, e]) => e.type).map(([c, e]) => [c, e.type]));
     const roles = Object.fromEntries([...edits].filter(([, e]) => e.role != null).map(([c, e]) => [c, e.role || null]));
     const said = h("div", { role: "alert" });
-    bar.replaceChildren(h("div", { class: "savebar" }, h("b", null, plural(Object.keys(types).length + Object.keys(roles).length, "unsaved change")),
+    bar.replaceChildren(h("div", { class: "savebar" }, h("b", null, plural(count, "unsaved change")),
       Object.keys(types).length > 0 && tick("Turn values that do not fit into blanks", blanks),
-      button("Save", async () => {
+      button(["Save", h("kbd", { "aria-hidden": "true" }, "Ctrl S")], async () => {
         let saved = "";
         try {
           if (Object.keys(types).length) {
@@ -292,7 +299,7 @@ function columnsView(app, name, info, measured, tabs) {
           }
           said.replaceChildren(saved, problem(error));
         }
-      }, "main"), button("Undo", () => { edits.clear(); draw(); }),
+      }, "main", { "aria-keyshortcuts": "Control+S" }), button("Undo", () => { edits.clear(); draw(); }),
       app.view.split?.table === name && h("small", null, "A changed type or target makes the split out of date."), said));
   }
   async function measure() {

@@ -1,6 +1,6 @@
 // "Query with SQL": choices on the left write the query, the pad on the right shows it and can be typed in. Both
 // always say the same, or the page says why not. The rows below follow while somebody chooses.
-import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, problem, progress, section, select, split, table, tick, toast, when } from "./core.js";
+import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, problem, progress, section, select, split, table, tell, tick, toast, when } from "./core.js";
 import { bars, chart, line } from "./charts.js";
 import { builder, fresh } from "./builder.js";
 import { diagram } from "./diagram.js";
@@ -56,7 +56,7 @@ function draw(app) {
     suggest: () => ({ tables, reserved, functions }),
     values,
   }, { label: "Query", describedby: "query-help" });
-  const go = button("Run", () => run(true), "main");
+  const go = button("Run", () => void run(true).catch((error) => toast(error.message, true)), "main"); // a new query may follow while the last one still runs
   const write = (text) => {
     paper.set(text);
     drafts.set(key, text);
@@ -158,7 +158,11 @@ function draw(app) {
         }
         clearTimeout(wait);
         result = await app.run("query", { sql, limit: SHOWN }, "SQL query", { say, stays: true });
-        if (!result) return;
+        if (!result) {
+          if (mine !== turn) return;
+          answer.replaceChildren(h("p", null, "Cancelled. Press Run to ask again."));
+          return void tell("The query is cancelled.");
+        }
       }
       if (asked) app.act("remember_query", { text: sql }).catch(() => {});
       if (mine !== turn) return;
@@ -167,10 +171,12 @@ function draw(app) {
       drawLinks(result.links);
       answer.replaceChildren(...[shown(app, sql, result), result.rows.length > 0 && keep(app, sql, from)].filter(Boolean));
       answered = sql.trim();
+      if (asked) tell(`The query is done. ${answer.querySelector("h2").textContent}.`); // not while somebody chooses or types
     } catch (error) {
       if (mine !== turn) return;
       answered = sql.trim();
       answer.replaceChildren(mistake(error));
+      if (asked) tell(`The query did not work. ${error.message}`);
     } finally {
       clearTimeout(wait);
       if (mine === turn) {

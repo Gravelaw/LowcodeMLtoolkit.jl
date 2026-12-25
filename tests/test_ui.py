@@ -836,7 +836,7 @@ def test_the_pad_suggests_and_explains(clinic):
     pad.press("Control+Enter")
     # Run right after typing: the choices must not stay at the query before, or the next click would bring it back.
     expect(page.get_by_role("heading", name="How the tables belong together")).to_have_count(0)
-    expect(page.get_by_text('There is no column "agee". Did you mean "age"?')).to_be_visible()
+    expect(page.locator("#main").get_by_text('There is no column "agee". Did you mean "age"?')).to_be_visible()
     with page.expect_response("**/actions/suggest_link"):
         late[0].continue_()  # the link is known only now, and must not write the query again
     page.wait_for_timeout(300)
@@ -1412,7 +1412,7 @@ def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
     (kept,) = page.evaluate(
         """async () => (await fetch("/api/projects/keep/findings",
-        {headers: {Authorization: `Bearer ${sessionStorage.getItem("token")}`}})).json()"""
+        {headers: {Authorization: `Bearer ${localStorage.getItem("token")}`}})).json()"""
     )
     assert "stability" in kept["method"] and kept["notes"]
     page.get_by_role("button", name="Search").click()

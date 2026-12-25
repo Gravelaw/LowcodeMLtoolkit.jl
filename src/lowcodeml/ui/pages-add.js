@@ -1,5 +1,5 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
-import { ApiError, button, checkbox, closer, dialog, field, fold, form, get, h, input, notice, num, plural, problem, select, size, start, tick, toast, upload, url } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, get, h, input, notice, num, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
 
 const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
 const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
@@ -33,6 +33,7 @@ export function addData(app) {
     const wrong = [...chosen].filter((f) => !usable(f.name)).map((f) => f.name);
     for (const f of chosen) if (usable(f.name)) add(`${f.name}/${f.size}/${f.lastModified}`, { upload: f }, f.name, f.size);
     note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, Parquet, SQLite or DuckDB files. For a folder, open it and choose the files in it.`)] : []));
+    if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }
   const remove = (file) => {
@@ -96,7 +97,7 @@ export function addData(app) {
     if (!open.length) throw new ApiError({ title: "Choose a file first." });
     const wanted = files.map((f) => (f.done?.table ?? f.name.value).trim().toLowerCase());
     const twice = wanted.find((n, i) => wanted.indexOf(n) !== i);
-    if (twice) throw new ApiError({ title: `Two files have the table name "${twice}". Give each its own name.` });
+    if (twice) throw Object.assign(new ApiError({ title: `Two files have the table name "${twice}". Give each its own name.` }), { control: files.findLast((f) => f.name.value.trim().toLowerCase() === twice).name });
     const params = { like: like.value || null, sheet: sheet.value || null, sql: sql.value.trim() || null };
     const stay = (event) => event.preventDefault(); // the files that wait are only known to this page
     if (open.length > 1) addEventListener("beforeunload", stay);

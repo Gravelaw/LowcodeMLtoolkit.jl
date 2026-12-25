@@ -276,7 +276,8 @@ button:hover,
 header > .tools > a:hover {
   background: var(--tint);
 }
-button:disabled {
+button:disabled,
+[aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;
 }
@@ -963,6 +964,18 @@ section,
   outline: none;
 }
 
+#main[aria-busy="true"] {
+  opacity: 0.55; /* the next page takes a moment */
+}
+/* Something on the Data page is not saved. */
+.waits {
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  background: currentcolor;
+  border-radius: 50%;
+}
+
 #main {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1387,6 +1400,16 @@ dialog section,
 .notice table {
   color: var(--ink);
 }
+.holds-savebar {
+  display: contents; /* so that the bar sticks to the window, not to a box of its own height */
+}
+html:has(.savebar) {
+  scroll-padding-bottom: 96px; /* what has the keyboard focus never lies behind the bar */
+}
+.savebar kbd {
+  margin-left: 8px;
+  color: inherit;
+}
 .savebar {
   position: sticky;
   bottom: 14px;
@@ -1444,7 +1467,10 @@ th:last-child,
 td:last-child {
   padding-right: 10px;
 }
-th {
+tbody th {
+  font-weight: 400;
+}
+thead th {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -1460,10 +1486,10 @@ th:first-child {
   padding-left: 10px;
   background: var(--bg);
 }
-th:first-child {
+thead th:first-child {
   z-index: 2;
 }
-tbody tr:last-child td {
+tbody tr:last-child > * {
   border-bottom: 0;
 }
 .num {
@@ -1475,7 +1501,7 @@ td.wrap {
   overflow-wrap: anywhere;
   white-space: normal;
 }
-th button {
+thead th button {
   display: inline;
   min-height: 24px;
   padding: 0;
@@ -1483,13 +1509,13 @@ th button {
   border: 0;
   color: inherit;
 }
-th button:hover {
+thead th button:hover {
   background: none;
   color: var(--ink);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-th button::after {
+thead th button::after {
   content: " ↕";
   font-weight: 400;
 }
@@ -1499,10 +1525,10 @@ th button::after {
 [aria-sort="descending"] button::after {
   content: " ↓";
 }
-tbody tr:not(.more):hover td {
+tbody tr:not(.more):hover > * {
   background: var(--panel);
 }
-tbody tr.on:not(.more) td {
+tbody tr.on:not(.more) > * {
   background: var(--tint);
 }
 tr.on td:first-child {
@@ -1693,6 +1719,14 @@ dialog .changes li > .tools {
   background: var(--tint);
   text-decoration: none;
 }
+/* Room for what is still being worked out, so that nothing below it moves under the mouse. */
+.looking {
+  align-content: start;
+  min-height: 50vh;
+}
+.drawing {
+  min-height: calc(var(--lines) * 30px + 150px);
+}
 .found {
   max-width: none;
   padding: 0;
@@ -1828,6 +1862,13 @@ dialog .changes li > .tools {
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+  [data-menu="folded"] #top .side > .waits {
+    top: 6px;
+    right: 6px;
+    width: 8px;
+    height: 8px;
+    clip-path: none;
   }
   [data-menu="folded"] .project > .side {
     gap: 0;
@@ -2033,6 +2074,24 @@ dialog .changes li > .tools {
     min-height: 40px;
   }
 }
+/* On a low window, such as a laptop at 200%, everything that sticks would cover what has the focus. */
+@media (width >= 640px) and (width < 1000px) and (height >= 480px) {
+  html {
+    scroll-padding: 160px 0 150px;
+  }
+}
+@media (height < 480px) {
+  .panel > .stay,
+  .panel form > .go,
+  .savebar {
+    position: static;
+  }
+}
+@media (width < 1000px) and (height < 480px) {
+  #top {
+    position: static;
+  }
+}
 /* With the contrast themes of Windows all fills go, so what is chosen gets a line instead. */
 @media (forced-colors: active) {
   .pick:has(:checked),
@@ -2050,10 +2109,11 @@ dialog .changes li > .tools {
   .blank > span {
     border: 1px solid CanvasText;
   }
-  tr.on td {
+  tr.on > * {
     border-block: 2px solid Highlight;
   }
   .mark i,
+  .waits,
   .blank > span > span {
     background: CanvasText;
     forced-color-adjust: none;

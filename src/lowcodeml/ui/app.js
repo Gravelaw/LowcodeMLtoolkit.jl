@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, button, checkbox, closer, connection, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, section, select, split, start, steady, table, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { addData } from "./pages-add.js";
@@ -19,8 +19,10 @@ app.address = (page, query = {}, project = app.id) => {
   const rest = Object.entries(query).filter(([, v]) => v != null && String(v) !== "");
   return `#/${url(project)}/${page}${rest.length ? `?${new URLSearchParams(rest)}` : ""}`;
 };
-app.go = (page, query) => {
+/** `words` are read out once the page is there. */
+app.go = (page, query, words = "") => {
   const next = app.address(page, query);
+  arrived = words;
   if (location.hash === next) return show(false);
   location.hash = next;
 };
@@ -43,14 +45,15 @@ app.act = (action, params) => post(`${app.home()}/actions/${action}`, params);
  * Run a job. Resolves with its result when the person is still on the same view, otherwise with undefined;
  * then the message in the corner links to `at`, an address or a function of the result. With `always`, the caller gets
  * the result either way and tells the person itself. With `stays`, there is a message and the result, for a page that is kept.
+ * `words`: what to say about the result instead of that it is done.
  */
-app.run = async (kind, params, title, { say, at, always, stays } = {}) => {
+app.run = async (kind, params, title, { say, at, always, stays, words } = {}) => {
   const mine = turn;
   const link = at ?? location.hash;
   try {
     const { result } = await start(app.id, kind, params, title, say);
     if (always || mine === turn) return result;
-    toast(result ? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
+    toast(result ? words?.(result) ?? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
     if (stays) return result;
   } catch (error) {
     if (always || mine === turn) throw error;
@@ -97,13 +100,16 @@ app.keep = async (finding) => {
   toast("Added to the report.", false, app.address("report", {}, id));
 };
 
-let turn = 0, broken = false;
+let turn = 0, broken = false, arrived = "";
 /** How far each visited page was scrolled, by the number its place in the browser's history has. */
 const places = new Map();
 let visits = 0;
 history.scrollRestoration = "manual";
 addEventListener("scroll", () => history.state?.visit != null && !leaving && places.set(history.state.visit, scrollY), { passive: true });
 let leaving = false; // the address is the next page, and the old one is still shown
+/** Where the shown page is in the browser's history: its address, and how many pages came before it. */
+const here = { hash: null, at: history.state?.at ?? 0 };
+let returning = false; // the address goes back to the shown page, because its dialog is not to be lost
 /** Scroll to where the page was. Charts still make it longer for a while, so try again until it is long enough. */
 function back(place) {
   scrollTo(0, place);
@@ -120,7 +126,21 @@ async function show(moveFocus = true) {
   const mine = ++turn;
   const [path, search] = location.hash.slice(2).split("?");
   const [id, page = "data"] = path.split("/").map(decodeURIComponent);
-  const main = document.getElementById("main");
+  const main = document.getElementById("main"), words = arrived;
+  arrived = "";
+  // The menu answers the click at once. Everything else changes together when the page is there.
+  if (moveFocus && id && id === app.id) for (const [key] of Object.entries(PAGES)) {
+    const link = document.querySelector(`#top nav[aria-label="Pages"] a[href="${app.address(key)}"]`);
+    key === page ? link?.setAttribute("aria-current", "page") : link?.removeAttribute("aria-current");
+  }
+  const slow = moveFocus && setTimeout(() => {
+    main.setAttribute("aria-busy", "true");
+    tell("Opening…");
+  }, 300);
+  const there = () => {
+    clearTimeout(slow);
+    if (mine === turn) main.removeAttribute("aria-busy");
+  };
   try {
     const home = `projects/${url(id)}`;
     const [info, view, runs, models, findings] = await Promise.all([get("app"), ...(id ? [home, `${home}/runs`, `${home}/models`, `${home}/findings`].map(get) : [])]);
@@ -140,6 +160,7 @@ async function show(moveFocus = true) {
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
     moveFocus ? put_() : steady(main, put_);
+    there();
     if (asked && main.contains(asked)) asked.closest(".panel").scrollTop = scrolled;
     broken = false;
     titled = `${shown.title} – Ithax-ML`;
@@ -148,10 +169,13 @@ async function show(moveFocus = true) {
       title.focus({ preventScroll: true });
       const before = places.get(history.state?.visit); // known when somebody went back or forward to this page
       back(before ?? 0);
-      if (history.state?.visit == null) history.replaceState({ visit: (visits += 1) }, "");
+      if (history.state?.visit == null) history.replaceState({ visit: (visits += 1), at: here.hash === null ? here.at : here.at + 1 }, "");
+      Object.assign(here, { hash: location.hash, at: history.state.at ?? 0 });
       leaving = false;
     }
+    if (words) tell(words);
   } catch (error) {
+    there();
     if (mine !== turn) return;
     broken = true;
     leaving = false;
@@ -172,8 +196,9 @@ connection.changed = async () => {
     if (broken) show(false);
     return;
   }
-  lost.replaceChildren(h("b", null, why === "restarted" ? "Ithax-ML was started again, and this tab belongs to the earlier start." : "Ithax-ML is not answering."),
-    h("span", null, why === "restarted" ? "Go on in the tab that opened with it, or open the address in its window. Your projects are safe. Copy what you typed here and did not save."
+  lost.replaceChildren(h("b", null, why === "restarted" ? "Ithax-ML was started again, and this tab belongs to the earlier start." : why === "no key" ? "This address needs the private key at its end." : "Ithax-ML is not answering."),
+    h("span", null, why === "restarted" ? "Open the new address from its window in another tab. This tab then goes on by itself, and what you typed stays. Your projects are safe."
+      : why === "no key" ? "Open the whole address that the window of Ithax-ML shows. It ends with #token= and a key. After that, every tab works."
       : "Is its window still open? This page goes on by itself when the app answers, and what you typed stays. If you started the app again, go on in the tab that opened then."));
   if (!lost.matches(":popover-open")) lost.showPopover();
   while (connection.lost === "silent") {
@@ -204,7 +229,7 @@ function bar() {
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
   const others = app.info.projects.filter((p) => p.id !== id && !p.error).slice(0, 8);
-  const names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
+  const waits = id && unsaved(id), names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
   top.dataset.page = app.page ?? "";
   top.replaceChildren(...[
     h("div", { class: "first" }, h("a", { class: "brand", href: "#/", "aria-label": "Ithax-ML, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "Ithax-ML")),
@@ -212,7 +237,7 @@ function bar() {
     id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), " ▾"], `Project ${id}`, "side",
       link(app.address("project"), "Project settings and log", app.page === "project"),
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
-    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text)], key === app.page, "side", side(text)))
+    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
       : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
     id && shut && h("div", { class: "rail" }, menu("tables", icon("table", 19), "Tables", "side", h("b", null, "Tables"),
       names.map((n) => link(app.address("data", { table: n }), [n, " ", h("small", null, plural(view.tables[n].rows, "row"))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open)), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
@@ -241,6 +266,7 @@ function bar() {
   }
   working();
 }
+app.bar = bar;
 let titled = document.title;
 function working() {
   const box = document.getElementById("jobs");
@@ -274,6 +300,7 @@ const JOBS = {
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
 const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " ");
+jobs.words = jobWords;
 /** Pick up jobs that were already going when the page was opened. */
 const resumed = new Set();
 async function resume(id) {
@@ -342,7 +369,7 @@ function newProject() {
   const name = input("", { required: true, maxlength: 64, placeholder: "churn 2025" });
   const task = select(Object.entries(TASK_WORDS), "analysis");
   const { close } = dialog("New project", form("Create project", async () => {
-    const made = await post("projects", { name: name.value, task: task.value });
+    const made = await blame(name, post("projects", { name: name.value, task: task.value }));
     close();
     location.hash = `#/${url(made.project)}/data`;
   }, field("Name", name, "Used as the folder name."), field("What do you want to do?", task, "You can change this later.")), [closer("Cancel")]);
@@ -378,11 +405,23 @@ async function projectPage() {
 
 addEventListener("beforeunload", (e) => unsaved() && e.preventDefault());
 addEventListener("hashchange", () => {
+  if (location.hash.startsWith("#token=")) return location.reload(); // the address of a new start, pasted into this tab
+  if (returning && location.hash === here.hash) return void (returning = false);
+  returning = false;
+  const open = [...document.querySelectorAll("dialog[open]")].reverse();
+  if (here.hash !== location.hash && open.some((box) => !box.mayClose("What you filled in here is not saved. Do the same again to leave without it."))) {
+    returning = true;
+    return history.go(here.at - (history.state?.at ?? here.at + 1));
+  }
   leaving = true;
-  for (const box of document.querySelectorAll("dialog[open]")) box.close(); // it belongs to the page that is left
+  for (const box of open) box.close(); // it belongs to the page that is left
   show();
 });
 addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "s" && document.querySelector(".savebar")) {
+    event.preventDefault();
+    if (!document.querySelector("dialog[open]")) document.querySelector(".savebar .main").click();
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     jump();
