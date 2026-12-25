@@ -1,6 +1,8 @@
 // Cleaning one table: what was found in it, fixes to pick without a formula, and the preparation for models.
-import { ApiError, button, checks, closer, dialog, field, fold, form, h, input, notice, num, pct, plural, problem, select, table, toast } from "./core.js";
-import { bars, chart, histogram } from "./charts.js";
+import { ApiError, button, closer, dialog, field, fold, form, h, input, notice, num, pct, picks, plural, problem, select, table, toast } from "./core.js";
+import { bars, blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
+import { brief, columnPicker, families, familyOf } from "./columns.js";
+import { fillDialog } from "./pages-fill.js";
 import { prepForm, prepResult } from "./prep.js";
 
 const refuse = (text) => { throw new ApiError({ title: text }); };
@@ -63,6 +65,12 @@ const newName = (context, start) => {
   box.addEventListener("input", () => (own = true));
   return { box, propose: (text) => own || (box.value = text), read: () => (box.value.trim() === "" ? refuse("Give the new column a name.") : context.columns.includes(box.value.trim()) ? refuse(`There is already a column named "${box.value.trim()}". Choose another name.`) : box.value.trim()) };
 };
+/** A column picker that says how much of each column is blank, once that is counted. */
+const pickColumns = (context, legend, options, start, more) => {
+  const picker = columnPicker(legend, options, start, more);
+  context.blanks().then(({ rows, each }) => picker.blanks(Object.fromEntries(Object.entries(each).map(([c, n]) => [c, n / Math.max(rows, 1)])))).catch(() => {}); // it also works without
+  return picker;
+};
 const some = (picked) => (picked.chosen.length ? picked.chosen : refuse("Tick at least one column."));
 const pickOne = (options, wanted, onchange, more) => select(options, options.includes(wanted) ? wanted : options[0], onchange, more);
 const math = { "+": "plus", "-": "minus", "*": "times", "/": "divided by" };
@@ -72,16 +80,38 @@ const formulaHelp = (app) => fold("How formulas work", h("p", null, "Use column 
   h("pre", null, '[Total due] / items\nif_else(age < 18, "child", "adult")\nsignup >= "2024-01-01" and country == "NO"\nextract(Name, ", ([A-Za-z ]+)[.]")'), h("small", null, `Functions: ${app.info.functions.join(", ")}`));
 
 const FIXES = {
-  fill: { group: "Blanks", title: "Fill blanks with a value", needs: ["number", "text", "date", "yes/no"], make(context, start) {
-    const value = input("", { required: true });
-    const all = of(context, "number", "text", "date", "yes/no");
-    const picked = checks("Columns", all, all.filter((c) => start.columns?.includes(c)));
-    return [() => ({ op: "fill", columns: some(picked), value: value.value.trim() }), picked, field("Fill blanks with", value, 'Such as 0, "none" or a date.'),
-      h("small", null, "To fill with the average or the middle value, use Preparation: it works that out from the training rows only, so the test stays fair.")];
-  } },
   drop_missing: { group: "Blanks", title: "Remove rows with blanks", make(context, start) {
-    const picked = checks("Remove a row when any of these is blank", context.columns, start.columns ?? []);
-    return [() => ({ op: "drop_missing", columns: some(picked) }), picked, h("small", null, "First ask why it is blank. Removing all players without a draft round, for example, removes everyone who was not drafted.")];
+    const picked = pickColumns(context, "Remove a row when any of these is blank", context.columns, start.columns ?? [], { blanksOnly: true });
+    const cost = h("p", { class: "lead", role: "status" });
+    let asked = 0, wait;
+    const count = async () => {
+      const mine = ++asked, { chosen } = picked;
+      if (!chosen.length) return void (cost.textContent = "Tick at least one column to see how many rows would go.");
+      try {
+        const { rows, any } = await context.app.act("count_blanks", { table: context.name, columns: chosen });
+        if (mine === asked) cost.textContent = rowCost(any, rows);
+      } catch (error) {
+        if (mine === asked) cost.textContent = error.message;
+      }
+    };
+    picked.addEventListener("change", () => {
+      clearTimeout(wait);
+      wait = setTimeout(count, 200);
+    });
+    count();
+    return [() => ({ op: "drop_missing", columns: some(picked) }), picked, cost, h("small", null, "First ask why it is blank. If a blank means that something did not happen, this removes everyone for whom it did not happen.")];
+  } },
+  mark: { title: "Mark whether something was filled in", make(context, start) {
+    const columns = start.columns, name = newName(context, `${familyOf(columns[0]) || columns[0]} filled in`);
+    // All these columns are blank in the same rows, so the first one speaks for them.
+    return [() => ({ op: "derive", name: name.read(), formula: `if_else(is_missing(${names(context.app, columns[0])}), "no", "yes")` }), h("p", null, `Adds one column that says "no" in rows where ${brief(columns)} ${columns.length > 1 ? "are" : "is"} blank, and "yes" in all others. Nothing else changes.`), field("Name of the new column", name.box)];
+  } },
+  fill: { group: "Blanks", title: "Fill in one value by hand", needs: ["number", "text", "date", "yes/no"], make(context, start) {
+    const value = input("", { required: true });
+    const all = of(context, "number", "text", "date", "yes/no").filter((c) => context.roles[c] !== "id");
+    const picked = pickColumns(context, "Columns", all, start.columns ?? [], { blanksOnly: true });
+    return [() => ({ op: "fill", columns: some(picked), value: value.value.trim() }), h("p", null, "Only when you know what a blank means. A guess here looks like a measured value to everyone who uses the table. ", context.app.view.task !== "analysis" && context.app.view.task !== "forecasting" && ["For numbers that were not measured, use ", button("Fill blanks by statistics…", () => context.fills(start.columns), "text"), " instead."]),
+      picked, field("Fill blanks with", value, 'Such as 0 or "none", when nothing happened.')];
   } },
   blank: { group: "Blanks", title: "Turn wrong values into blanks", needs: ["number", "text", "date"], make(context, start) {
     const holder = h("div", { class: "form" });
@@ -108,7 +138,7 @@ const FIXES = {
       context.app.view.task !== "analysis" && h("small", null, "Only removes rows to learn from. New rows to predict always get an answer.")];
   } },
   dedupe: { group: "Rows", title: "Remove repeated rows", make(context) {
-    const same = checks("Rows are the same when these match", context.columns, [], "None ticked means that everything must match. The first row stays.");
+    const same = columnPicker("Rows are the same when these match", context.columns, [], { hint: "None ticked means that everything must match. The first row stays." });
     return [() => ({ op: "dedupe", ...(same.chosen.length ? { columns: same.chosen } : {}) }), same];
   } },
   replace: { group: "Values", title: "Replace values", needs: ["text"], make(context, start) {
@@ -125,7 +155,7 @@ const FIXES = {
     return [read, field("Column", column), field("Old = new, one per line", pairs)];
   } },
   tidy: { group: "Values", title: "Tidy up text", needs: ["text"], make(context, start) {
-    const all = of(context, "text"), picked = checks("Columns", all, start.columns ?? []);
+    const all = of(context, "text"), picked = columnPicker("Columns", all, start.columns ?? []);
     const letters = select([["", "Leave as they are"], ["title", "First Letter Large"], ["lower", "all small"], ["upper", "ALL LARGE"]], start.step?.case ?? "");
     return [() => ({ op: "tidy", columns: some(picked), ...(letters.value ? { case: letters.value } : {}) }), picked, field("Letters", letters, "So that Oslo, OSLO and oslo count as the same."), h("small", null, "Extra spaces are removed as well.")];
   } },
@@ -192,8 +222,11 @@ const FIXES = {
   } },
 };
 
-export const describeStep = (step) => {
-  const listed = (step.columns ?? []).join(", ");
+const rowCost = (gone, rows) => (gone ? `${num(gone)} of ${plural(rows, "row")} would go (${pct(gone / rows)}). ${gone === rows ? "Nothing would be left." : `${num(rows - gone)} would stay.`}` : "No row would go.");
+
+/** What a step does. Many columns are named in short, unless `full`. */
+export const describeStep = (step, full = false) => {
+  const listed = full ? (step.columns ?? []).join(", ") : brief(step.columns ?? []);
   return {
     derive: () => `new column ${step.name} = ${step.formula}`,
     filter: () => `keep rows where ${step.formula}`,
@@ -218,7 +251,7 @@ const looked = new Map();
 /** `start`: {columns} to begin with these columns. */
 export function cleanDialog(app, name, start = {}) {
   const box = h("div", { class: "form" }), title = `Clean ${name}`;
-  let stop = null, open = true, info = app.view.tables[name];
+  let stop = null, open = true, info = app.view.tables[name], scrolled = 0, atHome = false;
   const { box: frame, close } = dialog(title, box, [closer("Close")]);
   frame.classList.add("large");
   frame.addEventListener("close", () => {
@@ -248,8 +281,14 @@ export function cleanDialog(app, name, start = {}) {
       return box.replaceChildren(problem(error));
     }
     const target = app.view.task === "forecasting" ? null : Object.keys(info.roles).find((c) => info.roles[c] === "target");
-    const context = { app, kinds, columns: Object.keys(kinds), target };
-    const usable = ([key, fix]) => (key !== "python" || app.view.has_code) && (!fix.needs || of(context, ...fix.needs).length);
+    let counted;
+    const blanks = () => (counted ??= app.act("count_blanks", { table: name })), away = (open) => {
+      close();
+      open();
+    }, prepare = () => away(() => prepDialog(app, name)), fills = (columns = []) => away(() => fillDialog(app, name, columns));
+    const context = { app, name, kinds, columns: Object.keys(kinds), target, roles: info.roles, blanks, fills };
+    const models = !["analysis", "forecasting"].includes(app.view.task);
+    const usable = ([key, fix]) => fix.group && (key !== "python" || app.view.has_code) && (!fix.needs || of(context, ...fix.needs).length);
     const groups = Object.groupBy(Object.entries(FIXES).filter(usable), ([, fix]) => fix.group);
     const found = h("div", { class: "form" });
     const go = (key, from = {}) => edit(context, key, { ...start, ...from });
@@ -257,14 +296,84 @@ export function cleanDialog(app, name, start = {}) {
       h("p", null, "Your file never changes. Each fix is a step on this table, and you can remove it again."),
       app.view.split?.table === name && !app.view.split.stale && notice("warn", "Test rows are already set aside. After a new step you have to set them aside again."),
       h("h3", null, "Found in this table"), found,
-      h("h3", null, start.columns?.length ? `Choose a fix for ${start.columns.join(", ")}` : "Or choose a fix"),
-      h("div", { class: "fixes" }, Object.entries(groups).map(([group, fixes]) => h("div", null, h("h4", null, group), fixes.map(([key, fix]) => button(`${fix.title}…`, () => go(key), "text"))))),
-      app.view.task !== "forecasting" && h("p", null, h("small", null, "Scaling, filling with averages, turning labels into numbers and limiting extreme numbers are not here. ", app.view.task === "analysis" ? "Models need those, and this project only explores. " : "They are in "), app.view.task !== "analysis" && button("Preparation…", () => {
-        close();
-        prepDialog(app, name);
-      }, "text"))].filter(Boolean));
+      h("h3", null, start.columns?.length ? `Choose a fix for ${brief(start.columns)}` : "Or choose a fix"),
+      h("div", { class: "fixes" }, Object.entries(groups).map(([group, fixes]) => h("div", null, h("h4", null, group), models && group === "Blanks" && button("Fill blanks by statistics…", () => fills(), "text"), fixes.map(([key, fix]) => button(`${fix.title}…`, () => go(key), "text"))))),
+      app.view.task !== "forecasting" && h("p", null, h("small", null, "Scaling, filling with averages, turning labels into numbers and limiting extreme numbers are not here. ", app.view.task === "analysis" ? "Models need those, and this project only explores. " : "They are in "), app.view.task !== "analysis" && button("Preparation…", prepare, "text"))].filter(Boolean));
     box.querySelector("button")?.focus({ preventScroll: true });
     await look(context, found, go);
+    atHome = true;
+    frame.scrollTop = scrolled; // back to the finding one came from
+  }
+
+  /** Another view in the same dialog, with the way back. */
+  function view(title, ...body) {
+    stop?.();
+    if (atHome) scrolled = frame.scrollTop;
+    atHome = false;
+    box.replaceChildren(h("p", null, button("← All fixes", home, "text")), h("h3", null, title), ...body);
+    frame.scrollTop = 0;
+  }
+  async function leaveOut(columns) {
+    await app.act("roles", { table: name, roles: Object.fromEntries(columns.map((c) => [c, "ignore"])), revision: app.view.revision });
+    await changed(`Saved. ${brief(columns)} ${columns.length > 1 ? "are" : "is"} not used.`);
+  }
+  /** Leave out many columns at once, except those one wants to keep. */
+  function chooseUnused(context, columns, title, why) {
+    const picked = pickColumns(context, "Do not use these columns", columns, columns);
+    view(title, form("Do not use the ticked columns", () => leaveOut(some(picked)), h("p", null, why, " They stay in the table, and you can use them again at any time."), picked));
+  }
+
+  /** What to do about the blanks of one group of columns. Every choice says what it costs. */
+  function decide(context, group, rows, go) {
+    const { columns } = group, many = columns.length > 1, these = many ? "these columns" : "this column", models = !["analysis", "forecasting"].includes(app.view.task);
+    const best = models && group.share >= 0.95 ? "unused" : models && group.share < 0.5 ? "prepare" : "leave", said = (key, words) => (key === best ? `${words} (suggested)` : words);
+    const act = {
+      leave: ["Leave them blank", app.view.task === "analysis" ? "Averages and counts skip blanks, and nobody mistakes a guess for a measured value." : app.view.task === "forecasting" ? "The table keeps showing what was not measured." : "Models fill blanks by themselves while they learn, from the training rows only.", "Leave as it is", home],
+      prepare: models && ["Fill them by statistics", "The app compares ways to fill each column, such as the average or an estimate from the other columns, and shows the effect. Learned from training rows only.", "See the suggestions", () => context.fills(columns)],
+      mark: group.together && ["Add one yes/no column", `Says for each row whether ${many ? "they were" : "it was"} filled in. Useful when a blank means "did not happen".`, "Continue", () => go("mark", { columns })],
+      unused: app.view.task !== "analysis" && [`Do not use ${these}`, `${group.share >= 0.95 ? "Almost everything is blank, so there is little to learn from. " : ""}${many ? "They stay" : "It stays"} in the table, but models skip ${many ? "them" : "it"}.`, `Do not use ${these}`, () => leaveOut(columns)],
+      rows: ["Remove the rows", `${rowCost(group.rows, rows)}${group.rows / rows >= 0.2 ? " That is a large part of the table." : ""}`, "Show what changes", () => go("drop_missing", { columns, now: true })],
+      fill: ["Fill in one value by hand", 'The last resort. Only when you know what a blank means, such as 0 or "none".', "Continue", () => go("fill", { columns })],
+    };
+    const choice = picks("What to do", "blanks", Object.entries(act).filter(([, a]) => a).map(([key, [words, why]]) => [key, said(key, words), why]), best, (key) => (main.textContent = act[key][2]));
+    const entry = form(act[best][2], () => act[choice.value][3](), choice.node), main = entry.querySelector("button.main");
+    view(`Blanks in ${brief(columns)}`, h("p", null, blankWords(group, rows)), many && h("details", null, h("summary", null, `Show the ${columns.length} columns`), h("p", null, columns.join(", "))), entry);
+    entry.querySelector("input:checked").focus();
+  }
+
+  /** The blanks of a table: how much, where, and what to do about each group of columns. */
+  function blanksPart(context, item, rows, go) {
+    const { groups } = item, total = context.columns.length, whole = rows - item.rows, title = "Where the blanks are";
+    const line = (g) => h("li", null, h("div", { class: "blank-line" }, h("span", { class: "row" }, shareMark(g.share, "--gold"), h("b", null, pct(g.share))), h("div", null, h("b", null, brief(g.columns)), h("small", null, blankWords(g, rows, true)))),
+      h("div", { class: "tools" }, button("What to do…", () => decide(context, g, rows, go), "", { "aria-label": `What to do about blanks in ${brief(g.columns)}` })));
+    const level = (title, text, from, to) => {
+      const here = groups.filter((g) => g.share >= from && g.share < to), columns = here.flatMap((g) => g.columns);
+      if (!here.length) return null;
+      return h("section", { "aria-label": title }, h("header", null, h("h4", null, `${title}: ${plural(columns.length, "column")}`), from === 0.5 && app.view.task !== "analysis" && columns.length > 1 && button("Do not use them…", () => chooseUnused(context, columns, "Leave out mostly blank columns", "Models skip the columns you tick."), "text")),
+        h("small", null, text), h("ul", { class: "found" }, firstFew(here.map(line), 8)));
+    };
+    const picture = h("div", null, h("p", { role: "status" }, "Drawing where the blanks are…"));
+    const shown = [...groups].sort((a, b) => b.share * b.columns.length - a.share * a.columns.length).slice(0, 12).sort((a, b) => b.share - a.share);
+    app.run("blank_map", { table: name, groups: shown.map((g) => g.columns) }, title, { always: true }).then((map) => {
+      if (!map) return picture.replaceChildren();
+      const holder = h("div"), order = select([["alike", "Rows with the same blanks side by side"], ["order", "In the order of the table"]], "alike", () => draw());
+      const draw = () => {
+        const lines = shown.map((g, i) => ({ label: shortest(g.columns), share: g.share, slices: map[order.value][i] }));
+        const text = `${groups.length > shown.length ? `The ${shown.length} largest of ${groups.length} groups of columns. ` : ""}Counted in ${map.note}.`;
+        holder.replaceChildren(chart({ title, svg: blankMap(title, lines, map.rows), legend: legendOf([["Blank", "--gold"]]), note: `Each line is a column, or columns that belong together. ${text}`,
+          data: { columns: [{ key: "columns" }, { key: "count", label: "number of columns", num: true }, { key: "rows", label: "rows with a blank", num: true }, { key: "blank", label: "share blank" }], rows: shown.map((g) => ({ columns: brief(g.columns), count: g.columns.length, rows: g.rows, blank: pct(g.share) })) },
+          keep: (extra) => app.keep({ title: `Blanks in ${name}`, table: name, text: order.value === "alike" ? "Rows with the same blanks are side by side." : "Rows are in the order of the table.", scope: map.note, ...extra }) }));
+      };
+      draw();
+      return picture.replaceChildren(field("Rows", order), holder);
+    }).catch((error) => picture.replaceChildren(problem(error)));
+    return h("section", { class: "blanks", "aria-label": "Blanks" }, h("header", null, h("h3", null, "Blanks")),
+      h("p", { class: "lead" }, `${num(item.columns.length)} of ${plural(total, "column")} ${item.columns.length === 1 ? "has" : "have"} blanks. ${whole ? `${num(whole)} of ${plural(rows, "row")} ${whole === 1 ? "is" : "are"} complete.` : "No row is complete."}`),
+      item.unused > 0 && h("small", null, `${plural(item.unused, "column")} that you do not use ${item.unused === 1 ? "is" : "are"} not counted.`),
+      picture,
+      level("Mostly blank", "At least half is blank. That is often a sign that something did not happen, not that it was forgotten.", 0.5, 2),
+      level("Partly blank", "Models can work with this. Removing rows would cost a noticeable part of the table.", 0.05, 0.5),
+      level("Hardly blank", "Less than 5% is blank. Leaving it as it is does little harm.", 0, 0.05));
   }
 
   async function look(context, found, go) {
@@ -284,26 +393,24 @@ export function cleanDialog(app, name, start = {}) {
       if (!result) return found.replaceChildren(h("p", null, "Stopped before the end."));
       looked.set(key, result);
     }
-    const { found: items, note } = looked.get(key);
+    const { found: items, note, rows } = looked.get(key), blanks = items.find((i) => i.kind === "blanks");
     if (!items.length) return found.replaceChildren(h("p", null, `Nothing stands out. Looked at ${note} for repeated rows, blanks, stand-ins for "unknown", different spellings and numbers kept as text.`));
     const line = (text, why, ...tools) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tools));
-    found.replaceChildren(h("ul", { class: "found" }, items.map((item) => {
+    const lines = items.filter((i) => i !== blanks).map((item) => {
       if (item.steps) return line(item.text, item.why, button("Fix…", () => (item.steps[0].op === "dedupe" ? go("dedupe", { step: item.steps[0], now: true }) : go(item.steps[0].op, { columns: item.columns, step: item.steps[0], now: true })), "", { "aria-label": `Fix: ${item.text}` }));
       if (item.types) return line(item.text, item.why, button("Make it a number", async () => {
         await app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision });
         await changed(`Saved. ${item.columns[0]} is now a number.`);
       }));
-      if (item.roles) return line(item.text, item.why, button("Do not use it", async () => {
-        await app.act("roles", { table: name, roles: item.roles, revision: app.view.revision });
-        await changed(`Saved. ${item.columns[0]} is not used.`);
-      }, "", { "aria-label": `Do not use ${item.columns[0]}` }));
-      return item.groups.map((g, i) => line(`${g.columns.join(", ")}: ${pct(g.share)} blank`, `${plural(g.rows, "row")}${g.columns.length > 1 ? ", blank together in the same rows" : ""}.${i ? "" : ` ${item.why}`}`,
-        button("Fill…", () => go("fill", { columns: g.columns }), "", { "aria-label": `Fill blanks in ${g.columns.join(", ")}` }), button("Remove rows…", () => go("drop_missing", { columns: g.columns }), "", { "aria-label": `Remove rows with blanks in ${g.columns.join(", ")}` })));
-    })), h("small", null, `Looked at ${note}.`));
+      if (!item.roles) return line(item.text, item.why);
+      const { columns } = item, many = columns.length > 1, what = many ? `${brief(columns)}. ${item.why}` : item.why;
+      return line(item.text, what, many && button("Choose…", () => chooseUnused(context, columns, item.text, item.why), "", { "aria-label": `Choose which of these: ${item.text}` }),
+        button(many ? `Do not use these ${columns.length}` : "Do not use it", () => leaveOut(columns), "", { "aria-label": `Do not use ${brief(columns)}` }));
+    });
+    found.replaceChildren(...[lines.length > 0 && h("ul", { class: "found" }, firstFew(lines, 8)), blanks && blanksPart(context, blanks, rows, go), h("small", null, `Looked at ${note}.`)].filter(Boolean));
   }
 
   function edit(context, key, from) {
-    stop?.();
     const fix = FIXES[key], result = h("div", { class: "form", "aria-live": "polite" });
     const [read, ...fields] = fix.make(context, from);
     let asked = 0;
@@ -335,12 +442,32 @@ export function cleanDialog(app, name, start = {}) {
     }, fields);
     entry.addEventListener("input", clear);
     entry.addEventListener("change", clear);
-    box.replaceChildren(h("p", null, button("← All fixes", home, "text")), h("h3", null, fix.title), entry, result);
+    view(fix.title, entry, result);
     entry.querySelector("select, input, textarea")?.focus();
     if (from.now) entry.requestSubmit();
   }
   home();
 }
+
+/** Long lists begin with a few lines, and one button for the others. */
+function firstFew(lines, most) {
+  if (lines.length <= most + 2) return lines;
+  for (const l of lines.slice(most)) l.hidden = true;
+  const more = h("li", null, button(`Show ${lines.length - most} more`, () => {
+    for (const l of lines) l.hidden = false;
+    more.remove();
+  }, "text"));
+  return [...lines, more];
+}
+/** A name for one line of a chart, such as "SAESOC, SAEHLG (58)". */
+const shortest = (columns) => {
+  const all = families(columns).map(([family, members]) => family || members[0]);
+  return columns.length === 1 ? columns[0] : `${all.slice(0, 2).join(", ")}${all.length > 2 ? "…" : ""} (${columns.length})`;
+};
+const blankWords = (g, rows, short = false) => {
+  const many = g.columns.length > 1, span = many && !g.together && pct(g.lowest) !== pct(g.highest) ? `${pct(g.lowest)} to ${pct(g.highest)} per column. ` : "";
+  return g.together ? `${short ? "" : `${pct(g.share)} blank. `}${num(g.rows)} of ${plural(rows, "row")}${many ? ", the same rows for all of them" : ""}.` : `${span}${num(g.rows)} of ${plural(rows, "row")} have a blank in at least one.`;
+};
 
 /** Before and after, in words, pictures and a few rows. */
 function effect(app, name, step, seen) {
@@ -349,7 +476,7 @@ function effect(app, name, step, seen) {
   const lead = rowsOnly
     ? (removed ? `${plural(removed, "row")} of ${num(seen.rows_before)} go, ${num(seen.rows_after)} stay.` : "No row would go. This fix changes nothing.")
     : !many.length ? (fresh ? "The new column would be blank in every row." : "No value would change. This fix changes nothing.")
-      : fresh ? `The new column has a value in ${num(many[0].rows)} of ${plural(seen.rows_before, "row")}.` : `${many.map((c) => `${plural(c.rows, "value")} in ${c.column}`).join(", ")} would change. No row is lost.`;
+      : fresh ? `The new column has a value in ${num(many[0].rows)} of ${plural(seen.rows_before, "row")}.` : `${many.length > 3 ? `${plural(many.reduce((n, c) => n + c.rows, 0), "value")} in ${brief(many.map((c) => c.column))}` : many.map((c) => `${plural(c.rows, "value")} in ${c.column}`).join(", ")} would change. No row is lost.`;
   const picture = (title, f) => {
     if (!f || f.kind === "empty") return null;
     const keep = (extra) => app.keep({ title: `${title} in ${name}`, table: name, text: describeStep(step), scope: seen.note, ...extra });

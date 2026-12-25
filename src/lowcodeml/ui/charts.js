@@ -1,6 +1,6 @@
 // What the charts look like. Each function here makes one kind of chart from its numbers and a `view`: the part
 // that is shown, colours, order and so on. chart-view.js changes the view on mouse, keys and forms and draws again.
-import { h, num, s } from "./core.js";
+import { h, num, pct, s } from "./core.js";
 import { apart, axis, color, ink, moments, momentTicks, padded, placeTicks, plot, short, ticks } from "./chart-plot.js";
 
 export { moments, padded } from "./chart-plot.js";
@@ -209,7 +209,10 @@ function merged(edges, counts, by) {
   if (counts.length % by) kept.push(edges[counts.length]);
   return { edges: kept, counts: kept.slice(1).map((_, k) => counts.slice(k * by, (k + 1) * by).reduce((a, b) => a + b, 0)) };
 }
-/** With `from`, the bars from that value on get the second colour. */
+/**
+ * With `from`, the bars from that value on get the second colour. With `given.known`, how many rows of each bar were
+ * measured, the rest of the bar is gold: blanks that were filled in.
+ */
 export function histogram(title, given, name, small = false, from = Infinity) {
   if (small) {
     const { counts } = given, wide = 120 / counts.length, top = Math.max(...counts, 1);
@@ -217,7 +220,7 @@ export function histogram(title, given, name, small = false, from = Infinity) {
       counts.map((c, i) => c > 0 && s("rect", { x: i * wide + 0.5, y: 33 - (c / top) * 32, width: Math.max(wide - 1, 0.6), height: Math.max((c / top) * 32, 1), style: color("--c1") })));
   }
   return plot(title, (view) => {
-    const { edges, counts } = merged(given.edges, given.counts, view.join), n = counts.length, dated = typeof edges[0] === "string", toneOf = (i) => (edges[i] >= from ? "--c2" : "--c1");
+    const { edges, counts } = merged(given.edges, given.counts, view.join), n = counts.length, dated = typeof edges[0] === "string", toneOf = (i) => (edges[i] >= from ? "--c2" : "--c1"), known = given.known && merged(given.edges, given.known, view.join).counts;
     const place = (i) => (dated ? i : edges[i]), shown = (i) => counts[i] > 0 && seen(view, toneOf(i));
     const highest = ([a, b]) => Math.max(1, ...counts.filter((_, i) => shown(i) && place(i + 1) > a && place(i) < b));
     const { x, y, box, height, parts, most, t } = frame(view, dated ? [0, n] : [edges[0], edges[n]], [0, highest([-Infinity, Infinity])], 250, { x: name, y: "Rows" }, { names: dated ? edges : null, least: { y: 1 }, yOf: (part) => [0, highest(part)] });
@@ -227,10 +230,10 @@ export function histogram(title, given, name, small = false, from = Infinity) {
       if (!shown(i) || b < box[0] || a > box[2]) return null;
       const span = dated ? `${edges[i]} to ${edges[i + 1]}` : `${num(edges[i])} to ${num(edges[i + 1])}`, high = y(c), width = Math.max(b - a - 2, 1);
       const seenFrom = Math.max(a, box[0]), text = short(c);
-      targets.push({ box: [seenFrom, box[1], Math.min(b, box[2]) - seenFrom, box[3] - box[1]], at: [(a + b) / 2, Math.max(high, box[1])], tip: `${span}\n${num(c)} rows`, tone: toneOf(i), row: 0, col: targets.length });
-      return [s("path", { d: barPath(a + 1, high, width, Math.max(floor - high, 1), "up"), style: color(toneOf(i)) }), view.values && width > text.length * 6 * t && s("text", { class: "value", x: (a + b) / 2, y: Math.max(high - 4, box[1] + 10), "text-anchor": "middle" }, text)];
+      targets.push({ box: [seenFrom, box[1], Math.min(b, box[2]) - seenFrom, box[3] - box[1]], at: [(a + b) / 2, Math.max(high, box[1])], tip: `${span}\n${num(c)} rows${known ? `, ${num(c - known[i])} filled in` : ""}`, tone: toneOf(i), row: 0, col: targets.length });
+      return [s("path", { d: barPath(a + 1, high, width, Math.max(floor - high, 1), "up"), style: color(known && known[i] < c ? "--gold" : toneOf(i)) }), known && known[i] > 0 && known[i] < c && s("rect", { x: a + 1, y: y(known[i]), width, height: Math.max(floor - y(known[i]), 0), style: color(toneOf(i)) }), view.values && width > text.length * 6 * t && s("text", { class: "value", x: (a + b) / 2, y: Math.max(high - 4, box[1] + 10), "text-anchor": "middle" }, text)];
     });
-    return { height, box, axes: { x, y }, targets, fills: true, tones: [["Bars", "--c1"]], marks: [parts, inside([box[0], 0, box[2], box[3]], marks), most], cut: !y.log && y.low > 0, can: { values: "off", join: given.counts.length >= 8, tall: true } };
+    return { height, box, axes: { x, y }, targets, fills: true, tones: known ? [["Known values", "--c1"], ["Blanks, filled in", "--gold"]] : [["Bars", "--c1"]], marks: [parts, inside([box[0], 0, box[2], box[3]], marks), most], cut: !y.log && y.low > 0, can: { values: "off", join: given.counts.length >= 8, tall: true } };
   });
 }
 
@@ -427,6 +430,25 @@ export const swarm = (title, lanes, label, { zero = true } = {}) => plot(title, 
   };
 });
 
+/** Which rows are blank in which columns. rows: [{label, share, slices}], each slice a share of blanks from 0 to 1. */
+export const blankMap = (title, rows, total) => plot(title, (view) => {
+  const t = view.text ?? 1, wide = view.wide ?? 640, left = Math.min(230, 16 + longest(rows.map((r) => r.label), 30) * LETTER) * t, right = wide - 52 * t, high = 26 * t, bottom = rows.length * high + 2, targets = [];
+  const count = rows[0].slices.length, x = Object.assign(axis(0, total, left, right), { words: "Rows" }), edge = (k) => Math.round((k * total) / count);
+  const marks = rows.map((r, i) => {
+    const y = i * high + 3, tall = high - 6, runs = [];
+    r.slices.forEach((v, k) => (runs.at(-1)?.v === v ? (runs.at(-1).to = k + 1) : runs.push({ v, from: k, to: k + 1 })));
+    return [s("text", { x: left - 8, y: y + tall / 2 + 4 * t, "text-anchor": "end" }, clip(r.label, 30)), s("rect", { class: "empty", x: left, y, width: right - left, height: tall }),
+      runs.map(({ v, from, to }, col) => {
+        const at = x(edge(from)), width = x(edge(to)) - at;
+        targets.push({ box: [at, y, width, tall], tip: `${r.label}\n${v === 1 ? "all blank" : v ? `${pct(v)} blank` : "all filled in"} in these ${num(edge(to) - edge(from))} rows`, tone: "--gold", row: i, col, id: `${i} ${from}` });
+        return v > 0 && s("rect", { x: at, y, width, height: tall, style: { fill: ink("--gold"), "fill-opacity": (0.15 + 0.85 * v).toFixed(3) } });
+      }), view.values !== false && s("text", { class: "value", x: right + 6, y: y + tall / 2 + 4 * t }, pct(r.share, 0))];
+  });
+  const at = ticks(x, 5);
+  return { height: bottom + 36 * t, box: [left, 0, right, bottom], targets, axes: {}, tones: [["Blank", "--gold"]], can: { values: true },
+    marks: [marks, at.map((v) => s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, short(v))), s("text", { class: "name", x: (left + right) / 2, y: bottom + 32 * t, "text-anchor": "middle" }, "Rows")] };
+});
+
 /** A share as a small bar for a table cell. */
-export const shareMark = (share) => s("svg", { class: "plot", viewBox: "0 0 60 12", style: { width: "60px" }, "aria-hidden": "true" },
-  s("rect", { x: 0, y: 2, width: Math.max(share > 0 ? 1 : 0, 60 * Math.min(1, share)), height: 8, rx: 2, style: color("--c1") }));
+export const shareMark = (share, tone = "--c1") => s("svg", { class: "plot", viewBox: "0 0 60 12", style: { width: "60px" }, "aria-hidden": "true" },
+  s("rect", { x: 0, y: 2, width: Math.max(share > 0 ? 1 : 0, 60 * Math.min(1, share)), height: 8, rx: 2, style: color(tone) }));

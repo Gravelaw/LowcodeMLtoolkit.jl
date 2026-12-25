@@ -1,5 +1,6 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { button, checks, copyTable, copyText, empty, facts, field, fold, form, h, input, list, namesRows, notice, num, pText, pct, picks, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
+import { button, copyTable, copyText, empty, facts, field, fold, form, h, input, list, namesRows, notice, num, pText, pct, picks, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
+import { columnPicker } from "./columns.js";
 import { cleanDialog } from "./pages-clean.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, chart, heatmap, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
@@ -136,10 +137,8 @@ function scatterForm(app, name, columns) {
 
 /** The columns of a clustermap. Until someone ticks a box, the choice is left to the server. */
 function columnChoice(options, usual) {
-  const box = checks("Columns", options, usual);
+  const box = columnPicker("Columns", options, usual);
   let touched = false;
-  const all = box.querySelector(".tools");
-  all?.addEventListener("click", () => queueMicrotask(() => box.dispatchEvent(new Event("change", { bubbles: true }))));
   box.addEventListener("change", () => (touched = true));
   const chosen = () => {
     if (touched && !box.chosen.length) throw new Error("Tick at least one column.");
@@ -246,14 +245,8 @@ function relateForm({ app, name, columns, ...rest }) {
 
 /** A column is not offered as an explanation of itself. */
 function without(choices, box) {
-  const update = () => {
-    for (const b of choices.querySelectorAll("input")) {
-      b.closest("label").hidden = b.value === box.value;
-      if (b.value === box.value) b.checked = false;
-    }
-  };
-  box.addEventListener("change", update);
-  update();
+  box.addEventListener("change", () => choices.leaveOut(box.value));
+  choices.leaveOut(box.value);
 }
 
 function changeForm({ app, name, columns, holder, log }) {
@@ -270,7 +263,7 @@ function changeForm({ app, name, columns, holder, log }) {
     after.value = found.after.formula;
   }).catch((error) => months.replaceChildren(problem(error)));
   else own.open = true;
-  const inside = columns.labels.filter((c) => !columns.values.includes(c)), segments = checks("Look inside", [...inside, ...columns.labels.filter((c) => !inside.includes(c))], inside.slice(0, 2));
+  const inside = columns.labels.filter((c) => !columns.values.includes(c)), segments = columnPicker("Look inside", [...inside, ...columns.labels.filter((c) => !inside.includes(c))], inside.slice(0, 2));
   without(segments, value);
   const [where, whereBox] = whereField();
   own.querySelector(".folded").append(whereBox);
@@ -298,7 +291,7 @@ function changeForm({ app, name, columns, holder, log }) {
 
 function regressionForm({ app, name, columns, ...rest }) {
   const outcome = select([...new Set([...columns.labels, ...columns.values])], columns.labels[0] ?? columns.values[0]);
-  const factors = checks("Factors", columns.labels, []), cluster = select([["", "Every row stands alone"], ...columns.all.map((c) => [c, `Rows with the same ${c} are alike`])], ""), [where, whereBox] = whereField();
+  const factors = columnPicker("Factors", columns.labels, []), cluster = select([["", "Every row stands alone"], ...columns.all.map((c) => [c, `Rows with the same ${c} are alike`])], ""), [where, whereBox] = whereField();
   without(factors, outcome);
   return form("Estimate", async () => {
     const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.value || null, where: where() });

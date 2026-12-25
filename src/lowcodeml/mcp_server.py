@@ -688,6 +688,14 @@ def _projects_and_data(app: Server) -> None:
         text. `steps` go to set_table_steps, `types` and `roles` to set_columns. Ask the user before fixing."""
         return await app.job(ctx, project, "suggest_cleaning", table=table)
 
+    @app.tool("Suggest how to fill blanks", reads=True)
+    async def suggest_fills(project: Project, table: Table, ctx: Context) -> dict:
+        """How a model should fill the blanks of each column, with the reason. `miss` is the typical error when
+        known values were hidden and guessed. Apply it with set_preparation: {"numeric_missing": "auto"} takes
+        all suggestions, "columns" changes single ones. Do not fill blanks by hand unless the user knows what a
+        blank means."""
+        return await app.job(ctx, project, "suggest_fills", table=table)
+
     @app.tool("Preview a table step", reads=True)
     async def preview_table_step(
         project: Project,
