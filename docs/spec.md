@@ -91,9 +91,9 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 | NFR-10 Accessibility | Keyboard only, WCAG 2.1 AA contrast, tables for charts | Partly | axe finds no WCAG 2.1 A or AA violation on the pages, light and dark, at the width of a laptop. On a phone, charts that move sideways cannot be reached with the keyboard yet. No full keyboard-only or screen reader run yet. |
 | NFR-11 Pinned dependencies | Builds use the versions in `uv.lock` | Met | CI runs `uv sync --locked`. CI keeps a download cache, so an unchanged lock file normally downloads nothing. |
 
-**GPU.** XGBoost can train on an NVIDIA GPU. The tool runs a small real fit first and records the device that was used, or the reason for using the CPU. The CPU path is tested. A real GPU fit has not been tried, because the development machine has no GPU.
+**GPU.** XGBoost can train on an NVIDIA GPU. The tool runs a small real fit first and records the device that was used, or the reason for using the CPU. The CPU path is tested by CI. Real fits on a GPU were timed once on Windows 11, with a GeForce RTX 5080 Laptop and a Core Ultra 9 285H (16 cores), 15 inputs, 5 folds and the refit, in seconds: 4.4 on the CPU and 5.5 on the GPU for 50,000 rows, 6.7 and 7.2 for 150,000, 14.9 and 10.4 for 500,000, 67 and 23 for 3 million. From 50,000 rows the log loss differs by less than 0.001. `device: auto` therefore takes the GPU from 100,000 rows to learn from. No test covers a real GPU.
 
-**Windows.** CI runs the whole test suite, with one walk through the browser, on Windows and Linux. Speed and memory have only been measured on Linux.
+**Windows.** CI runs the whole test suite, with one walk through the browser, on Windows and Linux. On the computer named above, 3 million rows by 16 columns take 1.9 s to import, 1.0 s to profile and 1.0 s to split. Memory has only been measured on Linux.
 
 ## 6. Architecture rules
 

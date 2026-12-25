@@ -1731,6 +1731,7 @@ _LIMITS = {  # lowest and highest value for each setting
     },
 }
 SVM_ROWS = 20_000  # the time of a curved SVM grows with the square of the rows, or faster
+CARD_ROWS = 100_000  # with fewer rows to learn from, a graphics card is slower than the processor
 LARGE_CELLS = 50_000_000  # a matrix with more is learned from in 32 bits, if its values allow it
 KEPT_CELLS = 20_000_000  # largest matrix that waits in memory for the next member of a stack
 WEIGHT_ROWS = 200_000  # rows that decide the shares in a stack
@@ -2274,7 +2275,9 @@ def _fit_xgboost(params, objective, x, y, categorical, seed, threads):
     requested, reason = str(params["device"]), None
     if requested not in ("cpu", "auto", "cuda"):
         raise PipelineError("device must be cpu, auto or cuda.")
-    if requested != "cpu":
+    if requested == "auto" and len(x) < CARD_ROWS:
+        reason = f"With fewer than {CARD_ROWS:,} rows to learn from, the CPU is faster."
+    elif requested != "cpu":
         reason = probe_cuda()
         if reason and requested == "cuda":
             raise PipelineError(f"GPU training was required but is not possible. {reason}", "gpu_unavailable")

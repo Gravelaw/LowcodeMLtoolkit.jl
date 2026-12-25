@@ -41,7 +41,7 @@ export function forecastTrainForm(app, now, old) {
   const show = (key) => {
     const boxes = Object.entries(all[key].params).map(([p, standard]) => {
       const value = key === spec?.model ? spec.params[p] ?? standard : standard;
-      return [p, p === "device" ? select([["cpu", "CPU"], ["auto", "GPU if it works, else CPU"], ["cuda", "GPU"]], value) : typeof standard === "string" ? select(AUTO, value) : input(value), typeof standard === "string"];
+      return [p, p === "device" ? select([["cpu", "CPU"], ["auto", "GPU for large tables, else CPU"], ["cuda", "GPU"]], value) : typeof standard === "string" ? select(AUTO, value) : input(value), typeof standard === "string"];
     });
     read = () => {
       const params = {}, grid = {};

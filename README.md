@@ -21,7 +21,7 @@ uv tool install ./LowcodeMLtoolkit.jl
 lowcodeml --version
 ```
 
-To train on an NVIDIA GPU with XGBoost, install the extra: `uv tool install "./LowcodeMLtoolkit.jl[gpu]"`. Then run `lowcodeml gpu`. It does a small real fit and tells you if the GPU was used.
+To train on an NVIDIA GPU with XGBoost, install the extra: `uv tool install "./LowcodeMLtoolkit.jl[gpu]"`. Then run `lowcodeml gpu`. It does a small real fit and tells you if the GPU was used. With the setting `device: auto`, XGBoost uses the GPU from about 100,000 rows to learn from, because the CPU is faster on smaller tables.
 
 ## Five-minute start: command line
 
