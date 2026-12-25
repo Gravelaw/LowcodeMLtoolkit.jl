@@ -32,12 +32,24 @@ export async function explorePage(app) {
     holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     const asked = QUESTIONS[q][1](context);
     // These answer on a button, so a change beside an answer makes it an older one.
-    if (["groups", "relate", "change", "regression"].includes(q)) for (const kind of ["input", "change"]) asked.addEventListener(kind, (e) => e.target.type !== "search" && aged(holder, `This is the answer to your earlier choices. Press ${asked.querySelector("button.main").textContent} for a new one.`));
+    if (["groups", "relate", "change", "regression"].includes(q)) {
+      const choices = () => JSON.stringify([...asked.querySelectorAll("input:not([type=search]), select, textarea")].map((n) => (n.type === "checkbox" ? n.checked : n.value)));
+      const shown = { answer: null, choices: "" };
+      let sent = "";
+      asked.addEventListener("submit", () => (sent = choices()));
+      for (const kind of ["input", "change"]) asked.addEventListener(kind, (e) => {
+        if (e.target.type === "search") return;
+        // The last part is a new one when another answer came since. A question that failed leaves the old answer.
+        if (shown.answer !== holder.lastElementChild) Object.assign(shown, { answer: holder.lastElementChild, choices: sent });
+        aged(holder, choices() === shown.choices ? "" : `This is the answer to your earlier choices. Press ${asked.querySelector("button.main").textContent} for a new one.`);
+      });
+    }
     return { form: asked, holder, log };
   };
   // Groups and unusual rows are stored as runs, and the address says which one to show.
   const { form: asked, holder, log } = ["alike", "unusual"].includes(q) ? make() : kept(["explore", app.id, app.view.task, app.view.split?.id, name, app.view.tables[name], q], make);
   testLog(app, log);
+  const { outdated } = app.view.tables[name];
   return {
     ...page,
     about: `Ask ${name} a question. The answer comes in plain words, with a chart.`,
@@ -46,7 +58,7 @@ export async function explorePage(app) {
       names.length > 1 && h("label", { class: "beside" }, h("span", null, "Table"), select(names, name, (n) => app.go("explore", { q, table: n }))),
       button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
     ],
-    body: split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log, whatStays(app, name)]),
+    body: [outdated.length > 0 && notice("warn", [`${name} is out of date: ${outdated.join(", ")} changed after it was made. `, h("a", { href: app.address("data", { table: name }) }, "Go to the table to update it"), "."]), split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log, whatStays(app, name)])],
   };
 }
 
@@ -106,7 +118,9 @@ const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Me
 const sentence = (text) => text[0].toUpperCase() + text.slice(1);
 const byWords = (g) => g.replace(/:(\w+)$/, " by $1");
 const byTitle = (g) => g.replace(/^(.*):(\w+)$/, (_, name, period) => (name.toLowerCase() === period ? name : `${period} of ${name}`));
-/** Codes and spellings that may spoil the figures above, with the way to repair them. */
+const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** The start of a period as its name: Sep 2022, Q3 2022 or 2022. */
+const periodWords = (day, period) => ({ month: () => `${MONTH[day.slice(5, 7) - 1]} ${day.slice(0, 4)}`, quarter: () => `Q${Math.ceil(day.slice(5, 7) / 3)} ${day.slice(0, 4)}`, year: () => day.slice(0, 4) })[period]?.() ?? day;
 const doubt = (app, name, r) => r.doubt && notice("warn", r.doubt, button("Clean this table…", () => cleanDialog(app, name)));
 function summaryForm(app, name, columns) {
   const groups = [...columns.dates.flatMap((d) => ["month", "week", "day", "quarter", "year"].map((p) => `${d}:${p}`)), ...columns.labels];
@@ -114,17 +128,21 @@ function summaryForm(app, name, columns) {
   const by = select(pairs, groups[0]), then = select([["", "Nothing else"], ...pairs], ""), how = select(Object.entries(HOW), "rows"), value = select(columns.values, columns.values[0]);
   const [where, whereBox] = whereField();
   const which = field("Of", value);
+  let chosen = !columns.dates.length; // until someone chooses a period, the span of the dates does
+  by.addEventListener("change", () => (chosen = true));
   const draw = async () => {
     const plain = how.value === "rows";
     which.hidden = plain;
-    const r = await app.act("summarize", { table: name, by: [by.value, then.value].filter(Boolean), how: how.value, value: plain ? null : value.value, where: where(), chart: true });
+    const r = await app.act("summarize", { table: name, by: [chosen ? by.value : `${columns.dates[0]}:fit`, then.value].filter(Boolean), how: how.value, value: plain ? null : value.value, where: where(), chart: true });
+    if (!chosen) by.value = r.by[0];
     const measure = plain ? "Number of rows" : `${HOW[how.value]} of ${value.value}`, title = `${measure} by ${r.by.map(byTitle).join(" and ")}`;
     const word = (v) => (v === true ? "yes" : v === false ? "no" : v ?? "(blank)"), tipOf = (row) => `${num(row[r.measure])}${plain ? "" : `\n${num(row.rows)} rows`}`;
-    const rows = r.rows.map((row) => ({ label: r.by.map((b) => word(row[b])).join(", "), value: row[r.measure], tip: tipOf(row) }));
+    const rows = r.rows.map((row) => ({ label: r.by.map((b) => (b.includes(":") && row[b] ? periodWords(row[b], b.split(":").at(-1)) : word(row[b]))).join(", "), value: row[r.measure], tip: tipOf(row) }));
     const data = { columns: r.columns.map((key) => ({ key, num: typeof r.rows[0]?.[key] === "number" })), rows: r.rows, total: r.groups };
     const said = [...r.notes], many = r.places?.length > 1, time = r.by.find((b) => b.includes(":")), open = (i) => (i === 0 && r.unfinished.includes("first")) || (i === r.places.length - 1 && r.unfinished.includes("last"));
     const loose = r.places && r.rows.filter((row) => row[time] == null).reduce((n, row) => n + row.rows, 0);
     if (loose) said.push(`${plural(loose, "row")} without a date ${loose === 1 ? "is" : "are"} not in the chart.`);
+    const zero = ["rows", "sum", "unique"].includes(how.value); // the height of a count or a total means something
     let svg, legend;
     if (many && r.lines) {
       const at = new Map(r.places.map((p, i) => [p, i])), tones = ["--c1", "--c2", "--c3"], other = r.by.find((b) => b !== time);
@@ -134,15 +152,15 @@ function summaryForm(app, name, columns) {
         return { name: String(word(one.name)), tone: tones[k], points, open: [0, r.places.length - 1].filter(open) };
       });
       legend = legendOf(lines.map((one) => [one.name, one.tone]));
-      svg = timeline(title, { times: r.places, lines }, { x: time.split(":")[0], y: measure });
+      svg = timeline(title, { times: r.places, lines }, { x: time.split(":")[0], y: measure }, { zero });
       const more = r.left_out_count - r.left_out.length;
       if (r.left_out_count) said.push(`The chart shows the ${lines.length} largest of ${num(lines.length + r.left_out_count)} values of ${byWords(other)}. Not drawn: ${r.left_out.map(word).join(", ")}${more > 0 ? ` and ${num(more)} more` : ""}. The table has them all.`);
     } else if (many) {
       const known = new Map(r.rows.map((row) => [row[time], row]));
-      svg = line(title, r.places.map((p, i) => (known.has(p) ? { label: p, value: known.get(p)[r.measure], tip: tipOf(known.get(p)), open: open(i) } : { label: p, value: null })), { x: time.split(":")[0], y: measure });
+      svg = line(title, r.places.map((p, i) => (known.has(p) ? { label: p, value: known.get(p)[r.measure], tip: tipOf(known.get(p)), open: open(i) } : { label: p, value: null })), { x: time.split(":")[0], y: measure }, null, { zero });
     } else if (r.ordered_by_number && rows.length > 12) {
       const [by] = r.by, points = r.rows.filter((row) => row[by] != null && row[r.measure] != null).map((row) => ({ x: row[by], y: row[r.measure], tip: `${by} ${row[by]}\n${tipOf(row)}` })), ys = points.map((p) => p.y);
-      svg = curve(title, points, { x: by, y: measure }, { xs: padded(points.map((p) => p.x), 0.02), ys: padded(["rows", "sum"].includes(how.value) ? [0, ...ys] : ys) });
+      svg = curve(title, points, { x: by, y: measure }, { xs: padded(points.map((p) => p.x), 0.02), ys: padded(zero ? [0, ...ys] : ys) });
       const blank = r.rows.find((row) => row[by] == null);
       if (blank) said.push(`${plural(blank.rows, "row")} with a blank ${by} ${blank.rows === 1 ? "is" : "are"} only in the table.`);
     } else {
@@ -150,7 +168,7 @@ function summaryForm(app, name, columns) {
       if (r.groups > 30) said.push(`The chart shows the 30 ${r.ordered_by_time ? "first" : "highest"} of ${num(r.groups)} groups.`);
     }
     if (!plain) said.unshift(`Over all these rows: ${num(r.overall)}.`);
-    return [section(title, null, chart({ title, svg, legend, data, note: [`${sentence(r.scope.note)}.`, ...said].join(" "), keep: (extra) => app.keep({ title, table: name, text: "", scope: r.scope.note, notes: [r.doubt].filter(Boolean), ...extra }) }), doubt(app, name, r))];
+    return [section(title, null, doubt(app, name, r), chart({ title, svg, legend, data, note: [`${sentence(r.scope.note)}.`, ...said].join(" "), keep: (extra) => app.keep({ title, table: name, text: "", scope: r.scope.note, notes: [r.doubt].filter(Boolean), ...extra }) }))];
   };
   return [draw, field("The", how), which, field("For each", by), field("And each", then), fold("Options", whereBox)];
 }
@@ -172,9 +190,9 @@ function scatterForm(app, name, columns) {
       return { points: pointsOf(part.points), note: `In this area: ${part.note}.` };
     });
     const scope = `${sentence(r.scope.note)}. ${r.note}.`;
-    return [section(title, h("a", { href: app.address("explore", { table: name, q: "relate", a: r.x, b: r.y }) }, "Test whether they go together"),
+    return [section(title, h("a", { href: app.address("explore", { table: name, q: "relate", a: r.x, b: r.y }) }, "Test whether they go together"), doubt(app, name, r),
       chart({ title, legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
-        note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}`, keep: (extra) => app.keep({ title, table: name, text: "Each point is one row.", scope: r.scope.note, notes: [r.doubt].filter(Boolean), image: extra.image, note: extra.note }) }), doubt(app, name, r))];
+        note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}`, keep: (extra) => app.keep({ title, table: name, text: "Each point is one row.", scope: r.scope.note, notes: [r.doubt].filter(Boolean), image: extra.image, note: extra.note }) }))];
   };
   return [draw, field("Across", x), field("Up", y), field("Colour by", tint), fold("Options", whereBox)];
 }
@@ -210,9 +228,9 @@ function togetherForm(app, name, columns) {
     const svg = heatmap(title, r, { limit: 1, lowest: strength ? 0 : -1, tip: pair, scaleLabel: strength ? "strength of the link" : "correlation" });
     const text = strength ? "0 means no link, 1 means that one column gives away the other." : "Blue: both rise together. Orange: one falls as the other rises.", best = r.pairs.find((p) => p.value != null);
     const lead = best && `Strongest${r.of_columns > r.looked_at ? ` among the first ${r.looked_at} of ${r.of_columns} columns` : ""}: ${best.first} and ${best.second} (${num(best.value, 2)}).`;
-    return [section(title, best && h("a", { href: app.address("explore", { table: name, q: "relate", a: best.first, b: best.second }) }, "Test the strongest pair"), lead && h("p", { class: "lead" }, lead),
+    return [section(title, best && h("a", { href: app.address("explore", { table: name, q: "relate", a: best.first, b: best.second }) }, "Test the strongest pair"), lead && h("p", { class: "lead" }, lead), doubt(app, name, r),
       chart({ title, svg, data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: strength ? "strength" : "correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs },
-        note: mapNote(r, `${text} Columns that are alike sit next to each other, and the tree shows how early they join. This describes the rows; it is not a test.`), keep: (extra) => app.keep({ title, table: name, text: [lead, text].filter(Boolean).join(" "), scope: r.scope.note, notes: r.notes, ...extra }) }))];
+        note: mapNote(r, `${text} Columns that are alike sit side by side. This is not a test.`), keep: (extra) => app.keep({ title, table: name, text: [lead, text].filter(Boolean).join(" "), scope: r.scope.note, notes: [r.doubt, ...r.notes].filter(Boolean), ...extra }) }))];
   };
   return [draw, field("Look for", method), fold("Options", holder, whereBox)];
 }
@@ -228,7 +246,7 @@ function groupMapForm(app, name, columns) {
     const svg = heatmap(title, r, { limit: largest, scaleLabel: "standard deviations from the average", tip: (i, j) => `${r.by} = ${r.rows[i]} (${plural(r.sizes[i], "row")})\naverage ${r.columns[j]}: ${num(r.averages[i][j])}\n${r.values[i][j] == null ? "no values" : `${num(r.values[i][j], 2)} standard deviations from the average`}` });
     const data = { columns: [{ key: "group", label: r.by }, { key: "size", label: "rows", num: true, sort: true }, ...r.columns.map((c, j) => ({ key: `c${j}`, label: `average ${c}`, num: true, sort: true }))], rows: r.rows.map((group, i) => ({ group, size: r.sizes[i], ...Object.fromEntries(r.columns.map((_, j) => [`c${j}`, r.averages[i][j]])) })) };
     const text = "Blue: the group's average is above that of all rows. Orange: below. Small groups differ more by chance.";
-    return [section(title, null, chart({ title, svg, data, note: mapNote(r, `${text} Groups and columns that are alike sit next to each other.`), keep: (extra) => app.keep({ title, table: name, text, scope: r.scope.note, notes: r.notes, ...extra }) }))];
+    return [section(title, null, doubt(app, name, r), chart({ title, svg, data, note: mapNote(r, `${text} What is alike sits side by side.`), keep: (extra) => app.keep({ title, table: name, text, scope: r.scope.note, notes: [r.doubt, ...r.notes].filter(Boolean), ...extra }) }))];
   };
   return [draw, field("Groups in", by), fold("Options", box, whereBox)];
 }

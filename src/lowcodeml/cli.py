@@ -1194,7 +1194,8 @@ def show_clustermap(result: dict) -> str:
         lines += [
             f"  {p['value']:+.2f}  {p['first']} and {p['second']}" for p in result["pairs"][:15] if p["value"]
         ]
-    return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["scope"]["note"]])
+    notes = [*filter(None, [result["doubt"]]), *result["notes"]]
+    return "\n".join([*lines, *(f"note: {n}" for n in notes), result["scope"]["note"]])
 
 
 def show_combined(result: dict) -> str:

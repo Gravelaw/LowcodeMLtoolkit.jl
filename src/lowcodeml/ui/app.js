@@ -137,9 +137,8 @@ async function show(moveFocus = true) {
   const main = document.getElementById("main"), words = arrived;
   arrived = "";
   // The menu answers the click at once. Everything else changes together when the page is there.
-  if (moveFocus && id && id === app.id) for (const [key] of Object.entries(PAGES)) {
-    const link = document.querySelector(`#top nav[aria-label="Pages"] a[href="${app.address(key)}"]`);
-    key === page ? link?.setAttribute("aria-current", "page") : link?.removeAttribute("aria-current");
+  if (moveFocus && id && id === app.id) for (const link of document.querySelectorAll('#top nav[aria-label="Pages"] a')) {
+    link.getAttribute("href").split("?")[0] === app.address(page) ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current");
   }
   const slow = moveFocus && setTimeout(() => {
     main.setAttribute("aria-busy", "true");

@@ -436,6 +436,11 @@ def test_trend_season_and_autocorrelation(tmp_path):
     assert r["autocorrelation"][0]["value"] > r["chance_limit"]
     point = r["points"][10]
     assert point["value"] == pytest.approx(point["trend"] + point["season"] + point["rest"])
+    assert r["scope"]["note"].endswith("rows, shop Oslo") and r["scope"]["note"].startswith(
+        f"{r['scope']['total']:,} of "
+    )
+    part = p.time_pattern("sales", "sales", "month", group="shop", series="Oslo", where="sales > 0")
+    assert "rows where sales > 0, shop Oslo" in part["scope"]["note"]
 
 
 def test_noise_has_no_pattern(tmp_path):
@@ -447,6 +452,7 @@ def test_noise_has_no_pattern(tmp_path):
     p.add(tmp_path / "daily.parquet", "daily")
     r = p.time_pattern("daily", "level", "day")
     assert r["effects"] and not r["season_shown"] and "no clear season" in r["sentence"]
+    assert all(q["rest"] == pytest.approx(q["value"] - q["trend"]) for q in r["points"])
     r = p.time_pattern("river", "level", "year")
     assert r["every"] == "number" and not r["effects"]
     assert "no clear trend" in r["sentence"]

@@ -2031,6 +2031,13 @@ def test_every_tab_gets_in_and_a_new_address_works_in_an_open_one(page, workbenc
     other.goto(f"{base}#/tabs/data")
     expect(other.get_by_role("heading", name="Add your first table")).to_be_visible()
 
+    # An address of an earlier start does not take the key away from the open tabs.
+    old = page.context.new_page()
+    old.goto(f"{base}#token=of-an-earlier-start")
+    expect(old.get_by_role("link", name="tabs")).to_be_visible()
+    assert old.evaluate("localStorage.getItem('token')") == key.removeprefix("token=")
+    old.close()
+
     # After a restart the old key is refused, until some tab was opened with the new address.
     other.evaluate("localStorage.setItem('token', 'of an earlier start')")
     page.reload()
@@ -2100,6 +2107,10 @@ def test_the_end_of_work_is_told_in_one_sentence(page, workbench, csv, tmp_path)
 
     # The menu answers a click at once, also when the page takes a while.
     held = []
+    page.goto(f"{base}#/told/data?table=people")  # from here on, the menu leads to this table
+    expect(page.get_by_role("heading", level=1)).to_have_text("people")
+    page.goto(f"{base}#/told/data?view=sql")
+    expect(page.get_by_role("heading", level=1)).to_have_text("Query with SQL")
     page.route("**/api/projects/told/runs", lambda route: held.append(route))
     page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
     current = page.locator('nav[aria-label="Pages"] [aria-current]')
@@ -2129,6 +2140,10 @@ def test_a_filled_dialog_is_not_lost_and_keeps_the_keyboard(page, workbench, csv
     page.go_back()
     expect(dialog.locator("#toasts")).to_contain_text("is not saved")
     assert "/held/" in page.url
+    expect(dialog.get_by_label("New column")).to_have_value("twice")
+    dialog.get_by_label("New column").fill("twice")
+    click("Close")
+    expect(dialog.locator("#toasts")).to_contain_text("Press Close again")
     expect(dialog.get_by_label("New column")).to_have_value("twice")
 
     # A formula with text says so. A save is busy at once, and afterwards the keyboard is on the title.
@@ -2449,8 +2464,12 @@ def test_explore_draws_time_whole_and_marks_an_older_answer(page, workbench, tmp
     page.get_by_role("button", name="Test", exact=True).click()
     expect(answer.locator(".lead").first).to_be_visible()
     expect(page.get_by_text("your earlier choices")).to_be_hidden()
-    page.locator(".panel select").nth(1).select_option("region")
+    group = page.locator(".panel select").nth(1)
+    before = group.input_value()
+    group.select_option("region")
     expect(page.get_by_text("your earlier choices")).to_be_visible()
+    group.select_option(before)
+    expect(page.get_by_text("your earlier choices")).to_be_hidden()
 
 
 def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):

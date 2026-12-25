@@ -24,11 +24,9 @@ export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?
 
 // ---- requests
 
-const fromAddress = new URLSearchParams(location.hash.slice(1)).get("token");
-if (fromAddress) {
-  localStorage.setItem("token", fromAddress); // for every tab of this address. It is only ever sent as a header, never as a cookie.
-  history.replaceState(null, "", location.pathname + "#/");
-}
+/** The key of the address, until the app has answered to it. An old address must not replace the key of the open tabs. */
+let offered = new URLSearchParams(location.hash.slice(1)).get("token");
+if (offered) history.replaceState(null, "", location.pathname + "#/");
 
 export class ApiError extends Error {
   constructor(body) {
@@ -59,12 +57,12 @@ const answers = (lost) => {
   connection.changed();
 };
 const OFFLINE = { title: "The app is not answering. Check that 'ithax-ml ui' is still running.", code: "offline" };
-const signedIn = () => ({ Authorization: `Bearer ${localStorage.getItem("token") ?? ""}` });
+const signedIn = () => ({ Authorization: `Bearer ${offered ?? localStorage.getItem("token") ?? ""}` });
 // Another tab was opened with the address of a new start, so this one gets in again too.
 addEventListener("storage", (e) => e.key === "token" && connection.lost && get("app").catch(() => {}));
 const send = (method, path, body) => asking(path.match(/^projects\/([^/]+)\//)?.slice(1).map(decodeURIComponent)[0], () => sendOnce(method, path, body));
 async function sendOnce(method, path, body) {
-  const headers = signedIn(), known = localStorage.getItem("token");
+  const headers = signedIn(), mine = offered, known = mine ?? localStorage.getItem("token");
   const raw = body instanceof Blob;
   if (body !== undefined && !raw) headers["Content-Type"] = "application/json";
   let response;
@@ -73,6 +71,12 @@ async function sendOnce(method, path, body) {
   } catch {
     answers("silent");
     throw new ApiError(OFFLINE);
+  }
+  if (mine) {
+    const refused = response.status === 401, stored = localStorage.getItem("token");
+    if (!refused) localStorage.setItem("token", mine); // for every tab of this address. It is only ever sent as a header, never as a cookie.
+    if (offered === mine) offered = null;
+    if (refused && stored && stored !== mine) return sendOnce(method, path, body);
   }
   answers(response.status !== 401 ? null : known ? "restarted" : "no key");
   if (response.ok) return response;
@@ -289,6 +293,12 @@ export const section = (title, tools, ...body) =>
   h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools), typeof title === "string" && folder(title)), body);
 /** Something is wrong or needs care. There is no "good" notice: success is the result itself. */
 export const notice = (kind, text, ...more) => h("div", { class: `notice ${kind}` }, h("p", null, text), more);
+/** The items by what `key` says of them, as a Map. */
+export function grouped(items, key) {
+  const out = new Map();
+  for (const item of items) out.set(key(item), [...(out.get(key(item)) ?? []), item]);
+  return out;
+}
 export const list = (items) => h("ul", null, items.map((i) => h("li", null, i)));
 export const facts = (pairs) => h("dl", { class: "facts" }, pairs.filter(Boolean).map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
 export const fold = (title, ...body) => h("details", null, h("summary", null, title), h("div", { class: "folded" }, body));
@@ -550,7 +560,7 @@ export function form(label, submit, ...body) {
 }
 
 /** Mark the field that `said` is about, until something else is typed there. */
-function wrong(control, said) {
+export function wrong(control, said) {
   control.setAttribute("aria-invalid", "true");
   describedBy(control, said);
   control.focus();
@@ -582,7 +592,7 @@ export function toast(text, bad = false, link = null) {
 const messages = document.getElementById("toasts"); // held here, because a dialog that draws itself anew takes it out of the page
 
 /**
- * `box.mayClose(words)` is asked before Escape or a step back closes it: it says `words` once when something would be lost.
+ * `box.mayClose(words)` is asked before Escape, Close or a step back closes it: it says `words` once when something would be lost.
  * It opens on the first field of a short form, else on its title, so that it is read from the beginning.
  */
 export function dialog(title, body, actions = [closer()]) {
@@ -590,10 +600,10 @@ export function dialog(title, body, actions = [closer()]) {
   const close = () => box.close();
   const row = box.querySelector("form > .go"); // Cancel belongs beside the button that sends the form
   if (row) {
-    row.append(...actions.map((a) => a(close)));
+    row.append(...actions.map((a) => a(close, box)));
     row.classList.add("onward"); // in sight below a long form, with the progress
-  } else if (actions.length) box.append(h("div", { class: "actions" }, actions.map((a) => a(close))));
-  // Escape is easily pressed by mistake, so it asks once more when something was filled in.
+  } else if (actions.length) box.append(h("div", { class: "actions" }, actions.map((a) => a(close, box))));
+  // Escape and Close are easily pressed by mistake, so they ask once more when something was filled in. "Cancel" says it.
   const filled = new Set();
   let warned = false;
   box.addEventListener("input", (e) => {
@@ -621,14 +631,14 @@ export function dialog(title, body, actions = [closer()]) {
   (short ? first : name).focus({ preventScroll: true });
   return { box, close };
 }
-export const closer = (label = "Close") => (close) => button(label, close);
+export const closer = (label = "Close") => (close, box) => button(label, () => (label !== "Close" || box.mayClose("What you filled in here is not saved. Press Close again to leave without it.")) && close());
 export const copyText = (text) => navigator.clipboard.writeText(text).then(() => toast("Copied."));
 
 // ---- tables
 
 const YEARS = /(^|[^A-Za-z])(year|yr)$|[a-z]Year$/i;
 /** One precision for a whole column, so digits line up. A year or a number that names something has no comma. */
-function precision(values, name) {
+export function precision(values, name) {
   const numbers = values.filter((v) => typeof v === "number");
   if ((namesRows(name) || YEARS.test(name)) && !name.includes(" ") && numbers.every(Number.isInteger)) return String;
   if (numbers.every(Number.isInteger)) return (v) => num(v, 6);
