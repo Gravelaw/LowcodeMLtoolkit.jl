@@ -302,7 +302,7 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 
 **Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, single values that always go with one outcome (every row that says "Withdrawn" is a non-responder), numbers that alone tell a yes from a no, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
-**Is it known before the outcome?** Only you can say. The workbench asks where you choose the inputs and again on a run, with "Yes, I know it before" and "No, leave it out", and does not suggest opening the test rows until you have answered. On the command line a run prints the question. Answer with `ithax-ml roles trial --known-before CLOSED_REASON` or `ithax-ml roles trial CLOSED_REASON=ignore`. The answer is remembered.
+**Is it known before the outcome?** Only you can say. The workbench asks where you choose the inputs and again on a run, with "Yes, I know it before" and "No, leave it out", and does not suggest opening the test rows until you have answered. On the command line a run prints the question. Answer with `ithax-ml roles trial --known-before CLOSED_REASON` or `ithax-ml roles trial CLOSED_REASON=ignore`. The answer is remembered and written in the log. "Change" beside it, or `--not-known-before CLOSED_REASON`, takes it back, and so does leaving the column out.
 
 **Left out unless you say so.** Columns that name the rows, such as `customer_id`, and columns that were summarised from the same rows as the target are no inputs by default. Tick them, or give them the role `feature`, to use them.
 
@@ -493,7 +493,7 @@ ithax-ml model check survival@1
 ithax-ml model promote survival@1 --by you --reason "first release"
 ```
 
-`check` shows what must hold: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed check stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
+`check` shows what must hold: files intact, one final evaluation on untouched rows, no input that may give the answer away, better than the average, and not worse than production. A failed check stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
 
 A name stands for one question: a run that predicts something else needs a new name.
 

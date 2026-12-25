@@ -157,12 +157,12 @@ def score(
 
 
 def missing_columns(store: Store, table: str, inputs: list[str]) -> dict:
-    """The columns of a model that a table lacks, and those of the table that the model does not know, similar names
-    first."""
+    """The columns of a model that a table lacks, and those of the table that may be the same ones under another
+    name."""
     have = data.table_types(store, table)
     missing, spare = [c for c in inputs if c not in have], [c for c in have if c not in inputs]
     similar = list(dict.fromkeys(c for m in missing for c in check.similar_names(m, spare)))
-    return {"missing": missing, "similar": similar, "others": [c for c in spare if c not in similar]}
+    return {"missing": missing, "similar": similar}
 
 
 def metric_code(store: Store) -> dict:

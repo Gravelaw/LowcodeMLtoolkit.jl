@@ -35,10 +35,9 @@ function useForm(app, options, model, result, ahead) {
     if (off) off.disabled = gone.length > 0;
     misses.replaceChildren();
     if (!gone.length) return;
-    const { similar, others } = await app.act("missing_columns", { table: chosen, inputs });
+    const { similar } = await app.act("missing_columns", { table: chosen, inputs });
     if (rows.value !== chosen) return;
-    const near = similar.length ? `Similar in this table: ${brief(similar)}.` : others.length ? `Not used by the model: ${brief(others)}.` : "";
-    misses.replaceChildren(notice("warn", `${chosen} lacks ${brief(gone)}, which the model needs. ${near} ${near ? "If one is the same under another name, rename it in your file and add it again, or " : "Add a file that has it, or "}`, h("a", { href: app.address("data", { table: chosen }) }, "look at the table"), "."));
+    misses.replaceChildren(notice("warn", `${chosen} lacks ${brief(gone)}, which the model needs. ${similar.length ? `Similar in this table: ${brief(similar)}. If it is the same column, rename it in your file and add the file again.` : `Add a file that has ${gone.length > 1 ? "them" : "it"}.`}`));
   };
   const jobs = { predict: predictForm, drift: driftForm };
   const holder = h("div");

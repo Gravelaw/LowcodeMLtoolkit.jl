@@ -1745,6 +1745,12 @@ dialog.large {
   background: var(--bg);
   border-top: 1px solid var(--line);
 }
+.leaving:empty {
+  display: none;
+}
+.go > .leaving {
+  flex-basis: 100%;
+}
 .onward.saved {
   justify-content: space-between;
   align-items: center;

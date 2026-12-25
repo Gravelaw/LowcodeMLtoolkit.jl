@@ -49,7 +49,7 @@ export function targetDialog(app, name, at = "target") {
   frame.mayClose = () => {
     const what = pending();
     if (!what || leaving.children.length) return true;
-    leaving.replaceChildren(h("p", null, `${what} not saved. Close again to drop it.`), ...(!keep ? [] : [button("Save and close", async () => {
+    leaving.replaceChildren(h("p", null, `${what} not saved. Close again to drop ${what.endsWith(" are") ? "them" : "it"}.`), ...(!keep ? [] : [button("Save and close", async () => {
       await (finish ?? keep)();
       close();
     })]));
@@ -286,7 +286,7 @@ export function targetDialog(app, name, at = "target") {
     };
     const filled = () => JSON.stringify([...aside.querySelectorAll("input, select")].map((n) => (n.type === "checkbox" ? n.checked : n.value))), start = filled();
     pending = () => (filled() === start ? "" : "Your settings for the test rows are");
-    aside.querySelector(".go").before(leaving);
+    aside.querySelector(".go").prepend(leaving); // in sight, with the button that asked
     aside.querySelector(".go").append(button("Close", leave));
     aside.querySelector(".go").classList.add("onward");
     if (table().rows <= QUICK || foundWords(app, name)) look().catch(() => {}); // the dialog for cleaning says what went wrong
