@@ -1337,6 +1337,7 @@ def test_the_button_of_the_left_panel_is_always_in_reach(page, workbench, csv, t
     page.keyboard.press("Escape")
     expect(question).to_be_focused()
     question.press("Enter")
+    expect(cards.nth(4)).to_be_focused()
     page.keyboard.press("Home")
     page.keyboard.press("Enter")
     expect(page.get_by_role("button", name="Question: Summarize and chart")).to_be_visible()

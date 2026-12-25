@@ -208,9 +208,9 @@ function folder(title) {
 }
 /** Open what was folded at the right, because a new answer was asked for. */
 function openAnswers() {
+  for (const node of document.querySelectorAll('.says .folder[aria-expanded="false"]')) node.click();
   if (folds[place()]) folds[place()] = folds[place()].filter((t) => t === PANEL || STEPS.has(t));
   localStorage.setItem("folds", JSON.stringify(folds));
-  for (const node of document.querySelectorAll('.says .folder[aria-expanded="false"]')) node.click();
 }
 const STEPS = new Set();
 /** A part of the page: heading, tools on the right, content. */
