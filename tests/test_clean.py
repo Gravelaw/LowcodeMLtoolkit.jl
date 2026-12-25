@@ -4,9 +4,10 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import data, space
 from lowcodeml.clean import blank_map, count_blanks, fill_effect
 from lowcodeml.forecasting import history_plan
-from lowcodeml.portable import PipelineError, formula_columns
+from lowcodeml.portable import ROW, PipelineError, formula_columns
 
 
 @pytest.fixture
@@ -78,9 +79,10 @@ def test_the_target_is_not_offered_and_locked_rows_stay_out(messy):
     assert result["target"] == "made" and all("made" not in f["columns"] for f in result["found"])
     messy.split("t")
     assert messy.suggest_cleaning("t")["rows"] == messy.frame("t").height < 62
-    # The split no longer describes the table, so its rows do not hide what the step made.
+    # The split no longer describes the table, so the step shows. Its test rows stay out all the same.
     messy.steps("t", [{"op": "derive", "name": "twice", "formula": "pick * 2"}])
-    assert messy.preview_step("t", {"op": "fill", "columns": ["twice"], "value": 0})["rows_before"] == 62
+    seen = messy.preview_step("t", {"op": "fill", "columns": ["twice"], "value": 0})
+    assert seen["rows_before"] == messy.frame("t").height < 62
 
 
 @pytest.mark.parametrize(
@@ -253,3 +255,76 @@ def test_filling_is_suggested_with_a_reason_and_never_for_an_id(wide):
     assert wide.frame("t")["lab1"].equals(before)
     with pytest.raises(PipelineError, match="No column named id"):
         fill_effect(wide.store, "t", "id", "mean")
+
+
+FIXES = [
+    {"op": "drop_missing", "columns": ["round"]},
+    {"op": "derive", "name": "late", "formula": "round > 4"},
+]
+
+
+def test_a_cleaned_table_shows_its_fixes_after_a_split_too(messy):
+    """The rows of a split made before a fix show the table without it. Its test rows stay locked."""
+    store = messy.store
+    split = messy.split("t")
+    test = pl.read_parquet(store.path / "splits" / split["id"] / "test.parquet")[ROW]
+    messy.steps("t", FIXES)
+
+    seen, _ = data.scoped_scan(store, "t")
+    seen = seen.collect()
+    assert "late" in seen.columns and not seen["round"].null_count()
+    assert seen.height > 0 and not set(seen[ROW]) & set(test)
+    everything = pl.read_parquet(data.view_path(store, "t"))
+    assert set(everything[ROW]) - set(seen[ROW]) == set(everything[ROW]) & set(test)
+    count = messy.query("SELECT count(*) AS n, count(late) AS filled FROM t").row(0, named=True)
+    assert count["n"] == seen.height
+    assert {c["name"] for c in messy.profile("t")["columns"]} >= {"late"}
+
+    imported = data.preview(store, "t", limit=1000, imported=True)
+    assert imported["total"] == len(imported["rows"]) == 62 - len(test)
+    assert "late" not in imported["columns"] and any(r["round"] is None for r in imported["rows"])
+    # The copy without the test rows is in use, and an old one after the next change.
+    mine = data.learn_file(data.view_path(store, "t"), split["id"])
+    assert mine.exists() and mine not in space._old_copies(store, store.manifest())
+    messy.steps("t", FIXES[:1])
+    assert mine in space._old_copies(store, store.manifest())
+
+
+def test_a_copy_keeps_the_fixes_and_the_first_table_can_go_back(messy, tmp_path):
+    store = messy.store
+    messy.types("t", speed="number", accept_blanks=True)
+    messy.steps("t", FIXES)
+    messy.roles("t", late="ignore", id="id")
+    messy.prep("t", {"numeric_missing": "mean", "columns": {"late": {"label_missing": "common"}}})
+    before = messy.frame("t")
+    assert [s["after"] for s in data.step_log(store, "t")] == [before.height] * 2
+
+    made = messy.save_copy("t", "t cleaned", restore=True)
+    assert made == {"table": "t cleaned", "rows": before.height, "columns": 11, "restored": True}
+    entry = store.table_entry("t cleaned")
+    assert messy.frame("t cleaned").drop(ROW).equals(before.drop(ROW))
+    assert entry["steps"] == [] and entry["roles"] == {"made": "target", "id": "id", "late": "ignore"}
+    assert entry["prep"]["numeric_missing"] == "mean"
+    source = data.table_meta(store, "t cleaned")["source"]
+    assert source["copied"] == {"table": "t", "steps": FIXES}
+    assert source["origins"] == data.origins(data.table_meta(store, "t"))  # still known to be the same rows
+
+    first = store.table_entry("t")
+    assert (first["types"], first["steps"]) == ({}, [])
+    assert "late" not in first["roles"] and not first["prep"]["columns"]
+    assert messy.frame("t").height == 62
+    messy.split("t")
+    messy.split("t cleaned")
+    with pytest.raises(PipelineError, match="already a table"):
+        messy.save_copy("t", "t cleaned")
+
+    messy.steps("t", FIXES)
+    for name in ("cleaned.csv", "cleaned.parquet"):
+        written = messy.save_file("t", name)
+        assert written["rows"] == before.height
+        again = lc.create(tmp_path / name.replace(".", "-"))
+        again.add(written["path"], name="t")
+        assert again.frame("t").height == before.height and "late" in again.frame("t").columns
+    for wrong in ("cleaned.csv", "../out.csv", "a\\b.csv", "out.txt", ".csv"):
+        with pytest.raises(PipelineError):
+            messy.save_file("t", wrong)

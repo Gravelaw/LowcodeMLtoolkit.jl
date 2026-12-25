@@ -183,6 +183,8 @@ BACKGROUND: dict[str, Callable] = {
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
+    "save_copy": data.save_copy,
+    "save_file": data.save_file,
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,
     "register": registry.register,

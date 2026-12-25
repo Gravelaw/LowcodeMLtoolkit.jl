@@ -101,6 +101,19 @@ class Project:
 
         return set_steps(self.store, table, steps)
 
+    def save_copy(self, table: str, name: str, *, restore: bool = False) -> dict:
+        """Keep a table as it is now under a new name. `restore` takes the steps and changed types off the
+        first one, so that it is as it was imported."""
+        from .data import save_copy
+
+        return save_copy(self.store, table, name, restore)
+
+    def save_file(self, table: str, name: str) -> dict:
+        """Write a table as it is now to a .csv or .parquet file in the exports folder of the project."""
+        from .data import save_file
+
+        return save_file(self.store, table, name)
+
     def suggest_cleaning(self, table: str) -> dict:
         """What may need cleaning, with a ready step for each finding. Nothing is changed."""
         from .clean import suggest

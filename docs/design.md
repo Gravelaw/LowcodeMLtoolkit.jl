@@ -18,6 +18,7 @@ Left out on purpose: lists that ask for surprise and delight (Android, Mapbox). 
 | --- | --- | --- |
 | Protect users' work | What somebody typed or chose stays until they save it or throw it away | `kept` in `core.js` for a form with its answer; `unsaved` in `pages-data.js`; Escape asks once in a filled dialog |
 | Track state | A page that is drawn again keeps the scroll place, the order of a table and the keyboard focus. Back returns to the same place | Draw through `steady`; give a table an `order` |
+| Visible state | After every save the page says what was saved, in which table, how many rows are left and how to undo it. A table shows its size before and after its fixes | `savedWords`, `changesList` and `whereDialog` in `pages-saved.js` |
 | Latency reduction | A click shows within a tenth of a second. Change only the line that changed | `again(row)` of a table |
 | Keep users in control | When the app is gone, say so and say what to do. Work in another tab can be followed in the title of the tab | `connection` in `core.js` |
 | Provide a natural next step | The next step is good advice. It never sends somebody to the test rows with a model that is no use | `nextStep` in `strip.js`, `beatsSimple` |

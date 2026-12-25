@@ -3,6 +3,7 @@ import { ApiError, button, closer, dialog, field, fold, form, h, input, notice, 
 import { bars, blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { fillDialog } from "./pages-fill.js";
+import { beforeAfter, changesList, changesOf, saveAsDialog, savedWords } from "./pages-saved.js";
 import { prepForm, prepResult } from "./prep.js";
 
 const refuse = (text) => { throw new ApiError({ title: text }); };
@@ -260,15 +261,30 @@ export function cleanDialog(app, name, start = {}) {
     app.reload(); // measuring the columns makes way for this dialog, so let it start again
   });
 
+  // Always in sight: what is saved so far, in which table, and the way back.
+  const state = h("span", { role: "status" }), row = frame.querySelector(".actions");
+  row.classList.add("onward", "saved");
+  row.prepend(state);
+  const drawState = (words) => {
+    const { count, unused } = changesOf(info), last = info.log.length, parts = [count > 0 && `${plural(count, "change")} saved in ${name}`, unused.length > 0 && `${plural(unused.length, "column")} not used`, count > 0 && info.counted && (info.rows < info.original.rows ? `${num(info.rows)} of ${plural(info.original.rows, "row")} left` : `all ${plural(info.rows, "row")} kept`)].filter(Boolean);
+    state.replaceChildren(...(words ? [h("b", null, words), " "] : []), ...(parts.length ? [words ? "" : `${parts.join(", ")}. `, ...(last ? [button("Undo the last fix", undoLast, "text")] : [])] : words ? [] : [`Nothing is changed in ${name} yet.`]));
+  };
+  async function undoLast() {
+    const { steps } = await app.act("steps", { table: name, steps: info.steps.slice(0, -1), revision: app.view.revision });
+    await changed(steps.length ? `Undone. ${plural(steps.at(-1).after, "row")} now.` : `Undone. ${name} has no fixes left.`);
+  }
+  drawState();
+
   async function changed(words) {
     await app.reload();
     info = app.view.tables[name];
-    toast(words);
-    if (open) await home();
+    if (!open) return void toast(words);
+    drawState(words);
+    await home();
   }
   async function saveStep(step) {
     const { steps } = await app.act("steps", { table: name, steps: [...info.steps, step], revision: app.view.revision });
-    await changed(`Saved. ${plural(steps.at(-1).after, "row")} after this step.`);
+    await changed(savedWords(name, steps));
   }
 
   async function home() {
@@ -293,7 +309,8 @@ export function cleanDialog(app, name, start = {}) {
     const found = h("div", { class: "form" });
     const go = (key, from = {}) => edit(context, key, { ...start, ...from });
     box.replaceChildren(...[
-      h("p", null, "Your file never changes. Each fix is a step on this table, and you can remove it again."),
+      changesOf(info).any ? fold("What you changed so far", beforeAfter(info), changesList(app, name, info, changed), h("p", null, button("Save as a new table or file…", () => away(() => saveAsDialog(app, name)), "text")))
+        : h("p", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `Your file ${info.source.name} never changes.`}`),
       app.view.split?.table === name && !app.view.split.stale && notice("warn", "Test rows are already set aside. After a new step you have to set them aside again."),
       h("h3", null, "Found in this table"), found,
       h("h3", null, start.columns?.length ? `Choose a fix for ${brief(start.columns)}` : "Or choose a fix"),
@@ -531,7 +548,7 @@ export function prepDialog(app, name) {
   const body = form("Save", async () => {
     await app.act("prep", { table: name, prep: read(), revision: app.view.revision });
     close();
-    toast("Saved. New models start from this.");
+    toast(`Saved for new models of ${name}. The table itself does not change.`);
     app.reload();
   }, h("p", null, "Models need columns without gaps, on one scale, and as numbers. This happens each time a model learns, and it is worked out from the training rows only. That way the test rows stay a fair check. Your table itself does not change."),
   h("fieldset", null, h("legend", null, "How to prepare"),

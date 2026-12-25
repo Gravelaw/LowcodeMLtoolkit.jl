@@ -246,8 +246,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")
-    def rows(project: str, table: str, offset: int = 0, limit: int = 100) -> dict:
-        return data.preview(workspace.store(project), table, offset, limit)
+    def rows(project: str, table: str, offset: int = 0, limit: int = 100, imported: bool = False) -> dict:
+        return data.preview(workspace.store(project), table, offset, limit, imported)
 
     @app.get("/api/projects/{project}/runs")
     def runs(project: str) -> list[dict]:
@@ -395,9 +395,14 @@ def _card(name: str, path: Path) -> dict:
 
 
 def _table(store: Store, name: str) -> dict:
-    meta, entry = data.table_meta(store, name), store.table_entry(name)
+    meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
     return {
-        **{k: meta[k] for k in ("id", "rows", "source", "imported", "notes", "options")},
+        **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
+        "rows": log[-1]["after"] if log else meta["rows"],
+        "counted": log
+        is not None,  # otherwise the steps still have to run, and `rows` is the count before them
+        "log": log or [],
+        "original": {"rows": meta["rows"], "types": meta["types"]},
         "types": data.table_types(store, name),
         "roles": entry["roles"],
         "steps": entry["steps"],
