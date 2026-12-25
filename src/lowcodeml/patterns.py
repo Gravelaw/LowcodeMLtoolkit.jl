@@ -32,6 +32,7 @@ from .training import (
     get_split,
     scoring_plan,
     silent,
+    trained,
 )
 
 FEWEST_ROWS = 20
@@ -313,7 +314,7 @@ def _find(
             "notes": notes,
         }
         write_json(work / "run.json", run)
-    return get_run(store, store.last_folder)
+    return trained(store, "groups found" if task == "clustering" else "unusual rows found")
 
 
 def _try_numbers(df: pl.DataFrame, spec: dict, metric: str, progress: Progress) -> list[dict]:

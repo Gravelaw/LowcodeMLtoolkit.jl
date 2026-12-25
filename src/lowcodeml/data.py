@@ -155,7 +155,8 @@ def add_table(
         store.update(lambda manifest: _name_table(store, manifest, name, like, meta, work, defaults))
     event, made = "table imported", {"file": meta["source"]["name"]}
     if "inputs" in meta["source"]:
-        event, made = "table made with SQL", {"inputs": list(meta["source"]["inputs"])}
+        event = "tables combined" if "combine" in meta["options"] else "table made with SQL"
+        made = {"inputs": list(meta["source"]["inputs"])}
     elif "copied" in meta["source"]:
         event, made = "table copied", {"copy_of": meta["source"]["copied"]["table"]}
     store.audit(
@@ -952,9 +953,43 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     entry = store.table_entry(table)
     steps = [{k: v for k, v in step.items() if v is not None} for step in steps]  # TOML has no empty value
     check_steps(steps, entry["roles"], store.manifest()["task"])
-    path = _view(store, table, steps)
+    path, before = _view(store, table, steps), step_log(store, table)
     store.update(lambda m: m["tables"][table].update(steps=steps), revision)
-    return read_json(path.with_suffix(".json"))
+    log = read_json(path.with_suffix(".json"))
+    _audit_steps(store, table, entry["steps"], steps, before, log)
+    return log
+
+
+def _audit_steps(store: Store, table: str, old: list, new: list, before: list | None, after: list) -> None:
+    """Note which cleaning steps came and went, and what that did to the number of rows."""
+    if old == new:
+        return
+    rows = table_meta(store, table)["rows"]
+    was = None if before is None else before[-1]["after"] if before else rows
+    detail = {"rows_before": was, "rows_after": after[-1]["after"] if after else rows}
+    added, undone = [s for s in new if s not in old], [s for s in old if s not in new]
+    if added:
+        more = {"undone": [step_kind(s) for s in undone]} if undone else {}
+        store.audit("cleaning changed", table=table, steps=[step_kind(s) for s in added], **more, **detail)
+    else:
+        event = "cleaning undone" if undone else "order of cleaning changed"
+        store.audit(event, table=table, steps=[step_kind(s) for s in undone or new], **detail)
+
+
+def step_kind(step: dict) -> str:
+    """What a step does and to which columns. Never a value from the data: the log is not cleaned afterwards."""
+    columns, op = ", ".join(sorted(core.step_columns(step) or ())), step["op"]
+    return {
+        "derive": lambda: f"new column {step['name']}" + (f" from {columns}" if columns else ""),
+        "filter": lambda: f"keep rows by a rule on {columns}",
+        "replace": lambda: f"replace values in {columns}",
+        "fill": lambda: f"fill blanks in {columns}",
+        "blank": lambda: f"make values blank in {columns}",
+        "tidy": lambda: f"tidy the text in {columns}",
+        "drop_missing": lambda: f"remove rows with a blank in {columns}",
+        "dedupe": lambda: "remove repeated rows" + (f" (same {columns})" if columns else ""),
+        "python": lambda: f"run {step['function']}() from steps.py",
+    }[op]()
 
 
 def step_log(store: Store, table: str) -> list[dict] | None:
@@ -999,7 +1034,9 @@ def save_copy(
     if entry.get("prep"):
         store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))
     if restore:
+        before = step_log(store, table)
         store.update(lambda m: _restore(m["tables"][table], set(made["columns"]) - set(types)))
+        _audit_steps(store, table, entry["steps"], [], before, [])
     return {"table": name, "rows": made["rows"], "columns": len(made["columns"]), "restored": restore}
 
 

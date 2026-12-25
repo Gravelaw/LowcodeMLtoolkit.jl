@@ -161,6 +161,50 @@ def test_findings_are_kept_replaced_and_removed(client):
     assert [f["id"] for f in client.get(url).json()] == ["b"]
 
 
+def test_a_kept_result_remembers_the_table_it_was_made_from(client, home):
+    p = lc.open(home / "work" / "demo")
+    p.add(home / "shared" / "a.csv", "t")
+    p.steps("t", [{"op": "filter", "formula": "x < 5"}])
+    url = "/api/projects/demo/findings"
+    chart = {"title": "One", "table": "t", "image": '<g clip-path="url(#clip-mabc-1)"/>'}
+    assert client.put(f"{url}/a", json=chart).json() == {"count": 1, "again": False}
+    twice = client.put(f"{url}/b", json={**chart, "image": '<g clip-path="url(#clip-mabd-7)"/>'})
+    assert twice.json() == {"count": 1, "again": True}
+    client.put(f"{url}/q", json={"title": "SQL", "code": "SELECT * FROM T", "query": True})
+
+    kept, query = client.get(url).json()
+    assert (kept["changed"], kept["made"]["t"]["rows"]) == (None, 2)
+    assert kept["made"]["t"]["steps"] == ["keep rows where x < 5"] and "t" in query["made"]
+    p.steps("t", [])
+    kept = client.get(url).json()[0]
+    assert kept["changed"] == "The table t has changed since this was made."
+    client.put(f"{url}/a", json={**kept, "comment": "Mine"})  # a comment does not renew the rest
+    kept = client.get(url).json()[0]
+    assert (kept["made"]["t"]["rows"], kept["comment"], kept["changed"] is None) == (2, "Mine", False)
+
+    client.delete(f"{url}/a")
+    client.put(f"{url}/a?at=0", json=kept)
+    assert client.get(url).json() == [kept, client.get(url).json()[1]]
+    p.steps("t", [{"op": "filter", "formula": "x < 5"}])
+    assert client.get(url).json()[0]["changed"] is None
+
+    client.put("/api/projects/demo/report", json={"title": "Findings", "summary": "Short"})
+    assert client.get("/api/projects/demo/report").json() == {"title": "Findings", "summary": "Short"}
+
+
+def test_a_kept_model_chart_belongs_to_the_rows_of_its_run(client, split):
+    from lowcodeml import report
+
+    split.train("logistic")
+    split.steps("people", [{"op": "filter", "formula": "age > 30"}])
+    finding = {"table": "people", "run": "0001"}
+    finding["made"] = report.made_from(split.store, finding)
+    assert finding["made"]["people"]["rows"] == 400
+    assert report.changed(split.store, finding) == "The table people has changed since this was made."
+    split.steps("people", [])
+    assert report.changed(split.store, finding) is None
+
+
 def test_create_project(client, home):
     assert client.post("/api/projects", json={"name": "new one", "task": "analysis"}).status_code == 201
     assert (home / "work" / "new one" / "project.toml").is_file()

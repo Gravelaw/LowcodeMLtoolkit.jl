@@ -333,6 +333,12 @@ def score_table_file(
     return score_file(scorer, source, out, **chosen, options=options)
 
 
+def note_scoring(store: Store, scorer: Scorer, source: str, result: dict) -> None:
+    """Write in the project's log that rows were scored. Repeating the same request scores nothing."""
+    if not result["unchanged"]:
+        store.audit("rows scored", model=scorer.name, source=source, rows=result["rows"])
+
+
 def _pyproject(run: dict) -> str:
     wanted = ["polars", "numpy", "scikit-learn", "scipy", "threadpoolctl"]
     chooses = run["model"] != "baseline" and run["spec"]["prep"].get("select", "all") != "all"

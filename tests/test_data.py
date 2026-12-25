@@ -36,6 +36,22 @@ def test_types_are_found_from_every_row(add):
     assert any("'a' looks like integer, but 1 value(s)" in n for n in meta["notes"])
 
 
+def test_the_log_names_cleaning_without_its_values(add):
+    p, _ = add("who,sex\nAnna,F\nBert,\nBert,\nCara,Femle\n")
+    first = [{"op": "replace", "column": "sex", "values": {"Femle": "F"}}, {"op": "dedupe", "columns": []}]
+    p.steps("t", first)
+    p.steps("t", first)  # nothing new
+    p.steps("t", [*first, {"op": "filter", "formula": 'who != "Anna"'}])
+    p.steps("t", first[:1])
+    keys = ("event", "steps", "rows_before", "rows_after")
+    assert [tuple(e[k] for k in keys) for e in p.store.audit_log()[2:]] == [
+        ("cleaning changed", ["replace values in sex", "remove repeated rows"], 4, 3),
+        ("cleaning changed", ["keep rows by a rule on who"], 3, 2),
+        ("cleaning undone", ["remove repeated rows", "keep rows by a rule on who"], 2, 4),
+    ]
+    assert not any(value in (p.store.path / "audit.jsonl").read_text() for value in ("Femle", "Anna"))
+
+
 def test_leading_zeros_stay_text(add):
     p, meta = add("zip,n\n00123,1\n04567,2\n")
     assert meta["types"]["zip"] == "category"
