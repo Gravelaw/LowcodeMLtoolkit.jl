@@ -1,8 +1,16 @@
 // Report: the results someone chose to keep, a comment on each, and one HTML file to send.
 import { button, del, field, fold, form, get, h, input, num, plural, put, save, section, split, table, toast, url } from "./core.js";
+import { drawn, enliven } from "./chart-file.js";
 import { describeStep } from "./pages-clean.js";
 
-const imageOf = (f) => h("img", { alt: `Chart: ${f.title}`, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(f.image)}`, style: { width: "100%", "max-width": "640px" } });
+const imageOf = (f) => drawn(f.image, f.title);
+
+const liveImage = (f) => {
+  const svg = imageOf(f);
+  // Its note with the values is added to the page, so it goes when the drawing goes.
+  if (svg) enliven(svg);
+  return svg;
+};
 
 export async function reportPage(app) {
   const findings = await get(`${app.home()}/findings`);
@@ -24,13 +32,15 @@ export async function reportPage(app) {
       return section(f.title, button("Remove", async () => {
         await del(`${app.home()}/findings/${url(f.id)}`);
         app.reload();
-      }, "text", { "aria-label": `Remove ${f.title}` }), h("p", null, f.text), h("p", null, h("small", null, [f.table, f.scope].filter(Boolean).join(": "))), f.image && imageOf(f),
+      }, "text", { "aria-label": `Remove ${f.title}` }), h("p", null, f.text), h("p", null, h("small", null, [f.table, f.scope].filter(Boolean).join(": "))), f.image && liveImage(f),
       f.rows && fold("Numbers", table(f.columns, f.rows)), h("div", { style: { "max-width": "640px" } }, field("Your comment", comment, "Saved when you leave the box.")));
     })),
   };
 }
 
-const REPORT_STYLE = "body{font:15px/1.55 system-ui,sans-serif;color:#152024;max-width:760px;margin:32px auto;padding:0 16px}h1{font-size:26px}h2{font-size:18px;margin-top:36px}table{border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid #d3dadd;padding:4px 10px 4px 0;text-align:left}.s{color:#4e5d64;font-size:13px}img{max-width:100%}pre{background:#f1f4f5;padding:10px;white-space:pre-wrap;font-size:12px}section{break-inside:avoid}";
+const REPORT_STYLE = "body{font:15px/1.55 system-ui,sans-serif;color:#152024;max-width:760px;margin:32px auto;padding:0 16px}h1{font-size:26px}h2{font-size:18px;margin-top:36px}table{border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid #d3dadd;padding:4px 10px 4px 0;text-align:left}.s{color:#4e5d64;font-size:13px}svg{display:block;max-width:100%;height:auto}.kept-tip{position:fixed;background:#152024;color:#fff;padding:6px 10px;border-radius:8px;font-size:12px;white-space:pre-line;max-width:300px;pointer-events:none}[hidden]{display:none}@media print{.kept-tip{display:none}}pre{background:#f1f4f5;padding:10px;white-space:pre-wrap;font-size:12px}section{break-inside:avoid}";
+// In a mail program that stops scripts, the charts stay readable and the browser still shows the values.
+const LIVE = `const enliven = ${enliven};\nfor (const svg of document.querySelectorAll("svg.kept")) enliven(svg);`;
 export function buildReport(app, title, summary, findings, tests) {
   const page = document.implementation.createHTMLDocument(title);
   page.documentElement.lang = "en";
@@ -48,5 +58,5 @@ export function buildReport(app, title, summary, findings, tests) {
     h("h2", null, "Data and tests"), grid([{ key: "name", label: "Table" }, { key: "file", label: "File" }, { key: "rows", label: "Rows in the file" }, { key: "steps", label: "Steps" }, { key: "sha256", label: "SHA-256 starts with" }], sources),
     small(`${plural(different, "statistical test")} ${different === 1 ? "was" : "were"} run in this project, including any not shown here.`));
   // The style goes in as text: this app's own content policy refuses style elements, even in a page it only writes.
-  return `<!doctype html>\n${page.documentElement.outerHTML.replace("</head>", `<style>${REPORT_STYLE}</style></head>`)}`;
+  return `<!doctype html>\n${page.documentElement.outerHTML.replace("</head>", `<style>${REPORT_STYLE}</style></head>`).replace("</body>", () => `<script>${LIVE}</script></body>`)}`;
 }

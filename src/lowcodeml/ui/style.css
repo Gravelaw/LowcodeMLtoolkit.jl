@@ -686,78 +686,6 @@ td .warn {
   white-space: normal;
 }
 
-/* ---- charts */
-
-.chart {
-  max-width: 640px;
-  position: relative;
-}
-.plot {
-  display: block;
-  width: 100%;
-  height: auto;
-  overflow: visible;
-}
-.plot text {
-  fill: var(--soft);
-  font: 12px system-ui, "Segoe UI", Roboto, sans-serif;
-}
-.plot .value {
-  fill: var(--ink);
-}
-.plot .grid {
-  stroke: var(--line);
-}
-.plot .axis {
-  stroke: var(--control);
-}
-.plot .ref {
-  stroke: var(--control);
-  stroke-dasharray: 4 4;
-}
-.plot .tree {
-  fill: none;
-  stroke: var(--control);
-}
-.plot .empty {
-  fill: var(--panel);
-}
-.plot .under {
-  pointer-events: none;
-}
-.plot .tight {
-  font-size: 10px;
-}
-.hit:hover rect {
-  fill: var(--panel);
-}
-.tip {
-  position: absolute;
-  z-index: 2;
-  max-width: 280px;
-  padding: 6px 10px;
-  background: var(--ink);
-  border-radius: 4px;
-  color: var(--bg);
-  font-size: 12px;
-  white-space: pre-line;
-  pointer-events: none;
-}
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  margin-bottom: 8px;
-  font-size: 12px;
-}
-.dot {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  margin-right: 6px;
-  border-radius: 50%;
-}
-
 /* ---- dialogs and messages */
 
 dialog {
@@ -881,13 +809,6 @@ h4 {
   }
   .lead {
     font-size: 17px;
-  }
-  /* Squeezed to the width of a phone, the words in a chart cannot be read. It moves sideways instead. */
-  .sideways {
-    overflow-x: auto;
-  }
-  .sideways .plot {
-    min-width: 600px;
   }
   .condition {
     grid-template-columns: minmax(0, 1fr);

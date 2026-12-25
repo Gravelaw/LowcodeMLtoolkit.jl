@@ -20,6 +20,28 @@ The strip on top shows the rows to learn from and the locked test rows. Its "Nex
 
 Add `--json` to any command to get the full result for a script.
 
+## Working with charts
+
+Every chart in the workbench works the same way.
+
+| To do this | Mouse | Keys (after Tab to the chart) |
+| --- | --- | --- |
+| Read a value | Point at it | Arrow keys |
+| Keep the value beside its mark, also in images | Click. Click again to take it away | Enter |
+| Zoom into an area | Drag over it. A flat or narrow area changes one axis only | `+` and `-` |
+| Zoom at the pointer | Ctrl and wheel. After a click on the chart, the wheel alone | |
+| Move the part that is shown | Shift and drag, or press **Move** first | Shift and arrow keys |
+| See everything again | Double-click, or **Reset zoom** | `0` |
+| Hide or show a series | Click its name in the legend. Double-click shows only that one | Tab to the name, Enter |
+
+On a touch screen, tap to read a value and use two fingers to zoom and move.
+
+**Adjust** opens the settings: the range and name of each axis, logarithmic axes, colours, names in the legend, the order and number of bars, the size of dots and text, a line at a value of your own, and a title for images. "Use these colours and text for all charts" keeps your look in this browser.
+
+**Download** saves an image (PNG), a drawing (SVG) or the numbers (CSV). **Copy** copies the picture, or the numbers while the table is shown.
+
+A chart of a large table draws 2,000 of its points. Zoom in, and the workbench loads the rows of that area. Charts in the saved report also show their values and zoom.
+
 ## Data analyst
 
 Start with `lc.create("study")`. The task is then `analysis` and you never meet a model.

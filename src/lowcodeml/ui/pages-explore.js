@@ -118,10 +118,15 @@ function scatterForm(app, name, columns) {
     // The three largest groups get their own colour; the rest share grey, so colours stay easy to tell apart.
     const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([v]) => v).sort(), tones = ["--c1", "--c2", "--c3"];
     const legend = r.color ? legendOf([...top.map((v, i) => [v === "null" ? "(missing)" : v, tones[i]]), ...(counts.size > 3 ? [["All others", "--c-rest"]] : [])]) : null;
-    const points = r.points.map((p) => ({ x: p[r.x], y: p[r.y], tone: r.color ? tones[top.indexOf(String(p[r.color]))] ?? "--c-rest" : "--c1", tip: `${r.x}: ${num(p[r.x])}\n${r.y}: ${num(p[r.y])}${r.color ? `\n${r.color}: ${p[r.color] ?? "(missing)"}` : ""}` }));
-    const scope = `${sentence(r.scope.note)}. ${r.note}`;
+    const pointsOf = (all) => all.map((p) => ({ x: p[r.x], y: p[r.y], tone: r.color ? tones[top.indexOf(String(p[r.color]))] ?? "--c-rest" : "--c1", tip: `${r.x}: ${num(p[r.x])}\n${r.y}: ${num(p[r.y])}${r.color ? `\n${r.color}: ${p[r.color] ?? "(missing)"}` : ""}` })), points = pointsOf(r.points);
+    // Only a sample is drawn of a large table, so zooming in asks for the rows of that area.
+    const filter = where(), detail = r.usable > r.points.length && (async (within) => {
+      const part = await app.act("scatter", { table: name, x: r.x, y: r.y, color: r.color, where: filter, within });
+      return { points: pointsOf(part.points), note: `In this area: ${part.note}.` };
+    });
+    const scope = `${sentence(r.scope.note)}. ${r.note}.`;
     return [section(title, h("a", { href: app.address("explore", { table: name, q: "relate", a: r.x, b: r.y }) }, "Test whether they go together"),
-      chart({ title, legend, svg: scatterPlot(title, points, { x: r.x, y: r.y }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
+      chart({ title, legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
         note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}`, keep: (extra) => app.keep({ title, table: name, text: "Each point is one row.", scope, image: extra.image }) }))];
   };
   return [draw, field("Across", x), field("Up", y), field("Colour by", tint), fold("Options", whereBox)];
