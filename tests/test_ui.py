@@ -486,7 +486,7 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     expect(kept).to_contain_text("can no longer be")
     page.get_by_label("Select people").check()
     page.get_by_role("button", name="Delete for good…").click()
-    sure = page.get_by_label("I understand that these runs lose their rows")
+    sure = page.get_by_label("I understand what is lost")
     page.get_by_role("dialog").get_by_role("button", name="Delete for good").click()
     expect(page.get_by_role("dialog")).to_be_visible()  # nothing happens before the box is ticked
     sure.check()
@@ -661,3 +661,24 @@ def test_a_project_without_a_target_says_what_to_leave_out(page, workbench, tmp_
     page.locator(".savebar").get_by_role("button", name="Save").click()
     expect(page.locator(".savebar")).to_have_count(0)
     assert project.store.table_entry("shoppers")["roles"] == {"customer_id": "id"}
+
+
+def test_a_model_in_use(page, tmp_path, workbench, csv):
+    """Predictions counted as real use, outcomes added from a table, and the charts that follow."""
+    p = lc.create(tmp_path / "projects" / "live", task="classification")
+    p.add(csv)
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    p.register(p.train("logistic"), "churn")
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/live/deploy")
+    expect(page.get_by_text("Nothing recorded yet.")).to_be_visible()
+    page.get_by_label("Count these rows as real use of the model").check()
+    page.get_by_role("button", name="Predict", exact=True).click()
+    expect(page.get_by_role("figure", name="Rows in use")).to_be_visible()
+    expect(page.get_by_text("No verdict on accuracy yet")).to_be_visible()
+    page.get_by_text("Add what really happened").click()
+    page.get_by_role("button", name="Add outcomes").click()
+    expect(page.get_by_text("400 outcomes added.")).to_be_visible()
+    expect(page.get_by_text("Where outcomes are known")).to_be_visible()
+    expect(page.get_by_role("figure", name="Expected and real share")).to_be_visible()

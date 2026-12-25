@@ -38,5 +38,5 @@ function confirm(app, chosen) {
     toast(`Freed ${size(result.freed)}.${result.still_open.length ? ` Still open in another program, so not deleted: ${result.still_open.join(", ")}.` : ""}`, result.still_open.length > 0);
     app.reload();
   }, h("p", null, "This cannot be undone."), list(chosen.map((i) => `${i.title}, ${size(i.bytes)}`)),
-  losses.length > 0 && [notice("warn", "Runs still need some of this.", list(losses.map((i) => `${i.title}: ${i.loses}`))), tick("I understand that these runs lose their rows", sure)]), [closer("Cancel")]);
+  losses.length > 0 && [notice("warn", "Some of this is still needed.", list(losses.map((i) => `${i.title}: ${i.loses}`))), tick("I understand what is lost", sure)]), [closer("Cancel")]);
 }

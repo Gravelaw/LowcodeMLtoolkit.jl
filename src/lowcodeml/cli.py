@@ -7,6 +7,7 @@ Exit codes: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data does not fit
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -71,6 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("-p", "--project", default=".", help="project folder (default: here)")
         p.add_argument("--json", action="store_true", help="print the full result as JSON")
         return p
+
+    def watch_option(p: argparse.ArgumentParser) -> None:
+        text = "keep a record of live use for `lowcodeml live`: in the project, or in FOLDER"
+        p.add_argument("--watch", nargs="?", const=True, default=False, metavar="FOLDER", help=text)
 
     def file_options(p: argparse.ArgumentParser) -> None:
         group = p.add_argument_group("how to read the file")
@@ -285,6 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reasons", type=int, default=0, help="add this many columns with the largest pushes")
     p.add_argument("--data-contract", help="TOML contract the input must pass first")
     p.add_argument("--run-key", help="repeat the same key safely: finished work is not redone")
+    watch_option(p)
     file_options(p)
     p.add_argument("--allow-code", action="store_true")
 
@@ -295,6 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rejects", help="file for records that cannot be scored (default: OUT.rejects.jsonl)")
     p.add_argument("--checkpoint", help="where the position is kept (default: OUT.checkpoint.json)")
     p.add_argument("--once", action="store_true", help="stop at the end of the file")
+    watch_option(p)
     p.add_argument("--allow-code", action="store_true")
 
     p = command("check", "Check a file against a data contract", project=False)
@@ -311,6 +318,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--alert", type=float, default=0.25)
     p.add_argument("--min-rows", type=int, default=1000)
     p.add_argument("--allow-code", action="store_true", help="for a packaged model with its own steps.py")
+    file_options(p)
+    p = command("live", "Show drift and accuracy over time of a model that is watched")
+    p.add_argument("--model", required=True, help="name@version or name@production")
+    p.add_argument("--every", choices=["day", "week", "month"])
+    p.add_argument("--warn", type=float, default=0.1)
+    p.add_argument("--alert", type=float, default=0.25)
+    p.add_argument("--min-rows", type=int, default=1000)
+    p.add_argument("--outcomes", help="first add what really happened, from this table or file")
+    p.add_argument("--key", help="column with the ids in the outcomes (default: the id column of the model)")
+    p.add_argument("--actual", help="column with the real outcome (default: the target)")
+    p.add_argument("--collect", metavar="FOLDER", help="first bring in a record kept on another computer")
     file_options(p)
     p = command("lineage", "Trace a prediction file back to its training data")
     p.add_argument("file")
@@ -348,6 +366,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--allow-code", action="store_true")
+    watch_option(p)
     command("gpu", "Test whether XGBoost can really train on this machine's GPU", project=False)
     return parser
 
@@ -422,7 +441,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         path, key = _model_path(args.project, args.model), os.environ.get("LOWCODEML_API_KEY")
         print(f"Serving {args.model} on http://{args.host}:{args.port}", file=sys.stderr)
-        serve(path, args.host, args.port, api_key=key, allow_code=args.allow_code)
+        serve(path, args.host, args.port, api_key=key, allow_code=args.allow_code, watch=args.watch)
         return None, 0
     if name == "stream":
         return _run_stream(args), 0
@@ -568,6 +587,16 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         more = {"options": options} if options else {}
         result = project.drift(args.model, args.source, **_drift_limits(args), **more)
         return result, 5 if result["status"] == "alert" else 0
+    if name == "live":
+        if args.collect:
+            project.collect_live_use(args.model, args.collect)
+        if args.outcomes:
+            told = {"key": args.key, "actual": args.actual, "options": _file_options(args)}
+            added = project.add_outcomes(args.model, args.outcomes, **told)
+            print(f"{added['added']:,} outcomes added.", file=sys.stderr)
+        result = project.live_use(args.model, every=args.every, **_drift_limits(args))
+        found = [result[k]["status"] for k in ("drift", "accuracy") if result[k]]
+        return result, 5 if "alert" in found else 0
     return registry.lineage(store, args.file), 0
 
 
@@ -652,6 +681,18 @@ def _scorer(args: argparse.Namespace):
     return bundle.scorer, bundle
 
 
+def _recorder(args: argparse.Namespace, bundle: Any) -> Any:
+    """What `--watch` asks for: a context that is a recorder, or None."""
+    if not args.watch:
+        return contextlib.nullcontext()
+    if bundle is None:
+        raise PipelineError("Only a registered model has a record of its use. Use --model.", "usage")
+    from .watch import recorder_for
+
+    path = _model_path(args.project, args.model)
+    return recorder_for(path, None if args.watch is True else args.watch, bundle)
+
+
 def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
     from .check import check_file
     from .scoring import score_file
@@ -661,17 +702,19 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
         if checked["status"] == "fail":
             print("The input does not meet its contract, so nothing was scored.", file=sys.stderr)
             return checked, 3
-    scorer, _bundle = _scorer(args)
-    return score_file(
-        scorer,
-        args.source,
-        args.out,
-        output=args.output,
-        contract=args.contract,
-        reasons=args.reasons,
-        run_key=args.run_key,
-        options=_file_options(args),
-    ), 0
+    scorer, bundle = _scorer(args)
+    with _recorder(args, bundle) as recorder:
+        return score_file(
+            scorer,
+            args.source,
+            args.out,
+            output=args.output,
+            contract=args.contract,
+            reasons=args.reasons,
+            run_key=args.run_key,
+            options=_file_options(args),
+            recorder=recorder,
+        ), 0
 
 
 def _run_stream(args: argparse.Namespace) -> dict:
@@ -682,10 +725,12 @@ def _run_stream(args: argparse.Namespace) -> dict:
     refused = args.rejects or f"{args.out}.rejects.jsonl"
     for written in (args.out, refused, checkpoint):
         refuse_same_file(written, args.source)
-    scorer, _bundle = _scorer(args)
+    scorer, bundle = _scorer(args)
     source = StdinSource() if args.source == "-" else FileSource(args.source, checkpoint)
     try:
-        totals = run_stream(scorer, source, JsonlSink(args.out), JsonlSink(refused), follow=not args.once)
+        with _recorder(args, bundle) as recorder:
+            sinks = JsonlSink(args.out), JsonlSink(refused)
+            totals = run_stream(scorer, source, *sinks, follow=not args.once, recorder=recorder)
         if totals["unfinished_bytes"]:
             print("The last line has no line end, so it was not scored.", file=sys.stderr)
         return totals
@@ -701,6 +746,8 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "recipe" in result and "sentence" in result:
         return show_combined(result)
+    if "periods" in result and "missed" in result:
+        return show_live(result)
     if "can_be_freed" in result:
         return show_space(result)
     if "still_open" in result:
@@ -944,13 +991,49 @@ def show_rows(result: dict) -> str:
     return "\n".join([*out, "", " ".join(filter(None, [shown, result["note"]])), *result["notes"]])
 
 
+def show_live(result: dict) -> str:
+    """One line per period, and a verdict for the newest one that can be judged."""
+    if not result["periods"]:
+        return f"No use of {result['model']} was recorded yet. Add --watch to score, stream or serve."
+    lines, metric, limits = [], result["metric"], result["limits"]
+    if drift := result["drift"]:
+        lines.append(f"Drift {drift['status'].upper()}: {drift['rows']:,} rows since {drift['from']}")
+        lines += [
+            f"  {c['status']:8} {c['column']}: shift {c['psi']:.3f}"
+            + (f", {c['new_rows']:,} rows with a new value" if c.get("new_rows") else "")
+            for c in result["columns"]
+            if c["status"] in ("warning", "alert") and c["psi"] is not None
+        ]
+    elif result["task"] != "forecasting":
+        lines.append(f"No verdict on drift yet: no {result['every']} has {limits['rows']:,} rows.")
+    if accuracy := result["accuracy"]:
+        lines.append(
+            f"Accuracy {accuracy['status'].upper()}: {metric} {accuracy['score']:.4g} "
+            f"({accuracy['low']:.4g} to {accuracy['high']:.4g}) from {accuracy['known']:,} outcomes"
+            + (f"; {result['expected']:.4g} in validation" if result["expected"] is not None else "")
+        )
+    elif metric:
+        lines.append(
+            f"No verdict on accuracy yet: no {result['every']} has {limits['known']} known outcomes."
+        )
+    lines.append(
+        f"{result['every']:10} {'rows':>10} {'shift':>8}" + (f" {'known':>8} {metric:>10}" if metric else "")
+    )
+    for p in result["periods"]:
+        shift = (p.get("shift") or {}).get("(prediction)")
+        line = f"{p['from']:10} {p['rows']:>10,} {'-' if shift is None else short(shift):>8}"
+        score = "-" if p.get("score") is None else short(p["score"])
+        lines.append(line + (f" {p['known']:>8,} {score:>10}" if metric else ""))
+    return "\n".join(lines)
+
+
 def show_space(result: dict) -> str:
     lines = [
         f"The project takes up {size_words(result['project'])}. Free on this disk: {size_words(result['disk_free'])}."
     ]
     for safe, title in (
         (True, "Can be made again:"),
-        (False, "Gone for good, unless you import the file again:"),
+        (False, "Gone for good. An imported file can be imported again:"),
     ):
         items = [i for i in result["items"] if i["safe"] == safe]
         lines += ["", title] if items else []

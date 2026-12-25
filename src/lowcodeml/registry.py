@@ -5,6 +5,8 @@ from __future__ import annotations
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +17,7 @@ from . import forecasting, insight, patterns
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
-from .scoring import Scorer
+from .scoring import Scorer, open_source
 from .training import _beats, get_run, get_split, raw_inputs
 
 BUNDLE_FORMAT = 1
@@ -551,8 +553,25 @@ def _psi(expected: np.ndarray, actual: np.ndarray) -> float:
     return float(np.sum((a - e) * np.log(a / e)))
 
 
-def _compare_shape(name: str, base: dict, column: pl.Series, warn: float, alert: float) -> dict:
-    missing = column.null_count() / max(column.len(), 1)
+def count_shape(base: dict, column: pl.Series) -> dict:
+    """How many values fall into each part of a baseline shape. Counts of several batches can be added up."""
+    out: dict = {"rows": column.len(), "missing": column.null_count()}
+    if base["kind"] == "number":
+        values, edges = _numbers(column), np.array(base["edges"])
+        out["counts"] = np.bincount(
+            np.searchsorted(edges, values, side="left"), minlength=len(edges) + 1
+        ).tolist()
+    elif base["kind"] == "category":
+        found = dict(column.drop_nulls().cast(pl.String).value_counts().iter_rows())
+        known = [found.pop(k, 0) for k in base["share"]]
+        out["counts"] = [*known, sum(found.values())]  # the last part holds all other values
+        out["others"] = sorted(found, key=lambda k: -found[k])[:5]
+    return out
+
+
+def judge_shape(name: str, base: dict, now: dict, warn: float, alert: float) -> dict:
+    """Compare counted values with the training shape. `now` comes from `count_shape`."""
+    missing = now["missing"] / max(now["rows"], 1)
     row = {
         "column": name,
         "missing_before": base["missing"],
@@ -566,27 +585,30 @@ def _compare_shape(name: str, base: dict, column: pl.Series, warn: float, alert:
             "status": "skipped",
             "note": "Almost every value is different, so a shift means nothing.",
         }
-    if base["kind"] == "number":
-        values = _numbers(column)
-        edges = np.array(base["edges"])
-        actual = np.bincount(np.searchsorted(edges, values, side="left"), minlength=len(edges) + 1)
-        row["psi"] = _psi(np.array(base["share"]), actual / max(len(values), 1))
-    else:
-        text = column.drop_nulls().cast(pl.String)
-        counts = dict(text.value_counts().iter_rows())
-        total = max(sum(counts.values()), 1)
-        known = [counts.pop(k, 0) / total for k in base["share"]]
-        row["psi"] = _psi(
-            np.array([*base["share"].values(), base["other"]]),
-            np.array([*known, sum(counts.values()) / total]),
-        )
-        if base["other"] == 0 and counts:
-            row["new_values"] = sorted(counts, key=lambda k: -counts[k])[:5]
+    counts, unknown = np.array(now["counts"]), 0
+    expected = base["share"]
+    if base["kind"] == "category":
+        expected = [*base["share"].values(), base["other"]]
+        unknown = 0 if base["other"] else int(counts[-1])
+    row["psi"] = _psi(np.array(expected), counts / max(counts.sum(), 1))
+    if unknown:
+        row["new_rows"] = unknown
+        if now.get("others"):
+            row["new_values"] = now["others"]
     if row["psi"] >= alert or missing - base["missing"] >= 0.2:
         row["status"] = "alert"
-    elif row["psi"] >= warn or missing - base["missing"] >= 0.05 or row.get("new_values"):
+    elif row["psi"] >= warn or missing - base["missing"] >= 0.05 or unknown:
         row["status"] = "warning"
     return row
+
+
+def _compare_shape(name: str, base: dict, column: pl.Series, warn: float, alert: float) -> dict:
+    return judge_shape(name, base, count_shape(base, column), warn, alert)
+
+
+def worst(statuses: Iterable[str]) -> str:
+    found = set(statuses)
+    return next((s for s in ("alert", "warning") if s in found), "ok")
 
 
 def _answers(scorer: Scorer, frame: pl.DataFrame) -> pl.Series:
@@ -598,6 +620,16 @@ def _answers(scorer: Scorer, frame: pl.DataFrame) -> pl.Series:
     if core.is_multiclass(scorer.spec):
         return core.predicted_labels(predicted, scorer.spec)
     return pl.Series("p", predicted)
+
+
+@contextmanager
+def open_rows(store: Store, source: str, options: dict | None = None) -> Iterator[pl.LazyFrame]:
+    """`source` is a table of the project or a file; `options` say how to read a file, as in an import."""
+    if source in store.manifest()["tables"]:
+        yield tables.source_scan(store, source)
+        return
+    with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
+        yield open_source(Path(source), Path(work), options or {})[0]
 
 
 def drift(
@@ -637,12 +669,7 @@ def drift(
     shapes = [baseline[k] for k in ("prediction", "prediction_final") if k in baseline]
     found = [_compare_shape("(prediction)", shape, answers, warn, alert) for shape in shapes]
     prediction = min(found, key=lambda row: row["psi"])
-    found = [*columns, prediction]
-    status = (
-        "alert"
-        if any(c["status"] == "alert" for c in found)
-        else ("warning" if any(c["status"] == "warning" for c in found) else "ok")
-    )
+    status = worst(c["status"] for c in [*columns, prediction])
     columns.sort(key=lambda c: -(c["psi"] or 0))
     return {
         "status": status,
