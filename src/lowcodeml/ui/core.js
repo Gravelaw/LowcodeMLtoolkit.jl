@@ -175,16 +175,57 @@ export const button = (label, onclick, kind = "", more = {}) =>
       }
     },
   }, label);
+/** What is folded, by page: remembered in this browser. The address without its project and table says which page it is. */
+const folds = JSON.parse(localStorage.getItem("folds") ?? "{}");
+const place = () => {
+  const [path, search] = location.hash.split("?");
+  return [path.split("/")[2] ?? "", new URLSearchParams(search).get("view")].filter(Boolean).join(" ");
+};
+const isFolded = (title) => Boolean(folds[place()]?.includes(title));
+function setFolded(title, on) {
+  const others = (folds[place()] ?? []).filter((t) => t !== title);
+  folds[place()] = on ? [...others, title].slice(-40) : others;
+  localStorage.setItem("folds", JSON.stringify(folds));
+}
+const PANEL = "*panel"; // the whole left panel, next to the titles of the parts
+/**
+ * The small button that folds a part and opens it again. The styles read its state and hide what belongs to it, so a
+ * part that is drawn again needs nothing else. It only shows on parts of a page, not in dialogs.
+ */
+function folder(title) {
+  const say = () => {
+    const shut = isFolded(title);
+    node.setAttribute("aria-expanded", String(!shut));
+    node.setAttribute("aria-label", `${shut ? "Open" : "Fold"} ${title}`);
+    node.title = shut ? "Open" : "Fold";
+  };
+  const node = h("button", { type: "button", class: "folder", onclick: () => {
+    setFolded(title, !isFolded(title));
+    say();
+  } });
+  say();
+  return node;
+}
+/** Open what was folded at the right, because a new answer was asked for. */
+function openAnswers() {
+  for (const node of document.querySelectorAll('.says .folder[aria-expanded="false"]')) node.click();
+  if (folds[place()]) folds[place()] = folds[place()].filter((t) => t === PANEL || STEPS.has(t));
+  localStorage.setItem("folds", JSON.stringify(folds));
+}
+const STEPS = new Set();
 /** A part of the page: heading, tools on the right, content. */
 export const section = (title, tools, ...body) =>
-  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools)), body);
+  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools), typeof title === "string" && folder(title)), body);
 /** Something is wrong or needs care. There is no "good" notice: success is the result itself. */
 export const notice = (kind, text, ...more) => h("div", { class: `notice ${kind}` }, h("p", null, text), more);
 export const list = (items) => h("ul", null, items.map((i) => h("li", null, i)));
 export const facts = (pairs) => h("dl", { class: "facts" }, pairs.filter(Boolean).map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
 export const fold = (title, ...body) => h("details", null, h("summary", null, title), h("div", { class: "folded" }, body));
-/** The heading of one of several steps that follow each other. */
-export const step = (number, title) => h("h2", { class: "step" }, h("span", { class: "number" }, String(number)), " ", title);
+/** The heading of one of several steps that follow each other. `chosen`: a few words about it for when it is folded. */
+export function step(number, title, chosen) {
+  STEPS.add(title);
+  return h("div", { class: "step" }, h("h2", null, h("span", { class: "number" }, String(number)), " ", title), chosen && h("small", { class: "chosen" }, chosen), folder(title));
+}
 /** A page or a part that has nothing to show yet: what it is for, and how to begin. */
 export const empty = (title, ...body) => h("section", { class: "empty" }, h("h2", null, title), body);
 /**
@@ -196,22 +237,99 @@ export function picks(legend, name, options, value, onchange) {
     h("label", { class: "pick" }, h("input", { type: "radio", name, value: key, checked: key === value, onchange: () => onchange?.(key) }), h("b", null, label), hint && [" ", h("small", null, hint)])));
   return { node, get value() { return node.querySelector("input:checked").value; } };
 }
+/**
+ * One choice out of many, for the panel at the left: only the chosen one shows, and a click opens all of them with
+ * their explanations. options, onchange and the result are those of `picks`.
+ */
+export function choice(legend, options, value, onchange) {
+  const id = `choice-${(choices += 1)}`, words = h("b"), opener = h("button", { type: "button", class: "choice", popovertarget: id }, words);
+  const items = options.map(([key, label, hint]) => h("button", { type: "button", class: "option-card", onclick: () => {
+    menu.hidePopover();
+    opener.focus({ preventScroll: true });
+    if (key === value) return;
+    value = key;
+    say();
+    onchange?.(key);
+  } }, h("b", null, label), hint && [" ", h("small", null, hint)]));
+  const menu = h("div", { id, popover: "auto", class: "options", role: "group", "aria-label": legend }, items);
+  const chosen = () => options.findIndex(([key]) => key === value);
+  const say = () => {
+    words.textContent = options[chosen()][1];
+    opener.setAttribute("aria-label", `${legend}: ${words.textContent}`);
+    items.forEach((item, i) => (i === chosen() ? item.setAttribute("aria-current", "true") : item.removeAttribute("aria-current")));
+  };
+  /** Below the button, or higher where the screen ends. */
+  const place = () => {
+    const at = opener.getBoundingClientRect(), high = Math.min(Math.max(innerHeight - at.bottom - 18, 300), innerHeight - 24);
+    menu.style.left = `${Math.max(12, Math.min(at.left, innerWidth - 12 - Math.min(660, innerWidth - 24)))}px`;
+    menu.style.top = `${Math.max(12, Math.min(at.bottom + 6, innerHeight - 12 - high))}px`;
+    menu.style.maxHeight = `${high}px`;
+  };
+  menu.addEventListener("beforetoggle", (e) => {
+    if (e.newState === "open") place();
+    (e.newState === "open" ? addEventListener : removeEventListener)("scroll", place, true);
+    (e.newState === "open" ? addEventListener : removeEventListener)("resize", place);
+  });
+  menu.addEventListener("toggle", (e) => e.newState === "open" && items[chosen()].focus());
+  menu.addEventListener("keydown", (e) => {
+    const across = getComputedStyle(menu).gridTemplateColumns.split(" ").length, now = items.indexOf(document.activeElement);
+    const to = { ArrowRight: now + 1, ArrowLeft: now - 1, ArrowDown: now + across, ArrowUp: now - across, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    items[to]?.focus();
+  });
+  say();
+  return { node: h("div", { class: "field" }, h("div", { class: "of-many" }, h("span", null, legend), h("small", null, `${options.length} to choose from`)), opener, menu), get value() { return value; } };
+}
+let choices = 0;
 /** A model as a choice: [key, short name, why to take it]. What the engine writes in brackets goes to the second line. */
 export const modelPick = ([key, { label }], hints) => {
   const [name, more] = label.split(/ \((.*)\)$/);
   return [key, name, [more && `${more[0].toUpperCase()}${more.slice(1)}.`, hints[key]].filter(Boolean).join(" ")];
 };
-/** Left: what you decide. Right: what the data says. */
-export const split = (left, right) => h("div", { class: "split" }, h("aside", { class: "panel" }, left), h("div", { class: "says" }, right));
+/**
+ * Left: what you decide. Right: what the data says. The panel stays in sight while the answer moves, and scrolls by
+ * itself when it is longer than the screen. Its button, or a part with the class "stay", stays at the lower edge of
+ * what can be seen of it. The line between the two folds the panel, which gives its room to the answer.
+ */
+export function split(left, right) {
+  const panel = h("aside", { class: "panel" }, left);
+  heights.observe(panel);
+  const words = h("span"), say = () => {
+    const shut = isFolded(PANEL);
+    line.setAttribute("aria-expanded", String(!shut));
+    line.title = shut ? "Open the settings" : "Fold the settings";
+    line.setAttribute("aria-label", line.title);
+    words.textContent = shut ? "Settings" : "";
+  };
+  const line = h("button", { type: "button", class: "pane-line", onclick: () => {
+    setFolded(PANEL, !isFolded(PANEL));
+    say();
+  } }, words);
+  say();
+  return h("div", { class: "split" }, panel, line, h("div", { class: "says" }, right));
+}
+/** For a link that fills in the panel: it must not lead to a folded one. */
+export const openPanel = () => setFolded(PANEL, false);
+const beside = matchMedia("(width >= 1000px) and (height >= 480px)"); // the same as in style.css
+/** Tell the styles how much of the panel lies below the edge of the screen. */
+const reach = () => {
+  for (const panel of document.querySelectorAll(".split > .panel")) panel.style.setProperty("--below", `${beside.matches ? Math.max(0, Math.round(panel.getBoundingClientRect().bottom - innerHeight)) : 0}px`);
+};
+const heights = new ResizeObserver(reach);
+addEventListener("scroll", reach, { passive: true });
+addEventListener("resize", reach);
 
 /** Links to the parts of a long answer. pairs: [words, element or nothing]. */
 export function jumps(pairs) {
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  return h("nav", { class: "jumps", "aria-label": "Parts of this answer" }, pairs.filter(([, part]) => part).map(([words, part]) => button(words, () => {
-    part.tabIndex = -1;
-    part.focus({ preventScroll: true });
-    part.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "start" });
-  }, "text")));
+  return h("nav", { class: "jumps", "aria-label": "Parts of this answer" }, pairs.filter(([, part]) => part).map(([words, part]) => button(words, () => goTo(part), "text")));
+}
+/** Bring a part of the page into sight, and open it when it was folded. */
+export function goTo(part) {
+  part.querySelector('.folder[aria-expanded="false"]')?.click();
+  part.tabIndex = -1;
+  part.focus({ preventScroll: true });
+  part.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
 }
 
 export function field(label, control, hint) {
@@ -320,11 +438,13 @@ export function form(label, submit, ...body) {
     onsubmit: async (event) => {
       event.preventDefault();
       said.replaceChildren();
+      if (go.closest(".split > .panel")) openAnswers();
       go.disabled = true;
       try {
         await submit(say);
       } catch (error) {
         said.replaceChildren(problem(error));
+        said.scrollIntoView({ block: "nearest" });
       } finally {
         go.disabled = false;
         say("");
