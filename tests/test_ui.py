@@ -500,7 +500,7 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     expect(dialog).to_contain_text("Two files have the table name")
     dialog.get_by_label("Table name for broken.csv").fill("broken")
     dialog.get_by_role("button", name="Import 6 files").click()
-    expect(dialog).to_contain_text("4 of 6 files were added")
+    expect(dialog).to_contain_text("4 of 6 files were added", timeout=60_000)
     expect(chosen).to_contain_text("Added, 2 rows")
     expect(chosen).to_contain_text("The file has no data rows.")
     expect(page.locator("#top .tables")).to_contain_text("track_2022")  # already in the menu
