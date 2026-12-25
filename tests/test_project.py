@@ -1,6 +1,7 @@
 """The project folder: numbered folders and the log keep every result, also under load or after a crash."""
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -34,3 +35,17 @@ def test_the_log_survives_line_separators_and_a_torn_last_line(store):
     store.audit("next")
     assert [e["event"] for e in store.audit_log()] == ["project created", "note", "next"]
     assert store.audit_intact()
+
+
+def test_a_project_opens_while_windows_holds_its_file(store, monkeypatch):
+    """While another request saves project.toml, Windows refuses to read it for a moment."""
+    real, refused = Path.read_text, []
+
+    def busy(path, *args, **kwargs):
+        if path.name == "project.toml" and len(refused) < 2:
+            refused.append(path)
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", busy)
+    assert Store(store.path).manifest()["name"] == "demo" and len(refused) == 2
