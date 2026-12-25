@@ -40,7 +40,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, check, data, registry, training
+from . import __version__, check, combine, data, registry, training
 from .actions import run_action, set_task
 from .api import Workspace, _change_findings, _import_source, _table
 from .jobs import FINISHED, JobRunner, get_job
@@ -169,6 +169,15 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
     "save_result": lambda r: prune(r, *_IMPORT_CUT),
+    "save_combine": lambda r: prune(r, *_IMPORT_CUT),
+    "combine": lambda r: (
+        {
+            k: r[k]
+            for k in ("ready", "sentence", "warnings", "recipe", "rows", "left", "right", "partly")
+            if k in r
+        }
+        | ({"preview": rows_view(r["preview"])} if "preview" in r else {"options": r.get("options")})
+    ),
     "query": rows_view,
     "profile": lambda r: prune(r, "columns.*.histogram"),
     "split": lambda r: {
@@ -265,6 +274,41 @@ Prep = Annotated[
     dict[str, Any] | Literal["auto"] | None,
     Field(description='Preparation settings, see model_options. "auto" decides per column'),
 ]
+
+
+class Recipe(BaseModel):
+    """How to put tables together."""
+
+    how: Annotated[
+        Literal["columns", "rows"],
+        Field(
+            description="columns: add columns of `tables` to the rows of `base`. rows: put `tables` under each other"
+        ),
+    ] = "columns"
+    base: Annotated[str | None, Field(description="With columns: the table whose rows are kept")] = None
+    tables: Annotated[
+        list[str],
+        Field(description="The other tables. Several must be of one kind, such as a table per year"),
+    ]
+    on: Annotated[
+        list[list[str]] | None,
+        Field(description="Pairs of columns to match: [[column of base, column of other]]"),
+    ] = None
+    keep: Annotated[
+        Literal["all", "matching"], Field(description="matching leaves out rows of base without a match")
+    ] = "all"
+    repeats: Annotated[
+        Literal["summary", "each"] | None,
+        Field(description="Several rows for one match: summarize them, or repeat the row of base for each"),
+    ] = None
+    measures: Annotated[
+        dict[str, list[str]] | None,
+        Field(description=f"With summary, column to a list of: {', '.join(combine.MEASURES)}"),
+    ] = None
+    columns: Annotated[list[str] | None, Field(description="With each: columns to add; all if left out")] = (
+        None
+    )
+    loose: Annotated[bool, Field(description="Ignore capitals and spaces when matching text")] = False
 
 
 class Server:
@@ -622,6 +666,25 @@ def _projects_and_data(app: Server) -> None:
         """Keep the result of a query as a table that can be explored, split and trained on."""
         approved(answer)
         return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like)
+
+    @app.tool("Try a combination of tables", reads=True)
+    async def try_combine(project: Project, recipe: Recipe, ctx: Context) -> dict:
+        """Put tables together without SQL. Shows how many rows match, warnings and the first rows; nothing is
+        saved. Leave settings out to have them suggested, and tell the user what was suggested."""
+        return await app.job(ctx, project, "combine", **recipe.model_dump())
+
+    @app.tool("Save a combination as a table", risky=True)
+    async def save_combine(
+        project: Project,
+        recipe: Recipe,
+        table: Annotated[str, Field(description="Name for the new table")],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_save)],
+        replace: Replace = False,
+    ) -> dict:
+        """Keep a combination as a table. Use try_combine first and pass on its warnings."""
+        approved(answer)
+        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump())
 
     def may_remove(project: str, table: str, ctx: Context) -> Elicit[Approval]:
         app.store(project).table_entry(table)

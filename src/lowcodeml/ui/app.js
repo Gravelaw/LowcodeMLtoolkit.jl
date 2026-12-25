@@ -155,7 +155,7 @@ async function resume(id) {
 function jump() {
   if (!app.id || document.querySelector("dialog")) return;
   const places = [
-    ...(Object.keys(app.view.tables).length ? [["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
+    ...(Object.keys(app.view.tables).length ? [["page", "Combine tables", app.address("data", { view: "combine" })], ["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
     ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.address(key)]),
     ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
     ...[...app.view.runs, ...app.view.patterns].map((r) => ["run", `${r.id} ${r.label}`, app.runAddress(r)]),

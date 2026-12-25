@@ -14,6 +14,7 @@ from typing import Any
 from . import (
     check,
     cluster,
+    combine,
     data,
     explore,
     export,
@@ -144,6 +145,8 @@ BACKGROUND: dict[str, Callable] = {
     "import": import_table,
     "query": sql.query,
     "save_query": sql.save_query,
+    "combine": combine.check,
+    "save_combine": combine.save,
     "profile": profile,
     "split": training.make_split,
     "preview_prep": features.preview,

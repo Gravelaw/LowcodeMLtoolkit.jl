@@ -2,6 +2,7 @@
 import { button, checkbox, checks, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, post, problem, section, select, size, split, table, tick, toast, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { splitForm } from "./pages-model.js";
+import { combinePage } from "./pages-combine.js";
 import { sqlPage } from "./pages-sql.js";
 
 export async function dataPage(app) {
@@ -9,10 +10,11 @@ export async function dataPage(app) {
   if (!names.length) return { title: "Data", body: h("div", { class: "says" }, h("p", null, "Add a CSV, Excel, Parquet, SQLite or DuckDB file. It is copied into the project, so the original is never changed."), h("p", null, button("Add data…", () => addData(app), "main"))) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
-  const asking = app.query.view === "sql";
+  const asking = ["sql", "combine"].includes(app.query.view);
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
   const places = h("nav", { class: "places", "aria-label": "Tables" }, names.map((n) => to({ table: n, view: view === "rows" ? "rows" : null }, n, !asking && n === name)),
-    button("+ Add data…", () => addData(app), "text"), to({ view: "sql" }, "Query with SQL", asking));
+    button("+ Add data…", () => addData(app), "text"), to({ view: "combine", table: asking ? null : name }, "Combine tables", app.query.view === "combine"), to({ view: "sql" }, "Query with SQL", app.query.view === "sql"));
+  if (app.query.view === "combine") return { title: "Combine tables", quiet: true, body: [places, combinePage(app)] };
   if (asking) return { title: "Query with SQL", quiet: true, body: [places, sqlPage(app)] };
   return {
     title: name,
@@ -32,7 +34,13 @@ export async function dataPage(app) {
 
 function made(app, name, info) {
   const mine = app.view.split?.table === name ? app.view.split : null;
-  const said = h("div");
+  const said = h("div"), made = info.options.combine;
+  const update = async () => {
+    const result = await app.run("save_combine", { name, ...made }, `Update ${name}`, { always: true });
+    if (!result) return;
+    toast(`Updated ${name}. ${plural(result.rows, "row")} now.`);
+    app.reload();
+  };
   const save = async (steps) => {
     const { steps: log } = await app.act("steps", { table: name, steps, revision: app.view.revision });
     toast(log.length ? `Saved. ${num(log.at(-1).after)} rows after the last step.` : "Saved. No steps left.");
@@ -52,9 +60,9 @@ function made(app, name, info) {
     }), [closer("Cancel")]);
   };
   return [
-    h("div", { class: "part" }, h("h2", null, info.source.inputs ? "1 SQL query" : "1 File"), h("p", null, info.source.name),
-      info.outdated.length > 0 && notice("warn", `Changed since this query ran: ${info.outdated.join(", ")}. Run it again and save it to update this table.`),
-      info.source.inputs && h("a", { href: app.address("data", { view: "sql", from: name }) }, "Open the query"), h("small", null, `${plural(info.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => fileDetails(app, name, info), "text")),
+    h("div", { class: "part" }, h("h2", null, made ? "1 Combined tables" : info.source.inputs ? "1 SQL query" : "1 File"), h("p", null, info.source.name),
+      info.outdated.length > 0 && notice("warn", made ? `Changed since this table was made: ${info.outdated.join(", ")}.` : `Changed since this query ran: ${info.outdated.join(", ")}. Run it again and save it to update this table.`, made && button("Update this table", update)),
+      info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => fileDetails(app, name, info), "text")),
     h("div", { class: "part" }, h("h2", null, "2 Steps"),
       info.steps.length ? h("ol", null, info.steps.map((step, i) => h("li", null, h("span", { class: "mono" }, describeStep(step)), h("div", { class: "tools" },
         i > 0 && button("Up", () => move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),

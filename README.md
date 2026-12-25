@@ -80,6 +80,18 @@ print(p.final_evaluation(run)["scores"]["roc_auc"])
 p.predict(run, "titanic.csv", "predictions-py.csv")
 ```
 
+## Combine tables
+
+No SQL needed. In the browser, open Data and then "Combine tables". You can add columns from another table, or put tables under each other, such as one file per year. The page suggests the columns that belong together, shows how many rows find a match, and shows the first rows before you save anything.
+
+```
+lowcodeml combine players tracking_2023 tracking_2024
+lowcodeml combine players tracking_2023 tracking_2024 --save season
+lowcodeml combine tracking_2023 tracking_2024 --stack --save tracking
+```
+
+If several rows belong to one player, they are summarized first, so no player is repeated. In Python, use `p.combine(...)` and `p.stack(...)`.
+
 ## SQL
 
 Query the tables of a project with SQL. [DuckDB](https://duckdb.org) runs it inside the tool, so there is no database to set up.
@@ -143,7 +155,7 @@ The second command prints what to paste into Claude Code, Claude Desktop or anot
 
 - A target is a number or a label with 2 to 100 classes. A row belongs to exactly one class.
 - Data must fit in memory. The design size is 10 million rows by 50 columns.
-- Joins are done in SQL. There is no join editor.
+- "Combine tables" takes one step at a time. Chains of tables, rows matched by nearest time and other special cases need SQL.
 - There are no user accounts. One person uses one project at a time.
 
 ## More

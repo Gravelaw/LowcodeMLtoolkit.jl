@@ -165,6 +165,11 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             "set_project_task": {"task": "analysis"},
             "split_data": {"table": "people", "seed": 7},
             "save_query": {"sql": "SELECT 1 AS x", "table": "people", "replace": True},
+            "save_combine": {
+                "recipe": {"how": "rows", "tables": ["people", "people"]},
+                "table": "people",
+                "replace": True,
+            },
         }
         for tool, arguments in risky.items():
             assert words in await call.refused(tool, project="demo", **arguments), tool
@@ -299,6 +304,25 @@ async def test_questions_and_the_report(home):
     assert kept[0]["text"] == said
     assert kept[0]["comment"].endswith("(Comment by an assistant.)")
     assert [c["num"] for c in kept[1]["columns"]] == [False, True]
+
+
+async def test_tables_are_combined_without_sql(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        await call("query", project="demo", sql="SELECT 1")
+        cities = "SELECT DISTINCT city, length(city) AS letters FROM people"
+        await call("save_query", project="demo", sql=cities, table="cities")
+        recipe = {"base": "people", "tables": ["cities"]}
+        found = await call("try_combine", project="demo", recipe=recipe)
+        assert found["recipe"]["on"] == [["city", "city"]] and found["rows"] == found["left"]["matched"]
+        assert "letters" in found["preview"]["columns"]
+        saved = await call("save_combine", project="demo", recipe=found["recipe"], table="wide")
+        assert saved["rows"] == found["rows"]
+        assert "no column named" in await call.refused(
+            "try_combine", project="demo", recipe={**recipe, "on": [["town", "city"]]}
+        )
 
 
 async def test_forecasting(home):
