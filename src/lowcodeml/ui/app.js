@@ -1,9 +1,9 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, button, checkbox, closer, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, section, select, split, start, table, tick, toast, url, when } from "./core.js";
+import { ApiError, button, checkbox, closer, connection, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, section, select, split, start, steady, table, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { addData } from "./pages-add.js";
-import { dataPage, removeTable } from "./pages-data.js";
+import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
@@ -38,18 +38,21 @@ app.home = () => `projects/${url(app.id)}`;
 app.act = (action, params) => post(`${app.home()}/actions/${action}`, params);
 /**
  * Run a job. Resolves with its result when the person is still on the same view, otherwise with undefined;
- * then the message in the corner links to `at`. With `always`, the caller gets the result either way.
+ * then the message in the corner links to `at`, an address or a function of the result. With `always`, the caller gets
+ * the result either way and tells the person itself. With `stays`, there is a message and the result, for a page that is kept.
  */
-app.run = async (kind, params, title, { say, at, always } = {}) => {
+app.run = async (kind, params, title, { say, at, always, stays } = {}) => {
   const mine = turn;
   const link = at ?? location.hash;
   try {
     const { result } = await start(app.id, kind, params, title, say);
     if (always || mine === turn) return result;
-    toast(result ? `Done: ${title}.` : `Cancelled: ${title}.`, false, result ? link : null);
+    toast(result ? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
+    if (stays) return result;
   } catch (error) {
     if (always || mine === turn) throw error;
     toast(`Failed: ${title}. ${error.message}`, true);
+    if (stays) throw error;
   }
   return undefined;
 };
@@ -91,7 +94,25 @@ app.keep = async (finding) => {
   toast("Added to the report.");
 };
 
-let turn = 0;
+let turn = 0, broken = false;
+/** How far each visited page was scrolled, by the number its place in the browser's history has. */
+const places = new Map();
+let visits = 0;
+history.scrollRestoration = "manual";
+addEventListener("scroll", () => history.state?.visit != null && !leaving && places.set(history.state.visit, scrollY), { passive: true });
+let leaving = false; // the address is the next page, and the old one is still shown
+/** Scroll to where the page was. Charts still make it longer for a while, so try again until it is long enough. */
+function back(place) {
+  scrollTo(0, place);
+  if (scrollY >= place - 1) return;
+  const longer = new ResizeObserver(() => {
+    scrollTo(0, place);
+    if (scrollY >= place - 1) stop();
+  }), stop = () => longer.disconnect();
+  longer.observe(document.getElementById("main"));
+  setTimeout(stop, 5000);
+  for (const kind of ["wheel", "pointerdown", "keydown", "hashchange"]) addEventListener(kind, stop, { once: true }); // from here on it is their page
+}
 async function show(moveFocus = true) {
   const mine = ++turn;
   const [path, search] = location.hash.slice(2).split("?");
@@ -110,24 +131,50 @@ async function show(moveFocus = true) {
     if (!draw) throw new Error("There is no such page.");
     const shown = await draw(app);
     if (mine !== turn) return;
-    const focused = moveFocus ? null : describe(document.activeElement);
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
     const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about)), shown.actions && h("div", { class: "acts" }, shown.actions));
-    main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
-    document.title = `${shown.title} – Ithax-ML`;
+    const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
+    moveFocus ? put_() : steady(main, put_);
+    broken = false;
+    titled = `${shown.title} – Ithax-ML`;
+    working();
     if (moveFocus) {
-      scrollTo(0, 0);
-      title.focus();
-    } else if (focused) ([...main.querySelectorAll(focused.tag)].find((n) => describe(n).name === focused.name) ?? title).focus({ preventScroll: true });
+      title.focus({ preventScroll: true });
+      const before = places.get(history.state?.visit); // known when somebody went back or forward to this page
+      back(before ?? 0);
+      if (history.state?.visit == null) history.replaceState({ visit: (visits += 1) }, "");
+      leaving = false;
+    }
   } catch (error) {
     if (mine !== turn) return;
+    broken = true;
+    leaving = false;
     if (!app.info) app.info = { projects: [] };
     main.replaceChildren(h("h1", { tabindex: -1 }, "This could not be opened"), problem(error), h("p", null, h("a", { href: "#/" }, "Go to your projects")));
     if (moveFocus) main.querySelector("h1").focus();
   }
 }
-/** Enough to find the same control again after the page is drawn anew. */
-const describe = (node) => (document.getElementById("main").contains(node) && node.tagName !== "H1" ? { tag: node.tagName, name: node.getAttribute("aria-label") ?? node.closest("label")?.textContent ?? node.textContent } : null);
+
+/** Says that the app does not answer, over everything, and asks again until it does. What was typed stays on the page. */
+const lost = h("div", { id: "lost", popover: "manual", role: "alert" });
+connection.changed = async () => {
+  document.body.append(lost);
+  const why = connection.lost;
+  if (!why) {
+    lost.hidePopover();
+    toast("The app answers again.");
+    if (broken) show(false);
+    return;
+  }
+  lost.replaceChildren(h("b", null, why === "restarted" ? "Ithax-ML was started again, and this tab belongs to the earlier start." : "Ithax-ML is not answering."),
+    h("span", null, why === "restarted" ? "Go on in the tab that opened with it, or open the address in its window. Your projects are safe. Copy what you typed here and did not save."
+      : "Is its window still open? This page goes on by itself when the app answers, and what you typed stays. If you started the app again, go on in the tab that opened then."));
+  if (!lost.matches(":popover-open")) lost.showPopover();
+  while (connection.lost === "silent") {
+    await new Promise((done) => setTimeout(done, 1500));
+    await get("app").catch(() => {});
+  }
+};
 
 // ---- the side menu, which is a bar at the top on a small screen
 
@@ -156,7 +203,7 @@ function bar() {
       button([icon("plus", 16), "Add data…"], () => addData(app), "side")),
     h("div", { class: "tail" }, id && [
       h("div", { id: "jobs" }),
-      button([icon("search"), h("span", null, "Search")], jump, "side", { title: "Ctrl K" }),
+      button([icon("search"), h("span", null, "Search"), h("kbd", { "aria-hidden": "true" }, "Ctrl K")], jump, "side", { "aria-keyshortcuts": "Control+K" }),
       link(app.address("data", { view: "space" }), [icon("disk"), h("span", null, "Disk space")], app.page === "data" && app.query.view === "space", "side")],
     button([icon(dark ? "sun" : "moon"), h("span", null, dark ? "Light colours" : "Dark colours")], () => {
       const next = dark ? "light" : "dark";
@@ -175,10 +222,12 @@ function bar() {
   }
   working();
 }
+let titled = document.title;
 function working() {
   const box = document.getElementById("jobs");
+  const going = app.id && [...jobs.going.values()].find((j) => !j.quiet && j.project === app.id);
+  document.title = going ? `${going.share == null ? "Busy" : pct(going.share, 0)}: ${going.title}` : titled; // to be read from another tab
   if (!box || !app.id) return;
-  const going = [...jobs.going.values()].find((j) => !j.quiet && j.project === app.id);
   if (going) {
     const words = `${going.title}: ${going.stage}${going.share == null ? "" : `, ${pct(going.share, 0)}`}`;
     const old = box.querySelector(".going");
@@ -192,13 +241,20 @@ function recentJobs() {
   const load = async () => {
     const found = (await get(`${app.home()}/jobs`)).filter((j) => j.kind !== "profile").slice(0, 10);
     if (found.length) box.replaceChildren(table([
-      { key: "kind", label: "Job", render: (j) => j.kind.replaceAll("_", " ") }, { key: "created", label: "Started", render: (j) => when(j.created) },
+      { key: "kind", label: "Job", render: (j) => jobWords(j.kind) }, { key: "created", label: "Started", render: (j) => when(j.created) },
       { key: "state", label: "State", wrap: true, render: (j) => h("span", { class: j.state === "failed" || j.state === "interrupted" ? "bad" : "" }, j.error ? `${j.state}: ${j.error.message}` : j.state) },
     ], found));
   };
   queueMicrotask(() => box.parentElement?.addEventListener("toggle", (e) => e.newState === "open" && load().catch((error) => box.replaceChildren(problem(error)))));
   return box;
 }
+const JOBS = {
+  import: "Import a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", save_combine: "Save combined tables", profile: "Measure columns",
+  suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", blank_map: "Draw the blanks", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
+  find_unusual: "Find unusual rows", save_result: "Save a result as a table", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
+  add_outcomes: "Add outcomes", free_space: "Free up disk space",
+};
+const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " ");
 /** Pick up jobs that were already going when the page was opened. */
 const resumed = new Set();
 async function resume(id) {
@@ -206,7 +262,13 @@ async function resume(id) {
   resumed.add(id);
   for (const job of await get(`projects/${url(id)}/jobs`)) {
     // The page that shows a profile asks for it itself. Following it here too would draw the page again under the user's hands.
-    if (job.kind !== "profile" && ["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) follow(id, job, job.kind.replaceAll("_", " ")).then(() => app.id === id && app.reload()).catch((e) => toast(e.message, true));
+    if (job.kind !== "profile" && ["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) {
+      const title = jobWords(job.kind);
+      follow(id, job, title).then(({ result }) => {
+        toast(`${result ? "Done" : "Cancelled"}: ${title}.`, false, job.kind === "train" && result ? app.address("model", { run: result.id }, id) : null);
+        if (app.id === id) app.reload();
+      }).catch((e) => toast(`Failed: ${title}. ${e.message}`, true));
+    }
   }
 }
 
@@ -236,7 +298,7 @@ function jump() {
       location.hash = to;
     }))) : [h("li", null, "Nothing matches.")]));
   };
-  const box = input("", { "aria-label": "Page, table, column or run", placeholder: "Page, table, column or run", oninput: refresh, onkeydown: (e) => e.key === "Enter" && found.querySelector("button")?.click() });
+  const box = input("", { type: "search", "aria-label": "Page, table, column or run", placeholder: "Page, table, column or run", oninput: refresh, onkeydown: (e) => e.key === "Enter" && found.querySelector("button")?.click() });
   const { close } = dialog("Search", [box, found]);
   refresh();
   box.focus();
@@ -250,11 +312,11 @@ function projectsPage() {
     title: "Projects",
     about: `Each project is a folder in ${app.info.workspace}. Nothing leaves this computer.`,
     actions: rows.length > 0 && begin,
-    body: !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file."), begin)
+    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file."), begin)
       : h("ul", { class: "cards" }, rows.map((p) => h("li", null,
         h("h2", null, icon("folder", 20), p.error ? p.id : h("a", { href: `#/${url(p.id)}/data` }, p.id)),
         h("p", { class: p.error ? "bad" : "" }, p.error ?? TASK_WORDS[p.task]),
-        !p.error && h("small", null, [plural(p.tables, "table"), p.created && `made ${when(p.created)}`].filter(Boolean).join(", "))))),
+        !p.error && h("small", null, [plural(p.tables, "table"), p.created && `made ${when(p.created)}`].filter(Boolean).join(", ")))))],
   };
 }
 function newProject() {
@@ -295,7 +357,9 @@ async function projectPage() {
   };
 }
 
+addEventListener("beforeunload", (e) => unsaved() && e.preventDefault());
 addEventListener("hashchange", () => {
+  leaving = true;
   for (const box of document.querySelectorAll("dialog[open]")) box.close(); // it belongs to the page that is left
   show();
 });

@@ -15,7 +15,7 @@ const SAMPLE = { how: "first", rows: 100, seed: 0, column: null, values: [] }, F
 // What was chosen stays while the app is open, also when the page is drawn anew.
 const drafts = new Map();
 
-const plainNumber = (v) => (v == null ? h("i", null, "missing") : Number.isInteger(v) ? String(v) : num(v)); // ids and years are not amounts
+const plainNumber = (v) => (v == null ? h("i", null, "blank") : Number.isInteger(v) ? String(v) : num(v)); // ids and years are not amounts
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /** Many rows, a page at a time, because a browser is slow with thousands of them at once. */

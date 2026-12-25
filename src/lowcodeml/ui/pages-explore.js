@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { button, copyTable, copyText, empty, facts, field, fold, form, h, input, list, namesRows, notice, num, pText, pct, picks, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
+import { button, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, namesRows, notice, num, pText, pct, picks, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { cleanDialog } from "./pages-clean.js";
 import { trendForm } from "./pages-forecast.js";
@@ -24,18 +24,22 @@ export async function explorePage(app) {
   if (!names.length) return { ...page, body: empty("Nothing to explore yet", h("p", null, h("a", { href: app.address("data") }, "Add a data file"), " first. Then you can chart it and test it here.")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const q = QUESTIONS[app.query.q] ? app.query.q : "chart";
-  const holder = h("div", { class: "says" }), log = h("div");
   const questions = Object.entries(QUESTIONS).map(([key, [text]]) => [key, text]);
-  const context = { app, name, columns: columnsOf(app.view.tables[name]), holder, log: () => testLog(app, log) };
+  const make = () => {
+    const holder = h("div", { class: "says" }), log = h("div"), context = { app, name, columns: columnsOf(app.view.tables[name]), holder, log: () => testLog(app, log) };
+    holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns on the left, then press the button. The answer shows up here.")));
+    return { form: QUESTIONS[q][1](context), holder, log };
+  };
+  // Groups and unusual rows are stored as runs, and the address says which one to show.
+  const { form: asked, holder, log } = ["alike", "unusual"].includes(q) ? make() : kept(["explore", app.id, app.view.task, app.view.split?.id, name, app.view.tables[name], q], make);
   testLog(app, log);
-  holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns on the left, then press the button. The answer shows up here.")));
   return {
     ...page,
     about: `Ask ${name} a question. The answer comes in plain words, with a chart.`,
     table: name,
     body: split([
       names.length > 1 && field("Table", select(names, name, (n) => app.go("explore", { q, table: n }))),
-      picks("Question", "question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, h("hr"), QUESTIONS[q][1](context),
+      picks("Question", "question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, h("hr"), asked,
       h("hr"), h("p", null, h("small", null, "Blanks, odd values or mixed spellings? "), button("Clean this table…", () => cleanDialog(app, name), "text")),
     ], [holder, log]),
   };
@@ -102,7 +106,7 @@ function summaryForm(app, name, columns) {
     which.hidden = plain;
     const r = await app.act("summarize", { table: name, by: [by.value, then.value].filter(Boolean), how: how.value, value: plain ? null : value.value, where: where() });
     const measure = plain ? "Number of rows" : `${HOW[how.value]} of ${value.value}`, title = `${measure} by ${r.by.map(byTitle).join(" and ")}`;
-    const rows = r.rows.map((row) => ({ label: r.by.map((b) => (row[b] === true ? "yes" : row[b] === false ? "no" : row[b] ?? "(missing)")).join(", "), value: row[r.measure], tip: `${num(row[r.measure])}${plain ? "" : `\n${num(row.rows)} rows`}` }));
+    const rows = r.rows.map((row) => ({ label: r.by.map((b) => (row[b] === true ? "yes" : row[b] === false ? "no" : row[b] ?? "(blank)")).join(", "), value: row[r.measure], tip: `${num(row[r.measure])}${plain ? "" : `\n${num(row.rows)} rows`}` }));
     const data = { columns: r.columns.map((key) => ({ key, num: typeof r.rows[0]?.[key] === "number" })), rows: r.rows };
     const note = [sentence(r.scope.note), !plain && `Over all these rows: ${num(r.overall)}`, r.groups > 30 && !r.ordered_by_time && `The chart shows the first 30 of ${num(r.groups)} groups`, r.groups > r.rows.length && `The table shows ${r.rows.length} of ${num(r.groups)}`].filter(Boolean).join(". ") + ".";
     const svg = r.ordered_by_time && r.by.length === 1 && rows.length > 1 ? line(title, rows, { x: r.by[0].split(":")[0], y: measure }) : bars(title, rows.slice(0, 30));
@@ -120,8 +124,8 @@ function scatterForm(app, name, columns) {
     for (const p of r.points) if (r.color) counts.set(String(p[r.color]), (counts.get(String(p[r.color])) ?? 0) + 1);
     // The three largest groups get their own colour; the rest share grey, so colours stay easy to tell apart.
     const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([v]) => v).sort(), tones = ["--c1", "--c2", "--c3"];
-    const legend = r.color ? legendOf([...top.map((v, i) => [v === "null" ? "(missing)" : v, tones[i]]), ...(counts.size > 3 ? [["All others", "--c-rest"]] : [])]) : null;
-    const pointsOf = (all) => all.map((p) => ({ x: p[r.x], y: p[r.y], tone: r.color ? tones[top.indexOf(String(p[r.color]))] ?? "--c-rest" : "--c1", tip: `${r.x}: ${num(p[r.x])}\n${r.y}: ${num(p[r.y])}${r.color ? `\n${r.color}: ${p[r.color] ?? "(missing)"}` : ""}` })), points = pointsOf(r.points);
+    const legend = r.color ? legendOf([...top.map((v, i) => [v === "null" ? "(blank)" : v, tones[i]]), ...(counts.size > 3 ? [["All others", "--c-rest"]] : [])]) : null;
+    const pointsOf = (all) => all.map((p) => ({ x: p[r.x], y: p[r.y], tone: r.color ? tones[top.indexOf(String(p[r.color]))] ?? "--c-rest" : "--c1", tip: `${r.x}: ${num(p[r.x])}\n${r.y}: ${num(p[r.y])}${r.color ? `\n${r.color}: ${p[r.color] ?? "(blank)"}` : ""}` })), points = pointsOf(r.points);
     // Only a sample is drawn of a large table, so zooming in asks for the rows of that area.
     const filter = where(), detail = r.usable > r.points.length && (async (within) => {
       const part = await app.act("scatter", { table: name, x: r.x, y: r.y, color: r.color, where: filter, within });

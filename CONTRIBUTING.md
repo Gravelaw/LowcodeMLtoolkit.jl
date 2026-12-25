@@ -32,6 +32,10 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 
 The app is **Ithax-ML** and its command is `ithax-ml`. The Python package is still `lowcodeml`. Write the new name in everything a user reads.
 
+## Pages and dialogs
+
+The rules for the screens, and where they come from, are in [docs/design.md](docs/design.md). In short: nothing typed is lost, nothing jumps, one main action, plain words first.
+
 ## Where things are
 
 | File | What it does |

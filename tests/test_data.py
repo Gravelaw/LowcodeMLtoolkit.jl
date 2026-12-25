@@ -507,6 +507,55 @@ def test_a_large_import_writes_the_typed_rows_at_once(tmp_path, monkeypatch):
     assert pl.read_parquet(data.view_path(project.store, "a")).equals(at_import)
 
 
+def test_a_type_or_a_step_changed_later_gives_the_rows_of_a_fresh_import(tmp_path, monkeypatch):
+    """Kept typed rows are used again where they fit, and only the changed columns are read from the file."""
+    monkeypatch.setattr(data, "LARGE", 0)
+    _awkward(12_000).select("whole", "decimal", "blanks", "day", "few").sink_csv(tmp_path / "a.csv")
+    project = lc.create(tmp_path / "p")
+    project.add(tmp_path / "a.csv", "a")
+    store = project.store
+    asked, cast = [], core.cast_table
+    monkeypatch.setattr(core, "cast_table", lambda lf, types: asked.append(sorted(types)) or cast(lf, types))
+    steps = [{"op": "fill", "columns": ["blanks"], "value": 0}, {"op": "filter", "formula": "whole > 3"}]
+
+    def fresh() -> pl.DataFrame:
+        typed = cast(data.source_scan(store, "a"), data.table_types(store, "a")).collect()
+        return core.apply_steps(typed, store.table_entry("a")["steps"])[0]
+
+    def rows() -> pl.DataFrame:
+        return pl.read_parquet(data.view_path(store, "a"))
+
+    project.steps("a", steps)
+    assert rows().equals(fresh()) and asked == []
+    project.types("a", whole="number")
+    assert rows().equals(fresh()) and asked == [["whole"]]
+    project.steps("a", [])
+    project.types("a", few="text", day="text")
+    assert rows().equals(fresh()) and asked[-1] == ["day", "few", "whole"]
+    assert rows().columns == [core.ROW, "whole", "decimal", "blanks", "day", "few"]
+    for copy in (store.path / "data").glob("*/view-*.json"):  # as "Free up disk space" leaves them
+        copy.unlink()
+    assert rows().equals(fresh()) and len(asked[-1]) == 5
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_an_upload_is_not_written_a_second_time(tmp_path, monkeypatch, links):
+    """The upload must also survive a failed import, because the user then tries again with other settings."""
+    if not links:
+        monkeypatch.setattr(data.os, "link", lambda *_: (_ for _ in ()).throw(OSError("not on this drive")))
+    store = lc.create(tmp_path / "p").store
+    file = store.path / ".tmp" / "upload-1" / "a.csv"
+    file.parent.mkdir()
+    file.write_bytes("Grüße,b\n1,2\n3,4\n".encode("cp1252"))
+    before = file.read_bytes()
+    with pytest.raises(PipelineError):
+        data.import_table(store, file, header_row=9)
+    assert file.read_bytes() == before
+    made = data.import_table(store, file)
+    assert file.read_bytes() == before and made["source"]["sha256"] == core.sha256_file(file)
+    assert made["columns"] == ["Grüße", "b"] and made["rows"] == 2
+
+
 def test_facts_match_numpy_and_are_kept(tmp_path):
     rng = np.random.default_rng(3)
     for values in (rng.normal(size=999), rng.integers(0, 5, 400), np.array([2.0]), np.full(9, 3)):

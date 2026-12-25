@@ -87,7 +87,14 @@ export function chooseBy(app, names, first, { model, changed = () => {} } = {}) 
     refresh();
     toast(`"${name}" is ready and chosen.`, false, app.view.runs.length ? app.address("model", { by: name }) : null);
   }), "text");
-  const node = h("div", { class: "form" }, field("Choose by", box), about, h("div", null, make), hint);
+  const node = h("div", { class: "form choose" }, field("Choose by", box), about, h("div", null, make), hint);
+  /** List the scores there are now, and choose `name` or keep the present one. */
+  node.again = (name) => {
+    const before = box.value;
+    fill(name ?? before);
+    if (![...box.options].some((o) => o.selected && o.value === (name ?? before))) box.value = names.includes(first) ? first : names[0];
+    refresh();
+  };
   return { node, refresh, say, get value() { return box.value; }, get own() { return own(); } };
 }
 

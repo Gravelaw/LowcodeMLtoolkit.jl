@@ -7,7 +7,7 @@ import { exportRun, register } from "./pages-model.js";
 import { aboutMetric, higher, metricName } from "./scores.js";
 
 const TONES = ["--c1", "--c2", "--c3"];
-const text = (v) => (v == null ? "missing" : typeof v === "boolean" ? (v ? "yes" : "no") : num(v));
+const text = (v) => (v == null ? "blank" : typeof v === "boolean" ? (v ? "yes" : "no") : num(v));
 const capital = (words) => words[0].toUpperCase() + words.slice(1);
 
 export function patternForm({ app, name, holder }, task) {
@@ -40,7 +40,7 @@ export function patternForm({ app, name, holder }, task) {
     if (made) app.go("explore", { table: name, q, run: made.id });
   }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : field("Rows to flag (%)", share, "Your choice. The data cannot say how many rows are wrong."),
   groups && field("Clearest by", by), field("Method", method), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
-  fold("Options", field("Fill missing numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
+  fold("Options", field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
 }
 
 function earlierRuns(app, runs, current) {
@@ -99,7 +99,7 @@ function groupsShown(app, run) {
     const legend = only ? [[`Group ${only}`, TONES[0]], ["All others", "--c-rest"]] : [...groups.slice(0, TONES.length).map((g, i) => [`Group ${g.group}`, TONES[i]]), ...(many ? [["All others", "--c-rest"]] : [])];
     map.replaceChildren(rowMap(app, run, only ? `Map of the rows, group ${only}` : "Map of the rows", tone, legendOf(legend), (g) => `Group ${g}`));
   };
-  const value = (c, v) => (v == null ? "missing" : c.kind === "label" ? `${v.label} ${pct(v.share, 0)}` : c.kind === "yes" ? `yes ${pct(v, 0)}` : num(v));
+  const value = (c, v) => (v == null ? "blank" : c.kind === "label" ? `${v.label} ${pct(v.share, 0)}` : c.kind === "yes" ? `yes ${pct(v, 0)}` : num(v));
   const describe = (g) => {
     const name = `What sets group ${g} apart`, rows = columns.map((c) => ({ column: c.column, kind: c.kind, ...c.groups[g - 1], here: value(c, c.groups[g - 1].value), all: c.kind === "label" ? `${c.groups[g - 1].value.label} ${pct(c.groups[g - 1].value.usual, 0)}` : value(c, c.overall) })).sort((a, b) => Math.abs(b.difference) - Math.abs(a.difference));
     profile.replaceChildren(chart({
