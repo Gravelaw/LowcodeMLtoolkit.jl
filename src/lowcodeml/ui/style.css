@@ -1421,6 +1421,10 @@ dialog.large {
   max-width: min(420px, calc(100vw - 32px));
 }
 .toast {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  justify-content: space-between;
   padding: 12px 18px;
   background: var(--ink);
   border-radius: 10px;
@@ -1433,6 +1437,28 @@ dialog.large {
 }
 .toast a {
   color: inherit;
+}
+.toast button.text {
+  min-width: 24px;
+  color: inherit;
+  text-align: center;
+}
+/* The app does not answer. It lies over open dialogs too. */
+#lost {
+  position: fixed;
+  inset: 14px 0 auto;
+  width: min(680px, calc(100vw - 24px));
+  margin: 0 auto;
+  padding: 14px 20px;
+  background: var(--bad-bg);
+  border: 1px solid var(--bad);
+  border-radius: 12px;
+  color: var(--bad);
+  box-shadow: 0 12px 36px rgb(4 20 26 / 28%);
+}
+#lost:popover-open {
+  display: grid;
+  gap: 4px;
 }
 
 /* The menu becomes a bar at the top. Its tables show on the Data page only, as one line that moves sideways. */

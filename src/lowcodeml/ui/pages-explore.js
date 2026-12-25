@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { button, copyTable, copyText, empty, facts, field, fold, form, h, input, list, namesRows, notice, num, pText, pct, picks, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
+import { button, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, namesRows, notice, num, pText, pct, picks, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { cleanDialog } from "./pages-clean.js";
 import { trendForm } from "./pages-forecast.js";
@@ -24,18 +24,22 @@ export async function explorePage(app) {
   if (!names.length) return { ...page, body: empty("Nothing to explore yet", h("p", null, h("a", { href: app.address("data") }, "Add a data file"), " first. Then you can chart it and test it here.")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const q = QUESTIONS[app.query.q] ? app.query.q : "chart";
-  const holder = h("div", { class: "says" }), log = h("div");
   const questions = Object.entries(QUESTIONS).map(([key, [text]]) => [key, text]);
-  const context = { app, name, columns: columnsOf(app.view.tables[name]), holder, log: () => testLog(app, log) };
+  const make = () => {
+    const holder = h("div", { class: "says" }), log = h("div"), context = { app, name, columns: columnsOf(app.view.tables[name]), holder, log: () => testLog(app, log) };
+    holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns on the left, then press the button. The answer shows up here.")));
+    return { form: QUESTIONS[q][1](context), holder, log };
+  };
+  // Groups and unusual rows are stored as runs, and the address says which one to show.
+  const { form: asked, holder, log } = ["alike", "unusual"].includes(q) ? make() : kept(["explore", app.id, app.view.task, app.view.split?.id, name, app.view.tables[name], q], make);
   testLog(app, log);
-  holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns on the left, then press the button. The answer shows up here.")));
   return {
     ...page,
     about: `Ask ${name} a question. The answer comes in plain words, with a chart.`,
     table: name,
     body: split([
       names.length > 1 && field("Table", select(names, name, (n) => app.go("explore", { q, table: n }))),
-      picks("Question", "question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, h("hr"), QUESTIONS[q][1](context),
+      picks("Question", "question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, h("hr"), asked,
       h("hr"), h("p", null, h("small", null, "Blanks, odd values or mixed spellings? "), button("Clean this table…", () => cleanDialog(app, name), "text")),
     ], [holder, log]),
   };

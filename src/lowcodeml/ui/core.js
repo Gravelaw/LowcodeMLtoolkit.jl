@@ -38,6 +38,13 @@ export class ApiError extends Error {
   }
 }
 
+/** Whether the app answers. `changed` is set by app.js, which tells the person and asks again. */
+export const connection = { lost: null, changed: () => {} };
+const answers = (lost) => {
+  if (connection.lost === lost || connection.lost === "restarted") return; // a page of an earlier start never gets in again
+  connection.lost = lost;
+  connection.changed();
+};
 const OFFLINE = { title: "The app is not answering. Check that 'ithax-ml ui' is still running.", code: "offline" };
 const signedIn = () => ({ Authorization: `Bearer ${sessionStorage.getItem("token") ?? ""}` });
 async function send(method, path, body) {
@@ -48,8 +55,10 @@ async function send(method, path, body) {
   try {
     response = await fetch(`/api/${path}`, { method, headers, body: raw || body === undefined ? body : JSON.stringify(body) });
   } catch {
+    answers("silent");
     throw new ApiError(OFFLINE);
   }
+  answers(response.status === 401 ? "restarted" : null);
   if (response.ok) return response;
   let problem = { title: `The request failed (${response.status}).` };
   try {
@@ -108,6 +117,34 @@ export const size = (bytes) =>
 /** For a run whose rows were deleted under Disk space. */
 export const rowsGone = (run) => run.rows_deleted && notice("warn", "The rows behind this run were deleted to free up disk space. Its scores stay and it can still predict. Explanations from its own rows, the test score, registering and exporting may no longer work.");
 export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+
+// ---- keeping what somebody was doing
+
+/** Enough to find the same control again after it was drawn anew. */
+const describe = (node) => ({ tag: node.tagName, name: node.getAttribute("aria-label") ?? node.closest("label")?.textContent ?? node.textContent });
+/** Draw a part of the page anew. The keyboard stays on the same control, and each table stays where it was scrolled to. */
+export function steady(root, draw) {
+  const active = document.activeElement, focused = root.contains(active) && active !== root && active.tagName !== "H1" ? describe(active) : null;
+  const places = [...root.querySelectorAll(".scroll")].map((b) => [b.getAttribute("aria-label"), b.scrollTop, b.scrollLeft]);
+  draw();
+  for (const box of root.querySelectorAll(".scroll")) {
+    const place = places.find(([label]) => label === box.getAttribute("aria-label"));
+    if (place) [, box.scrollTop, box.scrollLeft] = place;
+  }
+  if (!focused || root.contains(document.activeElement)) return;
+  const again = [...root.querySelectorAll(focused.tag)].find((n) => describe(n).name === focused.name) ?? root.querySelector("h1");
+  again?.focus({ preventScroll: true });
+}
+const parts = new Map();
+/** A form with what was chosen in it and its answer. Coming back to `key` gives the same one, as it was left. */
+export function kept(key, make) {
+  const name = JSON.stringify(key), part = parts.get(name) ?? make();
+  parts.delete(name);
+  parts.set(name, part); // the last one used goes to the end
+  if (parts.size > 12) parts.delete(parts.keys().next().value);
+  return part;
+}
+export const forget = (key) => parts.delete(JSON.stringify(key));
 
 // ---- small pieces
 
@@ -228,11 +265,16 @@ export function problem(error) {
   const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
   return notice("bad", error.message, rows.length > 1 && fold(`Show ${plural(rows.length, "example")}`, table(keys.map((key) => ({ key })), rows)));
 }
-/** A short message in the corner. Errors and links stay longer. */
+/** A short message in the corner. One with a link stays longer, and a problem stays until it is closed. */
 export function toast(text, bad = false, link = null) {
-  const node = h("div", { class: `toast ${bad ? "bad" : ""}` }, text, link && [" ", h("a", { href: link }, "Open")]);
-  document.getElementById("toasts").replaceChildren(node);
-  setTimeout(() => node.remove(), bad || link ? 10000 : 4000);
+  const node = h("div", { class: `toast ${bad ? "bad" : ""}` }, h("span", null, text, link && [" ", h("a", { href: link }, "Open")]),
+    (bad || link) && h("button", { type: "button", class: "text", "aria-label": "Close this message", onclick: () => node.remove() }, "×"));
+  const box = document.getElementById("toasts");
+  // What lies behind an open dialog is dimmed, cannot be clicked and is not read out.
+  const place = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body;
+  if (box.parentElement !== place) place.append(box);
+  box.replaceChildren(node);
+  if (!bad) setTimeout(() => node.remove(), link ? 10000 : 4000);
 }
 
 export function dialog(title, body, actions = [closer()]) {
@@ -241,7 +283,24 @@ export function dialog(title, body, actions = [closer()]) {
   const row = box.querySelector("form > .go"); // Cancel belongs beside the button that sends the form
   if (row) row.append(...actions.map((a) => a(close)));
   else box.append(h("div", { class: "actions" }, actions.map((a) => a(close))));
-  box.addEventListener("close", () => box.remove());
+  // Escape is easily pressed by mistake, so it asks once more when something was filled in.
+  const filled = new Set();
+  let warned = false;
+  box.addEventListener("input", (e) => {
+    if (e.target.type !== "search") filled.add(e.target);
+    warned = false;
+  });
+  box.addEventListener("cancel", (e) => {
+    if (e.target !== box || warned || ![...filled].some((n) => n.isConnected)) return;
+    e.preventDefault();
+    warned = true;
+    toast("Press Escape again to close this without what you filled in.");
+  });
+  box.addEventListener("close", () => {
+    const messages = box.querySelector("#toasts");
+    if (messages) document.body.append(messages);
+    box.remove();
+  });
   document.body.append(box);
   box.showModal();
   return { box, close };
@@ -267,38 +326,57 @@ const cell = (v) => (v == null ? h("i", null, "missing") : typeof v === "boolean
 const sizes = new ResizeObserver((seen) => {
   for (const { target: box } of seen) box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
 });
-/** columns: [{key, label, num, render, wrap, sort}]; sort: a key or a function of the row. */
-export function table(columns, rows, { picked, label, more } = {}) {
+/**
+ * columns: [{key, label, num, render, wrap, sort}]; sort: a key or a function of the row. `order` remembers
+ * {key, down} for a table that is drawn again. The result has again(row), which draws one line anew, and
+ * listed(), the rows in the order they have now.
+ */
+export function table(columns, rows, { picked, label, more, order = {} } = {}) {
   const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : []) }));
-  const body = h("tbody");
-  const draw = (list) => body.replaceChildren(...list.flatMap((row) => {
+  const body = h("tbody"), lines = new Map();
+  let listed = rows;
+  const made = (row) => {
     const line = h("tr", { class: picked?.(row) ? "on" : "" }, shown.map((c) => {
       const value = c.render ? c.render(row) : typeof row[c.key] === "number" ? c.words(row[c.key]) : cell(row[c.key]);
       return h("td", { class: `${c.num ? "num" : ""} ${c.wrap ? "wrap" : ""}`, title: typeof value === "string" && value.length > 30 ? value : null }, value);
     }));
     const extra = more?.(row);
-    return extra ? [line, h("tr", { class: "more" }, h("td", { colspan: shown.length }, extra))] : [line];
-  }));
+    const all = extra ? [line, h("tr", { class: "more" }, h("td", { colspan: shown.length }, extra))] : [line];
+    lines.set(row, all);
+    return all;
+  };
+  const draw = (list) => body.replaceChildren(...(listed = list).flatMap(made));
+  let first = rows;
   const heads = shown.map((c) => {
     if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label ?? c.key);
     const of = typeof c.sort === "function" ? c.sort : (r) => r[c.key];
-    const head = h("th", { scope: "col", class: c.num ? "num" : "" }, button(c.label ?? c.key, () => {
-      const down = head.getAttribute("aria-sort") === "ascending";
-      for (const other of heads) other.removeAttribute("aria-sort");
+    const sorted = (down) => {
       head.setAttribute("aria-sort", down ? "descending" : "ascending");
       const value = (r) => of(r) ?? null;
-      draw([...rows].sort((a, b) => {
+      return [...rows].sort((a, b) => {
         const [x, y] = [value(a), value(b)];
         if (x === null || y === null) return (x === null) - (y === null);
         return (down ? -1 : 1) * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y)));
-      }));
+      });
+    };
+    const head = h("th", { scope: "col", class: c.num ? "num" : "" }, button(c.label ?? c.key, () => {
+      const down = head.getAttribute("aria-sort") === "ascending";
+      for (const other of heads) other.removeAttribute("aria-sort");
+      Object.assign(order, { key: c.key, down });
+      draw(sorted(down));
     }));
+    if (order.key === c.key) first = sorted(order.down);
     return head;
   });
-  draw(rows);
+  draw(first);
   const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, h("table", null, h("thead", null, h("tr", null, heads)), body));
   sizes.observe(box);
-  return box;
+  return Object.assign(box, { listed: () => listed, again: (row) => {
+    const [line, ...extra] = lines.get(row) ?? [];
+    if (!line) return;
+    for (const old of extra) old.remove();
+    line.replaceWith(...made(row));
+  } });
 }
 const plain = (v) => (v == null ? "" : String(v));
 
@@ -351,7 +429,10 @@ export async function follow(project, job, title, say = () => {}) {
         state = await get(home);
         missed = 0;
       } catch (error) {
-        if (++missed > 20) throw error; // a busy computer may miss a few answers; the job itself goes on
+        if (error.code === "unauthorized") throw error;
+        // A busy computer may miss a few answers, and the job itself goes on. Without the app there is nothing to do but wait.
+        if (error.code === "offline") state = { ...state, stage: "Waiting for the app to answer" };
+        else if (++missed > 20) throw error;
       }
     }
   } finally {

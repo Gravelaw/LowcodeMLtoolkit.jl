@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
-import { button, checkbox, closer, dialog, empty, facts, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, step, table, tick, toast, url, when } from "./core.js";
+import { button, checkbox, closer, dialog, empty, facts, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tick, toast, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
@@ -116,6 +116,7 @@ export function removeTable(app, name) {
   ].filter(Boolean);
   const { box, close } = dialog(`Remove ${name}?`, form("Remove table", async () => {
     await app.act("remove_table", { table: name });
+    lists.delete(JSON.stringify([app.id, name]));
     close();
     if (app.id !== project) return;
     toast(`${name} is removed. Its files still take up disk space.`, false, app.address("data", { view: "space" }));
@@ -156,6 +157,15 @@ const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with
 const SHOWN = 300, QUICK = 2_000_000;
 // Profiles take time on large tables, so one is kept per table state while the page is open.
 const profiles = new Map(), measuring = new Map();
+/** What somebody changed in the list of columns and did not save yet, how it is sorted and what was searched, per table. */
+const lists = new Map();
+const listOf = (app, name) => {
+  const key = JSON.stringify([app.id, name]);
+  if (!lists.has(key)) lists.set(key, { edits: new Map(), open: new Set(), order: {}, find: "", only: false });
+  return lists.get(key);
+};
+/** Whether closing the tab would lose changes. */
+export const unsaved = () => [...lists.values()].some((l) => l.edits.size > 0);
 const stateOf = (app, name) => JSON.stringify([app.id, app.view.task, name, app.view.tables[name], app.view.split?.id]);
 /** What was measured of each column, or undefined when that was cancelled. Shares the work with the list of columns. */
 export async function factsOf(app, name, say) {
@@ -181,11 +191,15 @@ function columnsView(app, name, info, measured, tabs) {
   const model = app.view.task !== "analysis";
   const all = [...Object.entries(info.types).map(([column, type]) => ({ column, type })), ...info.derived.map((column) => ({ column, type: null }))];
   const key = stateOf(app, name);
-  const edits = new Map(), ticked = new Set(), open = new Set(app.query.find ? [app.query.find] : []);
+  const mine = listOf(app, name), { edits, open, order } = mine, ticked = new Set();
+  if (app.query.find) {
+    mine.find = app.query.find;
+    open.add(app.query.find);
+  }
   const grid = h("div", { class: "wide" }), bar = h("div"), top = h("div", { class: "tools" });
-  const find = input(app.query.find ?? "", { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => draw(), style: { width: "200px" } });
-  const only = checkbox(false, { onchange: () => draw() }), blanks = checkbox();
-  let profile = profiles.get(key), last = null;
+  const find = input(mine.find, { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => { mine.find = find.value; draw(); }, style: { width: "200px" } });
+  const only = checkbox(mine.only, { onchange: () => { mine.only = only.checked; draw(); } }), blanks = checkbox();
+  let profile = profiles.get(key), last = null, lines;
 
   const now = (c) => ({ type: c.type, role: info.roles[c.column] ?? "", ...edits.get(c.column) });
   const edit = (c, change) => {
@@ -195,12 +209,23 @@ function columnsView(app, name, info, measured, tabs) {
     Object.keys(next).length ? edits.set(c.column, next) : edits.delete(c.column);
     if (change.role === "target") for (const o of all) if (o !== c && now(o).role === "target") edit(o, { role: "" });
   };
+  // Something else may have changed the table since: a column can be gone, or already be what was wanted.
+  for (const [column, change] of [...edits]) {
+    const c = all.find((o) => o.column === column);
+    c ? edit(c, change) : edits.delete(column);
+  }
   const words = !model ? ROW_WORDS : app.view.task === "forecasting" ? SERIES_WORDS : ROLE_WORDS;
   const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : model ? "Input (automatic)" : namesRows(c.column) ? "Not used (names the rows)" : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const typeOptions = Object.keys(app.info.types).map((k) => [k, k.replaceAll("_", " ")]);
 
-  function draw() {
+  const draw = () => steady(grid, drawAll);
+  /** One column was changed: only its line is drawn anew, so nothing else moves. */
+  const again = (c) => {
+    steady(grid, () => lines.again(c));
+    drawBar();
+  };
+  function drawAll() {
     if (profile) measured(profile);
     const facts = new Map((profile?.columns ?? []).map((c) => [c.name, c]));
     const link = new Map((profile?.target_relation ?? []).map((r) => [r.column, r.strength]));
@@ -210,25 +235,27 @@ function columnsView(app, name, info, measured, tabs) {
     const rows = all.filter((c) => c.column.toLowerCase().includes(wanted) && (!only.checked || found.has(c.column)));
     const fact = (c, read) => (facts.has(c.column) ? read(facts.get(c.column)) : profile ? "–" : measuring.has(key) ? h("i", null, "…") : ""); // dots only while the numbers are on their way
     const value = (read) => (c) => (facts.has(c.column) ? read(facts.get(c.column)) : null);
-    grid.replaceChildren(table([
+    lines = table([
       { key: "tick", label: "", render: (c) => checkbox(ticked.has(c.column), { "aria-label": `Select ${c.column}`, onclick: (e) => {
-        const between = e.shiftKey && last ? rows.slice(...[rows.indexOf(last), rows.indexOf(c)].sort((a, b) => a - b).map((n, i) => n + i)) : [c];
+        const rows = lines.listed(), between = e.shiftKey && last ? rows.slice(...[rows.indexOf(last), rows.indexOf(c)].sort((a, b) => a - b).map((n, i) => n + i)) : [c];
         for (const r of between) e.target.checked ? ticked.add(r.column) : ticked.delete(r.column);
         last = c;
         between.length > 1 ? draw() : drawTop(rows, found);
+        e.target.closest("tr")?.classList.toggle("on", e.target.checked);
       } }) },
       { key: "column", label: "Column", sort: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
-        draw();
+        again(c);
       }, "text", { "aria-expanded": String(open.has(c.column)) })), (found.get(c.column) ?? []).map((w) => h("small", { class: "warn", title: w.evidence }, FINDINGS[w.kind] ?? w.kind))] },
-      { key: "type", label: "Type", render: (c) => c.type ? select(typeOptions, now(c).type, (type) => { edit(c, { type }); draw(); }, { "aria-label": `Type of ${c.column}`, class: edits.get(c.column)?.type ? "changed" : "" }) : h("i", null, "calculated") },
-      { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); draw(); }, { "aria-label": `${c.column} is used as`, class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
+      { key: "type", label: "Type", render: (c) => c.type ? select(typeOptions, now(c).type, (type) => { edit(c, { type }); again(c); }, { "aria-label": `Type of ${c.column}`, class: edits.get(c.column)?.type ? "changed" : "" }) : h("i", null, "calculated") },
+      { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); role === "target" ? draw() : again(c); }, { "aria-label": `${c.column} is used as`, class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (f.histogram ? histogram("", f.histogram, "", true) : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
       { key: "missing", label: "Missing", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
       { key: "unique", label: "Different", num: true, sort: value((f) => f.unique), render: (c) => fact(c, (f) => num(f.unique)) },
       { key: "average", label: "Average", num: true, render: (c) => fact(c, (f) => num(f.mean)) },
       profile?.target && { key: "link", label: `Goes with ${profile.target}`, num: true, sort: (c) => link.get(c.column) ?? null, render: (c) => (link.has(c.column) ? link.get(c.column).toFixed(2) : "–") },
-    ], rows.slice(0, SHOWN), { label: `Columns of ${name}`, picked: (c) => ticked.has(c.column), more: (c) => open.has(c.column) && facts.has(c.column) && detail(app, profile, facts.get(c.column), found.get(c.column), c, edit, draw, info) }));
+    ], rows.slice(0, SHOWN), { label: `Columns of ${name}`, order, picked: (c) => ticked.has(c.column), more: (c) => open.has(c.column) && facts.has(c.column) && detail(app, profile, facts.get(c.column), found.get(c.column), c, edit, draw, info) });
+    grid.replaceChildren(lines);
     if (rows.length > SHOWN) grid.append(h("p", null, h("small", null, `The first ${SHOWN} of ${num(rows.length)} columns. Use Find column for the others.`)));
     drawTop(rows, found);
     drawBar();
@@ -256,6 +283,7 @@ function columnsView(app, name, info, measured, tabs) {
             saved = "The types were saved, the uses were not. ";
           }
           if (Object.keys(roles).length) await app.act("roles", { table: name, roles, ...(saved ? {} : { revision: app.view.revision }) });
+          edits.clear();
           toast("Saved.");
           app.reload();
         } catch (error) {
