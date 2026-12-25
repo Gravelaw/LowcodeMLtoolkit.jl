@@ -598,10 +598,11 @@ def fold_masks(folds: np.ndarray, split: dict) -> list[tuple[np.ndarray, np.ndar
 DEFAULT_PREP = {
     "numeric_missing": "median",  # median | mean | zero | keep (trees only)
     "missing_flag": True,  # add a 0/1 column where training values were missing
-    "scale": True,  # standardize numbers; trees ignore this
+    "scale": True,  # standardize numbers; trees ignore this, SVMs and neural networks need it
     "max_categories": 50,  # rarer labels are grouped as "(other)"
 }
 OTHER, MISSING = "(other)", "(missing)"
+TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes and need no scaling
 
 
 def _as_float(column: pl.Series) -> np.ndarray:
@@ -619,7 +620,7 @@ def _is_numeric(dtype: pl.DataType) -> bool:
 def fit_prep(df: pl.DataFrame, features: list[str], prep: dict, model: str, mask: np.ndarray | None = None):
     """Learn fill values, scaling and category levels. `mask` selects the training rows."""
     prep = {**DEFAULT_PREP, **prep}
-    tree = model in ("lightgbm", "xgboost")
+    tree = model in TREES
     keep_rows = None if mask is None else pl.Series(mask)
     state = []
     for name in features:
@@ -632,7 +633,7 @@ def fit_prep(df: pl.DataFrame, features: list[str], prep: dict, model: str, mask
             how, had_missing = prep["numeric_missing"], column.null_count() > 0
             if how == "keep" and not tree:
                 raise PipelineError(
-                    "Linear models cannot keep missing values. Fill them with median, mean or zero."
+                    "Only tree models can keep missing values. Fill them with median, mean or zero."
                 )
             fill = {"median": np.median, "mean": np.mean, "zero": lambda v: 0.0, "keep": np.median}[how](
                 values
@@ -746,6 +747,28 @@ MODELS: dict[str, dict] = {
         "tasks": ["classification"],
         "params": {"C": 1.0, "max_iter": 1000},
     },
+    "random_forest": {
+        "label": "Random forest",
+        "tasks": ["regression", "classification"],
+        "params": {
+            "n_estimators": 300,
+            "max_depth": -1,
+            "min_child_samples": 3,
+            "colsample_bynode": 0.4,  # share of the columns that each split may choose from
+            "subsample": 0.632,  # share of the rows that each tree sees
+        },
+    },
+    "svm": {
+        "label": "Support vector machine",
+        "tasks": ["regression", "classification"],
+        "params": {"kernel": "rbf", "C": 1.0, "gamma": "scale"},
+        "choices": {"kernel": ["rbf", "linear"]},
+    },
+    "neural_network": {
+        "label": "Neural network",
+        "tasks": ["regression", "classification"],
+        "params": {"layers": 2, "units": 64, "alpha": 0.001, "learning_rate": 0.001, "max_epochs": 200},
+    },
     "lightgbm": {
         "label": "Gradient-boosted trees (LightGBM)",
         "tasks": ["regression", "classification"],
@@ -772,8 +795,34 @@ MODELS: dict[str, dict] = {
             "reg_lambda": 1.0,
             "device": "cpu",
         },
+        "choices": {"device": ["cpu", "auto", "cuda"]},
+    },
+    "stack": {
+        "label": "Stack of several models",
+        "tasks": ["regression", "classification"],
+        # Settings of a member are written with its name in front, such as "lightgbm.max_depth".
+        "params": {"models": ["ridge", "logistic", "random_forest", "lightgbm"], "combine": "weighted"},
+        "choices": {"combine": ["weighted", "average"]},
     },
 }
+_LIMITS = {  # lowest and highest value for each setting of the forest, the SVM and the network
+    "random_forest": {
+        "n_estimators": (1, 10_000),
+        "min_child_samples": (1, 1_000_000),
+        "colsample_bynode": (0.001, 1),
+        "subsample": (0.01, 0.999),
+    },
+    "svm": {"C": (1e-9, 1e9)},
+    "neural_network": {
+        "layers": (1, 10),
+        "units": (1, 4096),
+        "alpha": (0, 1e6),
+        "learning_rate": (1e-7, 1),
+        "max_epochs": (1, 10_000),
+    },
+}
+SVM_ROWS = 20_000  # the time of a curved SVM grows with the square of the rows, or faster
+WEIGHT_ROWS = 200_000  # rows that decide the shares in a stack
 
 
 def check_model(name: str, task: str, params: dict) -> dict:
@@ -783,13 +832,69 @@ def check_model(name: str, task: str, params: dict) -> dict:
     entry = MODELS[name]
     if task not in entry["tasks"]:
         raise PipelineError(f"{entry['label']} does not support {task}.")
+    if name == "stack":
+        return _check_stack(task, params)
     unknown = set(params) - set(entry["params"])
     if unknown:
         allowed = ", ".join(entry["params"]) or "none"
         raise PipelineError(
             f"{entry['label']} has no setting {', '.join(sorted(unknown))}. Settings: {allowed}."
         )
-    return {**entry["params"], **params}
+    params = {**entry["params"], **params}
+    for key, allowed in entry.get("choices", {}).items():
+        if params[key] not in allowed:
+            raise PipelineError(f"{key} must be one of: {', '.join(allowed)}.")
+    for key, (low, high) in _LIMITS.get(name, {}).items():
+        value = params[key]
+        if not isinstance(value, int | float) or isinstance(value, bool) or not low <= value <= high:
+            raise PipelineError(f"{entry['label']}: {key} must be a number from {low:g} to {high:g}.")
+    if name == "svm" and params["gamma"] != "scale":
+        gamma = params["gamma"]
+        if not isinstance(gamma, int | float) or isinstance(gamma, bool) or not 0 < gamma < math.inf:
+            raise PipelineError('gamma must be a number above 0, or "scale" to follow the data.')
+    return params
+
+
+def _check_stack(task: str, params: dict) -> dict:
+    """The members, how they are combined, and every setting of every member."""
+    standard = MODELS["stack"]["params"]
+    names = params.get("models") or [m for m in standard["models"] if task in MODELS[m]["tasks"]]
+    names = re.split(r"[+,\s]+", names.strip()) if isinstance(names, str) else list(names)
+    wrong = [str(n) for n in names if n not in MODELS or n in ("baseline", "stack")]
+    if wrong:
+        fitting = [m for m in MODELS if m not in ("baseline", "stack") and task in MODELS[m]["tasks"]]
+        raise PipelineError(f"A stack cannot use {', '.join(wrong)}. Choose from: {', '.join(fitting)}.")
+    if len(set(names)) < 2 or len(set(names)) < len(names):
+        raise PipelineError("Choose at least two different models for a stack.")
+    out = {"models": names, "combine": params.get("combine", standard["combine"])}
+    if out["combine"] not in MODELS["stack"]["choices"]["combine"]:
+        raise PipelineError("combine must be one of: weighted, average.")
+    own: dict[str, dict] = {n: {} for n in names}
+    for key, value in params.items():
+        if key in standard:
+            continue
+        member, dot, setting = key.partition(".")
+        if not dot or member not in own:
+            raise PipelineError(
+                f"A stack has no setting '{key}'. Write the model in front, such as {names[0]}.setting, and "
+                f"use only models in the stack: {', '.join(names)}."
+            )
+        own[member][setting] = value
+    for n in names:
+        out |= {f"{n}.{k}": v for k, v in check_model(n, task, own[n]).items()}
+    return out
+
+
+def member_params(params: dict, member: str) -> dict:
+    """The settings of one member of a stack, without the name in front."""
+    return {k.partition(".")[2]: v for k, v in params.items() if k.startswith(f"{member}.")}
+
+
+def packages(spec: dict) -> list[str]:
+    """Extra packages that a run needs, besides those that every run needs."""
+    names = spec["params"]["models"] if spec["model"] == "stack" else [spec["model"]]
+    needed = {{"random_forest": "lightgbm"}.get(n, n) for n in names}
+    return sorted(needed & {"lightgbm", "xgboost"})
 
 
 def fit_model(
@@ -802,10 +907,12 @@ def fit_model(
     seed: int,
     threads: int,
     classes: int = 1,
+    inner: Any = None,
 ):
     """Fit one model and return it as plain JSON data. Nothing is pickled.
 
     `classes` above 1 means: `y` holds class numbers from 0, and the model gives a probability for each.
+    `inner(k)` splits these training rows again, for models that must check themselves while they learn.
     """
     from threadpoolctl import threadpool_limits
 
@@ -841,9 +948,7 @@ def fit_model(
             else []
         )
         if classes > 1:
-            weights, start = estimator.coef_.astype(float), estimator.intercept_.astype(float)
-            if len(weights) == 1:  # scikit-learn keeps one row for two classes: the second against the first
-                weights, start = np.vstack([0 * weights, weights]), np.append(0.0, start)
+            weights, start = _class_weights(estimator)
             return {
                 "kind": "linear",
                 "link": "softmax",
@@ -856,9 +961,15 @@ def fit_model(
         link = "logit" if classify else "identity"
         return {"kind": "linear", "link": link, "coef": coef, "intercept": intercept, "notes": notes}
 
+    if name in ("svm", "neural_network"):
+        fit = _fit_svm if name == "svm" else _fit_network
+        with threadpool_limits(threads):
+            return fit(params, classify, x.astype(np.float64, copy=False), y, seed, classes, inner)
     names = prep_names(state)
     categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes"]
     several = {"num_class": classes} if classes > 1 else {}
+    if name == "random_forest":
+        return _fit_forest(params, classify, x, y, categorical, seed, threads, classes)
     if name == "lightgbm":
         import lightgbm as lgb
 
@@ -885,6 +996,217 @@ def fit_model(
         return {"kind": "lightgbm", "text": booster.model_to_string(), "gain": gain, "notes": []}
     goal = "multi:softprob" if several else "binary:logistic" if classify else "reg:squarederror"
     return _fit_xgboost(params, {"objective": goal, **several}, x, y, categorical, seed, threads)
+
+
+def _class_weights(estimator: Any) -> tuple[np.ndarray, np.ndarray]:
+    weights, start = estimator.coef_.astype(float), estimator.intercept_.astype(float)
+    if len(weights) == 1:  # scikit-learn keeps one row for two classes: the second against the first
+        return np.vstack([0 * weights, weights]), np.append(0.0, start)
+    return weights, start
+
+
+def _fit_forest(params, classify, x, y, categorical, seed, threads, classes):
+    """A random forest grown by LightGBM. Each tree sees its own rows, each split its own columns.
+
+    For a chance, the trees average zeros and ones: the share of each leaf, as in a classic forest. With
+    three or more classes, each class gets a forest.
+    """
+    import lightgbm as lgb
+
+    leaf = int(params["min_child_samples"])
+    settings = {
+        "objective": "regression",
+        "boosting": "rf",
+        "bagging_fraction": float(params["subsample"]),
+        "bagging_freq": 1,
+        "feature_fraction_bynode": float(params["colsample_bynode"]),
+        "max_depth": int(params["max_depth"]),
+        "num_leaves": max(2, min(1023, len(y) // leaf)),
+        "min_child_samples": leaf,
+        "cat_l2": 0.0,
+        "seed": seed,
+        "num_threads": threads,
+        "deterministic": True,
+        "force_col_wise": True,
+        "verbosity": -1,
+    }
+    trees, texts, gain = int(params["n_estimators"]), [], np.zeros(x.shape[1])
+    targets = [(y == c).astype(np.float64) for c in range(classes)] if classes > 1 else [y]
+    data = lgb.Dataset(
+        x,
+        targets[0],
+        categorical_feature=categorical or "auto",
+        params={"verbosity": -1, "min_data_in_leaf": leaf},
+        free_raw_data=False,
+    )
+    for target in targets:
+        data.set_label(target)
+        booster = lgb.train(settings, data, num_boost_round=trees)
+        texts.append(booster.model_to_string())
+        gain += booster.feature_importance("gain")
+    prior = [float(t.mean()) for t in targets] if classify else None
+    return {
+        "kind": "forest",
+        "texts": texts,
+        "trees": trees,
+        "prior": prior,
+        "gain": gain.tolist(),
+        "notes": [],
+    }
+
+
+def _standard(y: np.ndarray) -> tuple[float, float]:
+    return float(np.mean(y)), float(np.std(y)) or 1.0
+
+
+def _fit_svm(params, classify, x, y, seed, classes, inner):
+    """A support vector machine: one score per class, or one for two classes and for numbers.
+
+    An SVM gives no chances, so scores become chances with a logistic curve (Platt). The curve is learned
+    from rows that the SVM had not seen, because its scores are too sure on its own training rows.
+    """
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.svm import SVC, SVR, LinearSVC, LinearSVR
+
+    curved, cost = params["kernel"] == "rbf", float(params["C"])
+    if curved and len(y) > SVM_ROWS:
+        raise PipelineError(
+            f"An SVM with the rbf kernel is too slow for {len(y):,} training rows; the limit is {SVM_ROWS:,}. "
+            "Use the linear kernel, or another model.",
+            "too_large",
+        )
+    wide = float(x.var()) * x.shape[1]
+    gamma = float(params["gamma"]) if params["gamma"] != "scale" else 1 / wide if wide > 0 else 1.0
+    center, spread = (0.0, 1.0) if classify else _standard(y)
+    targets = [(y == c).astype(float) for c in range(classes)] if classes > 1 else [(y - center) / spread]
+    slow = False
+
+    def fit(rows: Any, target: np.ndarray) -> Any:
+        nonlocal slow
+        if curved:
+            kind = SVC if classify else SVR
+            machine = kind(C=cost, gamma=gamma, cache_size=500)
+        elif classify:
+            machine = LinearSVC(C=cost, dual=False, max_iter=5000)
+        else:
+            machine = LinearSVR(
+                C=cost, epsilon=0.1, dual=False, loss="squared_epsilon_insensitive", max_iter=5000
+            )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            machine.fit(x[rows], target[rows])
+        slow |= any("converge" in str(w.message) for w in caught)
+        return machine
+
+    machines = [fit(slice(None), t) for t in targets]
+    if curved:
+        used = np.unique(np.concatenate([m.support_ for m in machines]))
+        weights = np.zeros((len(machines), len(used)))
+        for row, m in zip(weights, machines, strict=True):
+            row[np.searchsorted(used, m.support_)] = m.dual_coef_[0]
+    else:
+        weights = np.array([np.ravel(m.coef_) for m in machines])
+    start = np.array([float(np.ravel(m.intercept_)[0]) for m in machines])
+    link = "identity"
+    if not classify:
+        weights, start = weights * spread, start * spread + center
+    else:
+        scores, truth = [], []
+        for learn, check in inner(3):
+            if all(len(np.unique(t[learn])) == 2 for t in targets):
+                scores.append(np.column_stack([fit(learn, t).decision_function(x[check]) for t in targets]))
+                truth.append(y[check])
+        if not truth or len(np.unique(np.concatenate(truth))) < 2:
+            raise PipelineError(
+                "There are too few rows of some class to turn the scores of the SVM into chances. "
+                "Use another model, or fewer folds."
+            )
+        curve = LogisticRegression(max_iter=1000).fit(np.vstack(scores), np.concatenate(truth))
+        if classes == 1:
+            slope, shift, link = curve.coef_, curve.intercept_, "logit"
+        else:
+            slope, shift, link = np.zeros((classes, classes)), np.zeros(classes), "softmax"
+            found, (some, other) = curve.classes_.astype(int), _class_weights(curve)
+            slope[found], shift[:] = some, other.min() - 10  # a class never checked stays very unlikely
+            shift[found] = other
+        start, weights = slope @ start + shift, slope @ weights
+    model = {"kind": "kernel", "link": link, "notes": []} if curved else {"kind": "linear", "link": link}
+    if curved:
+        model |= {"gamma": gamma, "vectors": x[used].tolist()}
+    model |= {"notes": ["Did not fully converge. Lower C, or scale the numbers."] if slow else []}
+    if classes == 1:
+        return {**model, "coef": weights[0].tolist(), "intercept": float(start[0])}
+    return {**model, "coef": weights.tolist(), "intercept": start.tolist()}
+
+
+def _fit_network(params, classify, x, y, seed, classes, inner):
+    """A neural network for tables (a multilayer perceptron).
+
+    It first learns with some training rows left out, and watches the error on those. The number of rounds
+    with the lowest error is then used to learn from all training rows. The left-out rows follow the
+    split: whole groups, or the latest rows.
+    """
+    from sklearn.neural_network import MLPClassifier, MLPRegressor
+
+    center, spread = (0.0, 1.0) if classify else _standard(y)
+    target = y.astype(int) if classify else (y - center) / spread
+    labels = np.arange(max(classes, 2))
+    rounds, patience = int(params["max_epochs"]), 15
+
+    def start(rows: int) -> Any:
+        return (MLPClassifier if classify else MLPRegressor)(
+            hidden_layer_sizes=(int(params["units"]),) * int(params["layers"]),
+            alpha=float(params["alpha"]),
+            learning_rate_init=float(params["learning_rate"]),
+            batch_size=min(rows, max(32, min(1024, rows // 50))),
+            random_state=np.random.RandomState(seed % 2**32),
+        )
+
+    def step(net: Any, rows: Any) -> None:
+        net.partial_fit(x[rows], target[rows], **({"classes": labels} if classify else {}))
+
+    def error(net: Any, rows: np.ndarray) -> float:
+        if not classify:
+            return float(np.mean((net.predict(x[rows]) - target[rows]) ** 2))
+        chance = net.predict_proba(x[rows])[np.arange(int(rows.sum())), target[rows]]
+        return float(-np.mean(np.log(np.clip(chance, 1e-15, 1.0))))
+
+    learn, check = inner(5)[-1]
+    net, curve = start(int(learn.sum())), {"training": [], "validation": []}
+    for done in range(1, rounds + 1):
+        step(net, learn)
+        curve["training"].append(error(net, learn))
+        curve["validation"].append(error(net, check))
+        if done - 1 - int(np.argmin(curve["validation"])) >= patience:
+            break
+    best = int(np.argmin(curve["validation"])) + 1
+    curve |= {"best": best, "error": "log_loss" if classify else "squared_error"}
+    net = start(len(y))
+    for _ in range(best):
+        step(net, slice(None))
+    layers = [
+        {"weights": w.copy(), "start": b.copy()} for w, b in zip(net.coefs_, net.intercepts_, strict=True)
+    ]
+    if not classify:
+        layers[-1] = {
+            "weights": layers[-1]["weights"] * spread,
+            "start": layers[-1]["start"] * spread + center,
+        }
+    if not all(np.isfinite(part).all() for layer in layers for part in layer.values()):
+        raise PipelineError("The neural network did not settle. Lower learning_rate, or scale the numbers.")
+    link = "softmax" if classes > 1 else "logit" if classify else "identity"
+    if classes == 2:  # two of the classes were seen: one output, the second against the first
+        weights, begin = layers[-1]["weights"], layers[-1]["start"]
+        layers[-1] = {"weights": np.hstack([0 * weights, weights]), "start": np.append(0.0, begin)}
+    return {
+        "kind": "network",
+        "link": link,
+        "layers": [{k: v.tolist() for k, v in layer.items()} for layer in layers],
+        "learning": curve,
+        "notes": ["The error was still falling at the last round. Raise max_epochs."]
+        if best == rounds
+        else [],
+    }
 
 
 def probe_cuda() -> str | None:
@@ -1024,7 +1346,7 @@ def _lgb_tree(block: str, number: int, features: int) -> None:
             raise ValueError("a list of labels is not valid")
 
 
-def check_lightgbm_text(text: str, features: int, classes: int = 1) -> None:
+def check_lightgbm_text(text: str, features: int, classes: int = 1, forest: bool = False) -> None:
     """Refuse a damaged or crafted model before LightGBM reads it.
 
     LightGBM (up to 4.7.0, CVE-2026-92786) believes the positions written in a model file, so a crafted
@@ -1036,6 +1358,11 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1) -> None:
             raise ValueError("unexpected characters")
         at = text.index("\nTree=") + 1
         kind, _, lines = text[:at].partition("\n")
+        if forest:  # this line without a value tells LightGBM to average the trees
+            before, average, after = lines.partition("\naverage_output\n")
+            if not average:
+                raise ValueError("this is not a forest")
+            lines = f"{before}\n{after}"
         header = _lgb_fields(lines, _LGB_HEADER)
         fits = all(header[k] == str(classes) for k in ("num_class", "num_tree_per_iteration"))
         names = header["feature_names"].split(" ")
@@ -1067,24 +1394,36 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1) -> None:
         raise PipelineError(f"The LightGBM model is damaged or was changed: {error}.", "integrity") from error
 
 
-def load_booster(model: dict, features: int) -> Any:
-    """The LightGBM or XGBoost model, read once and then kept."""
-    classes = len(model.get("seen", [0]))
-    key = (hashlib.sha256(model["text"].encode()).hexdigest(), classes)
+def load_boosters(model: dict, features: int) -> list[Any]:
+    """The LightGBM or XGBoost models inside a model, read once and then kept. Only a forest has several."""
+    classes, forest = len(model.get("seen", [0])), model["kind"] == "forest"
+    texts = model["texts"] if forest else [model["text"]]
+    if len(texts) != (classes if forest else 1):
+        raise PipelineError("The forest does not fit the classes of this pipeline.", "integrity")
+    digest = hashlib.sha256()
+    for text in texts:
+        digest.update(hashlib.sha256(text.encode()).digest())
+    key = (digest.hexdigest(), classes, model["kind"])
     if key not in _BOOSTERS:
-        if len(_BOOSTERS) > 8:
+        if len(_BOOSTERS) > 16:
             _BOOSTERS.clear()
-        if model["kind"] == "lightgbm":
-            import lightgbm as lgb
-
-            check_lightgbm_text(model["text"], features, classes)
-            _BOOSTERS[key] = lgb.Booster(model_str=model["text"])
-        else:
+        if model["kind"] == "xgboost":
             import xgboost as xgb
 
-            _BOOSTERS[key] = xgb.Booster(model_file=bytearray(model["text"].encode()))
-            _BOOSTERS[key].set_param({"device": "cpu"})
+            loaded = [xgb.Booster(model_file=bytearray(model["text"].encode()))]
+            loaded[0].set_param({"device": "cpu"})
+        else:
+            import lightgbm as lgb
+
+            for text in texts:
+                check_lightgbm_text(text, features, 1 if forest else classes, forest)
+            loaded = [lgb.Booster(model_str=text) for text in texts]
+        _BOOSTERS[key] = loaded
     return _BOOSTERS[key]
+
+
+def load_booster(model: dict, features: int) -> Any:
+    return load_boosters(model, features)[0]
 
 
 def xgb_matrix(model: dict, x: np.ndarray) -> Any:
@@ -1094,28 +1433,91 @@ def xgb_matrix(model: dict, x: np.ndarray) -> Any:
     return xgb.DMatrix(x, feature_names=names, feature_types=model["feature_types"], enable_categorical=True)
 
 
+def _weighted(x: np.ndarray, weights: np.ndarray, start: np.ndarray) -> np.ndarray:
+    """`x @ weights + start`, summed column by column: BLAS results depend on the batch size."""
+    total = np.tile(start, (x.shape[0], 1))
+    for j, row in enumerate(weights):
+        total += x[:, j, None].astype(np.float64) * row
+    return total
+
+
+def _linked(scores: np.ndarray, link: str) -> np.ndarray:
+    if link == "logit":
+        with np.errstate(over="ignore"):
+            return 1.0 / (1.0 + np.exp(-scores))
+    if link == "softmax":
+        scores = np.exp(scores - scores.max(axis=1, keepdims=True))
+        return scores / scores.sum(axis=1, keepdims=True)
+    return scores
+
+
+def _in_parts(x: np.ndarray, rows: int, answer: Any) -> np.ndarray:
+    """Work through a large matrix in pieces, so that the memory stays small."""
+    rows = max(1, rows)
+    return np.concatenate([answer(x[i : i + rows]) for i in range(0, max(len(x), 1), rows)])
+
+
+def _predict_kernel(model: dict, x: np.ndarray) -> np.ndarray:
+    vectors = np.array(model["vectors"], dtype=np.float64, order="F")
+    weights, start = np.atleast_2d(np.array(model["coef"])), np.atleast_1d(model["intercept"])
+
+    def scores(part: np.ndarray) -> np.ndarray:
+        part = part.astype(np.float64)
+        near = np.zeros((len(part), len(vectors)))
+        for j in range(vectors.shape[1]):
+            gap = part[:, j, None] - vectors[:, j]
+            gap *= gap
+            near += gap
+        near = np.exp(-model["gamma"] * near)
+        return np.column_stack([(near * w).sum(axis=1) + b for w, b in zip(weights, start, strict=True)])
+
+    out = _linked(_in_parts(x, 1_000_000 // max(len(vectors), 1), scores), model["link"])
+    return out if model["link"] == "softmax" else out[:, 0]
+
+
+def _predict_network(model: dict, x: np.ndarray) -> np.ndarray:
+    layers = [(np.array(v["weights"], np.float64), np.array(v["start"], np.float64)) for v in model["layers"]]
+
+    def scores(part: np.ndarray) -> np.ndarray:
+        for weights, start in layers[:-1]:
+            part = np.maximum(_weighted(part, weights, start), 0.0)
+        return _weighted(part, *layers[-1])
+
+    out = _linked(_in_parts(x, 4096, scores), model["link"])
+    return out if model["link"] == "softmax" else out[:, 0]
+
+
+def _predict_forest(model: dict, x: np.ndarray) -> np.ndarray:
+    raw = [np.asarray(b.predict(x), dtype=np.float64) for b in load_boosters(model, x.shape[1])]
+    if model["prior"] is None:
+        return raw[0]
+    # The average counts as one more tree. Without it a forest can call something impossible that is only
+    # rare, and one such row ruins the log loss.
+    shares = np.clip(np.column_stack(raw), 0.0, 1.0)
+    shares = (shares * model["trees"] + np.array(model["prior"])) / (model["trees"] + 1)
+    return shares / shares.sum(axis=1, keepdims=True) if len(raw) > 1 else shares[:, 0]
+
+
 def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
     """Predictions for a matrix: one number per row, or one probability per class seen in training.
 
     A row gets the same answer alone or in a batch of millions.
     """
-    classes = len(model.get("seen", [0]))
-    if model["kind"] == "linear" and classes > 1:
-        scores = np.tile(np.array(model["intercept"], dtype=np.float64), (x.shape[0], 1))
-        for j, weights in enumerate(np.array(model["coef"], dtype=np.float64).T):
-            scores += x[:, j, None].astype(np.float64) * weights
-        if model["link"] == "identity":
-            return scores
-        scores = np.exp(scores - scores.max(axis=1, keepdims=True))
-        return scores / scores.sum(axis=1, keepdims=True)
-    if model["kind"] == "linear":
-        # Summed column by column, not with a matrix product: BLAS results depend on the batch size.
-        total = np.full(x.shape[0], model["intercept"], dtype=np.float64)
-        for j, weight in enumerate(model["coef"]):
-            total += x[:, j].astype(np.float64) * weight
-        return 1.0 / (1.0 + np.exp(-total)) if model["link"] == "logit" else total
+    kind = model["kind"]
+    if kind == "linear":
+        many = len(model.get("seen", [0])) > 1
+        weights = np.array(model["coef"], dtype=np.float64)
+        start = np.atleast_1d(np.array(model["intercept"], dtype=np.float64))
+        out = _linked(_weighted(x, weights.T if many else weights[:, None], start), model["link"])
+        return out if many else out[:, 0]
+    if kind == "kernel":
+        return _predict_kernel(model, x)
+    if kind == "network":
+        return _predict_network(model, x)
+    if kind == "forest":
+        return _predict_forest(model, x)
     booster = load_booster(model, x.shape[1])
-    if model["kind"] == "lightgbm":
+    if kind == "lightgbm":
         return np.asarray(booster.predict(x), dtype=np.float64)
     return booster.predict(xgb_matrix(model, x)).astype(np.float64)
 
@@ -1148,23 +1550,143 @@ def decode(values: np.ndarray, spec: dict) -> np.ndarray:
     return np.expm1(values) if spec["task"] == "regression" and spec.get("log_target") else values
 
 
-def fit_pipeline(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> dict:
-    """Fit preparation and model on the training rows. `spec` is a plain dict, stored with the run."""
-    state = fit_prep(df, spec["features"], spec["prep"], spec["model"], mask)
-    x, _ = apply_prep(df, state, mask)
+def inner_folds(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int) -> list:
+    """Split the training rows again, in the way of the main split: groups stay whole, time goes forward."""
+    split = {"strategy": "random", **spec.get("split", {}), "test_size": 0, "seed": spec["seed"]}
+    wanted = {spec["target"], *(split[r] for r in ("group", "time") if r in split)}
+    rows = df.select(sorted(wanted))
+    rows = rows if mask is None else rows.filter(pl.Series(mask))
+    ways = [split["strategy"], *(["random"] if split["strategy"] == "stratified" else [])]
+    for strategy in ways:  # a class can be too rare to be in every part
+        for folds in range(k, 1, -1):
+            again = {**split, "strategy": strategy, "folds": folds}
+            try:
+                return fold_masks(assign_folds(rows, again, spec["target"]), again)
+            except PipelineError:
+                continue
+    raise PipelineError(
+        f"{MODELS[spec['model']]['label']}: this model splits its training rows again to check itself, and "
+        "there are too few rows, groups or moments for that. Use a simpler model, or fewer folds."
+    )
+
+
+def _fit_part(df: pl.DataFrame, spec: dict, mask: np.ndarray | None) -> dict:
+    """Preparation and model, learned from the training rows."""
     target = df[spec["target"]] if mask is None else df[spec["target"]].filter(pl.Series(mask))
     y = encode_target(target, spec)
     if spec["task"] == "classification" and len(np.unique(y)) < 2:
         raise PipelineError("The training rows contain only one class.")
+    if spec["model"] == "stack":
+        return _fit_stack(df, spec, mask, y)
+    state = fit_prep(df, spec["features"], spec["prep"], spec["model"], mask)
+    x, _ = apply_prep(df, state, mask)
     settings = (spec["model"], spec["task"], spec["params"], x)
+
+    def inner(k: int) -> list:
+        return inner_folds(df, spec, mask, k)
+
     if is_multiclass(spec):
         # A group or time split can keep a class out of the training rows. The model learns the others.
         seen, y = np.unique(y, return_inverse=True)
-        model = fit_model(*settings, y, state, spec["seed"], spec["threads"], len(seen))
+        model = fit_model(*settings, y, state, spec["seed"], spec["threads"], len(seen), inner)
         model["seen"] = seen.astype(int).tolist()
     else:
-        model = fit_model(*settings, y, state, spec["seed"], spec["threads"])
-    return {"format": FORMAT, "spec": spec, "prep": state, "model": model}
+        model = fit_model(*settings, y, state, spec["seed"], spec["threads"], inner=inner)
+    if spec["model"] in ("svm", "neural_network") and not {**DEFAULT_PREP, **spec["prep"]}["scale"]:
+        model["notes"].append("The numbers were not scaled. This kind of model usually needs scaling.")
+    return {"prep": state, "model": model}
+
+
+def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndarray) -> dict:
+    """Several models whose answers are added up, each with a share of the say.
+
+    The shares are learned from training rows that the members had not seen. Every member is then fitted
+    again on all training rows.
+    """
+    params = check_model("stack", spec["task"], spec["params"])
+    subs = [{**spec, "model": n, "params": member_params(params, n)} for n in params["models"]]
+    notes, shares = [], np.full(len(subs), 1 / len(subs))
+    if params["combine"] == "weighted":
+        places = np.arange(df.height) if mask is None else np.flatnonzero(mask)
+        answers, used = [], []
+        for learn, check in inner_folds(df, spec, mask, 5):
+            if spec["task"] == "classification" and len(np.unique(y[learn])) < 2:
+                continue
+            here, there = (np.isin(np.arange(df.height), places[rows]) for rows in (learn, check))
+            parts = [_answer(_fit_part(df, sub, here), sub, df, there)[0] for sub in subs]
+            answers.append(np.stack(parts, axis=1))  # rows by members, and by classes when there are many
+            used.append(y[check])
+        if used:
+            shares = _shares(np.concatenate(answers), np.concatenate(used), spec)
+        else:
+            notes.append("There were too few rows to learn the shares, so every model counts the same.")
+    members = []
+    for sub, share in zip(subs, shares, strict=True):
+        part = _fit_part(df, sub, mask)
+        members.append({"name": sub["model"], "share": float(share), **part})
+        label = MODELS[sub["model"]]["label"]
+        notes += [f"{label}: {n}" for n in part["model"]["notes"]]
+    model = {"kind": "stack", "members": members, "notes": notes}
+    for member in members:
+        if "device" in member["model"]:
+            model["device"] = member["model"]["device"]
+    if is_multiclass(spec):
+        model["seen"] = np.unique(y).astype(int).tolist()
+    return {"prep": [], "model": model}
+
+
+def _shares(answers: np.ndarray, y: np.ndarray, spec: dict) -> np.ndarray:
+    """Shares of at least 0 that add up to 1 and give the lowest log loss, or the lowest squared error."""
+    if len(y) > WEIGHT_ROWS:
+        rows = np.random.default_rng(spec["seed"]).choice(len(y), WEIGHT_ROWS, replace=False)
+        answers, y = answers[rows], y[rows]
+    count = answers.shape[1]
+    if spec["task"] == "regression":
+        from sklearn.linear_model import LinearRegression
+
+        # Least squares without negative weights. One heavy extra row makes them add up to 1.
+        heavy = 1e3 * max(1.0, float(np.abs(answers - y[:, None]).max())) * np.sqrt(len(y))
+        rows = np.vstack([answers - y[:, None], np.full(count, heavy)])
+        fitted = LinearRegression(positive=True, fit_intercept=False).fit(rows, np.r_[0 * y, heavy])
+        found = np.maximum(fitted.coef_, 0)
+        return found / found.sum() if found.sum() > 0 else np.full(count, 1 / count)
+    if answers.ndim == 3:
+        chance = answers[np.arange(len(y)), :, y.astype(int)]
+    else:
+        chance = np.where(y[:, None] == 1, answers, 1 - answers)
+    chance = np.maximum(chance, 1e-15)
+    shares = np.full(count, 1 / count)
+    for _ in range(
+        2000
+    ):  # expectation-maximization; the log loss falls in every round and has one lowest point
+        better = shares * (chance / (chance @ shares)[:, None]).mean(axis=0)
+        done = np.abs(better - shares).max() < 1e-7
+        shares = better
+        if done:
+            break
+    return shares / shares.sum()
+
+
+def fit_pipeline(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> dict:
+    """Fit preparation and model on the training rows. `spec` is a plain dict, stored with the run."""
+    return {"format": FORMAT, "spec": spec, **_fit_part(df, spec, mask)}
+
+
+def _answer(part: dict, spec: dict, df: pl.DataFrame, mask: np.ndarray | None = None):
+    """What a fitted model says, before a log target is turned back. Also reports unseen labels."""
+    model = part["model"]
+    if model["kind"] == "stack":
+        total, unseen = 0.0, {}
+        for member in model["members"]:
+            values, new = _answer(member, spec, df, mask)
+            total, unseen = total + member["share"] * values, unseen | new
+        return total, unseen
+    x, unseen = apply_prep(df, part["prep"], mask)
+    if is_multiclass(spec):
+        out = np.zeros((x.shape[0], len(spec["classes"])))
+        out[:, model["seen"]] = predict_model(model, x)
+        return out, unseen
+    return predict_model(model, x), unseen
 
 
 def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = None):
@@ -1172,12 +1694,13 @@ def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = N
 
     With three or more classes: a table with one probability per class, in the order of `classes`.
     """
-    x, unseen = apply_prep(df, fitted["prep"], mask)
-    if is_multiclass(fitted["spec"]):
-        out = np.zeros((x.shape[0], len(fitted["spec"]["classes"])))
-        out[:, fitted["model"]["seen"]] = predict_model(fitted["model"], x)
-        return out, unseen
-    return decode(predict_model(fitted["model"], x), fitted["spec"]), unseen
+    values, unseen = _answer(fitted, fitted["spec"], df, mask)
+    return decode(values, fitted["spec"]), unseen
+
+
+def members_of(fitted: dict) -> list[dict]:
+    """The members of a stack as pipelines of their own."""
+    return [{**fitted, "prep": m["prep"], "model": m["model"]} for m in fitted["model"].get("members", [])]
 
 
 def confusion_matrix(actual: np.ndarray, predicted: np.ndarray, classes: int) -> np.ndarray:
@@ -1249,8 +1772,11 @@ HIGHER_IS_BETTER = {
 }
 
 
-def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None):
-    """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit."""
+def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None, on_member=None):
+    """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit.
+
+    For a stack, `on_member(fold, number, rows, share, predictions)` also gets what each member said.
+    """
     masks = fold_masks(df[FOLD].to_numpy(), spec["split"])
     raw_target = df[spec["target"]]
     actual = encode_target(raw_target, {**spec, "log_target": False})
@@ -1260,6 +1786,10 @@ def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None):
         fitted = fit_pipeline(df, spec, train)
         oof[valid], _ = predict_pipeline(fitted, df, valid)
         scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"]))
+        if on_member:
+            for i, alone in enumerate(members_of(fitted)):
+                share = fitted["model"]["members"][i]["share"]
+                on_member(number, i, valid, share, predict_pipeline(alone, df, valid)[0])
         if on_fold:
             on_fold(number + 1, len(masks))
     return scores, oof, actual, fitted
