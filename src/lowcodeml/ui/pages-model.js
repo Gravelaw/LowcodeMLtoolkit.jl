@@ -92,7 +92,8 @@ function trainForm(app, now, info, old) {
       },
     };
   };
-  const tip = h("small", null, "Several values, such as 0.03, 0.1, try every combination.");
+  const stopWeak = checkbox(old?.trials?.some((t) => t.mean == null));
+  const tip = h("div", { class: "form" }, h("small", null, "Several values, such as 0.03, 0.1, try every combination."), tick("Save time: only the best third of the combinations goes on after the first fold (from 10,000 rows)", stopWeak));
   const show = (key) => {
     const own = settings(key);
     if (key === "stack") {
@@ -136,8 +137,9 @@ function trainForm(app, now, info, old) {
     }
   });
   return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}.`), form("Train", async (say) => {
+    const chosen = read();
     const run = await app.run("train", {
-      model: model.value, ...read(), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      model: model.value, ...chosen, ...(chosen.grid ? { stop_weak: stopWeak.checked } : {}), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: prep.read(),
       ...(several ? {} : task === "classification" ? { threshold: threshold.value === "best_f1" ? "best_f1" : 0.5 } : { log_target: logTarget.checked }),
     }, `Train ${app.info.models[model.value].label}`, { say, at: app.address("model") });
@@ -243,7 +245,7 @@ function detail(app, run) {
     run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from")))),
     run.preparation && fold("How the columns were prepared", prepResult(run.preparation, run.spec.target, keepPrep(app, run.table, `${run.label}, run ${run.id}`, "All rows the final model learned from"))),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, why.coefficients[0]?.class != null && { key: "class", label: "Class" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients), h("small", null, why.coefficients[0]?.class != null && "Compared with the average of all classes. ", why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
-    run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([{ key: "trial", label: "#", num: true }, ...triedKeys(run.trials).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), { key: "mean", label: metricName(run.metric), num: true, sort: true }, { key: "sd", label: "±", num: true }], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
+    run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([{ key: "trial", label: "#", num: true }, ...triedKeys(run.trials).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), { key: "mean", label: metricName(run.metric), num: true, sort: true, render: (t) => (t.mean == null ? `stopped at ${num(t.first_fold)}` : num(t.mean)) }, { key: "sd", label: "±", num: true, render: (t) => (t.sd == null ? "" : num(t.sd)) }], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
     fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
 }
 

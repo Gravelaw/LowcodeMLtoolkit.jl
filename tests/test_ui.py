@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 
+import numpy as np
 import polars as pl
 import pytest
 from playwright.sync_api import Error, expect, sync_playwright
@@ -682,3 +683,33 @@ def test_a_model_in_use(page, tmp_path, workbench, csv):
     expect(page.get_by_text("400 outcomes added.")).to_be_visible()
     expect(page.get_by_text("Where outcomes are known")).to_be_visible()
     expect(page.get_by_role("figure", name="Expected and real share")).to_be_visible()
+
+
+def test_weak_settings_stop_early(page, workbench, tmp_path):
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng = np.random.default_rng(1)
+    size, noise = rng.normal(size=13_000), rng.normal(size=13_000)
+    table = {"size": size, "other": rng.normal(size=13_000), "price": np.sin(3 * size) + 0.2 * noise}
+    pl.DataFrame(table).write_csv(tmp_path / "homes.csv")
+    p = lc.create(tmp_path / "projects" / "homes", task="regression")
+    p.add(tmp_path / "homes.csv")
+    p.roles("homes", price="target")
+    p.split("homes")
+
+    page.goto(workbench)
+    page.get_by_role("link", name="homes").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_label("Model", exact=True).select_option("lightgbm")
+    page.get_by_label("n_estimators").fill("10")
+    page.get_by_label("num_leaves").fill("2, 3, 4, 8, 16")
+    page.get_by_label("Save time").check()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("Stopped 2 of 5 trials after their first fold").first).to_be_visible()
+    page.get_by_text("5 settings tried").click()
+    expect(page.get_by_text("stopped at 0.")).to_have_count(2)
+    expect(page.get_by_label("Save time")).to_be_checked()  # the form keeps the settings of the run
+    if shots := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{shots}/stop-weak.png", full_page=True)
+    assert not problems

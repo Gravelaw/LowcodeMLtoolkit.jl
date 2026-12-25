@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from importlib import metadata
 from pathlib import Path
 
@@ -428,9 +429,12 @@ def train(
     threads: int | None = None,
     split_id: str | None = None,
     label: str = "",
+    stop_weak: bool = False,
     progress: Progress = silent,
 ) -> dict:
     """Cross-validate one setting, or every combination in `grid`, then refit the best on all development rows.
+
+    With `stop_weak`, only the best third of the combinations goes on after the first fold.
 
     `threshold` is a number, or "best_f1" to choose it from out-of-fold predictions. `prep` holds preparation
     settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide.
@@ -464,6 +468,10 @@ def train(
         if features or prep or threshold != 0.5:
             raise PipelineError(
                 "Forecasts learn from past values and the calendar. Inputs, preparation and a threshold do not apply."
+            )
+        if stop_weak:
+            raise PipelineError(
+                "Forecasts test every setting on every window. Stopping early does not apply."
             )
         options = {"metric": metric, "log_target": log_target, "seed": seed, "threads": threads}
         return forecasting.train(
@@ -520,37 +528,56 @@ def train(
         trials, best, learned = [], None, {}  # the preparation does not depend on the settings of a trial
         specs = [{**spec, "params": core.check_model(model, task, one)} for one in trials_params]
         took: list[float] = []
-        results = folds.run_folds(rows, df, specs, k, cores, learned, took)
+        race = _Race(df, specs, metric, k, learned) if stop_weak and total > 1 else None
+        if race and race.pointless:
+            notes.append(race.pointless)
+            race = None
+        going = race.going if race else [*range(total)]
+        results = folds.run_folds(rows, df, specs, k, cores, learned, took, race and race.choose)
         with contextlib.closing(results):  # ends the workers, also when a fold fails
-            for number, trial_spec in enumerate(specs):
+            if race:
+                race.start(results, progress)
+                notes.append(
+                    f"Stopped {total - len(going)} of {total} trials after their first fold, because others did better there."
+                )
+            for place, number in enumerate(going):
+                trial_spec = specs[number]
+                before = len(took)
 
-                def on_fold(done: int, of: int, number: int = number) -> None:
+                def on_fold(done: int, of: int, number: int = number, place: int = place) -> None:
                     now_in = min(done + 1, of)  # this is called when a fold is finished
                     stage = (
                         f"Trial {number + 1} of {total}, fold {now_in} of {of}"
                         if total > 1
                         else f"Fold {now_in} of {of}"
                     )
-                    progress(stage, (number * k + done) / (total * k + 1))
+                    ready = total + place * (k - 1) + max(done - 1, 0) if race else place * k + done
+                    progress(stage, ready / (race.units if race else total * k + 1))
 
                 on_fold(0, k)
 
                 members = _Members(df, trial_spec)
                 scores, oof, actual, last = core.cross_validate(
-                    df, trial_spec, on_fold, learned, members.add, results
+                    df,
+                    trial_spec,
+                    on_fold,
+                    learned,
+                    members.add,
+                    race.folds(number, results) if race else results,
                 )
                 summary = core.summarize(scores)
                 if metric not in summary:
                     raise PipelineError(
                         f"{metric} cannot be computed on every fold. Use fewer folds or another metric."
                     )
+                seconds = sum(took[before:]) + (took[number] if race else 0)
                 trials.append(
                     {
                         "trial": number + 1,
                         "params": trial_spec["params"],
                         "mean": summary[metric]["mean"],
                         "sd": summary[metric]["sd"],
-                        "seconds": round(sum(took[number * k :]), 3),
+                        "seconds": round(seconds, 3),
                     }
                 )
                 sign = -1 if metric in core.HIGHER_IS_BETTER else 1
@@ -565,6 +592,8 @@ def train(
                         "last": last,
                         "members": members,
                     }
+        if race:
+            trials = race.with_stopped(trials, took)
         spec = best["spec"]
         # A time split never validates its first block.
         used = ~np.isnan(best["oof"][:, 0] if multiclass else best["oof"])
@@ -644,6 +673,76 @@ def train(
             },
         )
     return get_run(store, store.last_folder)
+
+
+class _Race:
+    """The first fold of every trial, and which trials go on after it.
+
+    There is one choice, after all first folds, so the number of workers cannot change the result."""
+
+    def __init__(self, df: pl.DataFrame, specs: list[dict], metric: str, count: int, learned: dict):
+        self.df, self.specs, self.metric, self.count, self.learned = df, specs, metric, count, learned
+        self.first: list[dict] = []
+        self.scores: list[float | None] = []
+        self.going: list[int] = []
+        self.units = len(specs) + folds.stay(len(specs)) * (count - 1) + 1  # folds in all, and the last fit
+        self.pointless = None
+        if df.height < SMALL_TABLE:
+            self.pointless = f"Weak trials were not stopped early: with fewer than {SMALL_TABLE:,} rows, one fold says too little."
+        elif count < 3 or folds.stay(len(specs)) >= len(specs):
+            self.pointless = "Weak trials were not stopped early: that needs at least 4 trials and 3 folds."
+
+    def start(self, results: Iterator[dict], progress: Progress) -> None:
+        total, spec = len(self.specs), self.specs[0]
+        valid = core.fold_masks(self.df[core.FOLD].to_numpy(), spec["split"])[0][1]
+        truth = core.encode_target(
+            self.df[spec["target"]].filter(pl.Series(valid)), {**spec, "log_target": False}
+        )
+        for number in range(total):
+            progress(f"Trial {number + 1} of {total}, first fold", number / self.units)
+            found = next(results)
+            self.learned[0] = found["prep"]
+            self.first.append({**found, "fitted": None})  # only the last fold is explained
+            scores = core.score_metrics(
+                truth, found["answers"], spec["task"], spec["threshold"], only=self.metric
+            )
+            self.scores.append(scores.get(self.metric))
+        self.going += self._best()
+
+    def _best(self) -> list[int]:
+        if None in self.scores:  # the score cannot be computed on this fold; training will say so
+            return [*range(len(self.specs))]
+        sign = -1 if self.metric in core.HIGHER_IS_BETTER else 1
+        ranked = sorted(range(len(self.specs)), key=lambda i: (sign * self.scores[i], i))
+        return sorted(ranked[: folds.stay(len(self.specs))])
+
+    def choose(self) -> list[int]:
+        return self.going
+
+    def folds(self, number: int, others: Iterator[dict]) -> Iterator[dict]:
+        """All folds of one trial, in order."""
+        yield self.first[number]
+        yield from itertools.islice(others, self.count - 1)
+
+    def with_stopped(self, trials: list[dict], took: list[float]) -> list[dict]:
+        """All trials in order. A stopped one has no mean, only what it scored on the first fold."""
+        done = {t["trial"] - 1: t for t in trials}
+        return [
+            {
+                **done.get(
+                    i,
+                    {
+                        "trial": i + 1,
+                        "params": spec["params"],
+                        "mean": None,
+                        "sd": None,
+                        "seconds": round(took[i], 3),
+                    },
+                ),
+                "first_fold": self.scores[i],
+            }
+            for i, spec in enumerate(self.specs)
+        ]
 
 
 class _Members:

@@ -1130,6 +1130,10 @@ def _models(app: Server) -> None:
             dict[str, list[Any]] | None,
             Field(description='Try every combination, such as {"max_depth": [2, 4]}. At most 200'),
         ] = None,
+        stop_weak: Annotated[
+            bool | None,
+            Field(description="With a grid: only the best third goes on after the first fold. Saves time"),
+        ] = None,
         prep: Prep = None,
         features: Annotated[
             list[str] | None, Field(description="Only these columns; all usable ones if left out")
@@ -1148,6 +1152,7 @@ def _models(app: Server) -> None:
         a simple model. Test rows are not touched."""
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
         more = {"log_target": log_target, "threshold": threshold, "seed": seed, "label": label}
+        more["stop_weak"] = stop_weak
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
     @app.tool("Show a run", reads=True)
