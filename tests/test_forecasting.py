@@ -475,3 +475,43 @@ def test_groups_and_forecasts_live_in_one_project(sales, tmp_path):
     with pytest.raises(PipelineError):
         sales.backtest(groups)
     assert sales.forecast(forecast, "sales").height == 12
+
+
+def bursts() -> pl.DataFrame:
+    """Games of three hours, three days a week, half a year long, with 40 rows in every quarter of an hour."""
+    days = [datetime(2024, 8, 1) + timedelta(days=d) for d in range(190)]
+    starts = [d + timedelta(hours=18) for d in days if d.weekday() in (3, 6, 0)]
+    times = [s + timedelta(seconds=22.5 * i) for s in starts for i in range(480)]
+    return pl.DataFrame({"at": times, "x": np.random.default_rng(5).uniform(0, 120, len(times))})
+
+
+def test_rows_in_bursts_get_a_period_that_fits_them(tmp_path):
+    p = start(tmp_path, bursts(), "games", x="target", at="time")
+    r = p.time_pattern("games", "x", "at")
+    assert r["every"] == "week" and r["filled"] == 1 and "come in bursts" in r["notes"][0]
+    assert all(50 < point["value"] < 70 for point in r["points"])  # the average of positions, not their sum
+    assert r["measure"] == "average x" and "average x" in r["sentence"]
+
+    # Whoever asks for the short periods sees the values, and no pattern that only describes the gaps.
+    r = p.time_pattern("games", "x", "at", every="15 minutes")
+    known = [point for point in r["points"] if point["value"] is not None]
+    assert (
+        len(r["points"]) == r["periods"] > 17_000
+        and len(known) == bursts()["at"].dt.truncate("15m").n_unique()
+    )
+    assert (r["enough"], r["longer"], r["effects"], r["autocorrelation"]) == (False, "week", [], [])
+    assert "too few for a trend or a season" in r["sentence"] and known[0]["trend"] is None
+    # No rows can also mean zero. Then nothing is empty.
+    assert p.time_pattern("games", "x", "at", every="day", gaps="zero", combine="sum")["enough"]
+
+
+def test_a_few_gaps_stay_open_and_do_not_count_as_memory(tmp_path):
+    rng = np.random.default_rng(2)
+    days = [date(2024, 1, 1) + timedelta(days=i) for i in range(300)]
+    df = pl.DataFrame({"day": days, "v": rng.normal(10, 1, 300)}).filter(pl.Series(rng.random(300) > 0.4))
+    p = start(tmp_path, df, "t", v="target", day="time")
+    r = p.time_pattern("t", "v", "day", every="day")
+    assert r["enough"] and r["measure"] == "v" and "leave them open" in " ".join(r["notes"])
+    empty = [point for point in r["points"] if point["value"] is None]
+    assert empty and all(e["rest"] is None and e["trend"] is not None for e in empty)
+    assert abs(r["autocorrelation"][0]["value"]) < 0.2  # a straight line through the gaps gives about 0.4

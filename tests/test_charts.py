@@ -172,6 +172,53 @@ def test_every_kind_shows_values_and_zooms(page, strict, show, group):  # noqa: 
         assert size > 300 and "var(" not in kept and "<title>" in kept, kind
 
 
+DATED = {
+    # name: the code of a chart with a date axis
+    "quarters": "c.timeline(t, {times: every(18446, (i) => Date.UTC(2024, 7, 1, 20) + i * 9e5, 16), lines: [{name: 'x',"
+    " tone: '--c1', points: Array.from({length: 18446}, (_, i) => [i, i % 100 < 12 ? i % 7 : null])}]}, {x: '', y: 'x'})",
+    "days": "c.line(t, every(400, (i) => Date.UTC(2023, 10, 20) + i * 864e5, 10).map((label, i) => ({label, value: i})),"
+    " {x: 'day', y: 'v'})",
+    "month ends": "c.line(t, every(90, (i) => Date.UTC(2019, i + 1, 0), 10).map((label, i) => ({label, value: i})),"
+    " {x: 'month', y: 'v'})",
+    "odd edges": "c.histogram(t, {edges: every(41, (i) => Date.UTC(2020, 0, 3) + i * 23 * 864e5, 10),"
+    " counts: many.slice(1, 41)}, 'day')",
+    "moments": "c.scatterPlot(t, many.map((i) => ({x: Date.UTC(2024, 1, 1) + i ** 3 * 36e5, y: i})),"
+    " {x: 'when', y: 'v', dates: true})",
+    "long names": "c.line(t, many.map((i) => ({label: `a rather long name ${i}`, value: i})), {x: '', y: 'v'})",
+}
+TOUCHING = """() => {
+  const all = [...svg.querySelectorAll("text")].map((n) => [n.textContent, n.getBoundingClientRect()]);
+  const meet = ([, a], [, b]) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 3 && b.top < a.bottom - 3;
+  return all.flatMap((a, i) => all.slice(0, i).filter((b) => meet(a, b)).map((b) => [a[0], b[0]]));
+}"""
+ALONG = "[...svg.querySelectorAll('text')].filter((n) => Math.abs(n.getAttribute('y') - svg.plot.made.box[3] - 17) < 1).map((n) => n.textContent)"
+
+
+def test_dates_on_an_axis_can_be_read_at_every_width_and_zoom(page, strict, show):  # noqa: F811
+    words = "const every = (n, at, length) => Array.from({length: n}, (_, i) => new Date(at(i)).toISOString().replace('T', ' ').slice(0, length)); return "
+    for name, code in DATED.items():
+        for width in (1700, 1100, 420):
+            page.set_viewport_size({"width": width, "height": 860})
+            show(f"(() => {{ {words}{code} }})()")
+            page.wait_for_timeout(80)
+            page.get_by_role("application").focus()
+            for zoom in range(14 if width == 1100 else 4):
+                assert page.evaluate(TOUCHING) == [], (name, width, zoom)
+                assert len(page.evaluate(ALONG)) >= (1 if zoom else 2), (name, width, zoom)
+                page.keyboard.press("+")
+                page.keyboard.press("Shift+ArrowLeft")
+                page.wait_for_timeout(30)
+
+    # Round dates, with the year only where it begins, and no more marks than the screen can show.
+    page.set_viewport_size({"width": 1100, "height": 860})
+    show(f"(() => {{ {words}{DATED['quarters']} }})()")
+    page.wait_for_timeout(80)
+    assert page.evaluate(ALONG) == ["Sep", "Oct", "Nov", "Dec", "Jan", "Feb"]
+    assert page.evaluate("[...svg.querySelectorAll('.when')].map((n) => n.textContent)") == ["2024", "2025"]
+    assert page.evaluate("svg.plot.made.targets.length") < 1100
+    assert page.evaluate("svg.querySelectorAll('circle').length") == 0
+
+
 def test_area_axes_colours_and_legend(page, strict, show):  # noqa: F811
     legend = "{legend: c.legendOf([['Even', '--c2'], ['Odd', '--c1']])}"
     box = show(KINDS["scatter"], legend)
@@ -235,6 +282,18 @@ def test_area_axes_colours_and_legend(page, strict, show):  # noqa: F811
     box.get_by_role("button", name="Use these colours").click()
     show(KINDS["bars"])
     assert page.evaluate("svg.plot.view.colors['--c2']") == "#ff0088"
+
+
+def test_keys_faster_than_the_drawing_still_reach_the_whole_chart(page, strict, show):  # noqa: F811
+    show(KINDS["heatmap"])
+    before = shown(page)
+    press = """(keys) => { const stage = document.querySelector("[role=application]");
+      for (const key of keys) stage.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles: true})); }"""
+    for times in range(2, 9):
+        page.evaluate(press, ["+"])
+        assert shown(page) != before
+        page.evaluate(press, ["-"] * times)  # all within one frame
+        assert shown(page) == before, times
 
 
 def test_bars_are_sorted_and_say_when_they_are_cut(page, strict, show):  # noqa: F811
