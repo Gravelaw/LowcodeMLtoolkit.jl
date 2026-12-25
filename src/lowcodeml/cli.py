@@ -404,6 +404,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return None, 0
     if name == "stream":
         return _run_stream(args), 0
+    if name == "drift":
+        path = Path(args.model)
+        if path.is_file() or (path / "manifest.json").is_file():  # a packaged model needs no project
+            result = _drift_of_bundle(path, args)
+            return result, 5 if result["status"] == "alert" else 0
     if name == "score":
         return _run_score(args)
 
@@ -519,25 +524,24 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return draft_contract(store, args.table), 0
     if name == "drift":
         options = _file_options(args)
-        limits = {"warn": args.warn, "alert": args.alert, "min_rows": args.min_rows}
-        path = Path(args.model)
-        if path.is_file() or (path / "manifest.json").is_file():  # a packaged model needs no project
-            result = _drift_of_bundle(path, args, limits, options)
-        else:
-            more = {"options": options} if options else {}
-            result = project.drift(args.model, args.source, **limits, **more)
+        more = {"options": options} if options else {}
+        result = project.drift(args.model, args.source, **_drift_limits(args), **more)
         return result, 5 if result["status"] == "alert" else 0
     return registry.lineage(store, args.file), 0
 
 
-def _drift_of_bundle(path: Path, args: argparse.Namespace, limits: dict, options: dict | None) -> dict:
+def _drift_limits(args: argparse.Namespace) -> dict:
+    return {"warn": args.warn, "alert": args.alert, "min_rows": args.min_rows}
+
+
+def _drift_of_bundle(path: Path, args: argparse.Namespace) -> dict:
     from .registry import OpenBundle, drift
     from .scoring import open_source
 
     bundle = OpenBundle(path, allow_code=args.allow_code)
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
-        lf, _ = open_source(Path(args.source), Path(work), options or {})
-        return drift(bundle.scorer, bundle.baseline, lf, **limits)
+        lf, _ = open_source(Path(args.source), Path(work), _file_options(args))
+        return drift(bundle.scorer, bundle.baseline, lf, **_drift_limits(args))
 
 
 def _run_mcp(args: argparse.Namespace) -> str | None:

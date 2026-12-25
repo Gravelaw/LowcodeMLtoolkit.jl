@@ -22,7 +22,7 @@ const clip = (text, length) => (text.length > length ? text.slice(0, length - 1)
 /** Wraps a drawing with its title, tooltip, table view and tools. `data` = {columns, rows}. */
 export function chart({ title, svg, data, legend, keep, note, tableFirst = false }) {
   const tip = h("div", { class: "tip", hidden: true });
-  const view = h("div", null, legend, svg, tip);
+  const view = h("div", null, legend, h("div", { class: "sideways" }, svg), tip);
   const numbers = table(data.columns, data.rows, { label: `Numbers behind ${title}` });
   const figure = h("figure", { class: "chart", "aria-label": title }, view, numbers);
   numbers.hidden = !tableFirst;
@@ -37,8 +37,9 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     tip.style.left = `${Math.max(0, Math.min(left, box.width - tip.offsetWidth))}px`;
     tip.style.top = `${Math.max(0, at.top - box.top - tip.offsetHeight - 6)}px`;
   };
-  for (const kind of ["pointerover", "focusin"]) svg.addEventListener(kind, show);
-  for (const kind of ["pointerleave", "focusout"]) svg.addEventListener(kind, () => (tip.hidden = true));
+  // On the box, not on the drawing: a drawing that listens for focus becomes a stop of its own for the Tab key.
+  for (const kind of ["pointerover", "focusin"]) view.addEventListener(kind, show);
+  for (const kind of ["pointerleave", "focusout"]) view.addEventListener(kind, () => (tip.hidden = true));
   const toggle = button(tableFirst ? "Chart" : "Table", () => {
     numbers.hidden = !numbers.hidden;
     view.hidden = !view.hidden;

@@ -502,6 +502,9 @@ section > header {
   gap: 4px 20px;
   align-items: center;
 }
+.places a {
+  overflow-wrap: anywhere;
+}
 .places a[aria-current] {
   color: var(--ink);
   font-weight: 600;
@@ -851,6 +854,13 @@ h4 {
   }
   .lead {
     font-size: 17px;
+  }
+  /* Squeezed to the width of a phone, the words in a chart cannot be read. It moves sideways instead. */
+  .sideways {
+    overflow-x: auto;
+  }
+  .sideways .plot {
+    min-width: 600px;
   }
   .condition {
     grid-template-columns: minmax(0, 1fr);

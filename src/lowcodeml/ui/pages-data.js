@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) on the left, its columns or rows on the right.
-import { button, checkbox, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, post, problem, section, select, size, split, table, tick, toast, url, when } from "./core.js";
+import { button, checkbox, closer, dialog, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, post, problem, section, select, size, split, table, tick, toast, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { cleanDialog, describeStep, prepDialog, prepWords } from "./pages-clean.js";
 import { splitForm } from "./pages-model.js";
@@ -56,7 +56,7 @@ function made(app, name, info) {
   };
   return [
     h("div", { class: "part" }, h("h2", null, info.source.inputs ? "1 SQL query" : "1 File"), h("p", null, info.source.name),
-      info.outdated.length > 0 && notice("warn", `Changed since this query ran: ${info.outdated.join(", ")}. Run it again and save it to update this table.`),
+      info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}. ${info.options.sql ? "Run the query again and save it" : "Make it again from the new rows"} to update this table.`),
       info.source.inputs && h("a", { href: app.address("data", { view: "sql", from: name }) }, "Open the query"), h("small", null, `${plural(info.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => fileDetails(app, name, info), "text")),
     h("div", { class: "part" }, h("h2", null, "2 Clean"),
       info.steps.length ? h("ol", null, info.steps.map((step, i) => h("li", null, h("span", { class: "mono" }, describeStep(step)), h("div", { class: "tools" },
@@ -111,6 +111,8 @@ async function rowsView(app, name) {
 
 const ROLE_WORDS = { feature: "Input", target: "Target: predict this", id: "Identifier", ignore: "Not used", group: "Group: keep together", time: "Time: earlier predicts later" };
 const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date" };
+/** Without anything to predict, a role only says what to leave out when rows are compared. */
+const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used" };
 const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with the target", missing: "Not in the rows to score", "new values": "New values", empty: "Empty", constant: "Never changes", "repeated id": "Repeated identifier", identifier: "Almost all different" };
 const SHOWN = 300, QUICK = 2_000_000;
 // Profiles take time on large tables, so one is kept per table state while the page is open.
@@ -134,8 +136,9 @@ function columnsView(app, name, info) {
     Object.keys(next).length ? edits.set(c.column, next) : edits.delete(c.column);
     if (change.role === "target") for (const o of all) if (o !== c && now(o).role === "target") edit(o, { role: "" });
   };
-  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : "Input (automatic)");
-  const roleOptions = (c) => [["", auto(c)], ...Object.entries(app.view.task === "forecasting" ? SERIES_WORDS : ROLE_WORDS)];
+  const words = !model ? ROW_WORDS : app.view.task === "forecasting" ? SERIES_WORDS : ROLE_WORDS;
+  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : model ? "Input (automatic)" : namesRows(c.column) ? "Not used (names the rows)" : "Used (automatic)");
+  const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const typeOptions = Object.keys(app.info.types).map((k) => [k, k.replaceAll("_", " ")]);
 
   function draw() {
@@ -159,7 +162,7 @@ function columnsView(app, name, info) {
         draw();
       }, "text", { "aria-expanded": String(open.has(c.column)) }), (found.get(c.column) ?? []).map((w) => h("small", { class: "warn", title: w.evidence }, FINDINGS[w.kind] ?? w.kind))] },
       { key: "type", label: "Type", render: (c) => c.type ? select(typeOptions, now(c).type, (type) => { edit(c, { type }); draw(); }, { "aria-label": `Type of ${c.column}`, class: edits.get(c.column)?.type ? "changed" : "" }) : h("i", null, "calculated") },
-      model && { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); draw(); }, { "aria-label": `${c.column} is used as`, class: edits.get(c.column)?.role != null ? "changed" : "" }) },
+      { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); draw(); }, { "aria-label": `${c.column} is used as`, class: edits.get(c.column)?.role != null ? "changed" : "" }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (f.histogram ? histogram("", f.histogram, "", true) : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
       { key: "missing", label: "Missing", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? `${f.missing_pct.toFixed(1)}%` : "0")) },
       { key: "unique", label: "Different", num: true, sort: value((f) => f.unique), render: (c) => fact(c, (f) => num(f.unique)) },
@@ -175,7 +178,7 @@ function columnsView(app, name, info) {
     const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { for (const c of chosen) if (key === "role" || c.type) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
     if (document.activeElement !== find) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove();
-    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), ...(model ? [many("Set used as…", [["", "Automatic"], ...Object.entries(ROLE_WORDS).filter(([k]) => ["feature", "ignore"].includes(k))], "role")] : []), button("Clean…", () => cleanDialog(app, name, { columns: chosen.map((c) => c.column) }), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
+    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => ["feature", "ignore"].includes(k))], "role"), button("Clean…", () => cleanDialog(app, name, { columns: chosen.map((c) => c.column) }), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
       : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
   }
   function drawBar() {

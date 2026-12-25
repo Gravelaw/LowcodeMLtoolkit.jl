@@ -56,7 +56,7 @@ export function forecastTrainForm(app, now, old) {
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
       const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, `Train ${all[model.value].label}`, { say, at: app.address("model") });
-      if (run) app.go("model", { run: run.id });
+      if (run) app.go("model", { run: run.id, reuse: 1 });
     }, field("Model", model), holder, field("Choose by", metric), tick("Work with the logarithm (when swings grow with the level)", log), fold("More", field("Name of this run", name), field("Seed", seed)))];
 }
 
@@ -90,7 +90,7 @@ export function forecastDetail(app, run, metric) {
       data: { columns: [{ key: "feature", label: "Information" }, T("importance", "Importance"), T("sd", "±")], rows: why.permutation }, note: "How much the error grows, in units of the usual change, when this information is shuffled. Measured on the last window." })]);
   }
   if (why.forms) {
-    const fades = { steady: "steady", fading: "fading out", no: "none", "too short": "too short to tell" };
+    const fades = { steady: "goes on", fading: "fading out", no: "none", "too short": "too short to tell" };
     parts.push(["What it found", [table([{ key: "series", label: "Series" }, { key: "trend", label: "Trend", render: (f) => fades[f.trend] }, { key: "season", label: "Season" }, T("level", "Weight of the newest value", { render: (f) => num(f.level, 2) })], why.forms.slice(0, 50), { label: "Form per series" }), h("p", null, h("small", null, "Chosen for each series with the corrected AIC. A high weight means that the forecast follows the latest values closely."))]]);
   }
   if (curves.series_total > 1) {

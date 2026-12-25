@@ -351,6 +351,8 @@ def list_models(store: Store) -> list[dict]:
         versions = []
         for folder in sorted(p for p in home.iterdir() if (p / "manifest.json").is_file()):
             manifest = read_json(folder / "manifest.json")
+            if manifest["test"] is None and manifest["lineage"]["split"]:
+                manifest["test"] = _later_test(store, manifest)
             versions.append(
                 {
                     "version": int(folder.name),
@@ -360,11 +362,21 @@ def list_models(store: Store) -> list[dict]:
                         for k in ("run", "label", "task", "created", "metric", "validation", "test", "inputs")
                     },
                     "forecast": manifest.get("forecast"),
+                    "runs_project_code": manifest.get("runs_project_code", False),
                 }
             )
         if versions:
             out.append({"name": home.name, "production": pointer["production"], "versions": versions})
     return out
+
+
+def _later_test(store: Store, manifest: dict) -> dict | None:
+    """The score on the test rows when the run got it after it was registered. The version itself never changes."""
+    try:
+        looks = get_split(store, manifest["lineage"]["split"])["evaluations"]
+    except PipelineError:
+        return None  # the split was made elsewhere or is gone
+    return next((e["scores"] for e in looks if e["run"] == manifest["run"] and "scores" in e), None)
 
 
 def gates(store: Store, name: str, version: int) -> list[dict]:

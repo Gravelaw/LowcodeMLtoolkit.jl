@@ -106,6 +106,10 @@ def _columns(
             )
         elif role in ("id", "ignore", "group", "time"):
             continue
+        elif role is None and tables.names_rows(name):
+            notes.append(
+                f"'{name}' only names the rows and was left out. Give it the role 'feature' to use it."
+            )
         elif role is None and types.get(name) == "text":
             notes.append(f"'{name}' is free text and was left out. Give it the role 'feature' to use it.")
         else:
@@ -430,12 +434,22 @@ def _describe_groups(
             entry["groups"] = []
             for rows in inside:
                 mine = dict(text.filter(rows).value_counts(normalize=True).iter_rows()) or {top: 0.0}
-
                 common = max(mine, key=lambda v: (mine[v], v))
                 usual = shares[common]
                 shift = (mine[common] - usual) / max((usual * (1 - usual)) ** 0.5, 1e-9)
                 telling = {"label": common, "share": mine[common], "usual": usual}
                 entry["groups"].append({"value": telling, "difference": shift})
+            # Every group has its own most common label. To compare groups, they must be asked about the same one.
+            telling = max(entry["groups"], key=lambda g: abs(g["difference"]))["value"]["label"]
+            usual = shares[telling]
+            mine = [float((text.filter(rows) == telling).mean() or 0.0) for rows in inside]
+            spread = max((usual * (1 - usual)) ** 0.5, 1e-9)
+            entry["compared"] = {
+                "label": telling,
+                "shares": mine,
+                "usual": usual,
+                "differences": [(share - usual) / spread for share in mine],
+            }
         columns.append(entry)
     groups = []
     for g in range(k):

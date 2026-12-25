@@ -78,22 +78,25 @@ g["result"]["groups"]  # size of each group and what sets it apart
 p.save_result(g, "passenger groups")  # every row with its group, as a new table
 ```
 
-- **Groups always come out, also from noise.** Read two numbers first. *Silhouette* says how clear the groups are; compare it with the one for shuffled data. *Stability* says if the same groups return when other rows are used: 1 is identical, 0 is chance. A note warns when either is poor.
+- **Groups always come out, also from noise.** Read two numbers first. *Silhouette* says how clear the groups are; compare it with the one for shuffled data and the one for a single stretched cloud without groups. *Stability* says if the same groups return when other rows are used: 1 is identical, 0 is chance. A note warns when either is poor.
 - `method="gaussian_mixture"` allows stretched and overlapping groups and gives each row a probability. It picks the number of groups by BIC.
 - Group 1 is the largest. Numbers do not keep their meaning when you search again.
-- Columns with the role target, id, group, time or ignore are left out. Name `features` to choose yourself: the groups depend on it more than on the method.
+- Columns with the role target, id, group, time or ignore are left out, and so are columns whose name ends in "id". Name `features` to choose yourself: the groups depend on it more than on the method.
 
 **Find unusual rows.** You choose the share, because the data cannot say how many rows are wrong.
 
 ```python
 u = p.find_unusual("passengers", share=0.02)
 u["result"]["top"]  # the most unusual rows and the columns that make them stand out
-p.explain_row(u, id=259)  # one row in full; also with table="new", or "odd@1" for a registered version
+p.explain_row(
+    u, row=259
+)  # one row in full, or id=... when a column has the role id; also with table="new", or "odd@1" for a registered version
 ```
 
 - The standard method measures the distance from the average row and knows which columns move together, so it also finds a normal weight with an impossible height. Many extreme rows can hide each other: remove the obvious ones and look again.
 - `method="isolation_forest"` makes no assumption about the shape of the data, but misses more when there are many yes/no and label columns. Neither method finds rows that lie between two groups.
 - Unusual is not the same as wrong.
+- A saved group or score that was worked out from the column you want to predict is never used as an input: it would give the answer away.
 
 **Ask in SQL.** Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes.
 
@@ -260,7 +263,7 @@ p.explain_row(a, id=12)  # or row=12, or table="new" for new rows
 p.partial_dependence(a, "Age")  # the average prediction as one column changes
 ```
 
-For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Boosted trees use the values that LightGBM or XGBoost compute. A random forest for two classes is explained in chances instead of log-odds. For an SVM with curves, a neural network, a stack and a random forest with three or more classes the values are estimated against 24 typical rows: they still add up exactly, but the credit of one column is approximate. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `lowcodeml explain 1 --id 12` and `lowcodeml effect 1 Age`.
+For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Boosted trees use the values that LightGBM or XGBoost compute. A random forest for two classes is explained in chances instead of log-odds. For an SVM with curves, a neural network, a stack and a random forest with three or more classes the values are estimated against 24 typical rows: they still add up exactly, but the credit of one column is approximate. Slow models get fewer sample rows, and the result says so. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `lowcodeml explain 1 --id 12` and `lowcodeml effect 1 Age`.
 
 **Explain the whole model.**
 
@@ -325,6 +328,8 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 
 **Read the scores.** `mase` below 1 means the forecast is off by less than the usual change from one season to the next. `wape` is the total error as a share of the total. The shaded range is made to hold the real value 8 times in 10; its width comes from the errors in the validation windows.
 
+- `time_pattern` calls something a season only when it repeats more than chance alone would. Averages per month of three years of noise also differ.
+- A short history, or one series that stops before the others, gives a note with the forecast.
 - When swings grow with the level, train with `log_target=True`.
 - The models know only past values and the calendar. A price or a promotion is not used.
 - Table steps also apply to a new history, so a formula may use the target here.
@@ -342,9 +347,11 @@ lowcodeml model check survival@1
 lowcodeml model promote survival@1 --by you --reason "first release"
 ```
 
-`check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `lowcodeml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further.
+`check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `lowcodeml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
 
-**Groups and unusual rows as a model.** Register, promote, score, serve, stream, export and check drift with the same commands. There is no test score, so the gates differ: stable when learned from other rows, clearer than in shuffled data (groups), and a warning that a new version gives the group numbers or scores a new meaning. The output has the group with `group_probability` or `group_distance`, or `unusual` with `unusual_score`. The limit stays the one that was learned, so more flagged rows than before is itself a signal.
+A name stands for one question: a run that predicts something else needs a new name.
+
+**Groups and unusual rows as a model.** Register, promote, score, serve, stream, export and check drift with the same commands. There is no test score, so the gates differ: stable when learned from other rows, clearer than in shuffled data and than in one cloud without groups (groups), and a warning that a new version gives the group numbers or scores a new meaning. The output has the group with `group_probability` or `group_distance`, or `unusual` with `unusual_score`. The limit stays the one that was learned, so more flagged rows than before is itself a signal.
 
 **Move a model.** `lowcodeml model package survival@production --out survival.lcml` writes one file. On the other machine, `lowcodeml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. LightGBM models are also checked line by line before LightGBM reads them. Still, open models only from people you trust: XGBoost models do not get that check. A model with its own `steps.py` runs only with `--allow-code`.
 
@@ -368,7 +375,9 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 
 There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `LOWCODEML_API_KEY`. `lowcodeml model dockerfile` prints a Dockerfile.
 
-**Check drift.** `lowcodeml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`.
+**Check drift.** `lowcodeml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
+
+**Follow a stream.** `lowcodeml stream` ends with its totals. `unseen_values` counts, per column, the labels that the model never saw in training: a rising number means that the source changed.
 
 **Trace a prediction file.** `lowcodeml lineage scored.csv` goes back to the model, the approval, the split and the training file.
 

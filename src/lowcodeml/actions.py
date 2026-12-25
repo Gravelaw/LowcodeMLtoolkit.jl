@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import functools
 import inspect
+import json
 import shutil
 import tempfile
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -220,6 +222,29 @@ def _load_statistics() -> None:
         import statsmodels.api  # noqa: F401
 
 
+# The Model page asks for these each time it opens a run, and for a large model they take a while. The rows a run
+# learned from never change, so neither does the answer.
+_KEPT = {"explain_rows", "importance"}
+_answers: OrderedDict[str, tuple[threading.Lock, list]] = OrderedDict()
+_ANSWERS = threading.Lock()
+
+
+def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any:
+    """Work an answer out once. Whoever asks for the same while it is worked out waits for it."""
+    run = training.get_run(store, params["run_id"])
+    made = (store.path / "runs" / run["id"] / "run.json").stat().st_mtime_ns
+    key = json.dumps([str(store.path), made, name, {**params, "run_id": run["id"]}], sort_keys=True)
+    with _ANSWERS:
+        lock, answer = _answers.setdefault(key, (threading.Lock(), []))
+        _answers.move_to_end(key)
+        while len(_answers) > 32:
+            _answers.popitem(last=False)
+    with lock:
+        if not answer:
+            answer.append(work())
+        return answer[0]
+
+
 def run_action(store: Store, name: str, params: dict, progress: Progress | None = None) -> Any:
     function = BACKGROUND.get(name) or IMMEDIATE.get(name)
     if function is None:
@@ -230,6 +255,8 @@ def run_action(store: Store, name: str, params: dict, progress: Progress | None 
         raise PipelineError(f"{name}: {error}.", "usage") from error
     if name in _STATISTICS:
         _load_statistics()
+    if name in _KEPT and not params.get("table"):
+        return _kept(store, name, params, lambda: function(store, **params))
     if "progress" in inspect.signature(function).parameters:
         return function(store, progress=progress or training.silent, **params)
     if progress:

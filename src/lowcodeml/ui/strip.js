@@ -14,6 +14,8 @@ export function nextStep(app) {
   const runs = view.runs.filter((r) => r.split === view.split.id && r.model !== "baseline");
   if (!runs.length) return ["Train a model", app.address("model")];
   if (view.models.some((m) => m.production)) return null;
+  const waiting = runs.find((r) => view.models.some((m) => m.versions.some((v) => v.run === r.id && !v.test)));
+  if (waiting && view.split.rows.test) return [`Score the test rows with run ${waiting.id} before you promote it`, app.address("model", { run: waiting.id })];
   if (view.models.length) return ["Promote a version", app.address("deploy")];
   if (runs.length === 1) return ["Train a second model to compare", app.address("model")];
   const scored = view.split.evaluations.find((e) => e.scores && runs.some((r) => r.id === e.run));

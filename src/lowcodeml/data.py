@@ -7,6 +7,7 @@ import csv
 import glob
 import hashlib
 import io
+import re
 import sqlite3
 import tempfile
 import uuid
@@ -622,6 +623,14 @@ def origins(meta: dict) -> dict[str, list[str]]:
 def found_columns(meta: dict) -> dict[str, list[str]]:
     """Columns that a search for groups or unusual rows added, each with the columns it was worked out from."""
     return meta["source"].get("found", {})
+
+
+_NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$")
+
+
+def names_rows(column: str) -> bool:
+    """Whether a column called this, such as customer_id, only tells rows apart. The browser asks the same."""
+    return bool(_NAMES_ROWS.search(column))
 
 
 def outdated(store: Store, table: str, seen: frozenset[str] = frozenset()) -> list[str]:

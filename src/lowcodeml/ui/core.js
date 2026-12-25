@@ -19,6 +19,9 @@ function fill(node, props, children) {
   return node;
 }
 
+/** Whether a column called this, such as customer_id, only tells rows apart. `names_rows` in data.py asks the same. */
+export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$/.test(column);
+
 // ---- requests
 
 const fromAddress = new URLSearchParams(location.hash.slice(1)).get("token");

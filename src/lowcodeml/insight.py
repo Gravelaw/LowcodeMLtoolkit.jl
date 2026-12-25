@@ -30,7 +30,6 @@ CENTER = "explain.json"  # beside a model: the average row, or some typical rows
 TYPICAL_ROWS = 24  # rows that stand in for "column unknown" where SHAP values are estimated
 MAX_ESTIMATED = 5000  # rows whose SHAP values can be estimated in one go
 QUICK_ROWS = 150  # estimated rows behind a chart
-ORDER_ROUNDS = 2  # random orders per typical row; fixed, so that a row gets the same reasons in any batch
 TREE_WORK = 20_000_000  # leaves times rows that exact SHAP values of trees may visit for a chart: seconds
 
 
@@ -674,9 +673,10 @@ def _estimate(fitted: dict, frame: pl.DataFrame, center: dict) -> Explained:
     m, d = typical.height, len(names)
     pool = pl.concat([frame.select(names), typical.select(names)])
     rng = np.random.default_rng(0)
-    ranks = np.array([np.argsort(rng.permutation(d)) for _ in range(m * ORDER_ROUNDS)])
+    # One order per typical row, whatever the number of rows, so a row gets the same reasons in any batch.
+    ranks = np.array([np.argsort(rng.permutation(d)) for _ in range(m)])
     ranks = np.concatenate([ranks, d - 1 - ranks])  # an order and its reverse cancel much of the noise
-    behind = np.tile(np.arange(m), 2 * ORDER_ROUNDS)  # the typical row of each order
+    behind = np.tile(np.arange(m), 2)  # the typical row of each order
 
     predicted, unseen = core.predict_pipeline(fitted, frame)
     ends, begins = _totals(fitted, predicted), _totals(fitted, core.predict_pipeline(fitted, typical)[0])

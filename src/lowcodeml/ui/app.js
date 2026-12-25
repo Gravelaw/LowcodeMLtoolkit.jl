@@ -152,11 +152,18 @@ async function resume(id) {
 }
 
 /** Find a page, table, column or run by typing part of its name. */
+/** Words people look for, and where the answer is. The last one names the purpose a project needs for it. */
+const FEATURES = [
+  ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
+  ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }],
+  ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Drift", "deploy", {}],
+];
 function jump() {
   if (!app.id || document.querySelector("dialog")) return;
   const places = [
     ...(Object.keys(app.view.tables).length ? [["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
     ["page", "Disk space", app.address("data", { view: "space" })],
+    ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.address(page, query)]) : []),
     ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.address(key)]),
     ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
     ...[...app.view.runs, ...app.view.patterns].map((r) => ["run", `${r.id} ${r.label}`, app.runAddress(r)]),
@@ -229,7 +236,10 @@ async function projectPage() {
   };
 }
 
-addEventListener("hashchange", () => show());
+addEventListener("hashchange", () => {
+  for (const box of document.querySelectorAll("dialog[open]")) box.close(); // it belongs to the page that is left
+  show();
+});
 addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();

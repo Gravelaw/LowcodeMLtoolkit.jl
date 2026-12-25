@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { button, checks, copyTable, copyText, facts, field, fold, form, h, input, list, notice, num, pText, pct, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
+import { button, checks, copyTable, copyText, facts, field, fold, form, h, input, list, namesRows, notice, num, pText, pct, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
 import { cleanDialog } from "./pages-clean.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, chart, heatmap, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
@@ -40,7 +40,7 @@ export async function explorePage(app) {
 
 function columnsOf(info) {
   // Numbers that only name a row are never a sensible first choice, so they go last.
-  const name = (c) => info.roles[c] === "id" || /(^|[^a-z])id$|[a-z](Id|ID)$/.test(c);
+  const name = (c) => info.roles[c] === "id" || namesRows(c);
   const last = (names) => [...names.filter((c) => !name(c)), ...names.filter(name)];
   const kind = (c) => info.types[c], typed = Object.keys(info.types);
   const target = (names) => [...names.filter((c) => info.roles[c] === "target"), ...names.filter((c) => info.roles[c] !== "target")];
@@ -87,6 +87,7 @@ function chartForm({ app, name, columns, holder }) {
 const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Median", min: "Lowest", max: "Highest", unique: "Different values" };
 const sentence = (text) => text[0].toUpperCase() + text.slice(1);
 const byWords = (g) => g.replace(/:(\w+)$/, " by $1");
+const byTitle = (g) => g.replace(/^(.*):(\w+)$/, (_, name, period) => (name.toLowerCase() === period ? name : `${period} of ${name}`));
 function summaryForm(app, name, columns) {
   const groups = [...columns.dates.flatMap((d) => ["month", "week", "day", "quarter", "year"].map((p) => `${d}:${p}`)), ...columns.labels];
   const pairs = groups.map((g) => [g, byWords(g)]);
@@ -97,7 +98,7 @@ function summaryForm(app, name, columns) {
     const plain = how.value === "rows";
     which.hidden = plain;
     const r = await app.act("summarize", { table: name, by: [by.value, then.value].filter(Boolean), how: how.value, value: plain ? null : value.value, where: where() });
-    const measure = plain ? "Number of rows" : `${HOW[how.value]} of ${value.value}`, title = `${measure} by ${r.by.map(byWords).join(" and ")}`;
+    const measure = plain ? "Number of rows" : `${HOW[how.value]} of ${value.value}`, title = `${measure} by ${r.by.map(byTitle).join(" and ")}`;
     const rows = r.rows.map((row) => ({ label: r.by.map((b) => (row[b] === true ? "yes" : row[b] === false ? "no" : row[b] ?? "(missing)")).join(", "), value: row[r.measure], tip: `${num(row[r.measure])}${plain ? "" : `\n${num(row.rows)} rows`}` }));
     const data = { columns: r.columns.map((key) => ({ key, num: typeof r.rows[0]?.[key] === "number" })), rows: r.rows };
     const note = [sentence(r.scope.note), !plain && `Over all these rows: ${num(r.overall)}`, r.groups > 30 && !r.ordered_by_time && `The chart shows the first 30 of ${num(r.groups)} groups`, r.groups > r.rows.length && `The table shows ${r.rows.length} of ${num(r.groups)}`].filter(Boolean).join(". ") + ".";
@@ -142,7 +143,7 @@ function columnChoice(options, usual) {
 const mapNote = (r, more) => [more, sentence(r.scope.note) + ".", ...r.notes].join(" ");
 
 function togetherForm(app, name, columns) {
-  const { roles } = app.view.tables[name], plain = (c) => !["id", "ignore"].includes(roles[c]);
+  const { roles } = app.view.tables[name], plain = (c) => !["id", "ignore"].includes(roles[c]) && (roles[c] || !namesRows(c));
   const holder = h("div");
   let chosen;
   const offer = () => {
@@ -168,7 +169,7 @@ function togetherForm(app, name, columns) {
 
 function groupMapForm(app, name, columns) {
   const { roles } = app.view.tables[name], by = select(columns.labels, columns.labels[0]);
-  const [chosen, box] = columnChoice([...new Set([...columns.values, ...columns.dates])], columns.values.filter((c) => !["id", "ignore"].includes(roles[c]))), [where, whereBox] = whereField();
+  const [chosen, box] = columnChoice([...new Set([...columns.values, ...columns.dates])], columns.values.filter((c) => !["id", "ignore"].includes(roles[c]) && (roles[c] || !namesRows(c)))), [where, whereBox] = whereField();
   const draw = async () => {
     const picked = chosen()?.filter((c) => c !== by.value) ?? null;
     if (picked && !picked.length) throw new Error("Tick a column other than the one that makes the groups.");
