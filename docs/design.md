@@ -1,6 +1,6 @@
 # Design rules of the workbench
 
-The owner asked on 2026-12-25 to look at the design from the collection on [principles.adactio.com](https://principles.adactio.com/). It holds dozens of lists that contradict each other, written for posters, streets and web standards too. We use five of them, because they are about what this app is: a tool for people who are not programmers, with their own data, in which a wrong conclusion is easy to reach.
+The owner asked on 2026-12-25 to look at the design from the collection on [principles.adactio.com](https://principles.adactio.com/). It holds dozens of lists that contradict each other, written for posters, streets and web standards too. We use five of them in full, because they are about what this app is: a tool for people who are not programmers, with their own data, in which a wrong conclusion is easy to reach.
 
 | List | Why it fits here |
 | --- | --- |
@@ -10,6 +10,14 @@ The owner asked on 2026-12-25 to look at the design from the collection on [prin
 | Lou Downe, 15 principles of good service design | A beginner has to reach the end: no dead ends, no earlier knowledge needed |
 | Inclusive Design Principles, with WCAG 2.1 AA | Keyboard, screen reader, large text and strong contrast are ways of working, not extras |
 
+A second review on 2026-12-25 tried to prove that the app breaks the whole collection. It found that none of the five takes anything away, and added three single principles:
+
+| Principle | From | Rule |
+| --- | --- | --- |
+| Do less | Government Digital Service, Dieter Rams | A new control or notice names the one it replaces |
+| Decide, then let people change it | Medium, Android | A default is a sound answer that can be used as it is, and it is named by its real value. It is never a first item of a list by accident |
+| Say it once, and let it travel | MOO, Josh Clark | A caution stands beside the result it is about and goes with it into the report, not on another page |
+
 Left out on purpose: lists that ask for surprise and delight (Android, Mapbox). Surprises cost trust in a tool for numbers.
 
 ## What follows from them
@@ -17,7 +25,7 @@ Left out on purpose: lists that ask for surprise and delight (Android, Mapbox). 
 | Principle | Rule | How |
 | --- | --- | --- |
 | Protect users' work | What somebody typed or chose stays until they save it or throw it away | `kept` in `core.js` for a form with its answer; `unsaved` in `pages-data.js`; Escape asks once in a filled dialog |
-| Track state | A page that is drawn again keeps the scroll place, the order of a table and the keyboard focus. Back returns to the same place | Draw through `steady`; give a table an `order` |
+| Track state | A page that is drawn again keeps the scroll place, the order of a table and the keyboard focus. Back returns to the same place | Draw through `steady`, which keeps the place; `mend` in `core.js` gives the focus back by itself; give a table an `order` |
 | Visible state | After every save the page says what was saved, in which table, how many rows are left and how to undo it. A table shows its size before and after its fixes | `savedWords`, `changesList` and `whereDialog` in `pages-saved.js` |
 | Latency reduction | A click shows within a tenth of a second. Change only the line that changed | `again(row)` of a table |
 | Keep users in control | When the app is gone, say so and say what to do. Work in another tab can be followed in the title of the tab | `connection` in `core.js` |
@@ -30,4 +38,5 @@ Left out on purpose: lists that ask for surprise and delight (Android, Mapbox). 
 | Users set their own workspace | Every pane folds and stays folded: the menu, the left panel, its steps and the parts of an answer. Folding is never needed to reach the main button | `split`, `step` and `section` in `core.js` bring it along; a folded step says what was chosen (third argument of `step`) |
 | Conserve attention | Buttons of a chart are quiet until the reader turns to it | `charts.css` |
 | Smart organization reduces cognitive load | Nobody scrolls through 295 names. A long list has a search, many columns have the column picker. A choice in the left panel shows what is chosen and opens the rest as cards; `picks` is for a few cards in a dialog | `select` and `choice` in `core.js`, `columnPicker` in `columns.js` |
+| Everybody hears the outcome | The end of a long step, an error and a changed answer are said in one short sentence. Charts and tables are never read out by themselves | `tell` in `core.js`; no `aria-live` around answers |
 | Great design is invisible | Movement is short, only shows where something came from, and is off for people who ask their computer for less movement | the end of `style.css` |

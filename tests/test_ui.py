@@ -2469,6 +2469,8 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     page.goto(f"{home}/explore?table=t")
     page.get_by_role("button", name="Zoom in").first.click()
     page.locator(".chart-box").first.get_by_role("button", name="Add to report").dblclick()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+    page.locator(".chart-box").first.get_by_role("button", name="Add to report").click()
     expect(page.locator("#toasts")).to_contain_text("already in the report")
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
     p.steps("t", [{"op": "filter", "formula": "score > 2"}])
