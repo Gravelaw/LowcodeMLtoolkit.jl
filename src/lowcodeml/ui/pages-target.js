@@ -1,8 +1,9 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { button, busy, dialog, field, h, num, plural, problem, progress, select, tell, toast } from "./core.js";
+import { busy, button, dialog, field, h, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { splitForm } from "./pages-model.js";
-import { factsOf } from "./pages-data.js";
+import { factsOf, QUICK } from "./pages-data.js";
+import { cleanDialog, cleanFirst, foundWords, lookThrough } from "./pages-clean.js";
 
 const PURPOSE = { classification: "an outcome or a category", regression: "a number", forecasting: "the next days, weeks or months" };
 /** Uses that are not inputs, because the column has another job. */
@@ -37,7 +38,7 @@ export function leakQuestions(goal, found, yes, no) {
 export function targetDialog(app, name, at = "target") {
   const ahead = app.view.task === "forecasting", box = h("div", { class: "form" });
   const leaving = h("div", { class: "row leaving" });
-  const { box: frame, close } = dialog(`Choose what to predict from ${name}`, box, [() => leaving, () => button("Close", () => frame.mayClose() && close())]);
+  const { box: frame, close } = dialog(`Choose what to predict from ${name}`, box, []);
   const { mayClose } = frame;
   /** Say once what is not saved, for the button, for Escape and for a step back. */
   frame.mayClose = (words) => {
@@ -51,6 +52,7 @@ export function targetDialog(app, name, at = "target") {
     tell(leaving.firstChild.textContent);
     return false;
   };
+  const leave = () => void (frame.mayClose() && close());
   const forgive = () => leaving.replaceChildren(); // it was changed again, or saved
   for (const kind of ["input", "change"]) box.addEventListener(kind, forgive);
   frame.classList.add("large");
@@ -93,7 +95,7 @@ export function targetDialog(app, name, at = "target") {
         free();
       }
     }, "main");
-    return { next, node: (...more) => h("div", { class: "onward" }, h("div", { class: "row" }, next, more), said) };
+    return { next, node: (...more) => h("div", { class: "onward" }, leaving, h("div", { class: "row" }, next, button("Close", leave), more), said) };
   }
   const outdates = () => app.view.split?.table === name && !app.view.split.stale && h("small", null, "Test rows are already set aside. After a change here you have to set them aside again.") || "";
 
@@ -115,7 +117,7 @@ export function targetDialog(app, name, at = "target") {
       go("inputs");
     });
     const about = (c) => {
-      const f = facts.get(c), type = (info.types[c] ?? "calculated").replaceAll("_", " ");
+      const f = facts.get(c), type = typeWords(info.types[c] ?? "calculated");
       if (!f) return type;
       return f.unfit_target ? `not possible: ${f.unfit_target}` : [type, `${plural(f.unique, "different value")}${f.top && f.unique <= 4 ? ` (${f.top.map((t) => t.value).join(", ")})` : ""}`, f.missing > 0 && `${f.missing_pct.toFixed(1)}% blank`].filter(Boolean).join(", ");
     };
@@ -256,15 +258,29 @@ export function targetDialog(app, name, at = "target") {
 
   // ---- 3: the test rows
 
-  async function rows(body) {
+  async function rows(body, here) {
     const now = app.view.split?.table === name && !app.view.split.stale ? app.view.split : null;
-    body.replaceChildren(h("p", null, ahead ? "The last periods are locked away. At the end you forecast them once and see how good the model really is." : "Some rows are locked away. At the end you predict them once and see how good the model really is, on rows it has never seen."),
-      now && h("p", null, `Now ${num(now.rows.test)} rows are set aside. Setting rows aside again makes a new choice.`) || "",
-      splitForm(app, name, table(), () => {
+    const aside = splitForm(app, name, table(), () => {
+      close();
+      app.reload();
+      toast("The test rows are set aside. Next: train a model.", false, app.address("model"));
+    }), found = h("div"), look = async (say) => {
+      await lookThrough(app, name, say);
+      if (here() && cleanFirst(app, name)) found.replaceChildren(notice("warn", `${foundWords(app, name)} Clean first: after a change you have to set test rows aside again.`, button("Look at them", () => {
         close();
-        app.reload();
-        toast("The test rows are set aside. Next: train a model.", false, app.address("model"));
-      }));
+        cleanDialog(app, name);
+      })));
+    };
+    aside.querySelector(".go").append(button("Close", leave));
+    aside.querySelector(".go").classList.add("onward");
+    if (table().rows <= QUICK || foundWords(app, name)) look().catch(() => {}); // the dialog for cleaning says what went wrong
+    else {
+      const { node, say } = progress();
+      found.append(button("Look for problems before you go on", () => look(say), "text"), node);
+    }
+    body.replaceChildren(found, h("p", null, ahead ? "The last periods are locked away. At the end you forecast them once and see how good the model really is." : "Some rows are locked away. At the end you predict them once and see how good the model really is, on rows it has never seen."),
+      now && h("p", null, `Now ${num(now.rows.test)} rows are set aside. Setting rows aside again makes a new choice.`) || "",
+      aside);
   }
   go(at !== "target" && targetOf(table()) ? at : "target");
 }

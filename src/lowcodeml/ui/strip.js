@@ -2,6 +2,7 @@
 import { h, num, plural } from "./core.js";
 import { brief } from "./columns.js";
 import { icon } from "./icons.js";
+import { cleanFirst } from "./pages-clean.js";
 import { beatsSimple, bestOf, tooBold } from "./pages-model.js";
 import { scoreWords } from "./scores.js";
 
@@ -19,7 +20,7 @@ export function nextStep(app, shown) {
   if (!table) return ["Choose what to predict", app.address("data", { table: shown ?? names[0], choose: "target" })];
   if (view.task === "forecasting" && !Object.values(view.tables[table]?.roles ?? {}).includes("time")) return ["Choose the date column", app.address("data", { table, choose: "inputs" }), { table }];
   const step = (words, does, run, said) => [words, app.address("model", { run }), { table, does, run, said }];
-  if (!view.split || view.split.stale) return step("Set test rows aside", "split");
+  if (!view.split || view.split.stale) return cleanFirst(app, table) ?? step("Set test rows aside", "split");
   const runs = view.runs.filter((r) => r.split === view.split.id && r.model !== "baseline");
   if (!runs.length) return step("Train a model", "train");
   if (view.models.some((m) => m.production)) return null;
@@ -73,7 +74,7 @@ export function strip(app, table) {
   const by = [...new Set(looks.map((e) => e.run))].join(" and ");
   const locked = !test ? "no test rows set aside" : looks.length ? `${num(test)} test rows, opened ${looks.length === 1 ? "once" : `${looks.length} times`}, by run ${by}` : `${num(test)} test rows, locked`;
   const early = ["time", "horizon"].includes(split.settings.strategy), word = split.settings.strategy === "horizon" ? "window" : "fold"; // these never validate their earliest block
-  const parts = folds.map((n, i) => h("span", { class: "fold", style: { flex: String(n) } }, early && !i ? "history" : `${word} ${early ? i : i + 1}`));
-  const left = split.stale ? h("span", { class: "warn" }, "This split is out of date: the table changed after it was made") : `${plural(dev, "row")} to learn from${split.excluded ? `, ${num(split.excluded)} without a target left out` : ""}`;
+  const parts = folds.map((n, i) => h("span", { class: "fold", style: { flex: String(n) } }, h("span", null, early && !i ? "history" : String(early ? i : i + 1))));
+  const left = split.stale ? h("span", { class: "warn" }, "This split is out of date: the table changed after it was made") : `${plural(dev, "row")} to learn from, in ${plural(folds.length - (early ? 1 : 0), word)}${split.excluded ? `, ${num(split.excluded)} without a target left out` : ""}`;
   return bar(left, locked, parts, test > 0 && h("span", { class: `test ${looks.length ? "open" : ""}`, style: { flex: String(test) } }, icon("lock", 15), h("span", null, looks.length ? "Test rows, opened" : "Test rows, locked")));
 }

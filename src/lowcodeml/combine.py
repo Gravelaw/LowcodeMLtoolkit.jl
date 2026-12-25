@@ -48,6 +48,7 @@ EACH = 5  # with repeated rows, this many of each are shown, so that a sample ha
 ALIKE = 0.7  # tables of one kind share at least this part of their columns
 EXAMPLES = 5
 TOO_MANY = 100_000_000
+_GOES_ON = ("total", "lowest", "highest", "most_common")  # summaries that stay the same one table further
 _NR = '"__nr"'  # no column of a table can start with two underscores
 Progress = Callable[[str, float | None], None]
 
@@ -670,6 +671,20 @@ class _Table:
             self.wide = dict(zip(result.columns, map(_kind, result.types), strict=True))
         self.steady = not any(link.repeated or link.recipe["keep"] == "matching" for link in self.links)
 
+    def passed(self) -> dict[str, str | None]:
+        """The columns that the links add, each with the summary that goes on with it: a total of totals is a total,
+        and an average of them would be no figure anybody asked for. None: a plain value of another table."""
+        out: dict[str, str | None] = {}
+        for link in self.links:
+            before = {} if link.repeated else link.other.passed()  # a repeated total would count twice
+            for name, column, how in link.added:
+                if column is None:
+                    how = "total"  # the number of rows
+                elif how is None:
+                    how = before.get(column)
+                out[name] = how
+        return out
+
     def rows(self) -> str:
         """A query for all rows, with the columns that the links add."""
         if self.links:
@@ -844,13 +859,20 @@ class _Link:
             ).fetchall()[0]
             own = {c for c, n in zip(ids, different, strict=True) if n > 0.8 * rows}
         out: dict[str, list[str]] = {}
+        passed = self.other.passed()
         for column, kind in self.right.items():
-            if column in used or column in own:
+            if column in used:
                 continue
-            if _is_id(column):
+            if passed.get(column) in _GOES_ON:
+                out[column] = [passed[column]]
+            elif column in own:
+                continue
+            elif _is_id(column):
                 out[column] = ["different"]
             elif kind in ("number", "yes/no"):
                 out[column] = ["average"]
+            elif column in passed and kind == "text":  # it was chosen, so it does not disappear on the way
+                out[column] = ["most_common"]
         self.codes = self._maybe_codes([c for c, m in out.items() if m == ["average"]])
         return out | {c: ["most_common"] for c in self.codes}
 
@@ -1079,7 +1101,7 @@ class _Link:
         """New columns: their name, the column they come from and the summary. No column means the row count."""
         if self.recipe["repeats"] == "summary":
             return [(f"number_of_{self.other.ending}", None, None)] + [
-                (f"{measure}_{column}", column, measure)
+                (self._called(column, measure), column, measure)
                 for column, measures in self.recipe["measures"].items()
                 for measure in measures
             ]
@@ -1089,6 +1111,31 @@ class _Link:
             if column not in self.right:
                 raise PipelineError(f"{self.other.label} has no column named '{column}'.", "column_missing")
         return [(column, column, None) for column in chosen]
+
+    def _called(self, column: str, measure: str) -> str:
+        """total_price, also for the total of the column total_price that another link made."""
+        same = measure in ("total", "lowest", "highest") and self.other.passed().get(column) == measure
+        return column if same else f"{measure}_{column}"
+
+    def lost(self) -> str | None:
+        """Columns that were chosen in a table behind this one and end here, because no summary uses them."""
+        if self.recipe["repeats"] != "summary":
+            return None
+        gone = [
+            (name, link.other.label)
+            for link in self.other.links
+            for name, *_ in link.added
+            if name not in self.recipe["measures"] and name in self.right
+        ]
+        if not gone:
+            return None
+        names, tables = [n for n, _ in gone], list(dict.fromkeys(t for _, t in gone))
+        few = names if len(names) < 6 else [*names[:4], f"{len(names) - 4} more"]
+        other = self.other.label
+        return (
+            f"{_and(few)} of {_and(tables)} {'is' if len(names) == 1 else 'are'} not in the result, because one row of "
+            f"{self.base} can have many. Choose a summary under {other}, or start from {other}."
+        )
 
     def summary(self, source: str) -> str:
         lines = [f"{k} AS key{i}" for i, k in enumerate(self.keys(1), 1)]
@@ -1207,6 +1254,7 @@ class _Columns:
         else:
             sentence = f"The result has {size}. {base} has {_count(own)}."
         warnings = [w for i in sorted(self.found) for w in self.found[i].warnings()]
+        warnings += [w for i in sorted(self.found) if (w := self.found[i].lost())]
         if lost:
             names = _and([self.others[i].label for i in lost])
             one = len(lost) == 1

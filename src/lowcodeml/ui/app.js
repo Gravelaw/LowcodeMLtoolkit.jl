@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { addData } from "./pages-add.js";
@@ -247,24 +247,28 @@ function bar() {
       button([icon("plus", 16), h("span", null, "Add data…")], () => addData(app), "side", side("Add data…"))),
     h("div", { class: "tail" }, id && [
       h("div", { id: "jobs" }),
-      button([icon("search"), h("span", null, "Search"), h("kbd", { "aria-hidden": "true" }, "Ctrl K")], jump, "side", { "aria-keyshortcuts": "Control+K", ...side("Search (Ctrl+K)") }),
-      link(app.address("data", { view: "space" }), [icon("disk"), h("span", null, "Disk space")], app.page === "data" && app.query.view === "space", "side", side("Disk space"))],
+      button([icon("search"), h("span", null, "Search"), h("kbd", { "aria-hidden": "true" }, "Ctrl K")], jump, "side", { "aria-keyshortcuts": "Control+K", title: "Search (Ctrl+K)" }),
+      link(app.address("data", { view: "space" }), [icon("disk"), h("span", null, "Disk space")], app.page === "data" && app.query.view === "space", "side", { title: "Disk space" })],
     button([icon(dark ? "sun" : "moon"), h("span", null, dark ? "Light colours" : "Dark colours")], () => {
       const next = dark ? "light" : "dark";
       document.documentElement.dataset.theme = next;
       localStorage.setItem("theme", next);
       bar();
       top.querySelector(".tail > :last-child").focus();
-    }, "side", side(dark ? "Light colours" : "Dark colours"))),
+    }, "side", { title: dark ? "Light colours" : "Dark colours" })),
   ].filter(Boolean));
-  const list = top.querySelector(".tables ul"), here = list?.querySelector("[aria-current]")?.parentElement;
+  const list = top.querySelector(".tables ul");
   if (list) list.scrollTop = scrolled;
-  if (here) { // keep the open table in sight, in the menu and in the line it becomes on a small screen
-    const below = here.offsetTop - list.offsetTop;
-    if (below < list.scrollTop || below + here.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = below - 40;
-    list.parentElement.scrollLeft = here.offsetLeft - 60;
-  }
-  working();
+  working(); // first, because its line takes room from the list
+  showTable();
+}
+/** Keep the open table in sight, in the menu and in the line it becomes on a small screen. */
+function showTable() {
+  const list = document.querySelector("#top .tables ul"), here = list?.querySelector("[aria-current]")?.parentElement;
+  if (!here) return;
+  const below = here.offsetTop - list.offsetTop, room = list.clientHeight - here.offsetHeight;
+  if (below < list.scrollTop || below > list.scrollTop + room) list.scrollTop = below - Math.max(0, Math.min(40, room));
+  list.parentElement.scrollLeft = here.offsetLeft - 60;
 }
 app.bar = bar;
 let titled = document.title;
@@ -277,14 +281,17 @@ function working() {
     const words = `${going.title}: ${going.stage}${going.share == null ? "" : `, ${pct(going.share, 0)}`}`;
     const old = box.querySelector(".going");
     if (old) old.textContent = words;
-    else box.replaceChildren(h("span", { class: "going" }, words), button("Cancel", () => going.cancel(), "text"));
+    else {
+      box.replaceChildren(h("span", { class: "going" }, words), button("Cancel", () => going.cancel(), "text"));
+      showTable();
+    }
   } else if (!box.querySelector("#recent")) box.replaceChildren(...menu("recent", [icon("jobs"), h("span", null, "Jobs")], "Recent jobs", "side", recentJobs()));
 }
 jobs.changed = working;
 function recentJobs() {
   const box = h("div", null, "Nothing yet.");
   const load = async () => {
-    const found = (await get(`${app.home()}/jobs`)).filter((j) => j.kind !== "profile").slice(0, 10);
+    const found = (await get(`${app.home()}/jobs`)).filter((j) => !QUIET.has(j.kind)).slice(0, 10);
     if (found.length) box.replaceChildren(table([
       { key: "kind", label: "Job", render: (j) => (j.run && j.state === "succeeded" ? h("a", { href: app.runAddress({ id: j.run }) }, named(j)) : named(j)) }, { key: "created", label: "Started", render: (j) => when(j.created) },
       { key: "state", label: "State", wrap: true, render: (j) => h("span", { class: j.state === "failed" || j.state === "interrupted" ? "bad" : "" }, j.error ? `${j.state}: ${j.error.message}` : j.state) },
@@ -315,7 +322,7 @@ async function resume(id) {
   }
   for (const job of all) {
     // The page that shows a profile asks for it itself. Following it here too would draw the page again under the user's hands.
-    if (job.kind !== "profile" && ["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) {
+    if (!QUIET.has(job.kind) && ["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) {
       const title = named(job);
       follow(id, job, title).then(({ result }) => {
         toast(`${result ? "Done" : "Cancelled"}: ${title}.`, false, job.kind === "train" && result ? app.address("model", { run: result.id }, id) : null);

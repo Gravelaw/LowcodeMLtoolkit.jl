@@ -509,13 +509,13 @@ def step_columns(step: dict) -> set[str] | None:
     if op in ("derive", "filter"):
         return formula_columns(step["formula"])
     if op == "replace":
-        return {step["column"]}
+        return set(step.get("columns") or [step["column"]])
     return set(step.get("columns", [])) if op != "python" else None
 
 
 def only_for(step: dict, needed: set[str]) -> dict:
     """The part of a value step that concerns these columns, so that others need not be there."""
-    if step["op"] not in VALUE_STEPS:
+    if step["op"] not in VALUE_STEPS and not (step["op"] == "replace" and step.get("columns")):
         return step
     return {**step, "columns": [c for c in step["columns"] if c in needed]}
 
@@ -586,8 +586,8 @@ def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, c
                 df = filter_rows(df.lazy(), step["formula"]).collect()
             elif op == "replace":
                 old, new = list(step["values"]), list(step["values"].values())
-                column = pl.col(step["column"]).cast(pl.String)
-                df = df.with_columns(column.replace(old, new).alias(step["column"]))
+                changed = step.get("columns") or [step["column"]]
+                df = df.with_columns(pl.col(c).cast(pl.String).replace(old, new) for c in changed)
             elif op in VALUE_STEPS:
                 absent = [c for c in step["columns"] if c not in df.columns]
                 if absent:

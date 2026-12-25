@@ -714,7 +714,8 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Suggest cleaning", reads=True)
     async def suggest_cleaning(project: Project, table: Table, ctx: Context) -> dict:
         """Look for repeated rows, blanks, stand-ins for "unknown", different spellings and numbers kept as
-        text. `steps` go to set_table_steps, `types` and `roles` to set_columns. Ask the user before fixing."""
+        text. `steps` go to set_table_steps, `types` and `roles` to set_columns. Ask the user before fixing. A
+        finding without any of these is a question for the user. `limits` says what the search cannot see."""
         return await app.job(ctx, project, "suggest_cleaning", table=table)
 
     @app.tool("Suggest how to fill blanks", reads=True)
@@ -750,7 +751,7 @@ def _projects_and_data(app: Server) -> None:
             Field(
                 description='In order: {"op":"filter","formula":"Fare > 0"}, '
                 '{"op":"derive","name":"family","formula":"SibSp + Parch + 1"}, '
-                '{"op":"replace","column":"port","values":{"S":"Southampton"}}, {"op":"dedupe","columns":["id"]}, '
+                '{"op":"replace","column":"port","values":{"S":"Southampton"}} (or "columns":[...]), {"op":"dedupe","columns":["id"]}, '
                 '{"op":"fill","columns":["age"],"value":0}, {"op":"blank","columns":["age"],"values":[999],"below":0}, '
                 '{"op":"tidy","columns":["city"],"case":"title"}, {"op":"drop_missing","columns":["price"]}. '
                 "fill takes a fixed value; averages belong to the preparation"

@@ -1,5 +1,5 @@
 // Where a table is saved: what was changed since the import, the way back, and keeping a version of its own.
-import { blob, button, closer, copyText, dialog, facts, field, fold, form, get, h, input, list, notice, num, picks, plural, problem, save, select, size, table, tick, checkbox, toast, url, when } from "./core.js";
+import { blob, button, closer, copyText, dialog, facts, field, fold, form, get, h, input, list, notice, num, picks, plural, problem, save, select, size, table, tick, checkbox, toast, typeWords, url, when } from "./core.js";
 import { brief } from "./columns.js";
 import { describeStep } from "./pages-clean.js";
 
@@ -9,7 +9,6 @@ export function changesOf(info) {
   const unused = Object.keys(info.roles).filter((c) => info.roles[c] === "ignore");
   return { steps: info.steps, types, unused, count: info.steps.length + types.length, any: info.steps.length + types.length + unused.length > 0 };
 }
-const typeWords = (t) => t.replaceAll("_", " ");
 const sizeWords = (rows, columns) => `${plural(rows, "row")}, ${plural(columns, "column")}`;
 const widthOf = (info) => Object.keys(info.types).length + info.derived.length;
 /** The table before and after its fixes. Columns are named only when there are new ones. */

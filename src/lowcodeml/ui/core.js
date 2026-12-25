@@ -132,6 +132,9 @@ export const size = (bytes) =>
   bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 /** For a run whose rows were deleted under Disk space. */
 export const rowsGone = (run) => run.rows_deleted && notice("warn", "The rows behind this run were deleted to free up disk space. Its scores stay and it can still predict. Explanations from its own rows, the test score, registering and exporting may no longer work.");
+const SPELLED = { date_dmy: "date such as 25/07/2024", date_mdy: "date such as 07/25/2024", amount_comma: "amount such as 1.200,50" };
+/** The type of a column in words. */
+export const typeWords = (type) => SPELLED[type] ?? type.replaceAll("_", " ");
 export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
 
 // ---- keeping what somebody was doing
@@ -573,8 +576,10 @@ export function dialog(title, body, actions = [closer()]) {
   const opener = held, name = h("h2", { tabindex: -1 }, title), box = h("dialog", { "aria-label": title }, name, spoken(), body);
   const close = () => box.close();
   const row = box.querySelector("form > .go"); // Cancel belongs beside the button that sends the form
-  if (row) row.append(...actions.map((a) => a(close)));
-  else box.append(h("div", { class: "actions" }, actions.map((a) => a(close))));
+  if (row) {
+    row.append(...actions.map((a) => a(close)));
+    row.classList.add("onward"); // in sight below a long form, with the progress
+  } else if (actions.length) box.append(h("div", { class: "actions" }, actions.map((a) => a(close))));
   // Escape is easily pressed by mistake, so it asks once more when something was filled in.
   const filled = new Set();
   let warned = false;
@@ -620,8 +625,11 @@ function precision(values) {
 }
 const cell = (v) => (v == null ? h("i", null, "blank") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
 
-/** The edge fades where a table goes on to the right. */
-const beyond = (box) => box.classList.toggle("beyond", box.scrollWidth - box.clientWidth - box.scrollLeft > 4);
+/** The edge has a shadow where a table goes on to the right. A few hidden pixels hide nothing that must be read. */
+const beyond = (box) => {
+  box.classList.toggle("beyond", box.scrollWidth - box.clientWidth - box.scrollLeft > 24);
+  box.style.setProperty("--bar", `${box.offsetWidth - box.clientWidth}px`); // the shadow belongs beside the scrollbar, not under it
+};
 /** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. */
 const sizes = new ResizeObserver((seen) => {
   for (const { target: box } of seen) beyond(box);
@@ -630,10 +638,11 @@ const sizes = new ResizeObserver((seen) => {
 /**
  * columns: [{key, label, num, render, wrap, sort, head}]; sort: a key or a function of the row; head: this column names
  * the row, so it is read out with every other cell. Give each table a `label`, its name. `order` remembers
- * {key, down} for a table that is drawn again. The result has again(row), which draws one line anew, and
+ * {key, down} for a table that is drawn again. With `sorting`, the rows are a part of a larger table that somebody
+ * else sorts: every heading calls it with its key. The result has again(row), which draws one line anew, and
  * listed(), the rows in the order they have now.
  */
-export function table(columns, rows, { picked, label, more, order = {} } = {}) {
+export function table(columns, rows, { picked, label, more, order = {}, sorting } = {}) {
   const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : []) }));
   const body = h("tbody"), lines = new Map();
   let listed = rows;
@@ -650,6 +659,9 @@ export function table(columns, rows, { picked, label, more, order = {} } = {}) {
   const draw = (list) => body.replaceChildren(...(listed = list).flatMap(made));
   let first = rows;
   const heads = shown.map((c) => {
+    if (sorting) {
+      return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(c.label ?? c.key, () => sorting(c.key)));
+    }
     if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : c.label ?? c.key);
     const of = typeof c.sort === "function" ? c.sort : (r) => r[c.key];
     const sorted = (down) => {
@@ -707,6 +719,8 @@ export function save(content, name) {
 
 // ---- background jobs
 
+/** Jobs that a page starts by itself. */
+export const QUIET = new Set(["profile", "suggest_cleaning"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 /** Jobs that are still going, by id. The top bar draws them; `changed` and `words`, the name of a kind of job, are set by app.js. */
 export const jobs = { going: new Map(), changed: () => {}, words: (kind) => kind };
@@ -725,7 +739,7 @@ async function ahead(project, job) {
 export async function follow(project, job, title, say = () => {}) {
   const home = `projects/${url(project)}/jobs/${job.id}`;
   const cancel = () => post(`${home}/cancel`);
-  const entry = { title, stage: "Waiting", share: null, cancel, quiet: job.kind === "profile", project, queued: Date.parse(job.created) };
+  const entry = { title, stage: "Waiting", share: null, cancel, kind: job.kind, quiet: QUIET.has(job.kind), project, queued: Date.parse(job.created) };
   jobs.going.set(job.id, entry);
   let state = job, missed = 0;
   try {
@@ -772,7 +786,7 @@ export async function upload(project, file, say) {
   }
 }
 export async function start(project, kind, params, title, say) { // the job keeps its title, for when the page is loaded again
-  // A profile only fills in numbers for reading, so it makes way for work the person asked for.
-  if (kind !== "profile") for (const j of jobs.going.values()) if (j.quiet) j.cancel().catch(() => {});
+  // Measuring and looking for problems only fill in what can be read, so they make way for work the person asked for.
+  if (!QUIET.has(kind)) for (const j of jobs.going.values()) if (j.quiet) j.cancel().catch(() => {});
   return asking(project, async () => follow(project, await post(`projects/${url(project)}/jobs`, { kind, params, title }), title, say));
 }

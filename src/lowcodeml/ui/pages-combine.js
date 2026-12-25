@@ -1,13 +1,17 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
-import { ApiError, button, checkbox, empty, field, fold, form, goTo, h, input, jumps, notice, num, plural, problem, s, section, select, split, step, table, tell, tick, toast } from "./core.js";
+import { ApiError, button, checkbox, empty, field, fold, form, goTo, h, input, jumps, notice, num, pct, plural, problem, s, section, select, split, steady, step, table, tell, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
 import { SUMMARIES as WORDS } from "./builder.js";
 import { diagram } from "./diagram.js";
 import { sqlFrom } from "./pages-sql.js";
 
-/** What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. It is not part of the recipe. */
+/**
+ * What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. `idea`: the last suggestion and the
+ * share of rows that it matched on both sides. Neither is part of the recipe.
+ */
 const LATER = { on: null, repeats: null, measures: null, columns: null, loose: false, auto: false };
 const LINK = { to: null, keep: "all", ...LATER };
+const WEAK = 0.5; // a chosen match is much weaker when it finds less than half of what the suggested one finds
 const ALIKE = 0.7; // as in combine.py: tables of one kind share this part of their columns
 /** Also reads a combination that was saved when it could have only one link. */
 const linksOf = ({ how, base, tables, links, alike, ...link }) => (how === "rows" ? [] : links ?? [{ to: null, ...link, tables }]).map((l) => ({ ...LINK, ...l }));
@@ -58,8 +62,8 @@ export function combinePage(app) {
     drafts.set(key, state);
   } else if (!from && app.query.table && tables[app.query.table] && state.base !== app.query.table && !state.links.length) state.base = app.query.table;
 
-  const pick = h("div", { class: "form" }), match = h("div", { class: "part" }), wanting = h("span"), using = h("span"), status = h("div", { role: "status", class: "working" }), answer = h("div", { class: "says" }), drawing = h("div"), adding = h("div", { class: "says" }), trying = h("div"), first = h("div", { class: "says" }), keepAs = h("div", { class: "stay" });
-  const guide = jumps([["Diagram", drawing], ["What matches", answer], ["New columns", adding], ["The result", first]]);
+  const pick = h("div", { class: "form" }), match = h("div", { class: "part" }), wanting = h("span"), using = h("span"), status = h("div", { role: "status", class: "working" }), answer = h("div", { class: "says" }), drawing = h("div"), turns = h("div", { class: "tools turns", role: "group", "aria-label": "Added tables" }), adding = h("div", { class: "says" }), added = h("div", { class: "says" }, turns, adding), trying = h("div"), first = h("div", { class: "says" }), keepAs = h("div", { class: "stay" });
+  const guide = jumps([["Diagram", drawing], ["What matches", answer], ["New columns", added], ["The result", first]]);
   /** What the folded steps say, and which parts of the answer there are to go to. */
   const sum = () => {
     wanting.textContent = state.how === "rows" ? "Put tables under each other" : "Add columns from other tables";
@@ -71,7 +75,7 @@ export function combinePage(app) {
   const columnsOf = (name) => [...Object.keys(tables[name].types), ...tables[name].derived].map((c) => c.toLowerCase()).sort().join("\n");
 
   const own = (name) => [...Object.keys(tables[name].types), ...tables[name].derived];
-  const recipe = () => (state.how === "rows" ? { how: "rows", tables: state.tables } : { base: state.base, links: state.links.map(({ auto, ...link }) => link) });
+  const recipe = () => (state.how === "rows" ? { how: "rows", tables: state.tables } : { base: state.base, links: state.links.map(({ auto, idea, ...link }) => link) });
   /** The link whose settings are shown, and what is known about it. */
   const chosen = () => state.links[state.picked], facts = () => found?.links?.[state.picked];
   /** What hangs on each table, so that a change can be seen. */
@@ -141,7 +145,10 @@ export function combinePage(app) {
         if (!result) return;
         found = result;
         const guessed = state.links.some((l) => !l.on || (l.on.length && !l.repeats));
-        if (state.how === "columns") state.links = linksOf(result.recipe).map((l, i) => ({ ...l, auto: result.links[i].suggested || state.links[i].auto }));
+        if (state.how === "columns") state.links = linksOf(result.recipe).map((l, i) => {
+          const auto = result.links[i].suggested || state.links[i].auto;
+          return { ...l, auto, idea: auto && result.links[i].linked ? { to: l.to, on: l.on, shares: sharesOf(result.links[i]) } : state.links[i].idea };
+        });
         if (guessed || !match.querySelector("select")) drawMatch();
         if (guessed || !adding.children.length) drawAdding();
         drawDiagram();
@@ -168,6 +175,20 @@ export function combinePage(app) {
       }
     }, wait);
   }
+
+  const sharesOf = ({ left, right }) => [left, right].map((side) => side.matched / Math.max(side.rows, 1));
+  /** A match that somebody chose and that finds far fewer rows than the suggested one, with the way back. */
+  const weaker = () => state.links.flatMap((l, i) => {
+    const { idea } = l, info = found.links[i];
+    if (state.how === "rows" || l.auto || !idea || !info?.linked || JSON.stringify([l.to, l.on]) === JSON.stringify([idea.to, idea.on])) return [];
+    const now = sharesOf(info), side = [1, 0].find((n) => now[n] < WEAK * idea.shares[n]);
+    if (side === undefined) return [];
+    const table = [info.left, info.right][side].table, pair = (on) => joined(on.map(([a, b]) => `${a} = ${b}`));
+    return [notice("warn", `${pair(l.on)} finds a match for ${pct(now[side], 0)} of the rows of ${table}. The suggested ${pair(idea.on)} finds one for ${pct(idea.shares[side], 0)}.`, button("Use the suggested match", () => {
+      change({ links: state.links.with(i, { ...l, ...LATER, loose: l.loose, to: idea.to, on: idea.on, auto: true }), picked: i }, true);
+      drawPick();
+    }))];
+  });
 
   /** The same combination for other rows. Nothing is counted again, so this is quicker than `look`. */
   async function again() {
@@ -275,15 +296,29 @@ export function combinePage(app) {
     change({ links: state.links.with(at, { ...old, ...LATER, loose: old.loose, to: near, on: more ? [...old.on, pair] : [pair] }), picked: at }, true);
     drawPick();
   }
+  /** Show the settings of another added table. */
+  function show(name) {
+    if (!holder(name)) return; // taken away a moment ago
+    state.picked = state.links.indexOf(holder(name));
+    drawPick();
+    drawMatch();
+    drawAdding();
+    drawDiagram();
+    if (found) answer.replaceChildren(...shown().flat());
+  }
+  /** One button per added table, with what it adds, so that none seems to be gone when the next one is ticked. */
+  function drawTurns() {
+    const many = (l, info) => {
+      if (l.repeats === "summary") return 1 + Object.values(l.measures ?? {}).reduce((n, m) => n + m.length, 0);
+      return (l.columns ?? Object.keys(info.options.right).filter((c) => !l.on.some(([, b]) => b === c))).length;
+    };
+    const lines = state.how === "columns" && state.links.length > 1 && found?.links ? state.links : [];
+    if (state.links.length > 1 && state.how === "columns" && !found) return; // the result is on its way, and nothing moves
+    steady(turns, () => turns.replaceChildren(...lines.map((l, i) => button(`${joined(l.tables)}: ${found.links[i].linked ? plural(many(l, found.links[i]), "new column") : "not linked"}`, () => show(l.tables[0]), "", { "aria-pressed": String(i === state.picked), "aria-label": `New columns of ${joined(l.tables)}` }))));
+    turns.hidden = !lines.length;
+  }
   const board = diagram({
-    pick(name) {
-      state.picked = state.links.indexOf(holder(name));
-      drawPick();
-      drawMatch();
-      drawAdding();
-      drawDiagram();
-      if (found) answer.replaceChildren(...shown().flat());
-    },
+    pick: show,
     link,
     unlink(name, at) {
       const i = state.links.indexOf(holder(name)), old = state.links[i];
@@ -291,6 +326,7 @@ export function combinePage(app) {
     },
   });
   function drawDiagram() {
+    drawTurns();
     if (state.how === "rows" || !complete()) return drawing.replaceChildren();
     if (!drawing.children.length) drawing.append(section("How the tables belong together", null, board.node));
     const words = (i) => {
@@ -332,14 +368,7 @@ export function combinePage(app) {
     const hint = h("small", null, `Left: ${near}. Right: ${far}. ${info.linked && now.auto ? "Suggested, because the names and values fit. Change it if it is wrong." : ""}`);
     const nears = [state.base, ...state.links.filter((l) => l !== now && l.on?.length && !below(l.tables[0], now.tables[0])).map((l) => l.tables[0])];
     const parts = [...[step(3, "Match rows where", now.on?.length ? now.on.map(([a, b]) => (a === b ? a : `${a} = ${b}`)).join(", ") : "Not chosen yet"),
-      state.links.length > 1 && field("Table to link", select(state.links.map((l) => [l.tables[0], joined(l.tables)]), now.tables[0], (n) => {
-        state.picked = state.links.indexOf(holder(n));
-        drawPick();
-        drawMatch();
-        drawAdding();
-        drawDiagram();
-        answer.replaceChildren(...shown().flat());
-      })),
+      state.links.length > 1 && field("Table to link", select(state.links.map((l) => [l.tables[0], joined(l.tables)]), now.tables[0], show)),
       nears.length > 1 && field("Link it to", select(nears, near, (to) => relink({ ...LATER, loose: now.loose, to }, true))),
       hint, pairsBox,
       text && tick("Ignore capitals and spaces", checkbox(now.loose, { onchange: (e) => relink({ loose: e.target.checked }) }))].filter(Boolean)];
@@ -401,7 +430,7 @@ export function combinePage(app) {
     const parts = [h("section", null, h("p", { class: "lead" }, found.sentence), found.warnings.map((w) => notice("warn", w, w.includes("if capitals") && button("Match them too", () => {
       change({ links: state.links.map((l, i) => (found.links[i].would_match > 0 ? { ...l, loose: true } : l)) });
       match.replaceChildren();
-    }, "text"))))];
+    }, "text"))), weaker())];
     if (state.how === "rows") {
       const rows = found.tables.map((t) => ({ label: t.table, value: t.rows }));
       parts.push(chart({ title: "Rows from each table", keep, svg: bars("Rows from each table", rows), data: { columns: [{ key: "label", label: "table" }, { key: "value", label: "rows", num: true }], rows } }));
@@ -502,5 +531,5 @@ export function combinePage(app) {
           drawPick();
         } }), h("b", null, label), " ", h("small", null, hint), picture(how))))),
     h("div", { class: "part" }, step(2, "Which tables?", using), pick), match, keepAs,
-  ], [status, guide, drawing, answer, adding, trying, first]);
+  ], [status, guide, drawing, answer, added, trying, first]);
 }

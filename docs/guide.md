@@ -164,14 +164,14 @@ p.steps(
 | Step | What it does |
 | --- | --- |
 | `filter`, `derive` | keeps rows, or makes a column, by a formula. A result such as 1 / 0 is a blank. |
-| `replace`, `tidy` | swaps values; removes extra spaces and, with `case`, makes letters `lower`, `upper` or `title` |
+| `replace`, `tidy` | swaps values in a `column` or in several `columns`; removes extra spaces and, with `case`, makes letters `lower`, `upper` or `title` |
 | `fill` | puts a fixed `value` where `columns` are blank |
 | `blank` | turns `values`, or everything `below` or `above` a limit, into blanks |
 | `drop_missing`, `dedupe` | removes rows with a blank in `columns`; removes repeated rows |
 
 Write a column name with spaces as `[Total due]`.
 
-**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Each finding brings a ready step. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
+**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search cannot see. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
 
 **Without a formula.** In the browser, open the Data page and press "Clean this table…". It lists what was found, and has a form for every common fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save. Every fix is a step under "2 Clean", where you can undo it. The file itself never changes.
 
@@ -563,7 +563,7 @@ For anyone with more than one file. Open Data and then "Combine tables".
 
 1. Choose the table to start from. Its rows are the rows of the result.
 2. Tick the tables to add. Each one appears as a box on the diagram, with a line to the table it belongs to. Tables of one kind, such as a table per year, share a box, because they are put under each other first.
-3. Check the suggested lines. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
+3. Check the suggested lines. If you choose other columns and far fewer rows match, the page offers the suggested ones again. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
 4. Click a box to see how many rows match, examples of those that do not, and what the table adds.
 5. Under "Try it on a sample", choose rows that you know. See below.
 6. Save. This always makes a new table with all rows; your other tables stay as they are. The new table remembers its sources. When one of them changes, it shows "Update this table".
@@ -579,7 +579,7 @@ p.combine("players", "tracking_2024", sample={"column": "name", "values": ["Ann"
 
 On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
-**Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
+**Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. A total or a number of rows that comes from a table further away is added up again, so the total of the order lines arrives as the total of the customer. A chosen text arrives as its most common value, and the page names every chosen column that does not arrive. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
 
 **Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added.
 

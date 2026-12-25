@@ -2272,3 +2272,155 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     assert there.models()[0]["production"] == 2
     box.get_by_role("button", name="Cancel").click()
     expect(page.get_by_text("Version 2 was put back on")).to_be_visible()
+
+
+def test_what_is_found_is_named_before_test_rows_and_fixed_in_all_columns(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rows = range(200)
+    data = {"nr": [f"P{i}" for i in rows], "made": [["yes", "no"][i % 2] for i in rows]}
+    data |= {f"QOL_{k}": [-9 if (i + k) % 20 == 0 else i % 5 for i in rows] for k in range(1, 7)}
+    data |= {"seen": [i % 3 == 0 for i in rows]}
+    pl.DataFrame(data).write_csv(tmp_path / "trial.csv")
+    p = lc.create(tmp_path / "projects" / "study", task="classification")
+    p.add(tmp_path / "trial.csv")
+    p.roles("trial", made="target", nr="id")
+    dialog = page.get_by_role("dialog")
+
+    page.goto(workbench)
+    page.get_by_role("link", name="study").first.click()
+    words = "codes for “not known” in QOL (6 columns)"
+    expect(page.locator(".steps")).to_contain_text(words)
+    page.get_by_role("button", name="Set test rows aside…").click()
+    expect(dialog).to_contain_text(words)
+    which = dialog.get_by_label("Outcome to predict").locator("option")
+    expect(which).to_have_text(["yes (true)", "no (false)"])  # the usual one is named, not explained
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    page.get_by_role("link", name="Look at what was found in trial").click()
+    expect(dialog).to_contain_text("QOL (6 columns) is -9 in 10 rows of each column")
+    expect(dialog.get_by_text("false", exact=True)).to_have_count(0)
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(page.get_by_role("link", name="Set test rows aside")).to_be_visible()  # once is enough
+
+    def clean(search):
+        page.get_by_label("Find column").fill(search)
+        page.get_by_role("button", name="Select all shown").click()
+        page.get_by_role("button", name="Clean the selected columns").click()
+        dialog.get_by_role("button", name="Turn wrong values into blanks…").click()
+
+    clean("seen")
+    expect(dialog.locator(".notice")).to_contain_text("seen cannot get this fix")
+    dialog.get_by_role("button", name="← All fixes").click()
+    dialog.get_by_role("button", name="Put numbers into groups…").click()
+    # Not another column that nobody chose.
+    expect(dialog.locator("label", has_text="Column").locator("select").first).to_have_value("")
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(page.get_by_role("button", name="Clear", exact=True)).to_have_count(
+        0
+    )  # drawn again, nothing is ticked
+    clean("QOL")
+    dialog.get_by_label("Values that mean 'not known'").fill("-9")
+    dialog.get_by_role("button", name="Show what changes").click()
+    expect(dialog.locator(".lead")).to_have_text("60 values in QOL (6 columns) would change. No row is lost.")
+    dialog.get_by_role("button", name="Save this fix").click()
+    expect(dialog.get_by_role("status").last).to_contain_text("Saved in trial as fix 1.")
+    assert all(p.frame("trial")[f"QOL_{k}"].min() == 0 for k in range(1, 7))
+    assert not problems
+
+
+def test_all_rows_are_sorted_from_the_heading(page, workbench, tmp_path):
+    pl.DataFrame({"nr": range(250), "spent": [(i * 37) % 250 for i in range(250)]}).write_csv(
+        tmp_path / "shop.csv"
+    )
+    lc.create(tmp_path / "projects" / "sales").add(tmp_path / "shop.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="sales").first.click()
+    page.get_by_role("link", name="Rows", exact=True).click()
+    grid = page.get_by_role("region", name="Rows of shop")
+    head, first = grid.get_by_role("columnheader", name="spent"), grid.locator("tbody tr").first
+    button = head.get_by_role("button")
+    button.focus()
+    for state, top in (("ascending", 0), ("descending", 249), ("none", 0)):
+        page.keyboard.press("Enter")
+        expect(head).to_have_attribute("aria-sort", state)
+        expect(first.locator("td").last).to_have_text(str(top))
+        expect(button).to_be_focused()
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("All 250 rows are sorted by spent, highest first.")).to_be_attached()
+    page.get_by_role("button", name="Next", exact=True).click()
+    expect(
+        page.get_by_role("heading", name="Rows 101 to 200 of 250, by spent, highest first")
+    ).to_be_visible()
+    expect(first.locator("td").last).to_have_text("149")
+    page.get_by_role("link", name="2 columns").click()
+    page.get_by_role("link", name="Rows", exact=True).click()  # the same place again
+    expect(first.locator("td").last).to_have_text("149")
+
+
+def test_a_weak_match_and_a_replaced_table_say_so(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "shop")
+    for name, text in {
+        "customers": "customer_id,name\n" + "".join(f"{i},N{i}\n" for i in range(100, 120)),
+        "orders": "order_id,customer_id,price\n"
+        + "".join(f"{i},{100 + i % 20},5\n" for i in range(100, 200)),
+        "towns": "customer_id,town\n" + "".join(f"{i},T{i}\n" for i in range(100, 120)),
+    }.items():
+        (tmp_path / f"{name}.csv").write_text(text)
+        p.add(tmp_path / f"{name}.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("link", name="Combine tables").click()
+    page.get_by_role("checkbox", name=re.compile("^orders")).check()
+    expect(page.get_by_label("average of price")).to_be_checked()
+    page.get_by_role("checkbox", name=re.compile("^towns")).check()
+    turns = page.get_by_role("group", name="Added tables")
+    expect(turns).to_contain_text("towns: 1 new column")
+    turns.get_by_role("button", name="New columns of orders").click()
+    page.get_by_label("total of price").check()
+    expect(turns).to_contain_text("orders: 3 new columns")
+    page.get_by_label("Column of orders, match 1").select_option("order_id")
+    weak = page.locator(".notice").filter(has_text="The suggested")
+    expect(weak).to_contain_text(
+        "customer_id = order_id finds a match for 20% of the rows of orders. The suggested customer_id = customer_id "
+        "finds one for 100%."
+    )
+    page.get_by_role("button", name="Use the suggested match").click()
+    expect(page.get_by_label("Column of orders, match 1")).to_have_value("customer_id")
+    expect(weak).to_have_count(0)
+
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    (tmp_path / "towns.csv").write_text("customer_id,town\n1,X\n2,Y\n")
+    page.set_input_files("input[type=file]", [tmp_path / "towns.csv"])
+    expect(dialog).to_contain_text("Replaces the 20 rows of towns.")
+    expect(dialog.get_by_role("button", name="Replace towns")).to_be_visible()
+    dialog.get_by_role("button", name="Keep both towns").click()
+    expect(dialog.get_by_label("Table name for towns.csv")).to_have_value("towns_2")
+    page.set_input_files("input[type=file]", [tmp_path / "customers.csv"])
+    dialog.get_by_role("button", name="Import 2 files, replace 1 table").click()
+    title = dialog.get_by_role("heading", name="1 table added, 1 table replaced")
+    expect(title).to_be_visible(timeout=60_000)
+    assert p.frame("towns").height == 20 and p.frame("towns_2").height == 2
+    assert not problems
+
+
+def test_the_open_table_is_in_sight_on_a_low_screen(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "league")
+    for i in range(8):
+        pl.DataFrame({"a": [1, 2]}).write_csv(tmp_path / f"table_{i}.csv")
+        p.add(tmp_path / f"table_{i}.csv")
+    page.set_viewport_size({"width": 1366, "height": 600})
+    page.goto(workbench)
+    page.get_by_role("link", name="league").first.click()
+    tables = page.get_by_role("navigation", name="Tables")
+    page.goto(page.url.split("#")[0] + "#/league/data?table=table_6")
+    expect(tables.get_by_role("link", name="table_6")).to_be_in_viewport(ratio=0.95)
+    assert tables.get_by_role("list").evaluate("(list) => list.clientHeight") >= 3 * 34
+    for name in ("Search", "Disk space", "Dark colours"):
+        found = page.locator(".tail").get_by_text(name, exact=True).locator("xpath=..")
+        expect(found).to_be_in_viewport(ratio=1)
