@@ -205,7 +205,7 @@ class Store:
 
     def manifest(self) -> dict:
         try:
-            return tomllib.loads((self.path / "project.toml").read_text(encoding="utf-8"))
+            return tomllib.loads(_patiently(lambda: (self.path / "project.toml").read_text(encoding="utf-8")))
         except tomllib.TOMLDecodeError as error:
             raise PipelineError(f"project.toml cannot be read: {error}") from error
 
