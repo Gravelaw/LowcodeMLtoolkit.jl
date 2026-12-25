@@ -24,7 +24,11 @@ UNKNOWN_WORDS = {
     *("#value!", "#ref!", "#div/0!", "#name?", "#num!"),
 }
 UNKNOWN_NUMBERS = [s * n for n in (99, 999, 9999, 99999, 999999) for s in (-1, 1)]
-SCALE_CODES = (-9, -8, -7)  # only told apart from amounts in numbered columns that hold a scale, such as QOL_1 to 60
+SCALE_CODES = (
+    -9,
+    -8,
+    -7,
+)  # only told apart from amounts in numbered columns that hold a scale, such as QOL_1 to 60
 FEWEST_CODES = 5  # rows with such a code
 FAMILY = 3  # so many numbered columns count as one group
 # What the search does not see. Said once, below everything that was found.
@@ -517,7 +521,11 @@ def _codes_beside_a_scale(name: str, values: pl.Series) -> list[dict]:
         return []
     steps = rest.unique().sort()
     low, high = steps[0], steps[-1]
-    if low not in (0, 1) or not 3 <= steps.len() <= 11 or steps.to_list() != list(range(int(low), int(high) + 1)):
+    if (
+        low not in (0, 1)
+        or not 3 <= steps.len() <= 11
+        or steps.to_list() != list(range(int(low), int(high) + 1))
+    ):
         return []
     codes = [int(c) for c in values.filter(is_code).unique().sort()]
     if low - codes[-1] <= high - low:

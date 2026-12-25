@@ -8,6 +8,7 @@ from lowcodeml import data, space
 from lowcodeml.clean import blank_map, count_blanks, fill_effect
 from lowcodeml.forecasting import history_plan
 from lowcodeml.portable import ROW, PipelineError, formula_columns
+from lowcodeml.training import get_run
 
 
 @pytest.fixture
@@ -72,6 +73,62 @@ def test_codes_and_ordinary_numbers_are_left_alone(tmp_path):
     p.add(tmp_path / "t.csv")
     p.types("t", zip="text")
     assert p.suggest_cleaning("t")["found"] == []
+
+
+def test_codes_in_a_family_of_answers_are_one_finding(tmp_path):
+    """-9 in numbered columns with a short scale. One such column, or one that is no scale, can be honest."""
+    rows = range(200)
+    data = {"nr": rows} | {
+        f"QOL_{k}": [-9 if (i + k) % 20 == 0 else i % 5 for i in rows] for k in range(1, 5)
+    }
+    data |= {f"temp_{k}": [-9 if i % 10 == 0 else 20 + i % 3 for i in rows] for k in range(1, 5)}
+    data |= {"points": [-9 if i % 20 == 0 else i % 5 for i in rows]}
+    data |= {f"vas_{k}": [999 if (i + k) % 50 == 0 else i % 100 for i in rows] for k in range(1, 4)}
+    pl.DataFrame(data).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "t.csv")
+    result = p.suggest_cleaning("t")
+    assert [(f["columns"], f["steps"][0]["values"]) for f in result["found"]] == [
+        ([f"QOL_{k}" for k in range(1, 5)], [-9]),
+        ([f"vas_{k}" for k in range(1, 4)], [999]),
+    ]
+    assert result["found"][0]["text"].startswith("QOL (4 columns) is -9 in 10 rows of each column")
+    assert "can be missed" in result["limits"]
+    p.steps("t", result["found"][0]["steps"])
+    assert p.frame("t")["QOL_3"].min() == 0 and p.frame("t")["points"].min() == -9
+
+
+def test_unk_and_a_letter_beside_its_word(tmp_path):
+    rows = range(120)
+    pl.DataFrame(
+        {
+            "nr": rows,
+            "smoker": [["N", "Y", "UNK"][i % 3] for i in rows],
+            "airport": [["OSL", "JFK", "UNK", "Rome"][i % 4] for i in rows],
+            "sex": [["M", "F", "F", "Male"][i % 4] for i in rows],
+            "blood": [["A", "B", "AB", "O"][i % 4] for i in rows],
+        }
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "t.csv")
+    unknown, question = p.suggest_cleaning("t")["found"]
+    assert unknown["steps"] == [{"op": "blank", "columns": ["smoker"], "values": ["UNK"]}]
+    assert question["text"] == 'sex has "Male" beside "M". Is that the same?'
+    assert "steps" not in question  # only a person knows
+
+
+def test_one_replacement_for_several_columns(messy):
+    step = {"op": "replace", "columns": ["college", "position"], "values": {"Rome": "Roma", "WR": "Receiver"}}
+    seen = messy.preview_step("t", step)
+    assert [c["column"] for c in seen["changed"] if c["rows"]] == ["college", "position"]
+    messy.steps("t", [step])
+    df = messy.frame("t")
+    assert "Roma" in set(df["college"]) and "Receiver" in set(df["position"])
+    messy.split("t")
+    run = messy.train("logistic", features=["college"])  # new rows need only the column that the model uses
+    assert "position" not in {
+        c for s in get_run(messy.store, run["id"])["spec"]["steps"] for c in s["columns"]
+    }
 
 
 def test_the_target_is_not_offered_and_locked_rows_stay_out(messy):

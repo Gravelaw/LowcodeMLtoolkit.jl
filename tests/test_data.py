@@ -664,3 +664,35 @@ def test_strong_real_measurements_are_not_called_the_answer(tmp_path):
         project.add(tmp_path / f"{name}.csv")
         project.roles(name, outcome="target")
         assert [w for w in project.profile(name)["warnings"] if w["kind"] == "answer"] == []
+
+
+def test_all_rows_are_sorted_not_only_those_on_the_page(tmp_path, monkeypatch):
+    rows = range(500)
+    pl.DataFrame(
+        {
+            "place": rows,
+            "spent": [None if i % 50 == 0 else (i * 37) % 500 for i in rows],
+            "name": [["bo", "Ann", "Cy"][i % 3] for i in rows],
+        }
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "t.csv")
+    wanted = p.frame("t").sort("spent", "place", descending=[True, False], nulls_last=True)
+    for most in (data.TOP_ROWS, 0):  # the quick way for the first rows, and the one for rows far down
+        monkeypatch.setattr(data, "TOP_ROWS", most)
+        shown = [
+            data.preview(p.store, "t", at, 100, sort="spent", down=True)["rows"] for at in range(0, 500, 100)
+        ]
+        assert [r["place"] for page in shown for r in page] == wanted["place"].to_list()
+        names = data.preview(p.store, "t", 0, 200, sort="name")["rows"]
+        assert [r["name"] for r in names[165:169]] == ["Ann", "Ann", "bo", "bo"]  # capitals do not count
+        assert [r["place"] for r in names[:3]] == [1, 4, 7]  # the same value: the order of the table
+    p.roles("t", spent="target")
+    p.steps("t", [{"op": "drop_missing", "columns": ["spent"]}])
+    p.split("t")
+    locked = pl.read_parquet(data.split_file(p.store, p.store.manifest()["active_split"]["id"], "test"))
+    for imported in (False, True):
+        seen = data.preview(p.store, "t", 0, 1000, imported, "spent", True)["rows"]
+        assert seen and not {r["place"] for r in seen} & set(locked["place"])
+    with pytest.raises(PipelineError, match="No column named nope"):
+        data.preview(p.store, "t", sort="nope")
