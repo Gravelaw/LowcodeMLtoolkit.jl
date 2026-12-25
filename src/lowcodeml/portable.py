@@ -20,6 +20,7 @@ import math
 import re
 import warnings
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -1788,8 +1789,14 @@ def _class_weights(estimator: Any) -> tuple[np.ndarray, np.ndarray]:
     return weights, start
 
 
+FOREST_PARTS = 8  # groups of trees that can grow side by side. Another number gives other forests.
+
+
 def _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes):
     """A random forest grown by LightGBM. Each tree sees its own rows, each split its own columns.
+
+    One tree on many threads mostly waits. So the trees grow in a fixed number of groups with one thread each,
+    as many at a time as there are threads. The groups, and with them the forest, are the same on every computer.
 
     For a chance, the trees average zeros and ones: the share of each leaf, as in a classic forest. With
     three or more classes, each class gets a forest.
@@ -1807,10 +1814,10 @@ def _fit_random_forest(params, classify, x, y, categorical, seed, threads, class
         "num_leaves": max(2, min(1023, len(y) // leaf)),
         "min_child_samples": leaf,
         "cat_l2": 0.0,
-        "seed": seed,
-        "num_threads": threads,
+        "num_threads": 1,
         "deterministic": True,
         "force_col_wise": True,
+        "histogram_pool_size": 256,  # megabytes for each group of trees that grows at the same time
         "verbosity": -1,
     }
     trees, texts, boosters, gain = int(params["n_estimators"]), [], [], np.zeros(x.shape[1])
@@ -1821,15 +1828,27 @@ def _fit_random_forest(params, classify, x, y, categorical, seed, threads, class
         x,
         targets[0],
         categorical_feature=categorical or "auto",
-        params={"verbosity": -1, "min_data_in_leaf": leaf},
+        params={"verbosity": -1, "min_data_in_leaf": leaf, "num_threads": threads},
         free_raw_data=False,
-    )
-    for target, center in zip(targets, centers, strict=True):
-        data.set_label(target - center)
-        text, booster = _train_booster(settings, data, trees)
-        texts.append(text)
-        boosters.append(booster)
-        gain += booster.feature_importance("gain")
+    ).construct()
+    data.params.pop("num_threads")  # it would go before the one of the trees
+    counts = [len(part) for part in np.array_split(np.arange(trees), FOREST_PARTS) if len(part)]
+    seeds = np.random.SeedSequence(seed).generate_state(len(counts)) >> 1
+
+    def grow(count: int, own: int) -> str:
+        booster = lgb.Booster({**settings, "seed": int(own)}, data)
+        for _ in range(count):
+            booster.update()
+        return booster.model_to_string()
+
+    with ThreadPoolExecutor(min(threads, len(counts))) as pool:
+        for target, center in zip(targets, centers, strict=True):
+            data.set_label(target - center)
+            text = _one_forest(list(pool.map(grow, counts, seeds)))
+            booster = lgb.Booster(model_str=text)
+            texts.append(text)
+            boosters.append(booster)
+            gain += booster.feature_importance("gain")
     _keep_boosters((tuple(texts), x.shape[1], classes, "random_forest"), boosters)
     return {
         "kind": "random_forest",
@@ -1840,6 +1859,23 @@ def _fit_random_forest(params, classify, x, y, categorical, seed, threads, class
         "gain": gain.tolist(),
         "notes": [],
     }
+
+
+def _one_forest(texts: list[str]) -> str:
+    """One LightGBM model with the trees of all these, which were grown from the same table."""
+    trees: list[str] = []
+    for text in texts:
+        at = text.index("\nTree=") + 1
+        for size in re.search(r"^tree_sizes=(.*)$", text[:at], re.M)[1].split():
+            _, rest = text[at : at + int(size)].split("\n", 1)
+            trees.append(f"Tree={len(trees)}\n{rest}")
+            at += int(size)
+    first = texts[0]
+    header = first[: first.index("\nTree=") + 1]
+    sizes = " ".join(str(len(tree)) for tree in trees)
+    header = re.sub(r"^tree_sizes=.*$", f"tree_sizes={sizes}", header, flags=re.M)
+    settings = first[first.index("\nparameters:") :]
+    return f"{header}{''.join(trees)}end of trees\n{settings}"
 
 
 def _middle(y: np.ndarray) -> tuple[float, float]:
@@ -2306,7 +2342,7 @@ def _predict_network(model: dict, x: np.ndarray) -> np.ndarray:
 def _predict_forest(model: dict, x: np.ndarray) -> np.ndarray:
     boosters = load_boosters(model, x.shape[1])
     centers = model.get("center", [0.0] * len(boosters))  # older forests have the average inside the trees
-    raw = [np.asarray(b.predict(x), dtype=np.float64) + c for b, c in zip(boosters, centers, strict=True)]
+    raw = [_average_tree(b, x) + c for b, c in zip(boosters, centers, strict=True)]
     if model["prior"] is None:
         return raw[0]
     # The average counts as one more tree. Without it a forest can call something impossible that is only
@@ -2314,6 +2350,14 @@ def _predict_forest(model: dict, x: np.ndarray) -> np.ndarray:
     shares = np.clip(np.column_stack(raw), 0.0, 1.0)
     shares = (shares * model["trees"] + np.array(model["prior"])) / (model["trees"] + 1)
     return shares / shares.sum(axis=1, keepdims=True) if len(raw) > 1 else shares[:, 0]
+
+
+def _average_tree(forest: Any, x: np.ndarray, at_once: int = 32) -> np.ndarray:
+    """All rows go through a few trees, then through the next few: so few trees stay in the processor's cache."""
+    trees, total = forest.num_trees(), np.zeros(len(x))
+    for i in range(0, trees, at_once):
+        total += forest.predict(x, start_iteration=i, num_iteration=min(at_once, trees - i), raw_score=True)
+    return total / trees
 
 
 def matrix_columns(state: list[dict]) -> list[range]:

@@ -100,7 +100,7 @@ def _workers(left: int, seconds: float, busy: float, cores: int) -> int:
         return 1
     slower = max(1.0, busy / (cores // count))  # a worker has fewer threads than the first fold had
     side_by_side = START_SECONDS + math.ceil(left / count) * seconds * slower
-    return count if side_by_side < left * seconds else 1
+    return count if side_by_side < 0.8 * left * seconds else 1  # every worker also takes memory
 
 
 def _free_memory() -> float:

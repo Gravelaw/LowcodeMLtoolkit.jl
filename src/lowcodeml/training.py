@@ -456,7 +456,9 @@ def train(
     if threads is None:
         # Small tables gain nothing from more threads, and idle threads fight with other programs.
         cores = folds.usable_cores()
-        threads = 1 if split["rows"]["dev"] < SMALL_TABLE else cores
+        # A random forest uses each thread for its own trees, so it gains on small tables too.
+        small = split["rows"]["dev"] < SMALL_TABLE and model != "random_forest"
+        threads = 1 if small else cores
     else:
         cores = threads
     if split["settings"]["strategy"] == "horizon":
