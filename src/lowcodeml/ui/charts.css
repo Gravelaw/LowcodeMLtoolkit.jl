@@ -82,6 +82,7 @@
   stroke: var(--accent);
 }
 .stage-plot {
+  -webkit-user-select: none;
   user-select: none;
 }
 .stage-plot > .plot {
@@ -248,5 +249,14 @@
   }
   .sideways .plot {
     min-width: 600px;
+  }
+}
+/* With the contrast themes of Windows. Here and not in style.css, because this file comes later. */
+@media (forced-colors: active) {
+  .legend .dot {
+    forced-color-adjust: none;
+  }
+  .plot text:not(.on-cell) {
+    fill: CanvasText;
   }
 }

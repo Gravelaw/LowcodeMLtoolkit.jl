@@ -386,7 +386,7 @@ export const heatmap = (title, { rows, columns, values, row_tree: rowTree, colum
       const j = j0 + c0, place = { x: left + j0 * wide + gap / 2, y: top + i0 * high + gap / 2, width: wide - gap, height: high - gap };
       targets.push({ box: [left + j0 * wide, top + i0 * high, wide, high], tip: tip(i, j), row: i0, col: j0 });
       return v == null ? [s("rect", { ...place, class: "empty" }), high >= 13 && s("text", { x: x(j), y: y(i) + 4 * t, "text-anchor": "middle" }, "×")]
-        : [cell(v, place), written && s("text", { class: "value", x: x(j), y: y(i) + 4 * t, "text-anchor": "middle" }, v.toFixed(digits).replace(/^-(0\.?0*)$/, "$1"))];
+        : [cell(v, place), written && s("text", { class: "value on-cell", x: x(j), y: y(i) + 4 * t, "text-anchor": "middle" }, v.toFixed(digits).replace(/^-(0\.?0*)$/, "$1"))];
     })];
   });
   return {
