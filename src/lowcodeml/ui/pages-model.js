@@ -332,10 +332,13 @@ function oneRow(app, run, keep) {
 /** How the average prediction moves with one column (partial dependence). */
 function oneColumn(app, run, keep) {
   const result = h("div", { class: "form", "aria-live": "polite" }), usual = run.explanation.permutation.map((p) => p.feature);
+  let latest = 0;
   const draw = async () => {
+    const mine = ++latest;
     const name = column.value, answer = answerName(run, several(run) ? outcome.value : undefined);
     if (name === "-") return result.replaceChildren();
     const r = await app.act("partial_dependence", { run_id: run.id, column: name, outcome: several(run) ? outcome.value : null }), title = `How ${name} changes the prediction`;
+    if (mine !== latest) return undefined; // another column or class was chosen while this one was worked out
     const points = r.points.map((p) => ({ ...p, tip: `${name} ${num(p.value)}\naverage prediction ${said(run, p.prediction)}` }));
     // The axis always covers the usual spread of predictions, so a weak column looks weak.
     const ys = padded([...r.usual_range, ...points.map((p) => p.prediction)]), labels = { x: name, y: answer };
