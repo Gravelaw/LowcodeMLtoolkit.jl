@@ -301,6 +301,9 @@ def test_costs_are_worked_out_for_old_runs_and_choose_the_next(split):
     assert found["runs"][1]["difference"] < 0 and not found["higher_is_better"]
     assert split.final_evaluation(new)["scores"]["Cost 5:1"] > 0
     assert {"value", "rows", "Cost 5:1"} <= split.slices(new, "city")["groups"][0].keys()
+    ages = [g["value"] for g in split.slices(new, "age")["groups"] if g["value"] != "(missing)"]
+    assert ages[0].startswith("up to ") and ages[-1].startswith("over ") and " to " not in ages[-1]
+    assert [float(a.split()[1]) for a in ages[1:]] == sorted(float(a.split()[1]) for a in ages[1:])
 
 
 def test_a_grid_is_ranked_by_the_score_of_the_user(split):

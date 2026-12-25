@@ -305,11 +305,11 @@ function changeForm({ app, name, columns, holder, log }) {
         if (formula) box.value = formula;
         else own.open = true;
       });
-      let at = 1;
+      const options = [...list.options].slice(1);
       for (const [label, some] of all) if (some.length) {
-        const part = h("optgroup", { label }), inside = [...list.querySelectorAll("option")].slice(at, at += some.length);
+        const part = h("optgroup", { label });
         list.append(part);
-        part.append(...inside);
+        part.append(...options.splice(0, some.length));
       }
       box.addEventListener("input", () => (list.value = [...list.options].some((o) => o.value === box.value.trim()) ? box.value.trim() : ""));
       return list;
@@ -365,11 +365,12 @@ function regressionForm({ app, name, columns, ...rest }) {
   outcome.addEventListener("change", offer);
   return form("Estimate", async () => {
     const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.value || null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), where: where() });
+    const ratio = (v) => (v >= 0.001 && v < 1000 ? v.toPrecision(3) : num(v, 3)); // 0.940, not 0.94 beside 0.951
     const terms = r.terms.filter((t) => t.term !== "(intercept)");
-    const data = { columns: [{ key: "term" }, { key: "estimate", label: r.positive != null ? "estimate (log-odds)" : "estimate", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }, ...(r.positive != null ? [{ key: "odds_ratio", label: "odds ratio (95% range)" }] : [])], rows: r.terms.map((t) => ({ ...t, low: t.interval[0], high: t.interval[1], odds_ratio: r.positive == null || t.term === "(intercept)" ? "" : `${num(t.odds_ratio, 3)} (${t.odds_interval.map((v) => num(v, 3)).join(" to ")})` })) };
-    const references = Object.entries(r.references).map(([f, v]) => `${f} = ${v}`).join(", "), effects = r.marginal_effects?.map((m) => ({ label: m.term, value: m.average_change_in_probability }));
+    const data = { columns: [{ key: "term" }, { key: "estimate", label: r.positive != null ? "estimate (log-odds)" : "estimate", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }, ...(r.positive != null ? [{ key: "odds_ratio", label: "odds ratio (95% range)" }] : [])], rows: r.terms.map((t) => ({ ...t, low: t.interval[0], high: t.interval[1], odds_ratio: r.positive == null || t.term === "(intercept)" ? "" : `${ratio(t.odds_ratio)} (${t.odds_interval.map(ratio).join(" to ")})` })) };
+    const effects = r.marginal_effects?.map((m) => ({ label: m.term, value: m.average_change_in_probability }));
     answer({ app, name, ...rest }, r, [
-      { title: `Factors that go with ${outcome.value}`, tableFirst: true, data, svg: intervals("Factors", terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${num(t.estimate)}\n${range(t.interval)}\np ${pText(t.p)}` })), { label: r.estimand }), note: references && `Compared with: ${references}.` },
+      { title: `Factors that go with ${outcome.value}`, tableFirst: true, data, svg: intervals("Factors", terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${num(t.estimate)}\n${range(t.interval)}\np ${pText(t.p)}` })), { label: r.estimand }) },
       effects && { title: `Average change in the chance of "${r.positive}"`, svg: bars("Average change in chance", effects, { format: (v) => `${(100 * v).toFixed(1)} pts` }), data: { columns: [{ key: "label", label: "factor" }, { key: "value", label: "change", num: true }], rows: effects }, note: "Percentage points, for one more unit or compared with the reference label." },
       r.residuals && { title: "Is a straight line a fair description?", svg: scatterPlot("Errors against predictions", r.residuals.predicted.map((x, i) => ({ x, y: r.residuals.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.residuals.predicted.map((predicted, i) => ({ predicted, residual: r.residuals.residual[i] })) }, note: "A curve or a funnel here means the line misses something." },
     ].filter(Boolean));

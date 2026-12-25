@@ -1213,7 +1213,8 @@ def _fifths(values: pl.Series) -> tuple[pl.Series, dict[str, int]]:
         *(f"over {a} to {b}" for a, b in itertools.pairwise(said)),
         f"over {said[-1]}",
     ]
-    cut = known.cut(ends, labels=names).cast(pl.String)
+    at = np.searchsorted(ends, known.fill_null(0).to_numpy())  # a value on the edge belongs to the lower part
+    cut = pl.Series([None if gone else names[i] for i, gone in zip(at, known.is_null(), strict=True)])
     return cut, {name: i for i, name in enumerate(names)}
 
 

@@ -427,7 +427,7 @@ def test_trend_season_and_autocorrelation(tmp_path):
     assert r["every"] == "month" and r["names"] == ["Rome", "Oslo", "Lima"]
     top = max(r["effects"], key=lambda e: e["effect"])
     assert top["place"] == "April" and top["effect"] == pytest.approx(25, abs=4)
-    assert r["strength"]["trend"] > 0.9 and r["strength"]["season"] > 0.9
+    assert r["strength"]["trend"] > 0.9 and r["strength"]["season"] > 0.9 and r["season_shown"]
     assert "rose" in r["sentence"] and "April" in r["sentence"]
     assert r["autocorrelation"][0]["value"] > r["chance_limit"]
     point = r["points"][10]
@@ -438,6 +438,11 @@ def test_noise_has_no_pattern(tmp_path):
     noise = np.random.default_rng(3).normal(100, 5, 120)
     df = pl.DataFrame({"year": np.arange(1900, 2020), "level": noise})
     p = start(tmp_path, df, "river", level="target", year="time")
+    days = pl.date_range(pl.date(2024, 1, 1), pl.date(2024, 4, 29), eager=True)
+    pl.DataFrame({"day": days, "level": noise}).write_parquet(tmp_path / "daily.parquet")
+    p.add(tmp_path / "daily.parquet", "daily")
+    r = p.time_pattern("daily", "level", "day")
+    assert r["effects"] and not r["season_shown"] and "no clear season" in r["sentence"]
     r = p.time_pattern("river", "level", "year")
     assert r["every"] == "number" and not r["effects"]
     assert "no clear trend" in r["sentence"]

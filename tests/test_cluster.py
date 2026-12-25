@@ -66,7 +66,7 @@ def test_alike_columns_sit_together(tmp_path, frame):
     p.add(tmp_path / "t.csv")
     r = p.clustermap("t")
     assert set(r["columns"]) == {"base", "noise", "falls", "curved"} and r["rows"] == r["columns"]
-    assert r["columns"].index("noise") in (0, 3)
+    assert r["columns"].index("noise") in (0, 3) and r["looked_at"] == r["of_columns"]
     assert "Left out" in r["notes"][0] and "same" in r["notes"][0]
     at = {c: i for i, c in enumerate(r["columns"])}
     assert r["values"][at["base"]][at["curved"]] == pytest.approx(1)

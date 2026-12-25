@@ -2002,3 +2002,30 @@ def test_the_words_for_the_report_stay_after_a_visit_to_another_page(page, workb
     expect(page.get_by_label("a is used as", exact=True)).to_be_visible()
     page.goto(f"{home}/report")
     expect(page.get_by_label("Summary")).to_have_value("What matters most")
+
+
+def test_explore_draws_time_whole_and_marks_an_older_answer(page, workbench, tmp_path):
+    days = pl.date_range(pl.date(2023, 1, 1), pl.date(2024, 6, 10), eager=True)
+    n = pl.Series(range(len(days)))
+    p = lc.create(tmp_path / "projects" / "whole")
+    channel = (n % 3).cast(pl.String).replace_strict({"0": "shop", "1": "web", "2": "phone"})
+    table = pl.DataFrame(
+        {"day": days, "channel": channel, "region": channel.reverse(), "discount": (n * 7 % 11) / 2}
+    )
+    table.write_parquet(tmp_path / "sales.parquet")
+    p.add(tmp_path / "sales.parquet")
+    page.goto(workbench)
+    home = f"{page.url.split('#')[0]}#/whole/explore?table=sales"
+    page.goto(home)
+    answer = page.locator(".says").first
+    expect(answer.get_by_role("heading", name="Number of rows")).to_be_visible()  # never a total by itself
+    page.locator(".panel").get_by_label("And each").select_option("channel")
+    expect(answer.locator("figure .legend").first).to_contain_text("phone")
+    expect(answer).to_contain_text("The last month is not complete")
+
+    page.goto(f"{home}&q=groups")
+    page.get_by_role("button", name="Test", exact=True).click()
+    expect(answer.locator(".lead").first).to_be_visible()
+    expect(page.get_by_text("your earlier choices")).to_be_hidden()
+    page.locator(".panel select").nth(1).select_option("region")
+    expect(page.get_by_text("your earlier choices")).to_be_visible()

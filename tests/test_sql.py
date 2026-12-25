@@ -161,6 +161,10 @@ def test_a_second_table_from_the_same_file_is_pointed_out(split, csv):
     assert sql.query(split.store, "FROM people")["notes"] == []
     split.save_query("SELECT * FROM people", "safe")
     assert sql.query(split.store, "FROM safe")["notes"] == []
+    left_out = "made without the 80 test rows of people"
+    assert left_out in sql.query(split.store, "FROM safe")["note"]
+    split.save_query("SELECT city, count(*) AS n FROM safe GROUP BY ALL", "counts")
+    assert left_out in sql.query(split.store, "FROM counts")["note"]  # a table made from that one says so too
     split.add(csv, "again")
     assert "shares a source file with 'people'" in sql.query(split.store, "FROM again")["notes"][0]
 
