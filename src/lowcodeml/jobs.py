@@ -21,6 +21,7 @@ from .portable import PipelineError
 from .project import Store, now, read_json, write_json
 
 FINISHED = {"succeeded", "failed", "cancelled", "interrupted"}
+CANCELLED = "cancelled"  # a file in the folder of a job that somebody stopped
 
 
 def job_folder(store: Store, job_id: str) -> Path:
@@ -76,6 +77,7 @@ class JobRunner:
         if job["state"] in FINISHED:
             return job
         self._cancelled.add(job_id)
+        (job_folder(store, job_id) / CANCELLED).touch()  # also tells another app that waits for this job
         if process := self._running.get(job_id):
             kill_tree(process.pid)
         else:
@@ -126,7 +128,7 @@ class JobRunner:
             too_much = self._watch(process)
         finally:
             self._running.pop(job_id, None)
-        if job_id in self._cancelled:
+        if job_id in self._cancelled or (folder / CANCELLED).exists():
             _finish(store, job_id, "cancelled")
         elif too_much:
             limit = f"{self.limit / 2**30:.1f} GB"

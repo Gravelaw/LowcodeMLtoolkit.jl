@@ -87,6 +87,9 @@ def run_folds(
             threads.shutdown(wait=False, cancel_futures=True)
             for helper in helpers:
                 kill_tree(helper.process.pid)
+            threads.shutdown()  # the pipes ended, so nobody waits any longer
+            for helper in helpers:
+                helper.close()
     for spec, number in todo[done:]:  # after a lost worker; one at a time needs the least memory
         yield _fit(df, spec, number, learned.get(number), took)
 
@@ -119,6 +122,12 @@ class _Helper:
         if isinstance(answer, Exception):
             raise answer
         return answer
+
+    def close(self) -> None:
+        for pipe in (self.process.stdin, self.process.stdout):
+            with contextlib.suppress(OSError):  # what it did not read any more
+                pipe.close()
+        self.process.wait()
 
 
 def _fit(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None, took: list[float]) -> dict:

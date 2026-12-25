@@ -8,6 +8,7 @@ import time
 import psutil
 import pytest
 
+from lowcodeml import jobs
 from lowcodeml.folds import usable_cores
 from lowcodeml.jobs import FINISHED, JobRunner, _memory, get_job, kill_tree, list_jobs
 from lowcodeml.project import read_json, write_json
@@ -127,3 +128,25 @@ def test_cancelling_ends_the_workers_too(split):
     family = [main, *main.children(recursive=True)]
     assert JobRunner().cancel(split.store, job["id"])["state"] == "cancelled"
     assert psutil.wait_procs(family, timeout=5)[1] == []
+
+
+def test_a_job_cancelled_by_another_app_did_not_fail(split, monkeypatch):
+    owner, other = JobRunner(), JobRunner()
+    job = owner.submit(split.store, "train", {"model": "lightgbm", "grid": {"n_estimators": [5000, 5001]}})
+    wait(split.store, job, {"running"})
+    finish, seen = jobs._finish, []
+
+    def noted(store, job_id, state, error=None):
+        seen.append(state)
+        finish(store, job_id, state, error)
+
+    monkeypatch.setattr(jobs, "_finish", noted)
+    monkeypatch.setattr(
+        jobs, "kill_tree", lambda pid: (kill_tree(pid), time.sleep(0.5))
+    )  # the owner sees it first
+    assert other.cancel(split.store, job["id"])["state"] == "cancelled"
+    deadline = time.monotonic() + 10
+    while len(seen) < 2 and time.monotonic() < deadline:  # the owner writes it down too
+        time.sleep(0.05)
+    assert set(seen) == {"cancelled"}
+    assert get_job(split.store, job["id"])["state"] == "cancelled"
