@@ -47,6 +47,8 @@ The rules for the screens, and where they come from, are in [docs/design.md](doc
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
 | `sql.py` | SQL over the project's tables, and what a query may do |
+| `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
+| `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `training.py` | splits, training, comparison, final evaluation |
@@ -65,6 +67,7 @@ The rules for the screens, and where they come from, are in [docs/design.md](doc
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
 | `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |
+| `ui/pages-sql.js` | "Query with SQL": `builder.js` has the choices, `pad.js` the text field, `sql-text.js` where names land, suggestions and layout |
 | `ui/charts.js` | one function per kind of chart; `chart-plot.js` has the scales, `chart-view.js` zoom, keys and settings, `chart-file.js` images and the report |
 | `mcp_server.py` | the tools for AI assistants; the only file that imports the `mcp` package |
 | `cli.py` | the command line |
