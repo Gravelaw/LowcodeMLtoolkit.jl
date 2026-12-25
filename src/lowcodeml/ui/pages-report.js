@@ -1,6 +1,6 @@
 // Report: the results someone chose to keep, a comment on each, and one HTML file to send.
 import { button, del, field, fold, form, get, h, input, num, plural, put, save, section, split, table, toast, url } from "./core.js";
-import { describeStep } from "./pages-data.js";
+import { describeStep } from "./pages-clean.js";
 
 const imageOf = (f) => h("img", { alt: `Chart: ${f.title}`, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(f.image)}`, style: { width: "100%", "max-width": "640px" } });
 

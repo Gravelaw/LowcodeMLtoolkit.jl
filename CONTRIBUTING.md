@@ -36,6 +36,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 | `portable_forecast.py` | regular periods, windows, forecasting models, ranges |
 | `project.py` | the project folder, its manifest and the audit log |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
+| `clean.py` | what may need cleaning in a table, and what a step would change |
 | `sql.py` | SQL over the project's tables, and what a query may do |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `training.py` | splits, training, comparison, final evaluation |

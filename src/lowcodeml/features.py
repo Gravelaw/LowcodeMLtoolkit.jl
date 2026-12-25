@@ -39,6 +39,8 @@ def preview(
     if model == "stack":
         notes.append("In a stack every model prepares the columns in its own way. This is what an SVM gets.")
         model = "svm"
+    if prep is None:
+        prep = training.saved_prep(store, split["table"], chosen)
     spec = {
         "task": task,
         "target": split["target"],

@@ -55,7 +55,7 @@ INSTRUCTIONS = """\
 lowcodeml works on tables on the user's computer: import, explore, test, train, explain, forecast, deploy.
 
 Order: list_projects, then create_project or describe_project. list_files, import_file, profile_table, \
-set_columns (types, and roles such as target, id, group, time). For a model: split_data, model_options, \
+suggest_cleaning, set_columns (types, and roles such as target, id, group, time). For a model: split_data, model_options, \
 train_model, compare_runs, explain_model.
 
 Rules
@@ -263,7 +263,10 @@ Replace = Annotated[
 ]
 Prep = Annotated[
     dict[str, Any] | Literal["auto"] | None,
-    Field(description='Preparation settings, see model_options. "auto" decides per column'),
+    Field(
+        description='Preparation settings, see model_options. "auto" decides per column. Left out: those kept '
+        "with the table"
+    ),
 ]
 
 
@@ -582,6 +585,28 @@ def _projects_and_data(app: Server) -> None:
             run_action(store, "roles", {"table": table, "roles": roles})
         return out | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
 
+    @app.tool("Suggest cleaning", reads=True)
+    async def suggest_cleaning(project: Project, table: Table, ctx: Context) -> dict:
+        """Look for repeated rows, blanks, stand-ins for "unknown", different spellings and numbers kept as
+        text. `steps` go to set_table_steps, `types` and `roles` to set_columns. Ask the user before fixing."""
+        return await app.job(ctx, project, "suggest_cleaning", table=table)
+
+    @app.tool("Preview a table step", reads=True)
+    async def preview_table_step(
+        project: Project,
+        table: Table,
+        step: Annotated[dict[str, Any], Field(description="One step, as in set_table_steps")],
+        ctx: Context,
+    ) -> dict:
+        """What one more step would change: rows, values and examples. Nothing is saved."""
+        return await app.job(ctx, project, "preview_step", table=table, step=step)
+
+    @app.tool("Set the preparation")
+    def set_preparation(project: Project, table: Table, prep: Prep) -> dict:
+        """Keep scaling, filling, encoding and the like with a table. Every new run without its own `prep`
+        uses it, here and in the workbench. null goes back to the standard settings."""
+        return app.act(project, "prep", table=table, prep=prep)
+
     @app.tool("Set table steps")
     def set_table_steps(
         project: Project,
@@ -591,7 +616,10 @@ def _projects_and_data(app: Server) -> None:
             Field(
                 description='In order: {"op":"filter","formula":"Fare > 0"}, '
                 '{"op":"derive","name":"family","formula":"SibSp + Parch + 1"}, '
-                '{"op":"replace","column":"port","values":{"S":"Southampton"}}, {"op":"dedupe","columns":["id"]}'
+                '{"op":"replace","column":"port","values":{"S":"Southampton"}}, {"op":"dedupe","columns":["id"]}, '
+                '{"op":"fill","columns":["age"],"value":0}, {"op":"blank","columns":["age"],"values":[999],"below":0}, '
+                '{"op":"tidy","columns":["city"],"case":"title"}, {"op":"drop_missing","columns":["price"]}. '
+                "fill takes a fixed value; averages belong to the preparation"
             ),
         ],
     ) -> dict:
