@@ -49,6 +49,7 @@ packages = ["src/lowcodeml"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+faulthandler_timeout = 180  # a test that hangs shows where
 markers = ["slow: builds a separate environment; skip with -m 'not slow'"]
 filterwarnings = ["error::DeprecationWarning:lowcodeml"]
 

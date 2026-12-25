@@ -42,6 +42,8 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `training.py` | splits, training, comparison, final evaluation |
+| `folds.py` | folds and trials side by side in worker processes, and how many cores to use |
+| `answers.py` | what a model says when a few columns change, for importance |
 | `forecasting.py` | forecasting runs, their charts, trend and season, the accuracy check |
 | `patterns.py` | groups of similar rows and unusual rows, without a target |
 | `cluster.py` | clustermaps, and which columns say much the same |

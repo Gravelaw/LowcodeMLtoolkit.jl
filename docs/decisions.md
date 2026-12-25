@@ -85,6 +85,10 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 79 | Estimated SHAP values use the same fixed orders for every row | A row now gets the same reasons alone, in a file and over HTTP | Orders drawn per batch | Council review |
 | 80 | A registered name keeps its task, target and classes | Whoever calls the name would not notice that it answers another question | A warning | Council review |
 | 81 | On a phone a wide chart moves sideways | Squeezed to the screen its words were 7 pixels high | A second layout for every chart | Council review |
+| 82 | Folds and trials run side by side in worker processes, each with few threads. The first fold runs alone, and its time and memory decide whether workers pay | One model on all cores mostly waits: tuning kept 1.2 of 4 cores busy. Workers cost seconds to start and memory each | Threads in one process, whose thread limits would change each other's results; workers for every run, which slows small tables | Performance council |
+| 83 | Matrix work always uses one thread | The last digits depended on the number of cores. One thread was as fast up to 800,000 rows, except for plain linear regression (3.2 s instead of 1.8 s) | A thread for each core | Performance council |
+| 84 | The trees of a random forest grow in 8 groups with one thread each, on every computer | Half the work for the same number of trees. Forests are other ones than before, with the same scores | Threads inside each tree; groups by the number of cores, which would give every computer its own forest | Performance council |
+| 85 | Speed comes from better use of Polars, LightGBM and the cores, not from a second language | 4% of the time of a LightGBM run on 50,000 rows was Python itself. What Numba or Rust could win is less than what repeated work and idle cores cost | Rust, Cython, Numba, PyTorch, a JIT build of Python | Performance council, open for the owner to overrule |
 
 ## Dropped from the old project
 

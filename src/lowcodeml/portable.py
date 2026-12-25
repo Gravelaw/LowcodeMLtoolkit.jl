@@ -1713,36 +1713,29 @@ def fit_model(
             "intercept": mean,
             "notes": [],
         }
-    if name in ("linear", "ridge", "logistic"):
-        from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
+    if name in ("linear", "ridge"):
+        from sklearn.linear_model import LinearRegression, Ridge
 
-        estimator = {
-            "linear": lambda: LinearRegression(),
-            "ridge": lambda: Ridge(alpha=float(params["alpha"])),
-            "logistic": lambda: LogisticRegression(C=float(params["C"]), max_iter=int(params["max_iter"])),
-        }[name]()
-        # More threads gain nothing here, and their number would change the last digits.
-        with threadpool_limits(1), warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+        estimator = LinearRegression() if name == "linear" else Ridge(alpha=float(params["alpha"]))
+        with threadpool_limits(1):  # their number would change the last digits
             estimator.fit(x, y)
-        notes = (
-            ["Did not fully converge. Raise max_iter."]
-            if any("converge" in str(w.message) for w in caught)
-            else []
+        coef, start = (
+            np.ravel(estimator.coef_).astype(float).tolist(),
+            float(np.ravel(estimator.intercept_)[0]),
         )
-        if classes > 1:
-            weights, start = _class_weights(estimator)
-            return {
-                "kind": "linear",
-                "link": "softmax",
-                "coef": weights.tolist(),
-                "intercept": start.tolist(),
-                "notes": notes,
-            }
-        coef = np.ravel(estimator.coef_).astype(float).tolist()
-        intercept = float(np.ravel(estimator.intercept_)[0])
-        link = "logit" if classify else "identity"
-        return {"kind": "linear", "link": link, "coef": coef, "intercept": intercept, "notes": notes}
+        return {"kind": "linear", "link": "identity", "coef": coef, "intercept": start, "notes": []}
+    if name == "logistic":
+        weights, starts, settled = _fit_logistic(
+            x, y, max(1, classes), float(params["C"]), int(params["max_iter"]), threads
+        )
+        many = classes > 1
+        return {
+            "kind": "linear",
+            "link": "softmax" if many else "logit",
+            "coef": (weights if many else weights[0]).tolist(),
+            "intercept": starts.tolist() if many else float(starts[0]),
+            "notes": [] if settled else ["Did not fully converge. Raise max_iter."],
+        }
 
     if name in ("svm", "neural_network"):
         fit = _fit_svm if name == "svm" else _fit_network
@@ -1780,6 +1773,73 @@ def fit_model(
         return {"kind": "lightgbm", "text": text, "gain": gain, "notes": []}
     goal = "multi:softprob" if several else "binary:logistic" if classify else "reg:squarederror"
     return _fit_xgboost(params, {"objective": goal, **several}, x, y, categorical, seed, threads)
+
+
+def _fit_logistic(
+    x: np.ndarray, y: np.ndarray, classes: int, strength: float, max_iter: int, threads: int
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Weights and start of each class, and whether the search settled.
+
+    The same sum and the same search as `LogisticRegression` of scikit-learn. The difference is how a large table
+    is read: in blocks that fit the processor's cache, once for each step and not twice, and without a second
+    copy of it. The blocks do not depend on the number of threads, so neither do the results.
+    """
+    from scipy.optimize import minimize
+    from threadpoolctl import threadpool_limits
+
+    rows, columns = x.shape
+    sides = classes if classes > 2 else 1  # with two classes, only the second against the first
+    block = max(256, 200_000 // (columns + 1))
+    group = 16 * block  # what one thread takes at a time
+    real, penalty = y.astype(np.int64), 1 / (strength * rows)
+
+    def one_group(first: int, weights: np.ndarray, start: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        loss, slope, slope_start = 0.0, np.zeros_like(weights), np.zeros_like(start)
+        for i in range(first, min(first + group, rows), block):
+            part, truth = x[i : i + block].astype(np.float64), real[i : i + block]
+            raw = part @ weights + start
+            if sides == 1:
+                far = np.exp(-np.abs(raw))
+                loss += float(np.sum(np.maximum(raw, 0) + np.log1p(far)) - raw[:, 0] @ truth)
+                off = np.where(raw > 0, 1.0, far) / (1 + far)
+                off[:, 0] -= truth
+            else:
+                top = raw.max(axis=1, keepdims=True)
+                off = np.exp(raw - top)
+                total = off.sum(axis=1, keepdims=True)
+                own = np.arange(len(truth)), truth
+                loss += float(np.sum(top + np.log(total)) - np.sum(raw[own]))
+                off /= total
+                off[own] -= 1
+            slope += part.T @ off
+            slope_start += off.sum(axis=0)
+        return loss, slope, slope_start
+
+    def loss_and_slope(flat: np.ndarray) -> tuple[float, np.ndarray]:
+        both = flat.reshape(columns + 1, sides)
+        weights, start = both[:-1], both[-1]
+        firsts = range(0, rows, group)
+        loss, slope = 0.0, np.zeros_like(both)
+        for some, of_weights, of_start in spread(lambda i: one_group(i, weights, start), firsts):
+            loss += some
+            slope[:-1] += of_weights
+            slope[-1] += of_start
+        slope /= rows
+        slope[:-1] += penalty * weights
+        return loss / rows + 0.5 * penalty * float(np.sum(weights * weights)), slope.ravel()
+
+    options = {"maxiter": max_iter, "maxls": 50, "gtol": 1e-4, "ftol": 64 * np.finfo(float).eps}
+    with threadpool_limits(1), ThreadPoolExecutor(threads) as pool:
+        spread = pool.map if threads > 1 and rows > group else map
+        flat = np.zeros((columns + 1) * sides)
+        found = minimize(loss_and_slope, flat, method="L-BFGS-B", jac=True, options=options)
+    both = found.x.reshape(columns + 1, sides)
+    weights, start = both[:-1].T, both[-1]
+    if sides > 1:
+        start = start - start.mean()  # the same number for every class changes nothing
+    elif classes == 2:
+        weights, start = np.vstack([0 * weights, weights]), np.append(0.0, start)
+    return weights, start, found.status == 0
 
 
 def _class_weights(estimator: Any) -> tuple[np.ndarray, np.ndarray]:
