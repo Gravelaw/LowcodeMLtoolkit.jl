@@ -96,13 +96,39 @@ async function fileDetails(app, name, info) {
     info.source.inputs && [h("h3", null, "Query"), h("pre", null, info.options.sql)],
     info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes)],
     h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),
-    fold("Remove this table", h("p", null, "It disappears from the project. Its files stay until you delete them under Disk space, because runs may need them."), h("p", null, button("Remove table", async () => {
-      await app.act("remove_table", { table: name });
+    h("p", null, button("Remove this table…", () => {
       close();
-      app.go("data");
-      toast(`${name} is removed. Its files still take up disk space.`, false, app.address("data", { view: "space" }));
-    }))),
+      removeTable(app, name);
+    }, "text")),
   ]);
+}
+
+/** Ask, then take a table out of the project. Opened from the menu beside its name and from its details. */
+export function removeTable(app, name) {
+  const { tables, split: aside } = app.view, project = app.id;
+  const made = Object.keys(tables).filter((n) => name in { ...tables[n].source.inputs, ...tables[n].source.made_from });
+  const runs = [...app.view.runs, ...app.view.patterns].filter((r) => r.table === name).length;
+  const effects = [
+    aside?.table === name && "The test rows set aside from it are no longer in use. Training needs a new split.",
+    made.length > 0 && `${made.join(", ")} ${made.length === 1 ? "was" : "were"} made from it. The rows stay, but can no longer be updated from this table.`,
+    runs > 0 && `${plural(runs, "run")} used it, and ${runs === 1 ? "keeps" : "keep"} working until you delete its files under Disk space.`,
+  ].filter(Boolean);
+  const { box, close } = dialog(`Remove ${name}?`, form("Remove table", async () => {
+    await app.act("remove_table", { table: name });
+    close();
+    if (app.id !== project) return;
+    toast(`${name} is removed. Its files still take up disk space.`, false, app.address("data", { view: "space" }));
+    const { page, query } = app;
+    const shown = query.table ?? aside?.table ?? Object.keys(tables)[0];
+    const other = page === "data" && !["sql", "combine", "space"].includes(query.view) && shown !== name && aside?.table !== name;
+    if (other) await app.menu(); // the page shows another table, where changes may not be saved yet
+    else if (query.table === name || query.from === name) await app.go(page === "explore" ? "explore" : "data");
+    else await app.reload();
+    if (document.activeElement === document.body) document.querySelector("#main h1")?.focus({ preventScroll: true }); // the button that was used is gone
+  }, h("p", null, `Its ${plural(tables[name].rows, "row")} disappear from the project, with its column types, uses and steps. ${tables[name].source.inputs ? "The tables it was made from stay. To get it back, make it again." : "Your original file is not touched. To get the table back, add the file again."}`),
+  effects.length > 0 && notice("warn", "This table is in use.", list(effects)),
+  h("p", null, h("small", null, "The project's own copy stays on the disk until you delete it under Disk space."))), [closer("Cancel")]);
+  box.querySelector(".go > button:not(.main)").focus(); // so that pressing Enter twice removes nothing
 }
 
 // ---- its rows

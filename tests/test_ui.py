@@ -622,8 +622,11 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     page.get_by_role("link", name="Back to the tables").click()
 
     page.get_by_role("button", name="Details…").click()
-    page.get_by_text("Remove this table").click()
-    page.get_by_role("button", name="Remove table").click()
+    page.get_by_role("button", name="Remove this table…").click()
+    asked = page.get_by_role("dialog", name="Remove people?")
+    expect(asked).to_contain_text("Training needs a new split")
+    expect(asked).to_contain_text("1 run used it")
+    asked.get_by_role("button", name="Remove table").click()
     page.get_by_role("link", name="Open", exact=True).click()
     kept = page.get_by_role("region", name="Think before you delete")
     expect(kept).to_contain_text("can no longer be")
@@ -641,6 +644,72 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     page.goto(page.url.split("#")[0] + "#/demo/model?run=0001")
     expect(page.get_by_text("The rows behind this run were deleted")).to_be_visible()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+
+
+def test_a_table_is_removed_from_the_menu(page, workbench, csv, tmp_path):
+    """By pointer and by keys, never without a question, and without losing what is typed on the page."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    project = lc.create(tmp_path / "projects" / "demo", task="analysis")
+    for name in ("first", "second", "third"):
+        project.add(csv, name=name)
+    project.save_query("SELECT * FROM second", "copy")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    menu = page.get_by_role("navigation", name="Tables")
+
+    def tables():
+        return project.store.manifest()["tables"]
+
+    def line(name):
+        return menu.get_by_role("listitem").filter(has=page.get_by_role("link", name=name))
+
+    def bin_of(name):
+        return menu.get_by_role("button", name=f"Remove the table {name}")
+
+    menu.get_by_role("link", name="first").click()
+    expect(page.get_by_role("heading", name="first", level=1)).to_be_visible()
+    expect(bin_of("second")).to_have_css("opacity", "0")
+    line("second").hover()
+    expect(bin_of("second")).to_have_css("opacity", "1")
+    bin_of("second").click()
+    asked = page.get_by_role("dialog", name="Remove second?")
+    expect(asked).to_contain_text("copy was made from it")
+    asked.get_by_role("button", name="Cancel").click()
+    assert "second" in tables()
+
+    # The page shows another table, so a change that is not saved yet stays.
+    page.get_by_label("branch is used as").select_option("ignore")
+    line("second").hover()
+    bin_of("second").click()
+    asked.get_by_role("button", name="Remove table").click()
+    expect(line("second")).to_have_count(0)
+    expect(page.get_by_label("branch is used as")).to_have_value("ignore")
+    assert sorted(tables()) == ["copy", "first", "third"]
+
+    # With the keys, and the open table itself: another one takes its place.
+    menu.get_by_role("link", name="first").focus()
+    page.keyboard.press("Tab")
+    expect(bin_of("first")).to_be_focused()
+    expect(bin_of("first")).to_have_css("opacity", "1")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("dialog").get_by_role("button", name="Cancel")).to_be_focused()
+    page.get_by_role("dialog", name="Remove first?").get_by_role("button", name="Remove table").press("Enter")
+    expect(line("first")).to_have_count(0)
+    expect(page.get_by_role("heading", level=1)).to_have_text("third")
+    expect(page.get_by_role("heading", level=1)).to_be_focused()
+
+    # The last ones, from a page that is not about one table.
+    page.get_by_role("link", name="Disk space").click()
+    for name in ("copy", "third"):
+        line(name).hover()
+        bin_of(name).click()
+        page.get_by_role("dialog").get_by_role("button", name="Remove table").click()
+        expect(line(name)).to_have_count(0)
+    expect(page.get_by_role("region", name="Think before you delete")).to_contain_text("third")
+    assert not tables()
+    assert not problems
 
 
 def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
@@ -892,6 +961,10 @@ def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv)
     page.goto(f"{base}#/fit/data")
     tables.get_by_role("link", name="people_again").click()
     expect(page.get_by_role("heading", name="people_again", level=1)).to_be_visible()
+    for name in ("combined_seasons", "all_people_of_all_years"):
+        p.add(csv, name=name)
+    page.goto(f"{base}#/fit/data?table=all_people_of_all_years")
+    expect(tables.get_by_role("link", name="all_people_of_all_years")).to_be_in_viewport(ratio=0.9)
     page.get_by_role("button", name="Search").click()
     expect(page.get_by_role("dialog")).to_be_visible()
     assert not problems

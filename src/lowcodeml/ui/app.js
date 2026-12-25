@@ -3,7 +3,7 @@ import { button, closer, dialog, empty, facts, field, fold, follow, form, get, h
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { addData } from "./pages-add.js";
-import { dataPage } from "./pages-data.js";
+import { dataPage, removeTable } from "./pages-data.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
@@ -126,7 +126,8 @@ function bar() {
     h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), [icon(key, 19), key === "report" && view.findings ? `${text} (${view.findings})` : text], key === app.page, "side"))
       : link("#/", [icon("folder", 19), "Projects"], true, "side")),
     id && h("nav", { class: "tables", "aria-label": "Tables" }, h("h2", null, "Tables"),
-      h("ul", null, names.map((n) => h("li", null, link(app.address("data", { table: n }), [h("span", null, n), h("small", { title: plural(view.tables[n].rows, "row") }, short(view.tables[n].rows))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open, "side")))),
+      h("ul", null, names.map((n) => h("li", null, link(app.address("data", { table: n }), [h("span", null, n), h("small", { title: plural(view.tables[n].rows, "row") }, short(view.tables[n].rows))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open, "side"),
+        button(icon("bin", 16), () => removeTable(app, n), "", { "aria-label": `Remove the table ${n}`, title: "Remove…" })))),
       button([icon("plus", 16), "Add data…"], () => addData(app), "side")),
     h("div", { class: "tail" }, id && [
       h("div", { id: "jobs" }),
@@ -140,7 +141,7 @@ function bar() {
       top.querySelector(".tail > :last-child").focus();
     }, "side")),
   ].filter(Boolean));
-  const list = top.querySelector(".tables ul"), here = list?.querySelector("[aria-current]");
+  const list = top.querySelector(".tables ul"), here = list?.querySelector("[aria-current]")?.parentElement;
   if (list) list.scrollTop = scrolled;
   if (here) { // keep the open table in sight, in the menu and in the line it becomes on a small screen
     const below = here.offsetTop - list.offsetTop;
