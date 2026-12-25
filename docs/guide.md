@@ -65,6 +65,8 @@ p.profile("passengers")
 | Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps |
 
+**Add several files.** "Add data…" in the browser takes any number of files, by choosing, dropping or ticking them in an approved folder. You can change each table name before you import. A file that cannot be read says why in its own line, and the others still go in. On the command line, name the files after each other: `ithax-ml add a.csv b.csv`. There the first file that cannot be read stops the rest.
+
 **Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month.
 
 ```python
@@ -161,7 +163,7 @@ Write a column name with spaces as `[Total due]`.
 
 Filling with an average, scaling (standardizing) and encoding are not steps, because they learn from many rows. They are under "4 Prepare for models" on the same page, and learn from the training rows only.
 
-**Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. Removing a table keeps its files, because runs may need them. *Disk space* in the menu lists what no table uses any more.
+**Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. To remove a table, point at it in the menu and press the bin beside its name, or use "Details…" on the Data page. You see what used it before you confirm. Removing a table keeps its files, because runs may need them. *Disk space* in the menu lists what no table uses any more.
 
 ```python
 p.disk_space()["items"]  # size, and what would be lost

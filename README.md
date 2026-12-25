@@ -82,6 +82,14 @@ print(p.final_evaluation(run)["scores"]["roc_auc"])
 p.predict(run, "titanic.csv", "predictions-py.csv")
 ```
 
+## Add several files
+
+In the browser, press "Add data…" and choose, drop or tick as many files as you like. Each becomes a table, and you see how far it is. If the files have the same columns, one more click puts them under each other.
+
+```
+ithax-ml add tracking_2023.csv tracking_2024.csv players.csv
+```
+
 ## Combine tables
 
 No SQL needed. In the browser, open Data and then "Combine tables". You can add columns from another table, or put tables under each other, such as one file per year. The page suggests the columns that belong together, shows how many rows find a match, and shows the first rows before you save anything.

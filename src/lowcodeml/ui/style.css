@@ -435,6 +435,31 @@ summary::marker {
   overflow: auto;
   list-style: none;
 }
+.files .check {
+  padding: 5px 10px;
+}
+.adding {
+  display: grid;
+  gap: 10px;
+  max-height: 46vh;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.adding li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 72px;
+  gap: 2px 12px;
+  align-items: center;
+  max-width: none;
+}
+.adding li > :first-child {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.adding li > .wide {
+  grid-column: 1 / -1;
+}
 .files button {
   justify-content: flex-start;
   gap: 4px;
@@ -570,6 +595,52 @@ summary::marker {
   flex: none;
   color: #9db6bb;
   font-variant-numeric: tabular-nums;
+}
+/* Removing a table: the button takes the place of the row count while the pointer or the keys are on that line. */
+.tables li {
+  position: relative;
+}
+.tables li > button {
+  position: absolute;
+  inset: 2px 6px 2px auto;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  min-height: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  color: #c6d9dc;
+  opacity: 0;
+}
+.tables li > button:hover {
+  background: rgb(255 255 255 / 14%);
+  color: #ffffff;
+}
+.tables li:hover > button,
+.tables li > button:focus-visible {
+  opacity: 1;
+}
+.tables li:hover small,
+.tables li:has(> button:focus-visible) small {
+  visibility: hidden;
+}
+/* Without a pointer that hovers, only the open table has the button, beside its count. */
+@media (hover: none) {
+  .tables li > button {
+    display: none;
+  }
+  .tables [aria-current] + button {
+    display: grid;
+    opacity: 1;
+  }
+  .tables li:hover small {
+    visibility: visible;
+  }
+  .tables a[aria-current] {
+    padding-right: 42px;
+  }
 }
 .tail {
   display: grid;
