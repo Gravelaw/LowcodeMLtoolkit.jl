@@ -67,7 +67,7 @@ def test_linear_values_are_shapley_values(split):
         for size in range(n):
             share = factorial(size) * factorial(n - size - 1) / factorial(n)
             expected[j] += share * sum(value((*s, j)) - value(s) for s in combinations(others, size))
-    values = _contributions(split.store, run, fitted, x[5:6])[0]
+    values = _contributions(fitted, x[5:6], usual)[0, 0]
     assert values[:-1] == pytest.approx(expected)
 
 
@@ -263,3 +263,113 @@ def test_a_class_without_training_rows_is_named(games):
     assert sum(parts) == pytest.approx(1)
     with pytest.raises(PipelineError, match="No training row was 'gold'"):
         games.explain_row(run, row=number, outcome="gold")
+
+
+# ---- many rows, importance, registered models
+
+
+@pytest.mark.parametrize("model", ["logistic", "lightgbm", "xgboost"])
+def test_many_rows_agree_with_one_row(split, model):
+    if model == "xgboost":
+        pytest.importorskip("xgboost")
+    run = split.train(model, params=TREES if model != "logistic" else {})
+    many = split.explain_rows(run, rows=50)
+    assert many["total"] == 320 and len(many["rows"]) == 50 and many["outcome"] == "yes"
+    by_name = {f["feature"]: f for f in many["features"]}
+    assert set(by_name) == {"age", "income", "city"}
+    for i in (0, 20):
+        one = split.explain_row(run, row=many["rows"][i])
+        assert one["prediction"] == pytest.approx(many["predictions"][i])
+        assert one["start"] == pytest.approx(many["start"]) and one["id"] == many["ids"][i]
+        for p in one["contributions"]:
+            assert by_name[p["feature"]]["pushes"][i] == pytest.approx(p["contribution"])
+            assert by_name[p["feature"]]["values"][i] == p["value"]
+    sizes = [f["average_push"] for f in many["features"]]
+    assert sizes == sorted(sizes, reverse=True)
+    assert sizes[0] == pytest.approx(np.abs(many["features"][0]["pushes"]).mean())
+    assert by_name["income"]["direction"] > 0.8 and by_name["city"]["direction"] is None
+    picture = many["map"]
+    assert sorted(picture["rows"]) == list(range(50))
+    column = picture["columns"].index("age")
+    assert [row[column] for row in picture["values"]] == [
+        by_name["age"]["pushes"][i] for i in picture["rows"]
+    ]
+
+
+def test_shap_values_as_a_table(split, tmp_path):
+    run = split.train("lightgbm", params=TREES)
+    table = split.shap_values(run)
+    assert table.height == 320
+    total = table.select(pl.sum_horizontal(pl.selectors.starts_with("shap_"))).to_series()
+    assert total.to_numpy() == pytest.approx(logit(table["prediction"].to_numpy()), abs=1e-4)
+    folder, out = str(split.store.path), tmp_path / "shap.csv"
+    assert main(["explain", "1", "--out", str(out), "-p", folder]) == 0
+    assert pl.read_csv(out).height == 320
+    assert main(["explain", "1", "--out", str(out), "--row", "1", "-p", folder]) == 2
+
+
+def test_many_rows_never_open_the_test_rows(split):
+    run = split.train("logistic")
+    (split.store.path / "splits" / run["split"] / "test.parquet").unlink()
+    split.explain_rows(run)
+    split.importance(run)
+    split.shap_values(run, rows=None)
+
+
+def test_many_rows_of_three_classes(games):
+    run = games.train("lightgbm", params=SMALL["lightgbm"])
+    with pytest.raises(PipelineError, match="Choose the class to follow"):
+        games.explain_rows(run)
+    each = [games.explain_rows(run, outcome=c, rows=30) for c in NAMES]
+    assert np.sum([e["predictions"] for e in each], axis=0) == pytest.approx(1)
+    pushes = [{f["feature"]: f["pushes"] for f in e["features"]} for e in each]
+    assert np.sum([p["points"] for p in pushes], axis=0) == pytest.approx(0, abs=1e-9)
+    assert games.importance(run)["features"][0]["push_share"] > 0.3
+
+
+def test_importance_puts_the_measures_side_by_side(tmp_path):
+    """A copy of a column hides its importance when one is shuffled alone, not when both are."""
+    rng = np.random.default_rng(0)
+    x, noise = rng.normal(size=600), rng.normal(size=600)
+    y = 3 * x + noise + rng.normal(0, 0.3, 600)
+    pl.DataFrame({"x": x, "copy": x + rng.normal(0, 0.01, 600), "noise": noise, "y": y}).write_csv(
+        tmp_path / "t.csv"
+    )
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t")
+    run = p.train("lightgbm", params=TREES)
+    found = p.importance(run)
+    rows = {f["feature"]: f for f in found["features"]}
+    assert rows["x"]["moves_with"] == ["copy"] and rows["noise"]["moves_with"] == []
+    assert sum(f["push_share"] for f in found["features"]) == pytest.approx(1)
+    assert sum(f["gain_share"] for f in found["features"]) == pytest.approx(1)
+    together = found["groups"][0]
+    assert set(together["features"]) == {"x", "copy"}
+    assert together["importance"] > 1.3 * max(rows["x"]["shuffled"], rows["copy"]["shuffled"])
+    assert p.importance(p.train("ridge"))["features"][0]["gain_share"] is None
+
+
+def test_older_runs_have_no_groups(split, capsys):
+    run = split.train("logistic")
+    path = split.store.path / "runs" / run["id"] / "run.json"
+    stored = read_json(path)
+    del stored["explanation"]["groups"]
+    write_json(path, stored)
+    assert split.importance(run)["groups"] is None
+    assert main(["importance", "1", "-p", str(split.store.path)]) == 0
+    assert "shuffled" in capsys.readouterr().out
+    assert main(["explain", "1", "-p", str(split.store.path)]) == 0
+    assert "higher values raise it" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("model", ["logistic", "lightgbm"])
+def test_a_registered_model_explains_like_its_run(split, model):
+    run = split.train(model, params=TREES if model != "logistic" else {})
+    (split.store.path / "runs" / run["id"] / "explain.json").unlink()  # as in older runs
+    split.register(run, "churn")
+    one = split.explain_row(run, row=split.explain_rows(run)["rows"][0])
+    assert split.explain_row("churn@1", row=one["row"]) == one
+    with pytest.raises(PipelineError, match="No model named 'other'"):
+        split.explain_row("other@1", row=1)

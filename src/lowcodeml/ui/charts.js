@@ -249,3 +249,64 @@ export function rangeMark(estimate, interval, ends) {
     s("path", { d: `M${x(interval[0])},9H${x(interval[1])}`, style: { stroke: "var(--c1)" }, "stroke-width": 2 }),
     s("circle", { cx: x(estimate), cy: 9, r: 4, style: color("--c1") }));
 }
+
+/** The lines of a cluster tree. `place` turns a place in the order into a position, `depth` a height into the other one. */
+const branches = (tree, place, depth, across) => s("path", { class: "tree", d: tree.map(({ at, height }) =>
+  at.map((a, i) => `${i ? "L" : "M"}${across ? `${place(a)},${depth(height[i])}` : `${depth(height[i])},${place(a)}`}`).join("")).join("") });
+
+/** A clustermap: blue above zero, orange below, stronger colour for larger values. A missing value is a small cross. */
+export function heatmap(title, { rows, columns, values, row_tree: rowTree, column_tree: columnTree }, { limit, tip, scaleLabel, digits = 2, rowLabels = true, lowest = -limit }) {
+  const longest = (names, most) => Math.min(most, Math.max(...names.map((n) => String(n).length)));
+  const left = (rowTree.length ? 46 : 0) + (rowLabels ? longest(rows, 24) * 6.8 + 12 : 8), top = columnTree.length ? 44 : 6;
+  const wide = Math.min(72, (W - left - 4) / columns.length), high = rowLabels ? Math.max(15, Math.min(26, wide)) : Math.max(2.5, Math.min(14, 420 / rows.length));
+  const bottom = top + rows.length * high, right = left + columns.length * wide, gap = high > 8 ? 1 : 0;
+  const steep = wide < 20, foot = longest(columns, 24) * (steep ? 6.2 : 4.9) + 18, height = bottom + foot + 34;
+  const x = (j) => left + (j + 0.5) * wide, y = (i) => top + (i + 0.5) * high;
+  const cell = (v, more) => s("rect", { ...more, style: { fill: v < 0 ? "var(--c2)" : "var(--c1)", "fill-opacity": `calc(${Math.min(1, Math.abs(v) / (limit || 1)).toFixed(3)} * var(--heat))` } });
+  const written = rowLabels && wide >= 34, scaleAt = (k) => left + k * 16;
+  const steps = Array.from({ length: 9 }, (_, k) => lowest + (k * (limit - lowest)) / 8);
+  return drawing(height, title,
+    rowTree.length > 0 && branches(rowTree, y, (d) => 40 - d * 36, false),
+    columnTree.length > 0 && branches(columnTree, x, (d) => 38 - d * 34, true),
+    s("rect", { class: "empty", x: left, y: top, width: right - left, height: bottom - top }),
+    values.map((row, i) => [
+      rowLabels && s("text", { x: left - 6, y: y(i) + 4, "text-anchor": "end" }, clip(String(rows[i]), 24)),
+      row.map((v, j) => {
+        const place = { x: left + j * wide + gap / 2, y: top + i * high + gap / 2, width: wide - gap, height: high - gap, "data-tip": tip(i, j) };
+        return v == null ? [s("rect", { ...place, class: "empty" }), s("text", { x: x(j), y: y(i) + 4, "text-anchor": "middle" }, "×")]
+          : [cell(v, place), written && s("text", { class: "value under", x: x(j), y: y(i) + 4, "text-anchor": "middle" }, v.toFixed(digits).replace(/^-(0\.?0*)$/, "$1"))];
+      }),
+    ]),
+    columns.map((name, j) => s("text", { "text-anchor": "end", transform: `translate(${x(j) + 4},${bottom + 12}) rotate(${steep ? -90 : -45})`, class: steep ? "tight" : "" }, clip(String(name), 24))),
+    s("rect", { class: "empty", x: scaleAt(0), y: height - 28, width: 9 * 16, height: 10 }),
+    steps.map((v, k) => cell(v, { x: scaleAt(k), y: height - 28, width: 16, height: 10 })),
+    s("text", { x: scaleAt(0), y: height - 5 }, num(lowest, 2)), s("text", { x: scaleAt(9), y: height - 5, "text-anchor": "end" }, num(limit, 2)),
+    s("text", { x: scaleAt(9) + 12, y: height - 19 }, scaleLabel));
+}
+
+/** One line of dots per column, a dot per row of data. lanes: [{label, points: [{x, tone, tip}]}] */
+export function swarm(title, lanes, label) {
+  const step = 32, height = lanes.length * step + 46, left = 16 + Math.max(...lanes.map((l) => Math.min(l.label.length, 24))) * 6.8;
+  const [low, high] = padded([0, ...lanes.flatMap((l) => l.points.map((p) => p.x))]);
+  const x = scale(low, high, left, W - 12);
+  return drawing(height, title,
+    ticks(low, high, 5).map((t) => [s("path", { class: "grid", d: `M${x(t)},0V${height - 42}` }), s("text", { x: x(t), y: height - 26, "text-anchor": "middle" }, short(t))]),
+    s("path", { class: "axis", d: `M${x(0)},0V${height - 42}` }),
+    lanes.map((lane, i) => {
+      const middle = i * step + step / 2, stacks = new Map();
+      for (const p of lane.points) {
+        const bin = Math.round(x(p.x) / 4);
+        stacks.set(bin, [...(stacks.get(bin) ?? []), p]);
+      }
+      const tallest = Math.max(...[...stacks.values()].map((b) => b.length)), space = Math.min(4, (step - 8) / tallest);
+      return [
+        s("text", { x: left - 8, y: middle + 4, "text-anchor": "end" }, clip(lane.label, 24)),
+        [...stacks.values()].flatMap((bin) => bin.map((p, k) => s("circle", { "data-tip": p.tip, cx: x(p.x), cy: middle + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * space, r: 2.6, style: color(p.tone) }))),
+      ];
+    }),
+    s("text", { x: (left + W - 12) / 2, y: height - 6, "text-anchor": "middle" }, label));
+}
+
+/** A share as a small bar for a table cell. */
+export const shareMark = (share) => s("svg", { class: "plot", viewBox: "0 0 60 12", style: { width: "60px" }, "aria-hidden": "true" },
+  s("rect", { x: 0, y: 2, width: Math.max(share > 0 ? 1 : 0, 60 * Math.min(1, share)), height: 8, rx: 2, style: color("--c1") }));

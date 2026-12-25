@@ -17,6 +17,7 @@ import numpy as np
 import polars as pl
 import psutil
 
+from . import cluster
 from . import data as tables
 from . import portable as core
 from .features import describe as features_used
@@ -380,6 +381,8 @@ def train(
     `threshold` is a number, or "best_f1" to choose it from out-of-fold predictions. `prep` holds preparation
     settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide.
     """
+    from . import insight  # it reads runs, so it imports this module
+
     started, clock = now(), time.perf_counter()
     split = get_split(store, split_id)
     if split["stale"]:
@@ -511,6 +514,7 @@ def train(
         if code is not None:
             (work / "steps.py").write_bytes(code)
         write_json(work / "model.json", fitted)
+        write_json(work / insight.CENTER, insight.background(store, split["id"], fitted))
         _oof_table(df, spec, best["actual"], best["oof"], used).write_parquet(work / "oof.parquet")
         write_json(
             work / "run.json",
@@ -704,20 +708,25 @@ def explain(
         metric = "log_loss"
     reference = core.score_metrics(truth, core.predict_pipeline(fitted, sample)[0], spec["task"])[metric]
     sign = 1 if metric in core.HIGHER_IS_BETTER else -1
-    permutation = []
-    for feature in spec["features"]:
+
+    def shuffle(columns: list[str]) -> dict:
+        """How much worse the score gets when these columns are shuffled, all in the same new order."""
         drops = []
         for _ in range(repeats):
-            shuffled = sample.with_columns(sample[feature][rng.permutation(sample.height)].alias(feature))
-            score = core.score_metrics(truth, core.predict_pipeline(fitted, shuffled)[0], spec["task"])[
-                metric
-            ]
-            drops.append(sign * (reference - score))
-        permutation.append(
-            {"feature": feature, "importance": float(np.mean(drops)), "sd": float(np.std(drops))}
-        )
+            order = rng.permutation(sample.height)
+            shuffled = sample.with_columns(sample[c][order].alias(c) for c in columns)
+            score = core.score_metrics(truth, core.predict_pipeline(fitted, shuffled)[0], spec["task"])
+            drops.append(sign * (reference - score[metric]))
+        return {"importance": float(np.mean(drops)), "sd": float(np.std(drops))}
+
+    permutation = [{"feature": f, **shuffle([f])} for f in spec["features"]]
     permutation.sort(key=lambda r: -r["importance"])
     out = {"metric": metric, "rows": len(chosen), "permutation": permutation}
+    if spec["model"] != "baseline":
+        # Shuffling one of two columns that say the same hides what both are worth: the other fills in.
+        top = [p["feature"] for p in permutation[: cluster.MAX_COLUMNS]]
+        groups = [{"features": names, **shuffle(names)} for names in cluster.linked(sample.select(top))]
+        out["groups"] = sorted(groups, key=lambda g: -g["importance"])
     names = core.prep_names(fitted["prep"])
     if "gain" in model:
         total = sum(model["gain"]) or 1.0
