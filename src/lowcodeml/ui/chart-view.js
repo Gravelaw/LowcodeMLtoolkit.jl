@@ -1,6 +1,6 @@
 // How the charts are used: read a value, zoom, move, change axes and colours, with mouse, touch or keys.
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
-import { button, copyTable, field, fold, h, input, s, save, select, table, tick, toast } from "./core.js";
+import { button, copyTable, field, fold, h, input, num, s, save, select, table, tick, toast } from "./core.js";
 import { centre, idOf, ink, short } from "./chart-plot.js";
 import { copyPicture, csv, picture, png } from "./chart-file.js";
 
@@ -76,6 +76,16 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   // ---- drawing
 
   const zoomed = () => Boolean(view.x || view.y);
+  /** Which part is shown, for a chart that is kept while it is zoomed. */
+  function shownPart() {
+    const words = ["x", "y"].filter((key) => view[key] && made.axes[key]).map((key) => {
+      const axis = made.axes[key], [a, b] = view[key], place = (v) => Math.max(0, Math.min((axis.names?.length ?? axis.whole[1]) - 1, v));
+      const ends = axis.kind === "number" ? [a, b].map((v) => (axis.dates ? new Date(v).toISOString().slice(0, 10) : num(+v.toPrecision(3))))
+        : (axis.kind === "row" ? [Math.round(a), Math.round(b) - 1] : [Math.ceil(a - 1e-9), Math.floor(b + 1e-9)]).map(place).map((i) => axis.names?.[i] ?? `row ${i + 1}`);
+      return `${axis.words ? `${axis.words} ` : ""}from ${ends[0]} to ${ends[1]}`;
+    });
+    return `Zoomed in: only ${words.join(" and ")}.`;
+  }
   function draw() {
     cancelAnimationFrame(frameAsked);
     frameAsked = 0;
@@ -398,7 +408,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const larger = button("Full screen", () => (document.fullscreenElement === box ? document.exitFullscreen() : box.requestFullscreen()), "text");
   const tools = h("div", { class: "tools chart-tools" }, ofDrawing, toggle,
     button("Copy", () => (viewBox.hidden ? copyTable(data.columns, data.rows) : copyPicture(image(), data)), "text", { title: "Copy the picture, or the numbers when the table is shown" }),
-    saving, menu, larger, keep && button("Add to report", () => keep({ image: picture(svg, legend, { wide: 640, tips: true }), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.rows.length }), "text"),
+    saving, menu, larger, keep && button("Add to report", () => keep({ image: picture(svg, legend, { wide: 640, tips: true }), note: [zoomed() && shownPart(), note].filter(Boolean).join(" "), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.total ?? data.rows.length }), "text"),
     zooms && h("small", { class: "hint" }, "Drag to zoom, click to keep a value, Ctrl and wheel to zoom."));
   const box = h("div", { class: "form chart-box" }, figure, state, note && h("p", null, h("small", null, note)), tools, panel, said);
   box.addEventListener("fullscreenchange", () => {

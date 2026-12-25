@@ -95,7 +95,7 @@ const picker = (r, change) => r.names.length > 1 && field("Series", select(r.nam
 
 export function forecastDetail(app, run, metric) {
   const { split_info: rows, explanation: why, curves } = run, { settings } = rows, mine = rows.evaluations.find((e) => e.run === run.id && e.scores), unit = periodWords(settings.every);
-  const keep = (title, text) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, text, scope: `Validation windows of split ${run.split.slice(0, 8)}`, method: `${run.label}, ${plural(run.folds.length, "window")}`, ...extra });
+  const keep = (title, text) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, run: run.id, text, notes: run.notes, scope: `Validation windows of split ${run.split.slice(0, 8)}`, method: `${run.label}, ${plural(run.folds.length, "window")}`, ...extra });
   const windows = h("div", { class: "form", "aria-live": "polite" });
   const draw = async (series) => windows.replaceChildren(...backtestChart(run, await app.act("backtest_view", { run_id: run.id, series }), draw, keep));
   draw(null).catch((error) => windows.replaceChildren(notice("bad", error.message)));
@@ -152,14 +152,19 @@ function backtestChart(run, r, draw, keep) {
 /** `about` is {run} or {model}; `source` a table of the project. */
 export async function futureChart(app, about, source, series = null, holder = h("div", { class: "form", "aria-live": "polite" })) {
   const r = await app.act("forecast_view", { source, ...about, series }), title = `Forecast of ${r.target}${r.names.length ? `, ${r.series}` : ""}`;
-  const [times, at] = axis(r.history, r.forecast), end = r.history.findLast((p) => p.value != null);
+  const [times, at] = axis(r.history, r.not_shown, r.forecast), end = r.history.findLast((p) => p.value != null);
+  const ranged = r.forecast.some((p) => p.low != null), first = r.forecast[0];
+  const text = r.forecast.length === 1 ? `${axis([first])[0][0]}: ${num(first.predicted)}${first.low == null ? "" : `, with a range from ${num(first.low)} to ${num(first.high)}`}.` : `The next ${r.forecast.length} ${periodWords(r.every, r.forecast.length)}.`;
+  // What was found out about the model when it was trained goes along when the forecast is kept.
+  const [name, version] = (about.model ?? "").split("@"), versions = app.view.models.find((m) => m.name === name)?.versions ?? [];
+  const known = app.view.runs.find((one) => one.id === (about.run ?? versions.find((v) => (Number(version) ? v.version === Number(version) : v.production))?.run))?.notes ?? [];
   // The forecast starts at the last known value, so the eye can follow the line.
   const joined = end && at(end) === at(r.forecast[0]) - 1 ? [[at(end), end.value]] : [];
-  const svg = timeline(title, { times, lines: [{ name: "forecast", tone: "--c1", points: [...joined, ...r.forecast.map((p) => [at(p), p.predicted])] }, { name: "known", tone: "--ink", points: r.history.map((p) => [at(p), p.value]) }], bands: [{ points: [...joined.map(([i, v]) => [i, v, v]), ...r.forecast.map((p) => [at(p), p.low, p.high])] }] }, { x: eachIs(r.every), y: r.target });
-  const columns = [{ key: "time", label: "Period" }, T("predicted", "Forecast"), T("low", "Low"), T("high", "High")];
-  holder.replaceChildren(...[picker(r, (name) => futureChart(app, about, source, name, holder)), r.notes.length > 0 && notice("warn", "Read before you use it:", list(r.notes)),
-    chart({ title, svg, legend: legendOf([["Known", "--ink"], [`Forecast, with the range for ${pct(r.level, 0)} of the values`, "--c1"]]), data: { columns, rows: r.forecast }, keep: (extra) => app.keep({ title, table: source, text: `The next ${r.forecast.length} ${periodWords(r.every, r.forecast.length)}.`, scope: `From the rows of ${source}`, method: about.model ?? `run ${about.run}`, ...extra }),
-      note: `About ${pct(r.level, 0)} of the real values should fall in the shaded range, if the future behaves like the past.` })].filter(Boolean));
+  const svg = timeline(title, { times, lines: [{ name: "forecast", tone: "--c1", points: [...joined, ...r.forecast.map((p) => [at(p), p.predicted])] }, { name: "known", tone: "--ink", points: r.history.map((p) => [at(p), p.value]) }], bands: [{ points: [...(ranged ? joined : []).map(([i, v]) => [i, v, v]), ...r.forecast.map((p) => [at(p), p.low, p.high])] }] }, { x: eachIs(r.every), y: r.target });
+  const columns = [{ key: "time", label: "Period" }, T("predicted", "Forecast"), ...(ranged ? [T("low", "Low"), T("high", "High")] : [])];
+  holder.replaceChildren(...[picker(r, (one) => futureChart(app, about, source, one, holder)), r.notes.length > 0 && notice("warn", "Read before you use it:", list(r.notes)),
+    chart({ title, svg, legend: legendOf([["Known", "--ink"], [ranged ? `Forecast, with the range for ${pct(r.level, 0)} of the values` : "Forecast", "--c1"]]), data: { columns, rows: r.forecast }, keep: (extra) => app.keep({ title, table: source, text, notes: [...new Set([...known, ...r.notes])], scope: `From the rows of ${source}`, method: about.model ?? `run ${about.run}`, ...extra }),
+      note: ranged && `About ${pct(r.level, 0)} of the real values should fall in the shaded range, if the future behaves like the past.` })].filter(Boolean));
   return holder;
 }
 

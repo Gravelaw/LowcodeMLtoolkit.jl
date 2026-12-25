@@ -28,7 +28,7 @@ function liveResult(app, model, r, redraw) {
   if (!r.periods.length) return h("p", null, "Nothing recorded yet. The commands below keep a record with ", h("code", null, "--watch"), ", and so does the tick on the left when you predict here. Then this shows how the rows and answers shift over time, and how right the model was once you add what really happened.");
   const forecast = r.task === "forecasting", names = r.periods.map((p) => (r.every === "month" ? p.from.slice(0, 7) : p.from));
   const scope = `${plural(r.rows, forecast ? "forecast value" : "row")}, per ${r.every}`;
-  const keep = (title, text) => (picked) => app.keep({ title, table: model, text, scope, ...picked });
+  const keep = (title, text) => (picked) => app.keep({ title, text, scope: `Model ${model}. ${scope}`, ...picked });
   const at = (get) => r.periods.map((p, i) => [i, get(p) ?? null]), over = { x: forecast ? `The ${r.every} the forecast is for` : `One ${r.every} each, in UTC` };
   const first = { key: "from", label: { day: "Day", week: "Week from", month: "Month" }[r.every], render: (p) => (r.every === "month" ? p.from.slice(0, 7) : p.from) };
   const rows = { key: "rows", label: forecast ? "Values" : "Rows", num: true, sort: true, render: (p) => num(p.rows) };

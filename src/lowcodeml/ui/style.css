@@ -276,7 +276,11 @@ button:hover,
 header > .tools > a:hover {
   background: var(--tint);
 }
-button:disabled {
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled,
+label:has(> input:disabled) > span {
   opacity: 0.55;
   cursor: default;
 }
@@ -1775,12 +1779,12 @@ dialog .changes li > .tools {
   border: 1px solid var(--bad);
   color: var(--bad);
 }
-.toast a {
+.toast a,
+.toast button.text {
   color: inherit;
 }
-.toast button.text {
+.toast > button.text {
   min-width: 24px;
-  color: inherit;
   text-align: center;
 }
 /* The app does not answer. It lies over open dialogs too. */

@@ -111,7 +111,7 @@ function summaryForm(app, name, columns) {
     const r = await app.act("summarize", { table: name, by: [by.value, then.value].filter(Boolean), how: how.value, value: plain ? null : value.value, where: where() });
     const measure = plain ? "Number of rows" : `${HOW[how.value]} of ${value.value}`, title = `${measure} by ${r.by.map(byTitle).join(" and ")}`;
     const rows = r.rows.map((row) => ({ label: r.by.map((b) => (row[b] === true ? "yes" : row[b] === false ? "no" : row[b] ?? "(blank)")).join(", "), value: row[r.measure], tip: `${num(row[r.measure])}${plain ? "" : `\n${num(row.rows)} rows`}` }));
-    const data = { columns: r.columns.map((key) => ({ key, num: typeof r.rows[0]?.[key] === "number" })), rows: r.rows };
+    const data = { columns: r.columns.map((key) => ({ key, num: typeof r.rows[0]?.[key] === "number" })), rows: r.rows, total: r.groups };
     const note = [sentence(r.scope.note), !plain && `Over all these rows: ${num(r.overall)}`, r.groups > 30 && !r.ordered_by_time && `The chart shows the first 30 of ${num(r.groups)} groups`, r.groups > r.rows.length && `The table shows ${r.rows.length} of ${num(r.groups)}`].filter(Boolean).join(". ") + ".";
     const svg = r.ordered_by_time && r.by.length === 1 && rows.length > 1 ? line(title, rows, { x: r.by[0].split(":")[0], y: measure }) : bars(title, rows.slice(0, 30));
     return [section(title, null, chart({ title, svg, data, note, keep: (extra) => app.keep({ title, table: name, text: plain ? "" : `Over all these rows: ${num(r.overall)}.`, scope: r.scope.note, ...extra }) }))];
@@ -138,7 +138,7 @@ function scatterForm(app, name, columns) {
     const scope = `${sentence(r.scope.note)}. ${r.note}.`;
     return [section(title, h("a", { href: app.address("explore", { table: name, q: "relate", a: r.x, b: r.y }) }, "Test whether they go together"),
       chart({ title, legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
-        note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}`, keep: (extra) => app.keep({ title, table: name, text: "Each point is one row.", scope, image: extra.image }) }))];
+        note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}`, keep: (extra) => app.keep({ title, table: name, text: "Each point is one row.", scope: r.scope.note, image: extra.image, note: extra.note }) }))];
   };
   return [draw, field("Across", x), field("Up", y), field("Colour by", tint), fold("Options", whereBox)];
 }
@@ -246,6 +246,8 @@ function relateForm({ app, name, columns, ...rest }) {
     const { rows, columns: labels, counts, standardized_residuals: residuals } = r.table;
     const data = { columns: [{ key: "row", label: first.value }, ...labels.map((label, i) => ({ key: `c${i}`, label, num: true })), { key: "total", label: "rows", num: true }], rows: rows.map((row, i) => ({ row, i, total: counts[i].reduce((a, b) => a + b, 0), ...Object.fromEntries(labels.map((_, j) => [`c${j}`, counts[i][j]])) })) };
     const shares = data.columns.map((c, j) => (/^c\d/.test(c.key) ? { ...c, render: (row) => [`${pct(row[c.key] / row.total)} `, h("i", null, `(${num(row[c.key])})`), Math.abs(residuals[row.i][j - 1]) > 2 && (residuals[row.i][j - 1] > 0 ? " ▲" : " ▼")] } : c));
+    const part = `Shares within each ${first.value}`, share = (v, total) => (total ? pct(v / total) : "");
+    r.more = [{ title: part, columns: data.columns, rows: data.rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, /^c\d/.test(k) ? share(v, row.total) : v]))) }];
     return answer({ app, name, ...rest }, r, [], data, section(`${second.value} within each ${first.value}`, button("Copy", () => copyTable(data.columns, data.rows), "text"), table(shares, data.rows),
       h("p", null, h("small", null, "Shares add up to 100% across a row. ▲ and ▼ mark cells clearly higher or lower than if the two had nothing to do with each other."))));
   }, field("First", first), field("Second", second), fold("Options", field("Treat them as", kind), field("For two numbers, look for", method), whereBox));
@@ -319,7 +321,12 @@ function answer({ app, name, holder, log }, r, figures, data = figures[0]?.data,
   const failed = r.checks.filter((c) => !c.ok);
   const p = r.p != null && `p ${r.p < 0.0001 ? "" : "= "}${pText(r.p)}`;
   const method = `${r.method}. ${r.estimate != null ? `Estimate ${num(r.estimate)}${r.interval ? ` (95% range ${range(r.interval)})` : ""}. ` : ""}${r.statistic != null ? `Statistic ${num(r.statistic)}${r.df != null ? `, df ${[r.df].flat().map((d) => num(d)).join(", ")}` : ""}${p ? `, ${p}` : ""}. ` : ""}${num(r.n.used)} rows used${r.n.pairs ? ` in ${num(r.n.pairs)} pairs` : ""}, ${num(r.n.excluded)} left out for missing values${r.n.not_chosen ? `, ${num(r.n.not_chosen)} in groups you did not choose` : ""}.`;
-  const keep = () => app.keep({ title: r.question, table: name, text: [r.sentence, r.verdict].filter(Boolean).join(" "), scope: r.scope.note, method, notes: failed.map((c) => c.detail), code: r.code, ...(figures[0] ? { image: picture(figures[0].svg) } : {}), ...(data ?? {}) });
+  const size = r.effect?.value != null && `${r.effect.name} ${num(r.effect.value, 3)}${r.effect.interval ? ` (95% range ${range(r.effect.interval)})` : ""}. `, notes = failed.map((c) => c.detail);
+  const drawing = (f) => picture(f.svg, null, { wide: 640, tips: true }), shared = { table: name, scope: r.scope.note, method: `${method} ${size || ""}`.trim(), notes, code: r.code };
+  // The whole answer goes along. A cloud of points is only a picture there: its numbers are as many as the rows.
+  const parts = [...(r.more ?? []), ...figures.slice(1).map((f) => ({ title: f.title, note: f.note, image: drawing(f), ...(f.data.rows.length <= 200 ? f.data : {}) }))];
+  const keep = () => app.keep({ ...shared, title: r.question, text: [r.sentence, r.verdict].filter(Boolean).join(" "), ...(figures[0] ? { image: drawing(figures[0]), note: figures[0].note } : {}), ...(data ?? {}), ...(parts.length ? { more: parts } : {}) });
+  for (const f of figures) f.keep = (extra) => app.keep({ ...shared, title: f.title, text: r.question, ...extra });
   holder.replaceChildren(
     section(r.question, button("Add to report", keep), h("p", { class: "lead" }, r.sentence), r.verdict && h("p", null, h("b", null, r.verdict)),
       facts([r.effect?.value != null && [r.effect.name, `${num(r.effect.value, 3)}${r.effect.interval ? ` (${range(r.effect.interval)})` : ""}`],

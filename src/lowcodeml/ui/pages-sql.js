@@ -1,6 +1,6 @@
 // "Query with SQL": choices on the left write the query, the pad on the right shows it and can be typed in. Both
 // always say the same, or the page says why not. The rows below follow while somebody chooses.
-import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, problem, progress, section, select, split, table, tick, toast, when } from "./core.js";
+import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, post, problem, progress, section, select, split, table, tick, toast, url, when } from "./core.js";
 import { bars, chart, line } from "./charts.js";
 import { builder, fresh } from "./builder.js";
 import { diagram } from "./diagram.js";
@@ -14,11 +14,29 @@ const drafts = new Map();
 let opened = 0; // queries that came from another page
 let known = null; // reserved words, functions and which summary fits what: the same for every project
 
-/** Open a query that another page wrote. */
-export function sqlFrom(app, sql) {
-  drafts.set(JSON.stringify([app.id, null]), sql);
+/** Queries that are also somewhere else: the one a page starts with, and those that were run or saved. */
+const safe = new Set(), nameOf = (id, sql) => JSON.stringify([id, sql.trim()]);
+const isSafe = (id, sql) => !sql.trim() || safe.has(nameOf(id, sql)), makeSafe = (id, sql) => safe.add(nameOf(id, sql));
+const remember = (id, sql) => post(`projects/${url(id)}/actions/remember_query`, { text: sql }).then(() => makeSafe(id, sql)).catch(() => {});
+/** Whether closing the tab would lose a query. */
+export const unsavedQuery = () => [...drafts].some(([key, sql]) => !isSafe(JSON.parse(key)[0], sql));
+
+/** Open a query that another page wrote. One that was written here and never run goes to the recent ones. */
+export function sqlFrom(app, sql, id = app.id) {
+  const key = JSON.stringify([id, null]), old = drafts.get(key);
+  if (old && old.trim() !== sql.trim() && !isSafe(id, old)) remember(id, old);
+  drafts.set(key, sql);
+  makeSafe(id, sql);
   opened += 1;
-  app.go("data", { view: "sql" });
+  const next = app.address("data", { view: "sql" }, id);
+  location.hash === next ? app.reload() : (location.hash = next);
+}
+/** Results of queries that took long, for as long as the project stays the same. */
+const finished = new Map(), resultOf = (id, revision, sql) => JSON.stringify([id, revision, sql.trim()]);
+/** A query that went on while the page was loaded again is ready. */
+export function queryDone(app, id, sql, result, revision) {
+  finished.set(resultOf(id, revision, sql), result);
+  sqlFrom(app, sql, id);
 }
 
 export const sqlPage = (app) => (Object.keys(app.view.tables).length ? kept(["sql", app.id, app.query.from, app.view.tables, app.view.split?.id, opened], () => draw(app))
@@ -68,7 +86,7 @@ function draw(app) {
   const choices = builder(app, {
     change: byChoice, values, link,
     restart() {
-      if (paper.text.trim()) app.act("remember_query", { text: paper.text }).catch(() => {});
+      if (paper.text.trim()) remember(app.id, paper.text);
       toast("The query you had is under “Saved and recent”.");
       use(fresh(tablesIn(paper.text, names)[0]?.table ?? start));
     },
@@ -142,6 +160,7 @@ function draw(app) {
       if (!sql.trim()) return paper.field.focus();
       if (unread) await readBack(mine);
       if (mine !== turn) return;
+      remember(app.id, sql); // now, not with the result: that can take minutes, and the page can be closed
     }
     recipe ??= choices.resting ? null : choices.recipe();
     answer.classList.add("waits");
@@ -149,7 +168,7 @@ function draw(app) {
     try {
       let result;
       try {
-        result = await app.act("try_query", { text: sql, recipe, limit: SHOWN });
+        result = (!asked && finished.get(resultOf(app.id, app.view.revision, sql))) || await app.act("try_query", { text: sql, recipe, limit: SHOWN });
       } catch (error) {
         if (mine !== turn || !["slow", "memory"].includes(error.code)) throw error;
         if (!asked) {
@@ -157,10 +176,11 @@ function draw(app) {
           return void answer.replaceChildren(notice("", "This takes more than a few seconds, so it does not run while you choose. Press Run when the query is ready."));
         }
         clearTimeout(wait);
+        const { id, view: { revision } } = app;
         result = await app.run("query", { sql, limit: SHOWN }, "SQL query", { say, stays: true });
         if (!result) return;
+        finished.set(resultOf(id, revision, sql), result);
       }
-      if (asked) app.act("remember_query", { text: sql }).catch(() => {});
       if (mine !== turn) return;
       paper.mark(null);
       choices.fits(result.links ?? []);
@@ -267,11 +287,15 @@ function draw(app) {
 
   const tools = [
     button("Examples…", () => examples(app, start, use), "text"),
-    button("Saved and recent…", () => library(app, open), "text"),
+    button("Saved and recent…", () => library(app, (sql) => {
+      makeSafe(app.id, sql);
+      open(sql);
+    }), "text"),
     button("Save query…", () => nameIt(app, paper.text), "text"),
     button("Tidy up", () => {
       const next = tidy(paper.text);
       if (next === paper.text.trim()) return toast("It is tidy already.");
+      if (isSafe(app.id, paper.text)) makeSafe(app.id, next);
       paper.write(next, next.length);
     }, "text", { title: "One part per line, keywords in capitals. The query stays the same." }),
     button("Copy", () => copyText(paper.text), "text"),
@@ -284,7 +308,9 @@ function draw(app) {
     functions = w.functions;
     choices.allow(w.fits);
     const text = drafts.get(key) ?? (from ? tables[from].options.sql : null);
-    open(text ?? `SELECT *\nFROM ${quoted(start, reserved)}`);
+    const first = `SELECT *\nFROM ${quoted(start, reserved)}`;
+    if (!text || from) makeSafe(app.id, from ? tables[from].options.sql : first);
+    open(text ?? first);
   }).catch((error) => answer.replaceChildren(problem(error)));
   return split([h("div", { class: "part" }, h("div", { class: "switch", role: "group", "aria-label": "Left side" }, tabs)), chosen, all], [
     section("Query", tools, paper.node, help, h("div", { class: "row go" }, go, missing, stage)), lines, answer,
@@ -296,7 +322,7 @@ function draw(app) {
 function shown(app, sql, result) {
   const columns = result.columns.map((key) => ({ key, num: result.rows.some((r) => typeof r[key] === "number") })), { rows, total } = result;
   const title = !result.more ? plural(rows.length, "row") : total ? `${plural(total, "row")}, the first ${num(rows.length)} shown` : `The first ${num(rows.length)} rows`;
-  const keepIt = () => app.keep({ title: "SQL query", text: rows.length > KEPT || result.more ? `The first ${Math.min(KEPT, rows.length)} rows of the result.` : "", scope: result.note, notes: result.notes, code: sql, columns, rows: rows.slice(0, KEPT) });
+  const keepIt = () => app.keep({ title: "SQL query", text: rows.length > KEPT || result.more ? `The first ${Math.min(KEPT, rows.length)} rows of the result.` : "", scope: result.note, notes: result.notes, code: sql, query: true, columns, rows: rows.slice(0, KEPT), rows_total: total ?? (result.more ? null : rows.length) });
   return section(title, rows.length > 0 && [button("Copy", () => copyTable(columns, rows), "text"), button("Add to report", keepIt, "text")],
     result.notes.map((n) => notice("warn", n)), picture(app, sql, result, columns),
     rows.length ? grid(columns, rows) : h("p", null, "The query works, but no rows match."),
@@ -319,7 +345,7 @@ function picture(app, sql, { rows, more, notes, note }, columns) {
     const points = rows.map((r) => ({ label: r[label.key] ?? "blank", value: r[name] })), inTime = dates.length > 1 && dates.every((r) => /^\d{4}-\d\d-\d\d/.test(r[label.key]));
     const ordered = points.filter((p) => p.label !== "blank" && p.value != null).sort((a, b) => (a.label < b.label ? -1 : 1));
     place.replaceChildren(chart({
-      title, keep: (extra) => app.keep({ title, scope: note, notes, code: sql, ...extra }), svg: inTime ? line(title, ordered, { x: label.key, y: name }) : bars(title, points),
+      title, keep: (extra) => app.keep({ title, scope: note, notes, code: sql, query: true, ...extra }), svg: inTime ? line(title, ordered, { x: label.key, y: name }) : bars(title, points),
       data: { columns: [{ key: "label", label: label.key }, { key: "value", label: name, num: true }], rows: points },
     }));
   };
@@ -331,7 +357,9 @@ function keep(app, sql, from) {
   const name = input(from ?? "", { maxlength: 64, required: true });
   return section("Keep all rows as a table", null, h("div", { style: { "max-width": "420px" } }, form("Save as table", async (say) => {
     const result = await app.run("save_query", { sql, name: name.value }, `Save ${name.value}`, { say, at: app.address("data", { table: name.value }) });
-    if (result) app.go("data", { table: result.table });
+    if (!result) return;
+    makeSafe(app.id, sql);
+    app.go("data", { table: result.table });
   }, field("Table name", name, from ? `Keep the name to replace "${from}". Its types, uses and steps stay.` : "Then you can chart it, test it and train on it like any other table."))));
 }
 
@@ -391,6 +419,7 @@ function nameIt(app, text) {
       again.hidden = error.code !== "exists";
       throw error;
     }
+    makeSafe(app.id, text);
     close();
     toast(`Saved ${name.value}. Find it under “Saved and recent”.`);
   }, field("Name", name, "This keeps the question, not the rows. Run again, it answers from the tables as they are then."), again), [closer("Cancel")]);

@@ -14,6 +14,8 @@ const linksOf = ({ how, base, tables, links, alike, ...link }) => (how === "rows
 const SAMPLE = { how: "first", rows: 100, seed: 0, column: null, values: [] }, FEWEST = 100, MOST = 10000, PAGE = 100;
 // What was chosen stays while the app is open, also when the page is drawn anew.
 const drafts = new Map();
+/** Whether closing the tab would lose a combination that somebody began. */
+export const unsavedCombination = () => [...drafts.values()].some((one) => one.touched && (one.how === "rows" ? one.tables : one.links).length > 0);
 
 const plainNumber = (v) => (v == null ? h("i", null, "blank") : Number.isInteger(v) ? String(v) : num(v)); // ids and years are not amounts
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
@@ -93,7 +95,7 @@ export function combinePage(app) {
   /** `anew`: the tables or the match changed, so the choices below them are suggested again. */
   function change(update, anew = false) {
     const before = passed();
-    Object.assign(state, update);
+    Object.assign(state, update, { touched: true });
     // The choices of a table can name columns that another one passes on to it. They change together.
     const now = passed();
     state.links = state.links.map((l) => ((l.measures || l.columns) && before.get(l.tables[0]) !== now.get(l.tables[0]) ? { ...l, renew: true } : l));
@@ -395,7 +397,7 @@ export function combinePage(app) {
   // ---- right: what the data says
 
   function shown() {
-    const keep = (extra) => app.keep({ title: `Combined: ${joined(inUse(state))}`, text: found.sentence, scope: found.scope.note, notes: found.warnings, code: found.sql, ...extra });
+    const keep = (extra) => app.keep({ title: `Combined: ${joined(inUse(state))}`, text: found.sentence, scope: found.scope.note, notes: found.warnings, code: found.sql, query: true, ...extra });
     const parts = [h("section", null, h("p", { class: "lead" }, found.sentence), found.warnings.map((w) => notice("warn", w, w.includes("if capitals") && button("Match them too", () => {
       change({ links: state.links.map((l, i) => (found.links[i].would_match > 0 ? { ...l, loose: true } : l)) });
       match.replaceChildren();

@@ -56,7 +56,7 @@ function frame(view, xs, ys, usual, labels, { names, least = {}, yOf } = {}) {
   };
   const [allX, logX] = spread("x", xs), [allY, logY] = spread("y", ys);
   const x = axis(...(view.x ?? allX), left, right, logX), y = axis(...(view.y ?? (view.x && yOf && !logY ? yOf(view.x) : null) ?? allY), bottom, top, logY);
-  Object.assign(x, { whole: allX, kind: names ? "place" : "number", names, canLog: least.x > 0, words: view.xLabel ?? labels.x });
+  Object.assign(x, { whole: allX, kind: names ? "place" : "number", names, dates: Boolean(labels.dates), canLog: least.x > 0, words: view.xLabel ?? labels.x });
   Object.assign(y, { whole: allY, kind: "number", canLog: least.y > 0, words: view.yLabel ?? labels.y });
   const many = Math.max(3, Math.round((right - left) / (92 * t)));
   const along = names ? placeTicks(names, x, t, wide - 2) : labels.dates ? momentTicks(x, t, wide - 2) : (!view.x && labels.xTicks) || ticks(x, many).map((v) => [v, short(v)]);
