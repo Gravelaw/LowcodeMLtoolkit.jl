@@ -3,11 +3,13 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 import polars as pl
 import pytest
 
+import lowcodeml as lc
+from lowcodeml import data, training
 from lowcodeml import portable as core
-from lowcodeml import training
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import read_json
 
@@ -127,3 +129,64 @@ def test_changing_the_code_or_the_target_makes_the_split_stale(project):
     assert not project.split("people")["stale"]
     project.roles("people", left="ignore", city="target")
     assert training.get_split(project.store)["stale"]
+
+
+@pytest.fixture
+def trial(tmp_path):
+    """A reason that is only written down after the outcome: everybody who died did not respond."""
+    rng = np.random.default_rng(0)
+    responds = rng.random(400) < 0.6
+    reason = np.where(~responds & (rng.random(400) < 0.5), "Death", rng.choice(["Completed", "Moved"], 400))
+    frame = pl.DataFrame(
+        {
+            "SUBJID": [f"S{i % 390}" for i in range(400)],
+            "visit_id": np.arange(400),
+            "dose": rng.normal(size=400) + responds,
+            "reason": reason,
+            "response": np.where(responds, "yes", "no"),
+        }
+    )
+    frame.write_csv(tmp_path / "trial.csv")
+    p = lc.create(tmp_path / "trial", task="classification")
+    p.add(tmp_path / "trial.csv")
+    p.roles("trial", response="target")
+    return p
+
+
+def test_a_single_value_that_gives_the_answer_away_is_asked_about_once(trial):
+    def asked():
+        return [w["column"] for w in trial.profile("trial")["warnings"] if w["kind"] == "answer"]
+
+    assert asked() == ["reason"]
+    trial.split("trial")
+    run = trial.train("logistic")
+    assert [s["column"] for s in run["suspects"]] == ["reason"]
+    assert '"Death"' in run["suspects"][0]["evidence"]
+    data.set_known_before(trial.store, "trial", ["reason"])
+    assert asked() == []
+    assert "Death" not in json.dumps(trial.store.audit_log())  # the log holds no values of the data
+
+
+def test_columns_that_name_the_rows_are_left_out_unless_somebody_chooses_them(trial):
+    trial.split("trial")
+    run = trial.train("logistic")
+    assert run["spec"]["features"] == ["dose", "reason"]
+    assert any("visit_id" in n for n in run["notes"])
+    trial.roles("trial", visit_id="feature")
+    assert "visit_id" in trial.train("logistic")["spec"]["features"]
+
+
+def test_values_summarised_from_the_rows_of_the_target_are_left_out(tmp_path):
+    p = lc.create(tmp_path / "shop", task="regression")
+    pl.DataFrame({"customer": range(60), "region": ["N", "S"] * 30}).write_csv(tmp_path / "customers.csv")
+    pl.DataFrame({"customer": [i % 60 for i in range(300)], "total": range(300)}).write_csv(
+        tmp_path / "orders.csv"
+    )
+    p.add(tmp_path / "customers.csv")
+    p.add(tmp_path / "orders.csv")
+    recipe = p.combine("customers", "orders", on="customer", save="both")
+    assert recipe
+    names = list(data.table_types(p.store, "both"))
+    goal = next(n for n in names if n.startswith("average"))
+    out = data.left_out(p.store, "both", goal)
+    assert {c for c, why in out.items() if why == "same rows"} == set(names) - {"customer", "region", goal}

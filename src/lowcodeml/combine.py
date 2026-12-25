@@ -280,6 +280,21 @@ def _names(recipe: dict) -> list[str]:
     return [n for n in (recipe["base"], *(n for tables in _added_tables(recipe) for n in tables)) if n]
 
 
+def summarised_together(recipe: dict, target: str | None, columns: list[str]) -> list[str]:
+    """The other columns that were summarised from the same rows as `target`, such as the average next to the
+    total. Whoever has them for a new row has the answer too."""
+    for link in recipe.get("links", [recipe]):
+        if link.get("repeats") != "summary" or link.get("to") not in (None, recipe.get("base")):
+            continue
+        ending = _label(link["tables"]) or "other"
+        names = [f"number_of_{ending}"]
+        names += [f"{m}_{c}" for c, measures in (link.get("measures") or {}).items() for m in measures]
+        added = {*names, *(f"{n}_{ending}" for n in names)}  # the longer one when two tables have the same
+        if target in added:
+            return [c for c in columns if c in added and c != target]
+    return []
+
+
 def _apart(connection: duckdb.DuckDBPyConnection, recipe: dict) -> dict:
     """A link for each kind of table. Settings for a column go to the tables that have it."""
     kinds = _kinds(connection, recipe["tables"])

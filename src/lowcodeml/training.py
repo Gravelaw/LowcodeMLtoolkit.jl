@@ -24,6 +24,7 @@ from .data import MAX_CLASSES
 from .features import describe as features_used
 from .folds import PeakMemory
 from .portable import FOLD, ROW, TEST, PipelineError
+from .profile import suspects
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
 
@@ -287,6 +288,7 @@ def feature_choice(
     frame = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False)
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
+    unusual = tables.left_out(store, split["table"], split["target"])
     found = tables.found_columns(tables.table_meta(store, split["table"]))
     if features:
         unknown = [f for f in features if f not in columns]
@@ -312,6 +314,13 @@ def feature_choice(
             notes.append(
                 f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
             )
+            continue
+        if why := unusual.get(column):
+            words = {
+                "names rows": "it only names the rows, and new rows have other names",
+                "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
+            }[why]
+            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
             continue
         if split["target"] in found.get(column, []):
             notes.append(
@@ -506,6 +515,10 @@ def train(
     mine, left_out = scores.for_training(store, metric, task, split["classes"])
     scores.check_metric(metric, task, split["classes"], mine)
     chosen, notes = feature_choice(store, split, features)
+    unticked = []
+    if features:
+        with contextlib.suppress(PipelineError):  # a table can have only columns that must be chosen by hand
+            unticked = [c for c in feature_choice(store, split)[0] if c not in chosen]
     notes += left_out
     if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
         notes.append(f"Used the preparation saved for '{split['table']}'.")
@@ -673,7 +686,7 @@ def train(
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
-        notes.append("This model is not better than always predicting the average.")
+        notes.append(_no_better(metric, spec, summary))
 
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
@@ -711,6 +724,8 @@ def train(
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
                 "preparation": preparation,
+                "suspects": [] if model == "baseline" else suspects(df, target, chosen),
+                "left_out": unticked,
                 "curves": _curves(best["actual"][used], best["oof"][used], spec, own),
                 "rows": df.height,
                 "test_exposed": bool(split["evaluations"]),
@@ -904,6 +919,58 @@ def _beats(summary: dict, baseline: dict, metric: str, spec: dict) -> bool:
     if metric not in baseline:
         return True
     return core.mean_loss(metric, summary, spec) < core.mean_loss(metric, baseline, spec)
+
+
+_SHORT = {
+    "log_loss": "log loss",
+    "brier": "Brier score",
+    "roc_auc": "ROC AUC",
+    "mcc": "MCC",
+    "r2": "R²",
+    "bias": "bias",
+}
+
+
+def score_words(metric: str, spec: dict) -> str:
+    """The name of a score inside a sentence."""
+    if metric in (spec.get("metrics") or {}):
+        return f"'{metric}'"
+    return _SHORT.get(metric) or (metric.upper() if len(metric) < 6 else metric.replace("_", " "))
+
+
+def _no_better(metric: str, spec: dict, summary: dict) -> str:
+    """By which score a model loses against the average. A model can lose because its chances are too bold and still
+    put the rows in a useful order: then other settings help, and the inputs are not the problem."""
+    text = f"By {score_words(metric, spec)}, this model is not better than always predicting the average."
+    order = summary.get("roc_auc")
+    if metric not in ("log_loss", "brier") or not order or order["mean"] - 2 * (order["sd"] or 0) <= 0.5:
+        return text
+    advice = {
+        "logistic": "Try less freedom to fit the rows, such as 0.001, 0.01, 0.1.",
+        "random_forest": "Try more rows per leaf.",
+        "lightgbm": "Try fewer trees or more rows per leaf.",
+        "xgboost": "Try fewer trees or less depth.",
+    }.get(spec["model"], "Try a simpler model or fewer inputs.")
+    return (
+        f"{text} It does put the rows in a useful order (ROC AUC {order['mean']:.2f}), but its chances are too bold. "
+        f"{advice}"
+    )
+
+
+def rows_known_to(store: Store, run_id: str | None, sha256: str, snapshot: str | None = None) -> list[str]:
+    """A note for predictions on the very rows that a run was made from. They look better than they will later."""
+    try:
+        run = get_run(store, run_id)
+        split = get_split(store, run["split"]) if run["split"] and run["task"] != "forecasting" else None
+    except PipelineError:
+        return []  # the run or its split is not in this project
+    if split is None or (snapshot != split["snapshot"] and sha256 != split["source_sha256"]):
+        return []
+    dev, test = split["rows"]["dev"], split["rows"]["test"]
+    text = f"{dev:,} of these rows taught the model, so their predictions look better than they will on new rows."
+    if test:
+        text += f" {test:,} are test rows set aside: do not judge the model by them, use 'Score test rows' instead."
+    return [text]
 
 
 def _best_f1(actual: np.ndarray, predicted: np.ndarray) -> float:
