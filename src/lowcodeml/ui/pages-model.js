@@ -12,7 +12,7 @@ const METRIC = {
   rmse: ["RMSE", "typical error, large errors count more"], mae: ["MAE", "average error"], r2: ["R²", "share of variation explained"], rmsle: ["RMSLE", "typical relative error"],
 };
 const CHOICE = {
-  cpu: "CPU", auto: "GPU if it works, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learn how much each model counts", average: "Every model counts the same",
+  cpu: "CPU", auto: "GPU if it works, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same",
 };
 export const metricName = (m) => METRIC[m]?.[0] ?? m;
 export const person = () => input(localStorage.getItem("person") ?? "", { required: true });
@@ -79,7 +79,7 @@ function trainForm(app, now, info, old) {
       return [p, choices[p] ? select(choices[p].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
     return {
-      nodes: boxes.length ? [h("div", { class: "two" }, boxes.map(([p, box]) => field(p, box)))] : [h("small", null, "Nothing to set.")],
+      nodes: boxes.length ? [h("div", { class: boxes.length > 1 ? "two" : null }, boxes.map(([p, box]) => field(p, box)))] : [h("small", null, "Nothing to set.")],
       add(params, grid) {
         for (const [p, box, standard] of boxes) {
           if (choices[p]) params[front + p] = box.value;
