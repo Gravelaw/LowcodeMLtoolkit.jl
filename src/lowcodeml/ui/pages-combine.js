@@ -1,10 +1,10 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
 import { ApiError, button, checkbox, empty, field, fold, form, goTo, h, input, jumps, notice, num, plural, problem, s, section, select, split, step, table, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
+import { SUMMARIES as WORDS } from "./builder.js";
 import { diagram } from "./diagram.js";
 import { sqlFrom } from "./pages-sql.js";
 
-const WORDS = { average: "average", total: "total", lowest: "lowest", highest: "highest", median: "median", spread: "spread (SD)", different: "how many different", most_common: "most common" };
 /** What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. It is not part of the recipe. */
 const LATER = { on: null, repeats: null, measures: null, columns: null, loose: false, auto: false };
 const LINK = { to: null, keep: "all", ...LATER };

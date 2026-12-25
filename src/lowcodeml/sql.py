@@ -11,10 +11,13 @@ once a split exists. Three things keep it that way:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import tempfile
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -26,6 +29,7 @@ from . import data as tables
 from . import portable as core
 from .portable import PipelineError
 from .project import Store, check_name
+from .sql_words import explained, unreadable
 
 # Lists of what is allowed, not of what is forbidden: something new in DuckDB is then refused, not let in.
 _READING = {"SELECT_NODE", "SET_OPERATION_NODE", "RECURSIVE_CTE_NODE", "CTE_NODE"}
@@ -53,6 +57,8 @@ _KEPT_TYPES = {
     "timestamp with time zone",
 }
 MAX_ROWS = 1000
+QUICK = 8.0  # seconds before a query that somebody waits for becomes a job
+EXTRA = 2.0  # seconds to find out more about a result that is there already
 
 
 # ---- for a project
@@ -71,6 +77,73 @@ def query(store: Store, sql: str, limit: int = 200) -> dict:
         "note": scope,
         "notes": notes,
     }
+
+
+# Queries that a page waits for, one per project and lane: a newer one stops the one before.
+_waiting: dict[str, duckdb.DuckDBPyConnection] = {}
+_WAITING = threading.Lock()
+
+
+def quick(
+    store: Store,
+    sql: str,
+    limit: int = 200,
+    more: Callable[[duckdb.DuckDBPyConnection], dict] | None = None,
+    lane: str = "result",
+) -> dict:
+    """What `query` gives, at once and in this process, for a page that shows the result while it is made.
+
+    A query that takes too long is stopped with the code "slow"; `query` then runs it as a job. Once the rows are
+    there, `total` counts all of them and `more` may look further, as far as a short time allows.
+    """
+    limit, me = min(max(limit, 1), MAX_ROWS), f"{store.path} {lane}"
+    extra: dict = {}
+
+    @contextmanager
+    def within(connection: duckdb.DuckDBPyConnection, seconds: float) -> Iterator[None]:
+        timer = threading.Timer(seconds, connection.interrupt)
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+
+    @contextmanager
+    def watched(connection: duckdb.DuckDBPyConnection) -> Iterator[None]:
+        with _WAITING:
+            if older := _waiting.get(me):
+                older.interrupt()
+            _waiting[me] = connection
+        try:
+            with within(connection, QUICK):
+                yield
+            until = time.monotonic() + EXTRA
+            for name, look in (("total", lambda c: _count(c, sql)), ("more", more)):
+                left = until - time.monotonic()
+                if look and left > 0:
+                    with contextlib.suppress(duckdb.Error), within(connection, left):
+                        extra[name] = look(connection)
+        finally:
+            with _WAITING:
+                if _waiting.get(me) is connection:
+                    del _waiting[me]
+
+    with workspace(store) as folder:
+        result, notes, scope, _ = _run(store, sql, Path(folder), limit + 1, watched)
+        df = pl.read_parquet(result, glob=False, memory_map=False)
+    return {
+        "columns": df.columns,
+        "rows": tables.json_rows(df.head(limit)),
+        "more": df.height > limit,
+        "total": extra.get("total", None if df.height > limit else df.height),
+        "note": scope,
+        "notes": notes,
+        **extra.get("more", {}),
+    }
+
+
+def _count(connection: duckdb.DuckDBPyConnection, sql: str) -> int:
+    return connection.sql(_bare(sql)).count("*").fetchall()[0][0]
 
 
 def frame(store: Store, sql: str) -> pl.DataFrame:
@@ -188,31 +261,34 @@ def workspace(store: Store) -> tempfile.TemporaryDirectory:
 
 
 def _run(
-    store: Store, sql: str, folder: Path, limit: int | None = None
+    store: Store,
+    sql: str,
+    folder: Path,
+    limit: int | None = None,
+    watched: Callable[
+        [duckdb.DuckDBPyConnection], contextlib.AbstractContextManager
+    ] = contextlib.nullcontext,
 ) -> tuple[Path, list[str], str, list[str]]:
-    """Run a query into a Parquet file. Returns the file, notes, the rows in scope and the tables it read."""
+    """Run a query into a Parquet file. Returns the file, notes, the rows in scope and the tables it read.
+
+    `watched` is around the work, with the connection that does it.
+    """
     known = store.manifest()["tables"]
     wanted = _check(sql)
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
-    with session(store, names, folder) as (connection, notes, scope):
-        try:
-            result = write(connection, sql, folder / "source.parquet", limit, notes)
-        except duckdb.CatalogException as error:
-            if "Table with name" in str(error):
-                missing = str(error).split("Table with name ")[1].split(" does not exist")[0]
-                raise PipelineError(
-                    f"No table named '{missing}'. Tables: {', '.join(known) or 'none yet'}.", "not_found"
-                ) from error
-            raise
+    with session(store, names, folder, sql) as (connection, notes, scope), watched(connection):
+        result = write(connection, sql, folder / "source.parquet", limit, notes)
     return result, notes, scope, names
 
 
 @contextmanager
 def session(
-    store: Store, names: list[str], folder: Path
+    store: Store, names: list[str], folder: Path, sql: str = ""
 ) -> Iterator[tuple[duckdb.DuckDBPyConnection, list[str], str]]:
-    """A locked connection that sees only these tables, with notes about them and the rows in scope."""
+    """A locked connection that sees only these tables, with notes about them and the rows in scope.
+
+    `sql` is the query that somebody wrote, so that a mistake can be pointed out in it."""
     if len({n.lower() for n in names}) < len(names):
         raise PipelineError(
             f"SQL cannot tell these tables apart: {', '.join(names)}. Import one under another name."
@@ -243,7 +319,15 @@ def session(
                 "forbidden",
             ) from error
         except duckdb.Error as error:
-            raise _explained(error) from error
+            raise explained(error, sql, _all_columns(store) if sql else None) from error
+
+
+def _all_columns(store: Store) -> dict[str, list[str]]:
+    """The columns of every table by name, without opening their rows."""
+    return {
+        name: [*tables.table_types(store, name), *tables.derived_columns(store, name)]
+        for name in store.manifest()["tables"]
+    }
 
 
 def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
@@ -298,7 +382,7 @@ def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[s
                 sql = f"SELECT * FROM {'.'.join(map(quoted, found[0]))}"
             return write(connection, sql, work / "source.parquet", None, notes), notes
     except duckdb.Error as error:
-        raise _explained(error) from error
+        raise explained(error, sql or "") from error
 
 
 # ---- one query
@@ -337,7 +421,7 @@ def _check(sql: str) -> set[str]:
     only = "Only one query that reads rows can run here: SELECT, or WITH followed by SELECT."
     if parsed["error"]:
         if parsed.get("error_type") == "parser":
-            raise PipelineError(f"The SQL cannot be read: {parsed['error_message']}.", "sql")
+            raise unreadable(sql, parsed["error_message"], int(parsed.get("position", 0)))
         hint = " A PIVOT needs its values listed: PIVOT t ON month IN ('jan', 'feb') USING sum(x)."
         raise PipelineError(only + (hint if "pivot" in sql.lower() else ""), "sql")
     if len(parsed["statements"]) != 1:
@@ -405,13 +489,3 @@ def quoted(name: str) -> str:
 
 def _text(value: Path) -> str:
     return "'" + value.as_posix().replace("'", "''") + "'"
-
-
-def _explained(error: duckdb.Error) -> PipelineError:
-    """DuckDB's own words, which are good, without its drawing of the query."""
-    if isinstance(error, duckdb.OutOfMemoryException):
-        return PipelineError(
-            "The query needs more memory than it may use. Read fewer columns or rows.", "memory"
-        )
-    message = " ".join(str(error).split("\n\nLINE ")[0].split())
-    return PipelineError(f"SQL: {message[:500]}", "sql")

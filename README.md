@@ -111,7 +111,7 @@ ithax-ml query "SELECT Pclass, count(*) AS people, avg(Fare) AS fare FROM passen
 ithax-ml query "SELECT * FROM passengers WHERE Age < 18" --save children
 ```
 
-`--save` keeps the result as a table you can chart, test and train on. In Python, use `p.query(...)` and `p.save_query(...)`. In the browser, open Data and then "Query with SQL". Test rows stay locked in SQL too.
+`--save` keeps the result as a table you can chart, test and train on. In Python, use `p.query(...)` and `p.save_query(...)`. In the browser, open Data and then "Query with SQL": choose tables, columns, summaries and conditions from lists and the page writes the query, or type it yourself with suggestions. Test rows stay locked in SQL too.
 
 ## Forecasting
 

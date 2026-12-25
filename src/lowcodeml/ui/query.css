@@ -1,0 +1,212 @@
+/* "Query with SQL": the pad, its suggestions, and the lines of the choices. */
+.pad {
+  position: relative;
+}
+.pad-text {
+  display: grid;
+  max-height: 46vh;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--control);
+  border-radius: 8px;
+}
+.pad-text:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* Both lie in the same cell with the same letters, so the colours are exactly behind what is typed. */
+.pad-text > pre,
+.pad-text > textarea {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 9.5em;
+  margin: 0;
+  padding: 10px 12px;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  font: 14px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-variant-ligatures: none;
+  letter-spacing: 0;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.pad-text > textarea {
+  height: 100%;
+  overflow: hidden;
+  color: transparent;
+  caret-color: var(--ink);
+  outline: 0;
+  resize: none;
+}
+.pad-text > textarea::selection {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.pad .is-keyword {
+  color: var(--accent);
+  font-weight: 600;
+}
+.pad .is-function {
+  color: var(--sql-function);
+}
+.pad .is-text {
+  color: var(--sql-text);
+}
+.pad .is-number {
+  color: var(--sql-number);
+}
+.pad .is-comment {
+  color: var(--soft);
+}
+.pad .is-wrong {
+  text-decoration: underline wavy var(--bad);
+  text-underline-offset: 4px;
+}
+:root {
+  --sql-function: #7a3fb0;
+  --sql-text: #2c6e2f;
+  --sql-number: #9a4600;
+}
+[data-theme="dark"] {
+  --sql-function: #c9a6f5;
+  --sql-text: #9fd6a0;
+  --sql-number: #f2b27c;
+}
+/* The colours of a contrast theme win: then the field shows its own text. */
+@media (forced-colors: active) {
+  .pad-text > pre {
+    visibility: hidden;
+  }
+  .pad-text > textarea {
+    color: CanvasText;
+  }
+}
+.suggestions {
+  position: absolute;
+  z-index: 5;
+  min-width: 240px;
+  max-width: min(460px, 100%);
+  max-height: 264px;
+  padding: 4px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  list-style: none;
+}
+.suggestions li {
+  display: flex;
+  gap: 6px 14px;
+  align-items: baseline;
+  justify-content: space-between;
+  max-width: none;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.suggestions li > span {
+  overflow-wrap: anywhere;
+}
+.suggestions small {
+  text-align: right;
+}
+.suggestions [aria-selected="true"],
+.suggestions li:hover {
+  background: var(--tint);
+}
+.query-choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.query-choices > .part {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-content: start;
+}
+.query-choices > .part:not([hidden]) ~ .part {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.query-choices > .part:has(> .step > .folder:not([aria-expanded="true"])) > :not(.step) {
+  display: none;
+}
+.query-choices > [inert] {
+  opacity: 0.6;
+}
+.query-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px;
+  gap: 6px;
+  align-items: start;
+  padding: 8px 6px 8px 10px;
+  background: var(--panel);
+  border-radius: 8px;
+}
+.query-line > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.query-line > button.text {
+  min-height: 38px;
+  text-align: center;
+}
+.query-table {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border-radius: 8px;
+}
+.query-table > .row {
+  justify-content: space-between;
+}
+.switch {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--panel);
+  border-radius: 10px;
+}
+.switch button {
+  flex: 1 1 auto;
+  min-height: 34px;
+  padding: 4px 12px;
+  background: none;
+  border: 0;
+}
+.switch [aria-pressed="true"] {
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--control);
+}
+.names {
+  max-height: 340px;
+}
+.query-saved li {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.query-saved li > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.query-saved li > :last-child {
+  flex: none;
+  width: auto;
+}
+.query-chart {
+  max-width: 320px;
+}
+/* The rows below belong to an earlier query. */
+.query-answer.stale > *,
+.query-answer.waits > * {
+  opacity: 0.5;
+  transition: opacity 0.12s;
+}

@@ -130,8 +130,9 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
 
     go("Data")
     page.get_by_role("link", name="Query with SQL").click()
-    field("Query").fill("SELECT city, count(*) AS people FROM people GROUP BY city ORDER BY city")
-    field("Query").press("Control+Enter")
+    pad = page.get_by_label("Query", exact=True)
+    pad.fill("SELECT city, count(*) AS people FROM people GROUP BY city ORDER BY city")
+    pad.press("Control+Enter")
     expect(
         page.get_by_role("region", name="Result of the query").get_by_role("cell", name="Lima")
     ).to_be_visible()
@@ -174,7 +175,7 @@ def test_target_inputs_and_test_rows_in_a_wide_table(page, workbench, tmp_path):
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     page.get_by_role("link", name="wide", exact=True).last.click()
     expect(box).to_contain_text("Choose what to predict from wide")
-    box.get_by_role("button", name="Close").click()
+    box.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("link", name="Choose what to predict").click()
     expect(box).to_contain_text("Choose what to predict from wide")
 
@@ -410,7 +411,7 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
     preview.get_by_label("Show", exact=True).select_option(label="income: before and after")
     expect(preview.get_by_role("figure", name="income after")).to_be_visible()
     preview.get_by_role("button", name="Add to report").first.click()
-    preview.get_by_role("button", name="Close").click()
+    preview.get_by_role("button", name="Close", exact=True).click()
 
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
@@ -671,7 +672,7 @@ def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
 
     dialog.get_by_role("button", name="Import 2 files").click()
     expect(dialog.locator(".stage")).to_contain_text("File 1 of 2: Uploading b.csv")
-    dialog.get_by_role("button", name="Close").click()
+    dialog.get_by_role("button", name="Close", exact=True).click()
     page.goto(page.url.split("#")[0] + "#/two/data")
     expect(page.get_by_role("button", name="Project two")).to_be_visible()
     waiting[-1].continue_()
@@ -730,8 +731,168 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     expect(page.locator(".lead")).to_contain_text("The result has 3 rows and 3 columns. Every row is kept.")
     page.get_by_text("For experts: the SQL behind this").click()
     page.get_by_role("button", name="Change it as SQL").click()
-    expect(page.locator("textarea")).to_have_value(re.compile("UNION ALL BY NAME"))
+    expect(page.get_by_label("Query", exact=True)).to_have_value(re.compile("UNION ALL BY NAME"))
+    expect(page.get_by_role("heading", name="Written by hand")).to_be_visible()
     assert not problems
+
+
+@pytest.fixture
+def clinic(page, workbench, tmp_path):
+    """The SQL page of a project with patients and their visits. Problems in the console fail the test."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "clinic")
+    for name, text in {
+        "patients": "id,city,age\n1,Rome,30\n2,Oslo,50\n3,Rome,40\n4,Lima,70\n",
+        "visits": "id,score\n1,5\n1,7\n2,9\n",
+    }.items():
+        (tmp_path / f"{name}.csv").write_text(text)
+        p.add(tmp_path / f"{name}.csv")
+    page.goto(workbench)
+    page.goto(f"{workbench.split('#')[0]}#/clinic/data?view=sql&table=patients")
+    expect(page.get_by_role("heading", name="4 rows", exact=True)).to_be_visible()
+    yield page
+    # The browser itself reports the answer to a query with a mistake in it.
+    assert not [p for p in problems if "422" not in p]
+
+
+def test_choices_write_the_query_and_read_it_back(clinic):
+    """Tables, a summary, a condition and an order from lists. A typed change comes back in the choices."""
+    page, pad = clinic, clinic.get_by_label("Query", exact=True)
+    result = page.get_by_role("region", name="Result of the query")
+    page.get_by_role("radio", name="A summary").check()
+    page.get_by_role("button", name="+ Choose a column").click()
+    page.get_by_label("Group by", exact=True).select_option(label="city")
+    expect(pad).to_have_value("SELECT\n  city,\n  count(*) AS number_of_rows\nFROM patients\nGROUP BY city")
+    expect(result.get_by_role("row", name="Rome 2")).to_be_visible()
+    expect(page.get_by_role("figure", name="number_of_rows by city")).to_be_visible()
+
+    page.get_by_role("button", name="+ Add a condition").click()
+    page.get_by_label("Column to look at", exact=True).select_option(label="age")
+    page.get_by_label("Condition", exact=True).select_option(label="is more than")
+    page.get_by_label("Value", exact=True).fill("35")
+    expect(pad).to_have_value(re.compile("WHERE age > 35"))
+    expect(result.get_by_role("row", name="Rome 1")).to_be_visible()
+
+    pad.fill("SELECT * FROM patients WHERE age > 45 ORDER BY age DESC LIMIT 1")
+    expect(page.get_by_label("Value", exact=True)).to_have_value("45")
+    expect(page.get_by_label("At most this many lines")).to_have_value("1")
+    expect(page.get_by_role("radio", name="Rows")).to_be_checked()
+    expect(result.get_by_role("row", name="4 Lima 70")).to_be_visible()
+
+    page.get_by_role("button", name="Fold Which rows").click()
+    expect(page.get_by_label("Value", exact=True)).to_be_hidden()
+    expect(page.get_by_text("1 condition", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Open Which rows").click()
+
+    by_hand = "SELECT city, rank() OVER (ORDER BY age) AS place FROM patients"
+    pad.fill(by_hand)
+    expect(page.get_by_role("heading", name="Written by hand")).to_be_visible()
+    expect(pad).to_have_value(by_hand)
+    pad.press("Control+Enter")
+    expect(result.get_by_role("columnheader", name="place")).to_be_visible()
+    page.get_by_role("button", name="Start again with choices").click()
+    expect(pad).to_have_value("SELECT *\nFROM patients")
+    page.get_by_role("button", name="Saved and recent…").click()
+    page.get_by_role("dialog").get_by_role("button", name=by_hand).click()
+    expect(pad).to_have_value(by_hand)
+
+
+def test_clicked_names_land_where_they_belong(clinic):
+    """The names used to be glued together after the last word: FROM patientsagecity."""
+    page, pad = clinic, clinic.get_by_label("Query", exact=True)
+    page.get_by_role("button", name="Tables and columns").click()
+    page.get_by_text("3 columns", exact=True).click()
+    page.get_by_role("button", name="age number").or_(page.get_by_role("button", name="age integer")).click()
+    page.get_by_role("button", name=re.compile("^city ")).click()
+    expect(pad).to_have_value("SELECT age, city\nFROM patients")
+    page.get_by_label("Search tables and columns").fill("score")
+    page.get_by_role("button", name=re.compile("^score ")).click()
+    expect(pad).to_have_value(
+        "SELECT age, city, visits.score\nFROM patients\nLEFT JOIN visits ON patients.id = visits.id"
+    )
+    expect(page.get_by_role("heading", name="5 rows", exact=True)).to_be_visible()
+
+
+def test_the_pad_suggests_and_explains(clinic):
+    page, pad = clinic, clinic.get_by_label("Query", exact=True)
+    pad.fill("")
+    pad.press_sequentially("SELECT ci")
+    expect(page.get_by_role("option", name=re.compile("^city"))).to_be_visible()
+    pad.press("Enter")
+    pad.press_sequentially(" FROM pat")
+    pad.press("Tab")
+    pad.press_sequentially(" WHERE city = 'R")
+    page.get_by_role("option", name=re.compile("^Rome")).click()
+    expect(pad).to_have_value("SELECT city FROM patients WHERE city = 'Rome'")
+    expect(page.get_by_role("heading", name="2 rows", exact=True)).to_be_visible()
+
+    late = []
+    page.route("**/actions/suggest_link", late.append)
+    page.get_by_label("Add another table").select_option("visits")
+    expect(page.get_by_role("heading", name="How the tables belong together")).to_be_visible()
+    pad.fill("SELECT agee FROM patients")
+    pad.press("Control+Enter")
+    # Run right after typing: the choices must not stay at the query before, or the next click would bring it back.
+    expect(page.get_by_role("heading", name="How the tables belong together")).to_have_count(0)
+    expect(page.get_by_text('There is no column "agee". Did you mean "age"?')).to_be_visible()
+    with page.expect_response("**/actions/suggest_link"):
+        late[0].continue_()  # the link is known only now, and must not write the query again
+    page.wait_for_timeout(300)
+    expect(pad).to_have_value("SELECT agee FROM patients")
+    page.get_by_role("button", name="Write age", exact=True).click()
+    expect(pad).to_have_value("SELECT age FROM patients")
+    expect(page.get_by_role("heading", name="4 rows", exact=True)).to_be_visible()
+
+    page.get_by_role("button", name="Save query…").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("textbox").fill("Ages")
+    dialog.get_by_role("button", name="Save").click()
+    page.get_by_role("button", name="Examples…").click()
+    dialog.get_by_role("button", name="How many rows per city?").click()
+    expect(pad).to_have_value(re.compile("GROUP BY city"))
+    page.get_by_role("button", name="Saved and recent…").click()
+    dialog.get_by_role("button", name=re.compile("^Ages")).click()
+    expect(pad).to_have_value("SELECT age FROM patients")
+
+
+PLACED = [
+    # the query with | at the caret, the column that is clicked, and what comes out
+    ("|", "patients.age", "SELECT age|\nFROM patients"),
+    ("SELECT * FROM patients|", "patients.age", "SELECT age| FROM patients"),
+    ("SELECT id FROM patients|", "patients.age", "SELECT id, age| FROM patients"),
+    ("SELECT id|, city FROM patients", "patients.age", "SELECT id, age|, city FROM patients"),
+    ("SELECT id FROM patients|", "patients.id", "SELECT id| FROM patients"),
+    ("SELECT id FROM patients WHERE |", "patients.age", "SELECT id FROM patients WHERE age|"),
+    ("SELECT avg(|) FROM patients", "patients.age", "SELECT avg(age|) FROM patients"),
+    ("SELECT id FROM patients GROUP BY id|", "patients.age", "SELECT id FROM patients GROUP BY id, age|"),
+    ("SELECT id FROM patients p|", "patients.Blood type", 'SELECT id, "Blood type"| FROM patients p'),
+    ("SELECT p.*, v.* FROM patients p JOIN visits v ON p.id = v.id|", "visits.score",
+     "SELECT v.score| FROM patients p JOIN visits v ON p.id = v.id"),
+]  # fmt: skip
+TIDIED = [
+    ("select a,b from t where a>1 and b between 1 and 2 -- why",
+     "SELECT\n  a,\n  b\nFROM t\nWHERE a > 1\n  AND b BETWEEN 1 AND 2 -- why"),
+    ("select 'from  where' as \"group by\" from t", "SELECT 'from  where' AS \"group by\"\nFROM t"),
+]  # fmt: skip
+
+
+def test_the_text_of_a_query(page, workbench):
+    page.goto(workbench)
+    run = """async ({ placed, tidied }) => {
+      const { placeColumn, tidy } = await import(new URL("sql-text.js", document.querySelector("script[src]").src));
+      const tables = { patients: { types: { id: "id", city: "category", age: "number", "Blood type": "category" }, derived: [] },
+        visits: { types: { id: "id", score: "number" }, derived: [] } };
+      return [placed.map(([text, name]) => {
+        const at = text.indexOf("|"), [table, column] = name.split(".");
+        const { sql, caret } = placeColumn(text.replace("|", ""), [at, at], table, column, { tables, reserved: new Set(["select"]), link: null });
+        return `${sql.slice(0, caret)}|${sql.slice(caret)}`;
+      }), tidied.map(([text]) => tidy(text))];
+    }"""
+    placed, tidied = page.evaluate(run, {"placed": PLACED, "tidied": TIDIED})
+    assert placed == [after for _, _, after in PLACED]
+    assert tidied == [after for _, after in TIDIED]
 
 
 def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
@@ -1017,7 +1178,7 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     click("Show what changes")
     expect(page.locator("dialog .lead")).to_contain_text("of 80 go")
     save()
-    page.get_by_role("dialog").get_by_role("button", name="Close").click()
+    page.get_by_role("dialog").get_by_role("button", name="Close", exact=True).click()
 
     df = p.frame("players")
     assert set(df["college name"]) == {"Ohio State", "Rome"} and df["height"].max() == 79
