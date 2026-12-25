@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import os
 import platform
+import re
 import sys
 import tempfile
 import threading
@@ -101,6 +102,7 @@ def make_split(
     if strategy == "stratified" and task != "classification":
         raise PipelineError("A stratified split needs a classification target.")
 
+    warnings += tables.outdated_note(store, table)
     settings = {"strategy": strategy, "folds": 5 if folds is None else folds}
     settings |= {"test_size": test_size, "seed": seed}
     if strategy in ("group", "time"):
@@ -293,13 +295,22 @@ def feature_choice(
     frame = pl.scan_parquet(store.path / "splits" / split["id"] / "dev.parquet", glob=False)
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
+    found = tables.found_columns(tables.table_meta(store, split["table"]))
     if features:
         unknown = [f for f in features if f not in columns]
         if unknown:
             raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
         if split["target"] in features:
             raise PipelineError("The target cannot also be a feature.", "target_leak")
-        return list(features), []
+        for f in features:
+            if split["target"] in found.get(f, []):
+                raise PipelineError(
+                    f"'{f}' was worked out with '{split['target']}' among its columns, so it already holds the "
+                    "answer. Search again without the target, or leave this column out.",
+                    "target_leak",
+                )
+        chosen = list(dict.fromkeys(features))
+        return chosen, _found_notes([f for f in chosen if f in found])
     chosen, notes = [], []
     for column in columns:
         role = roles.get(column)
@@ -310,10 +321,25 @@ def feature_choice(
                 f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
             )
             continue
+        if split["target"] in found.get(column, []):
+            notes.append(
+                f"'{column}' was left out: it was worked out with '{split['target']}' among its columns, so it "
+                "already holds the answer."
+            )
+            continue
         chosen.append(column)
     if not chosen:
         raise PipelineError("There are no feature columns left to train on.", "no_features")
-    return chosen, notes
+    return chosen, notes + _found_notes([c for c in chosen if c in found])
+
+
+def _found_notes(columns: list[str]) -> list[str]:
+    if not columns:
+        return []
+    return [
+        f"{', '.join(columns)}: found by a search over these rows, test rows included if the search came before "
+        "the split. New rows need the same columns, so score them with that search first."
+    ]
 
 
 def saved_prep(store: Store, table: str, chosen: list[str]) -> dict:
@@ -428,7 +454,11 @@ def train(
     task = store.manifest()["task"]
     metric = metric or DEFAULT_METRIC[task]
     multiclass = core.is_multiclass(split)
+    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
+        raise PipelineError("seed must be a whole number from 0 to 4,294,967,295.")
     trials_params = _combinations({**(params or {})}, grid)
+    if model == "stack" and "models" in (grid or {}):
+        trials_params = _own_settings(trials_params)
     if threads is None:
         # Small tables gain nothing from more threads, and idle threads fight with other programs.
         threads = 1 if split["rows"]["dev"] < SMALL_TABLE else min(8, os.cpu_count() or 1)
@@ -495,12 +525,15 @@ def train(
             trial_clock = time.perf_counter()
 
             def on_fold(done: int, of: int, number: int = number) -> None:
+                now_in = min(done + 1, of)  # this is called when a fold is finished
                 stage = (
-                    f"Trial {number + 1} of {total}, fold {done} of {of}"
+                    f"Trial {number + 1} of {total}, fold {now_in} of {of}"
                     if total > 1
-                    else f"Fold {done} of {of}"
+                    else f"Fold {now_in} of {of}"
                 )
                 progress(stage, (number * k + done) / (total * k + 1))
+
+            on_fold(0, k)
 
             members = _Members(df, trial_spec)
             scores, oof, actual, last = core.cross_validate(df, trial_spec, on_fold, learned, members.add)
@@ -685,6 +718,22 @@ def _combinations(base: dict, grid: dict[str, list] | None) -> list[dict]:
     if len(combined) > MAX_TRIALS:
         raise PipelineError(f"The grid has {len(combined)} combinations; the limit is {MAX_TRIALS}.")
     return combined
+
+
+def _own_settings(trials: list[dict]) -> list[dict]:
+    """When a grid tries several mixes for a stack, each trial keeps only the settings of its own models."""
+
+    def models(params: dict) -> list[str]:
+        named = params["models"]
+        return re.split(r"[+,\s]+", named.strip()) if isinstance(named, str) else list(named)
+
+    known, out = {m for t in trials for m in models(t)}, []
+    for trial in trials:
+        away = known - set(models(trial))
+        kept = {k: v for k, v in trial.items() if k.partition(".")[0] not in away}
+        if kept not in out:
+            out.append(kept)
+    return out
 
 
 def _check_metric(metric: str, task: str) -> None:
@@ -928,18 +977,17 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     dev = pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
     if column not in dev.collect_schema():
         raise PipelineError(f"No column named '{column}'.", "column_missing")
-    joined = oof.join(dev.select(ROW, column).collect(), on=ROW, how="left", maintain_order="left")
-    if joined[column].dtype.is_float() or (
-        joined[column].dtype.is_numeric() and joined[column].n_unique() > limit
-    ):
-        joined = joined.with_columns(pl.col(column).qcut(5, allow_duplicates=True).cast(pl.String))
+    asked = dev.select(ROW, pl.col(column).alias("__value")).collect()  # it may be called "predicted"
+    values = oof.select(ROW).join(asked, on=ROW, how="left", maintain_order="left")["__value"]
+    if values.dtype.is_float() or (values.dtype.is_numeric() and values.n_unique() > limit):
+        values = values.qcut(5, allow_duplicates=True).cast(pl.String)
     spec = run["spec"]
     if core.is_multiclass(spec):
         actual = core.encode_target(oof["actual"], spec)
         predicted = oof.select(core.probability_columns(spec)).to_numpy()
     else:
         actual, predicted = oof["actual"].to_numpy(), oof["predicted"].to_numpy()
-    places = pl.DataFrame({"value": joined[column], "at": range(joined.height)})
+    places = pl.DataFrame({"value": values, "at": range(len(values))})
     groups = places.group_by("value", maintain_order=True).agg("at", pl.len().alias("rows"))
     out = []
     for value, at, rows in groups.sort("rows", descending=True).head(limit).iter_rows():

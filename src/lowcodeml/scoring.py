@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import tempfile
+from collections import Counter
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +27,7 @@ class Scorer:
         self.fitted = read_json(self.folder / "model.json")
         if self.fitted.get("format") != core.FORMAT:
             raise PipelineError("This model was made by an incompatible version of lowcodeml.", "integrity")
+        check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
         self.name = name or self.folder.name
         self.sha256 = core.sha256_file(self.folder / "model.json")
@@ -56,13 +59,18 @@ class Scorer:
             return pf.prepare_history(lf, self.spec, self.code)
         return core.prepare_for_scoring(lf, self.spec, self.code)
 
-    def table(self, frame: pl.DataFrame, output: str = "label") -> tuple[pl.DataFrame, list[str]]:
+    def table(
+        self, frame: pl.DataFrame, output: str = "label", unseen_total: Counter | None = None
+    ) -> tuple[pl.DataFrame, list[str]]:
+        """Predictions and notes. `unseen_total` adds up values that were never seen in training, by column."""
         if output not in ("label", "probability", "both"):
             raise PipelineError("output must be label, probability or both.")
         if self.forecasts:
             result, _, notes = pf.forecast_rows(self.fitted, frame)
             return result, notes
         result, unseen = core.predictions_table(self.fitted, frame, output)
+        if unseen_total is not None:
+            unseen_total.update(unseen)
         notes = [
             f"{c}: {n:,} value(s) never seen in training were treated as unknown."
             + (
@@ -74,14 +82,111 @@ class Scorer:
         ]
         return result, notes
 
-    def records(self, rows: list[dict], output: str = "both") -> tuple[list[dict], list[str]]:
+    def records(
+        self, rows: list[dict], output: str = "both", unseen_total: Counter | None = None
+    ) -> tuple[list[dict], list[str]]:
         """Score JSON records. They go through the same text-to-type path as a CSV file."""
-        frame, notes = records_to_frame(rows, self.spec["inputs"])
-        result, more = self.table(self.frame(frame.lazy()), output)
+        frame, notes = self.read_records(rows)
+        result, more = self.table(self.frame(frame.lazy()), output, unseen_total)
         return tables.json_rows(result), notes + more
 
+    def read_records(self, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
+        return records_to_frame(rows, self.spec["inputs"], self._truth_words)
 
-def records_to_frame(rows: list[dict], inputs: dict[str, str]) -> tuple[pl.DataFrame, list[str]]:
+    @cached_property
+    def _truth_words(self) -> dict[str, dict[bool, str]]:
+        """How the training rows wrote yes and no in columns of labels, such as "True" in a file from pandas.
+        JSON has its own true and false, which must become the same label."""
+        parts = core.members_of(self.fitted) if self.fitted["model"].get("kind") == "stack" else [self.fitted]
+        words: dict[str, dict[bool, str]] = {}
+        for state in (s for p in parts for s in p.get("prep") or []):
+            for label in [*(state.get("levels") or []), state.get("reference")]:
+                if isinstance(label, str) and label.lower() in ("true", "false"):
+                    words.setdefault(state["name"], {}).setdefault(label.lower() == "true", label)
+        return words
+
+
+def check_fitted(fitted: dict) -> None:
+    """Refuse a model file whose parts do not fit together, before anything is calculated with it.
+
+    LightGBM text has its own check, when it is loaded."""
+    try:
+        spec = fitted["spec"]
+        members = fitted["model"].get("members")
+        parts = [fitted] if members is None else members
+        if members is not None:
+            shares = _finite([m["share"] for m in members], (len(members),))
+            if not len(members) or shares.min() < 0 or abs(shares.sum() - 1) > 1e-6:
+                raise ValueError("the shares of a stack do not add up")
+        for part in parts:
+            width = None if spec["task"] == "forecasting" else len(core.prep_names(part["prep"]))
+            _check_model(part["model"], width)
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
+        if isinstance(error, PipelineError):
+            raise
+        problem = f"{error} is missing" if isinstance(error, KeyError) else str(error)
+        raise PipelineError(f"The model file is damaged: {problem}.", "integrity") from error
+
+
+def _finite(values: object, shape: tuple) -> np.ndarray:
+    """Numbers of this shape; None allows any size."""
+    out = np.array(values, dtype=np.float64)
+    fits = out.ndim == len(shape) and all(n in (None, m) for n, m in zip(shape, out.shape, strict=True))
+    if not fits or not np.isfinite(out).all():
+        raise ValueError("a list of numbers has the wrong size or a value that is not a number")
+    return out
+
+
+def _check_model(model: dict, width: int | None) -> None:
+    kind, seen = model.get("kind"), model.get("seen")
+    if kind is None and width is None:  # forecasters without a table model
+        return
+    many = seen is not None and len(seen) > 1
+    if kind in ("linear", "kernel"):
+        inside = width
+        if kind == "kernel":
+            inside = len(_finite(model["vectors"], (None, width)))
+            if _finite(model["gamma"], ()) <= 0 or not inside:
+                raise ValueError("gamma must be above 0")
+        _finite(model["coef"], (len(seen), inside) if many else (inside,))
+        _finite(model["intercept"], (len(seen),) if many else ())
+    elif kind == "network":
+        size = width
+        for layer in model["layers"]:
+            size = _finite(layer["weights"], (size, None)).shape[1]
+            _finite(layer["start"], (size,))
+        if not model["layers"] or size != (len(seen) if many else 1):
+            raise ValueError("the last layer does not fit the answer")
+    elif kind == "random_forest":
+        count = len(seen) if many else 1
+        if not isinstance(model["trees"], int) or model["trees"] < 1 or len(model["texts"]) != count:
+            raise ValueError("the number of trees does not fit")
+        for name in ("prior", "center"):
+            if model.get(name) is not None:
+                _finite(model[name], (count,))
+    elif kind in ("lightgbm", "xgboost"):
+        if not isinstance(model["text"], str):
+            raise ValueError("the trees are missing")
+    elif kind == "distance":
+        _finite(model["center"], (width,))
+        _finite(model["whiten"], (width, width))
+    elif kind == "centers":
+        _finite(model["centers"], (None, width))
+    elif kind == "mixture":
+        groups = len(_finite(model["weights"], (None,)))
+        _finite(model["centers"], (groups, width))
+        _finite(model["whiten"], (groups, width, width))
+    elif kind == "forest":
+        _finite(model["usual"], ())
+        if not model["trees"]:
+            raise ValueError("there are no trees")
+    elif width is not None:
+        raise ValueError(f"unknown kind of model '{kind}'")
+
+
+def records_to_frame(
+    rows: list[dict], inputs: dict[str, str], truth: dict[str, dict[bool, str]] | None = None
+) -> tuple[pl.DataFrame, list[str]]:
     if not rows or not all(isinstance(r, dict) for r in rows):
         raise PipelineError("Send at least one row, each as an object with column names.", "empty")
     errors = [
@@ -101,9 +206,11 @@ def records_to_frame(rows: list[dict], inputs: dict[str, str]) -> tuple[pl.DataF
     extra = sorted({k.encode(errors="replace").decode() for row in rows for k in row} - set(inputs))
     notes = [f"Ignored columns the model does not use: {', '.join(extra)}."] if extra else []
 
-    def as_text(value: object) -> str | None:
+    def as_text(value: object, column: str) -> str | None:
         if value is None:
             return None
+        if isinstance(value, bool):
+            return (truth or {}).get(column, {}).get(value, "true" if value else "false")
         return (
             str(int(value))
             if isinstance(value, float) and value.is_integer() and abs(value) < 2**53
@@ -112,7 +219,7 @@ def records_to_frame(rows: list[dict], inputs: dict[str, str]) -> tuple[pl.DataF
 
     columns = {}
     for c in inputs:
-        texts = [as_text(row[c]) for row in rows]
+        texts = [as_text(row[c], c) for row in rows]
         try:
             columns[c] = pl.Series(c, texts, dtype=pl.String)
         except UnicodeEncodeError as error:

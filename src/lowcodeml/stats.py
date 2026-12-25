@@ -14,6 +14,7 @@ import numpy as np
 import polars as pl
 from scipy import stats as st
 
+from . import data as tables
 from . import portable as core
 from .explore import filtered
 from .portable import PipelineError
@@ -47,6 +48,13 @@ def _rows(
     roles = store.table_entry(table)["roles"]
     id_column = next((c for c, r in roles.items() if r == "id" and c in schema), None)
     checks = []
+    for found, used_for in tables.found_columns(tables.table_meta(store, table)).items():
+        if found in columns and (again := [c for c in columns if c in used_for]):
+            text = (
+                f"'{found}' was worked out from {', '.join(again)}, so they go together by construction. The "
+                "p-value says nothing here."
+            )
+            checks.append(_check("made from the same values", False, text))
     if independent:
         if id_column:
             repeats = (
@@ -120,7 +128,7 @@ def _describe(values: np.ndarray) -> dict:
     }
 
 
-def _shape_checks(groups: dict[str, np.ndarray]) -> list[dict]:
+def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[dict]:
     out = []
     small = [f"{g} ({len(v)})" for g, v in groups.items() if len(v) < 15]
     if small:
@@ -128,16 +136,24 @@ def _shape_checks(groups: dict[str, np.ndarray]) -> list[dict]:
             _check(
                 "group size",
                 False,
-                f"With few values the method relies on them being roughly normal: {', '.join(small)}.",
+                f"With few values the p-value and the interval are rough: {', '.join(small)}."
+                if method == "rank"
+                else f"With few values the method relies on them being roughly normal: {', '.join(small)}.",
             )
         )
-    skewed = [g for g, v in groups.items() if v.std() > 0 and abs(st.skew(v)) > 2]
+    skewed = [g for g, v in groups.items() if v.std() > 0 and abs(st.skew(v)) > 2 and method != "rank"]
+    advice = (
+        "The rank test compares ranks instead of averages."
+        if len(groups) <= 2
+        else "A few large values can decide the averages. Compare two groups at a time with the rank test, or "
+        "make a column with the logarithm."
+    )
     if skewed:
         out.append(
             _check(
                 "skew",
                 False,
-                f"The values are strongly skewed in {' and '.join(skewed)}. The rank test compares ranks instead of averages.",
+                f"The values are strongly skewed in {' and '.join(skewed)}. {advice}",
             )
         )
     flat = [g for g, v in groups.items() if v.std() == 0]
@@ -289,9 +305,18 @@ def compare_groups(
         # The method works on the differences, so their shape is what matters.
         shape = _shape_checks({"differences within pairs": a - b})
     else:
-        shape = _shape_checks(data)
+        shape = _shape_checks(data, method)
         if len(names) == 2:
             result = _two_groups(data, method)
+            if method == "rank" and result["p"] is None:
+                shape.append(
+                    _check(
+                        "separation",
+                        False,
+                        "The groups do not overlap, so this test cannot give a p-value or an interval. Ranks "
+                        "cannot differ more clearly than this.",
+                    )
+                )
         elif method == "rank":
             raise PipelineError("The rank method compares two groups. Choose two with `groups`.")
         else:
@@ -324,17 +349,18 @@ def _two_groups(data: dict[str, np.ndarray], method: str) -> dict:
     if method == "rank":
         result = st.brunnermunzel(b, a)
         chance = float((st.mannwhitneyu(a, b).statistic) / (len(a) * len(b)))
+        apart = chance in (0.0, 1.0)  # no spread in the ranks, so no error can be worked out
         rank_a, rank_b = _placements(a, b)
         error = math.sqrt(rank_a.var(ddof=1) / len(a) + rank_b.var(ddof=1) / len(b))
         return {
             "method": "Brunner-Munzel test",
             "estimand": f"Chance that a random value from '{first}' is larger than one from '{second}' (ties count half)",
             "estimate": chance,
-            "interval": [max(0.0, chance - 1.96 * error), min(1.0, chance + 1.96 * error)],
+            "interval": None if apart else [max(0.0, chance - 1.96 * error), min(1.0, chance + 1.96 * error)],
             "null_value": 0.5,
             "statistic": _finite(result.statistic),
             "df": None,
-            "p": _finite(result.pvalue),
+            "p": None if apart else _finite(result.pvalue),
             "effect": {"name": "Probability of superiority", "value": chance, "interval": None},
             "sentence": f"A value from '{first}' is larger than one from '{second}' {chance:.0%} of the time ({_p_text(_finite(result.pvalue))})."
             + _doubt(None, _finite(result.pvalue)),
@@ -445,7 +471,12 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
     result = anova_oneway(values, use_var="unequal")
     f, (df1, df2), p = float(result.statistic), result.df, float(result.pvalue)
     total = sum(len(v) for v in values)
-    omega = max(0.0, df1 * (f - 1) / (df1 * (f - 1) + total))
+    # Welch's F weighs the groups by their spread, so the share of variation needs the plain sums of squares.
+    middle = float(np.concatenate(values).mean())
+    between = sum(len(v) * (float(v.mean()) - middle) ** 2 for v in values)
+    within = sum(float(((v - v.mean()) ** 2).sum()) for v in values)
+    noise = within / (total - len(values))
+    omega = max(0.0, (between - (len(values) - 1) * noise) / (between + within + noise))
     pairs, names = st.tukey_hsd(*values, equal_var=False), list(data)
     interval = pairs.confidence_interval(LEVEL)
     table = [
@@ -471,7 +502,6 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
             "name": "Omega squared (share of variation between groups)",
             "value": omega,
             "interval": None,
-            "approximate": True,
         },
         "pairs": table,
         "quantile_plot": _quantile_plot(np.concatenate([v - v.mean() for v in values])),

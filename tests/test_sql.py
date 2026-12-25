@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, sql
+from lowcodeml import PipelineError, data, sql
 from lowcodeml.cli import main
 
 
@@ -169,16 +169,16 @@ def test_a_saved_query_is_a_table_with_a_memory(shop, tmp_path):
     meta = shop.save_query(JOIN, "spend")
     assert (meta["rows"], meta["source"]["name"]) == (2, "SQL on customers, orders")
     assert meta["options"] == {"sql": JOIN.strip()}
-    assert sql.outdated(shop.store, "spend") == []
+    assert data.outdated(shop.store, "spend") == []
     event = shop.store.audit_log()[-1]
     assert (event["event"], event["inputs"]) == ("table made with SQL", ["customers", "orders"])
 
     shop.roles("spend", who="id")
     shop.steps("orders", [{"op": "filter", "formula": "id != 2"}])
-    assert sql.outdated(shop.store, "spend") == ["orders"]
+    assert data.outdated(shop.store, "spend") == ["orders"]
     assert shop.frame("spend")["total"].to_list() == [3.5, 4.0]  # nothing changes until it is saved again
     shop.save_query(JOIN, "spend")
-    assert sql.outdated(shop.store, "spend") == []
+    assert data.outdated(shop.store, "spend") == []
     assert shop.frame("spend")["total"].to_list() == [1.5, 4.0]
     assert shop.store.table_entry("spend")["roles"] == {"who": "id"}
 

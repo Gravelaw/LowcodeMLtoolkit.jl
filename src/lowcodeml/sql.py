@@ -94,6 +94,10 @@ def save_query(store: Store, sql: str, name: str, like: str | None = None) -> di
         meta = tables.new_meta(f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = {n: tables.fingerprint(store, n) for n in names}
         meta["source"]["origins"] = _origins(store, names)
+        kept = set(pl.scan_parquet(result, glob=False).collect_schema())
+        found = [tables.found_columns(tables.table_meta(store, n)) for n in names]
+        if mine := {c: made for f in found for c, made in f.items() if c in kept}:
+            meta["source"]["found"] = mine
         if store.manifest()["task"] != "analysis" and names:
             meta["notes"].append(
                 "If the query calculates totals, averages or ranks over several rows, a later split cannot undo "
@@ -102,12 +106,6 @@ def save_query(store: Store, sql: str, name: str, like: str | None = None) -> di
         return result, meta
 
     return tables.add_table(store, name, fetch, like=like, options={"sql": sql.strip()})
-
-
-def outdated(store: Store, table: str) -> list[str]:
-    """Inputs of a saved query that were changed or removed since it ran."""
-    inputs, known = tables.table_meta(store, table)["source"].get("inputs", {}), store.manifest()["tables"]
-    return [n for n, was in inputs.items() if n not in known or tables.fingerprint(store, n) != was]
 
 
 def _workspace(store: Store) -> tempfile.TemporaryDirectory:

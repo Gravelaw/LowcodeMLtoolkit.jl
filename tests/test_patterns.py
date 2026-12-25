@@ -253,7 +253,7 @@ def test_kept_as_a_table(shop, groups, unusual):
 def test_versions_gates_and_drift(shop, groups, unusual, tmp_path):
     shop.register(groups, "kinds")
     gates = {g["gate"]: g["passed"] for g in registry.gates(shop.store, "kinds", 1)}
-    assert gates == {"intact": True, "stable": True, "clearer than in shuffled data": True}
+    assert gates == {"intact": True, "stable": True, "clearer than in shuffled data": True, "clearer than one cloud": True}
     shop.promote("kinds", 1, by="sam", reason="first")
     shop.register(shop.find_groups("shoppers", 4), "kinds")
     assert not {g["gate"]: g["passed"] for g in registry.gates(shop.store, "kinds", 2)}[

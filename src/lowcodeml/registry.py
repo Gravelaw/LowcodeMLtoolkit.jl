@@ -21,6 +21,7 @@ from .training import _beats, get_run, get_split, raw_inputs
 BUNDLE_FORMAT = 1
 GOLDEN_ROWS = 20
 MIN_DRIFT_ROWS = 1000
+BASELINE_ROWS = 100_000  # rows behind the usual predictions of the final model
 ROLLED_BACK = "model rolled back"
 
 
@@ -34,6 +35,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     source = store.path / "runs" / run["id"]
     pattern = run["task"] in core.PATTERN_TASKS
     split = None if pattern else get_split(store, run["split"])
+    _same_kind(store, name, run)
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
         for file in ("model.json", "portable.py", "portable_forecast.py", "steps.py"):
@@ -55,6 +57,9 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         raw = raw_inputs(store, split or run, scorer.spec["inputs"], rows)
         write_json(work / "golden.json", _golden(scorer, raw, dev))
         baseline = make_baseline(raw.drop(ROW), answers)
+        if dev is not None and not scorer.forecasts:
+            few = dev[core.some_rows(dev.height, BASELINE_ROWS, 0)]
+            baseline["prediction_final"] = _shape(_answers(scorer, few))
         if scorer.forecasts:
             until = int(
                 forecasting.pf.period_numbers(dev[scorer.spec["split"]["time"]], scorer.spec["split"]).max()
@@ -102,6 +107,22 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     return {"version": version, **manifest}
 
 
+def _same_kind(store: Store, name: str, run: dict) -> None:
+    """A name stands for one question. Its users would not notice when it starts to answer another."""
+    home = store.path / "models" / name
+    earlier = sorted(p for p in home.glob("*/manifest.json")) if home.is_dir() else []
+    if not earlier:
+        return
+    last, spec = read_json(earlier[-1]), run["spec"]
+    before = (last["task"], last["target"], sorted(last["classes"] or []))
+    if before != (run["task"], spec["target"], sorted(spec.get("labels") or spec["classes"] or [])):
+        raise PipelineError(
+            f"'{name}' answers another question: {last['task']} of '{last['target']}'. This run is {run['task']} "
+            f"of '{spec['target']}'. Register it under a new name.",
+            "usage",
+        )
+
+
 def _names(answers: pl.Series, task: str) -> pl.Series:
     """Group numbers are names, so drift counts them like labels. Scores of unusual rows stay numbers."""
     return answers.cast(pl.String) if task == "clustering" else answers
@@ -130,9 +151,7 @@ def _golden(scorer: Scorer, raw: pl.DataFrame, dev: pl.DataFrame | None) -> dict
 
 
 def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
-    from .scoring import records_to_frame
-
-    frame, notes = records_to_frame(rows, scorer.spec["inputs"])
+    frame, notes = scorer.read_records(rows)
     return scorer.frame(frame.lazy()), notes
 
 
@@ -223,7 +242,7 @@ def verify(folder: str | Path) -> dict:
     frame, _ = _records(scorer, golden["rows"])
     predicted = scorer.values(frame)
     gap = float(np.max(np.abs(predicted - np.array(golden["predicted"])) / np.maximum(1, np.abs(predicted))))
-    if gap > 1e-9:
+    if not gap <= 1e-9:  # also when it is not a number
         raise PipelineError(
             f"The known rows get different predictions here (largest gap {gap:.2g}).", "integrity"
         )
@@ -248,6 +267,7 @@ def package(folder: Path, out: str | Path) -> Path:
     """Write a bundle as one .lcml file (a zip) that can be moved to another machine."""
     verify(folder)
     out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted([*_read_manifest(folder)["files"], "manifest.json"]):
             archive.write(folder / name, name)
@@ -265,7 +285,14 @@ class OpenBundle:
             folder = Path(self._temporary.name)
             try:
                 with zipfile.ZipFile(path) as archive:
-                    for member in archive.infolist():
+                    members = archive.infolist()
+                    size, packed = (
+                        sum(getattr(m, k) for m in members) for k in ("file_size", "compress_size")
+                    )
+                    # A real model shrinks 2 to 10 times. Far more is a file made to fill the disk.
+                    if len(members) > 50 or size > 4 << 30 or (size > 50 << 20 and size > 100 * packed):
+                        raise PipelineError("The bundle is far larger than a model can be.", "integrity")
+                    for member in members:
                         if "/" in member.filename or "\\" in member.filename or member.file_size > 2 << 30:
                             raise PipelineError("The bundle contains an unexpected file.", "integrity")
                         archive.extract(member, folder)
@@ -371,7 +398,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     current = _pointer(folder.parent)["production"]
     if current and current != version:
         live = _read_manifest(version_folder(store, name, current))
-        if live["lineage"]["split_checksum"] != manifest["lineage"]["split_checksum"]:
+        # The checksum covers row numbers and folds. Only the split itself also stands for the data in them.
+        if live["lineage"]["split"] != manifest["lineage"]["split"]:
             check(
                 "not worse than production",
                 False,
@@ -401,6 +429,10 @@ def _pattern_gates(store: Store, name: str, version: int, manifest: dict, check)
         mixed = run["result"]["shuffled_silhouette"]
         detail = f"silhouette {scores['silhouette']:.2f}, shuffled {mixed:.2f}"
         check("clearer than in shuffled data", scores["silhouette"] > mixed, detail)
+        if (cloud := run["result"].get("one_cloud_silhouette")) is not None:
+            clearer = scores["silhouette"] >= cloud + patterns.CLEARER
+            detail = f"silhouette {scores['silhouette']:.2f}, one cloud without groups {cloud:.2f}"
+            check("clearer than one cloud", clearer, detail)
     current = _pointer(version_folder(store, name, version).parent)["production"]
     if current and current != version:
         live = _read_manifest(version_folder(store, name, current))
@@ -545,6 +577,17 @@ def _compare_shape(name: str, base: dict, column: pl.Series, warn: float, alert:
     return row
 
 
+def _answers(scorer: Scorer, frame: pl.DataFrame) -> pl.Series:
+    """What the model says about these rows, in the form that drift counts. With three or more classes that is
+    the predicted class."""
+    predicted, _ = core.predict_pipeline(scorer.fitted, frame)
+    if scorer.spec["task"] == "clustering":
+        return _names(pl.Series("p", core.group_numbers(predicted)), "clustering")
+    if core.is_multiclass(scorer.spec):
+        return core.predicted_labels(predicted, scorer.spec)
+    return pl.Series("p", predicted)
+
+
 def drift(
     scorer: Scorer,
     baseline: dict,
@@ -575,15 +618,13 @@ def drift(
         if c != ids
     ]
     frame = core.apply_steps(raw, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
-    predicted, _ = core.predict_pipeline(scorer.fitted, frame)
-    # With three or more classes, the shares of the predicted classes are compared.
-    if scorer.spec["task"] == "clustering":
-        answers = _names(pl.Series("p", core.group_numbers(predicted)), "clustering")
-    elif core.is_multiclass(scorer.spec):
-        answers = core.predicted_labels(predicted, scorer.spec)
-    else:
-        answers = pl.Series("p", predicted)
-    prediction = _compare_shape("(prediction)", baseline["prediction"], answers, warn, alert)
+    answers = _answers(scorer, frame)
+    # Usual predictions are known twice: from the models of the folds, for rows they had not seen, and from the
+    # final model, for the rows it learned from. Each alone gives false alarms: the final model steps at other
+    # places than the folds, and some models are too sure of their own rows. A real shift shows in both.
+    shapes = [baseline[k] for k in ("prediction", "prediction_final") if k in baseline]
+    found = [_compare_shape("(prediction)", shape, answers, warn, alert) for shape in shapes]
+    prediction = min(found, key=lambda row: row["psi"])
     found = [*columns, prediction]
     status = (
         "alert"
