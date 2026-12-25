@@ -12,7 +12,7 @@ import math
 
 import numpy as np
 import polars as pl
-from scipy import stats as st
+import scipy  # its parts load when they are first used
 
 from . import data as tables
 from . import portable as core
@@ -141,7 +141,9 @@ def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[d
                 else f"With few values the method relies on them being roughly normal: {', '.join(small)}.",
             )
         )
-    skewed = [g for g, v in groups.items() if v.std() > 0 and abs(st.skew(v)) > 2 and method != "rank"]
+    skewed = [
+        g for g, v in groups.items() if v.std() > 0 and abs(scipy.stats.skew(v)) > 2 and method != "rank"
+    ]
     advice = (
         "The rank test compares ranks instead of averages."
         if len(groups) <= 2
@@ -163,7 +165,7 @@ def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[d
 
 
 def _quantile_plot(values: np.ndarray, points: int = 200) -> dict:
-    (theory, actual), _ = st.probplot((values - values.mean()) / (values.std() or 1.0))
+    (theory, actual), _ = scipy.stats.probplot((values - values.mean()) / (values.std() or 1.0))
     keep = np.unique(np.linspace(0, len(theory) - 1, min(points, len(theory))).astype(int))
     return {"expected": theory[keep].tolist(), "observed": actual[keep].tolist()}
 
@@ -179,7 +181,7 @@ def mean_difference(a: np.ndarray, b: np.ndarray) -> dict:
             "df": None,
             "p": None,
         }
-    result = st.ttest_ind(a, b, equal_var=False)
+    result = scipy.stats.ttest_ind(a, b, equal_var=False)
     interval = result.confidence_interval(LEVEL)
     return {
         "estimate": difference,
@@ -347,8 +349,8 @@ def _two_groups(data: dict[str, np.ndarray], method: str) -> dict:
     (first, a), (second, b) = data.items()
     values = np.concatenate([a - a.mean(), b - b.mean()])
     if method == "rank":
-        result = st.brunnermunzel(b, a)
-        chance = float((st.mannwhitneyu(a, b).statistic) / (len(a) * len(b)))
+        result = scipy.stats.brunnermunzel(b, a)
+        chance = float((scipy.stats.mannwhitneyu(a, b).statistic) / (len(a) * len(b)))
         apart = chance in (0.0, 1.0)  # no spread in the ranks, so no error can be worked out
         rank_a, rank_b = _placements(a, b)
         error = math.sqrt(rank_a.var(ddof=1) / len(a) + rank_b.var(ddof=1) / len(b))
@@ -384,8 +386,8 @@ def _two_groups(data: dict[str, np.ndarray], method: str) -> dict:
 
 
 def _placements(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    ranks = st.rankdata(np.concatenate([a, b]))
-    inside_a, inside_b = st.rankdata(a), st.rankdata(b)
+    ranks = scipy.stats.rankdata(np.concatenate([a, b]))
+    inside_a, inside_b = scipy.stats.rankdata(a), scipy.stats.rankdata(b)
     return (ranks[: len(a)] - inside_a) / len(b), (ranks[len(a) :] - inside_b) / len(a)
 
 
@@ -421,7 +423,7 @@ def _paired(a: np.ndarray, b: np.ndarray, names: list[str], method: str) -> dict
     if differences.std() > 0:
         base["effect"]["value"] = float(differences.mean() / differences.std(ddof=1))
     if method == "rank":
-        result = st.wilcoxon(a, b)
+        result = scipy.stats.wilcoxon(a, b)
         middle, p = float(np.median(differences)), float(result.pvalue)
         return {
             **base,
@@ -439,7 +441,7 @@ def _paired(a: np.ndarray, b: np.ndarray, names: list[str], method: str) -> dict
             "code": _LOAD
             + "a, b = ...  # values of the two groups in the same pair order\nprint(stats.wilcoxon(a, b))\n",
         }
-    result = st.ttest_rel(a, b)
+    result = scipy.stats.ttest_rel(a, b)
     interval = result.confidence_interval(LEVEL)
     mean = float(differences.mean())
     low, high = _same_sign(interval.low, interval.high, mean)
@@ -477,19 +479,17 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
     within = sum(float(((v - v.mean()) ** 2).sum()) for v in values)
     noise = within / (total - len(values))
     omega = max(0.0, (between - (len(values) - 1) * noise) / (between + within + noise))
-    pairs, names = st.tukey_hsd(*values, equal_var=False), list(data)
-    interval = pairs.confidence_interval(LEVEL)
-    table = [
-        {
-            "first": names[i],
-            "second": names[j],
-            "difference": float(pairs.statistic[i, j]),
-            "interval": [float(interval.low[i, j]), float(interval.high[i, j])],
-            "p": float(pairs.pvalue[i, j]),
-        }
-        for i in range(len(names))
-        for j in range(i + 1, len(names))
-    ]
+    names, table = list(data), []
+    for i, j, difference, reach, p_pair in _games_howell(values):
+        table.append(
+            {
+                "first": names[i],
+                "second": names[j],
+                "difference": difference,
+                "interval": [difference - reach, difference + reach],
+                "p": p_pair,
+            }
+        )
     return {
         "method": "Welch's ANOVA, with Games-Howell comparisons between pairs",
         "estimand": "Whether all group means are equal",
@@ -510,6 +510,25 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
         "code": _LOAD
         + "groups = [...]  # one array per group\nprint(stats.f_oneway(*groups, equal_var=False))\nprint(stats.tukey_hsd(*groups, equal_var=False))\n",
     }
+
+
+def _games_howell(values: list[np.ndarray]) -> list[tuple[int, int, float, float, float]]:
+    """For each pair of groups: their places, the difference, how far its interval reaches, and the p-value.
+
+    The numbers are those of `scipy.stats.tukey_hsd(equal_var=False)`. That works each pair out twice, and each
+    group against itself, and one interval takes it a fifth of a second."""
+    first, second = np.triu_indices(len(values), 1)
+    means = np.array([np.mean(v) for v in values])
+    counts = np.array([len(v) for v in values])
+    noise = np.array([np.var(v, ddof=1) for v in values]) / counts
+    a, b = noise[first], noise[second]
+    error = np.sqrt(a + b) / 2**0.5
+    df = (a + b) ** 2 / (a**2 / (counts[first] - 1) + b**2 / (counts[second] - 1))
+    differences, spread = means[first] - means[second], scipy.stats.studentized_range
+    p = spread.sf(np.abs(differences) / error, len(values), df)
+    reach = spread.ppf(LEVEL, len(values), df) * error
+    columns = (first, second, differences, reach, p)
+    return list(zip(*(c.tolist() for c in columns), strict=True))
 
 
 def cramers_v(chi2: float, observed: np.ndarray) -> float | None:
@@ -535,7 +554,7 @@ def relate_categories(
         )
     counts = dict(((r, c), k) for r, c, k in text.group_by("r", "c").len().iter_rows())
     observed = np.array([[counts.get((r, c), 0) for c in columns] for r in rows])
-    chi2, p, df_, expected = st.chi2_contingency(observed, correction=False)
+    chi2, p, df_, expected = scipy.stats.chi2_contingency(observed, correction=False)
     total = observed.sum()
     effect = {
         "name": "Cramér's V (bias-corrected, 0 to 1)",
@@ -576,7 +595,7 @@ def relate_categories(
                 "interval": [float(low), float(high)],
             }
         if sparse:
-            p = float(st.fisher_exact(observed).pvalue)
+            p = float(scipy.stats.fisher_exact(observed).pvalue)
             result |= {"method": "Fisher's exact test", "p": p, "statistic": None, "df": None}
     fisher = result["method"].startswith("Fisher")
     advice = "so Fisher's exact test was used" if fisher else "up to 20% is usual"
@@ -633,7 +652,11 @@ def relate_numbers(
         raise PipelineError("One of the columns never changes, so a correlation is not defined.")
     if method not in ("pearson", "spearman", "kendall"):
         raise PipelineError("method must be pearson, spearman or kendall.")
-    result = {"pearson": st.pearsonr, "spearman": st.spearmanr, "kendall": st.kendalltau}[method](a, b)
+    result = {
+        "pearson": scipy.stats.pearsonr,
+        "spearman": scipy.stats.spearmanr,
+        "kendall": scipy.stats.kendalltau,
+    }[method](a, b)
     r, p, count = float(result.statistic), float(result.pvalue), len(a)
     interval = None
     if count > 4 and abs(r) < 1:
@@ -645,7 +668,7 @@ def relate_numbers(
         middle, margin = math.atanh(r), 1.959964 * math.sqrt(spread)
         interval = [math.tanh(middle - margin), math.tanh(middle + margin)]
     if method == "pearson":
-        gap = abs(float(st.spearmanr(a, b).statistic)) - abs(r)
+        gap = abs(float(scipy.stats.spearmanr(a, b).statistic)) - abs(r)
         checks.append(
             _check(
                 "straight line",

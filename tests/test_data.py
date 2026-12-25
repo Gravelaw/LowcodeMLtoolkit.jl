@@ -3,11 +3,13 @@
 import sqlite3
 import sys
 
+import numpy as np
 import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError
+from lowcodeml import PipelineError, data, profile
+from lowcodeml import portable as core
 
 
 @pytest.fixture
@@ -397,3 +399,142 @@ def test_import_and_profile_say_how_far_they_are(project, tmp_path):
     told.clear()
     project.profile("steps", progress=progress)
     assert told == [("Reading the table", None), ("Column 1 of 2: a", 0), ("Column 2 of 2: b", 0.5)]
+
+
+def _awkward(rows: int) -> pl.LazyFrame:
+    """Columns that each need a different decision, some only because of a value near the end."""
+    n = range(rows)
+    columns = {
+        "whole": [str(i - 5) for i in n],
+        "late_decimal": [str(i) for i in n[:-1]] + ["2.5"],
+        "decimal": [f"{i / 7:.3f}" for i in n],
+        "late_text": [f"{i / 7:.3f}" for i in n[:-1]] + ["soon"],
+        "late_code": [str(i) for i in n[:-1]] + ["007"],
+        "blanks": [None if i % 9 == 0 else "n/A" if i % 9 == 1 else str(i) for i in n],
+        "day": [f"2024-0{1 + i % 9}-1{i % 10}" for i in n],
+        "two_ways": ["2024-03-01 10:11:12" if i % 3 else "2024-03-01T10:11" for i in n],
+        "zones": ["2024-03-01T10:11:12+0200" if i % 2 else "2024-03-01" for i in n],
+        "few": [f"kind {i % 4}" for i in n],
+        "many": [f"name {i}" for i in n],
+        "huge": [str(10**20 + i) for i in n],
+        "yes_no": ["yes" if i % 2 else "no" for i in n],
+        "money": [f"$1,{100 + i % 800}.50" for i in n],
+        "unclear": [f"0{1 + i % 9}/0{1 + i % 8}/2024" for i in n],
+    }
+    return pl.DataFrame({core.ROW: pl.Series(n, dtype=pl.Int64), **columns}).lazy()
+
+
+def test_guessing_types_first_gives_the_same_answer(monkeypatch):
+    lf, rows = _awkward(12_000), 12_000
+    monkeypatch.setattr(data, "LARGE", rows + 1)
+    slow = data.infer_types(lf, rows)
+    monkeypatch.setattr(data, "LARGE", 0)
+    assert data.infer_types(lf, rows) == slow
+    assert slow[0] | {"whole": "integer", "late_decimal": "number", "late_text": "text"} == slow[0]
+    assert slow[0] | {"late_code": "text", "two_ways": "datetime", "day": "date"} == slow[0]
+
+
+def test_yes_or_no_and_american_dates_are_guessed_too(monkeypatch):
+    rows = 12_000
+    n = pl.int_range(rows)
+    american = pl.format("{}/{}/{}", 1 + n % 12, 1 + n % 28, 2000 + n % 20)
+    lf = pl.select(
+        pl.when(n % 3 == 0).then(pl.lit("yes")).otherwise(pl.lit("no")).alias("answer"),
+        american.alias("american"),
+        pl.when(n == rows - 1).then(pl.lit("1/2/20")).otherwise(american).alias("late_short_year"),
+        pl.when(n == rows - 1).then(pl.lit("maybe")).otherwise(pl.lit("yes")).alias("late_maybe"),
+        pl.format("{}{}", 10**18 + n, n % 9).alias("too_large"),
+    ).lazy().with_row_index(core.ROW)  # fmt: skip
+    monkeypatch.setattr(data, "LARGE", rows + 1)
+    slow = data.infer_types(lf, rows)
+    monkeypatch.setattr(data, "LARGE", 0)
+    assert data.infer_types(lf, rows) == slow
+    assert slow[0] | {"answer": "boolean", "american": "date_mdy"} == slow[0]
+
+
+@pytest.mark.parametrize("trouble", ["disk full", "file held", "little memory"])
+def test_an_import_goes_on_without_the_typed_rows(tmp_path, monkeypatch, trouble):
+    monkeypatch.setattr(data, "LARGE", 0)
+    _awkward(12_000).select("whole", "decimal", "day").sink_csv(tmp_path / "a.csv")
+    project = lc.create(tmp_path / "p")
+    if trouble == "disk full":
+        collect = pl.collect_all
+
+        def full(plans, **options):
+            if len(plans) > 1:
+                raise pl.exceptions.ComputeError("No space left on device")
+            return collect(plans, **options)
+
+        monkeypatch.setattr(pl, "collect_all", full)
+    elif trouble == "file held":  # by a virus scanner on Windows
+
+        def held(source, target):
+            raise PermissionError(13, "The file is used by another process")
+
+        monkeypatch.setattr(data, "replace", held)
+    else:
+        monkeypatch.setattr(data, "free_memory", lambda: 1000.0)
+    added = project.add(tmp_path / "a.csv", "a")
+    monkeypatch.undo()
+    assert added["rows"] == 12_000
+    assert not list((project.store.path / "data" / added["id"]).glob("view-*"))
+    assert len(project.profile("a")["columns"]) == 3
+
+
+def test_values_read_in_rounds_equal_values_read_at_once():
+    """A large column tries one way of writing a date after the other; a small part tries all at once."""
+    lf = _awkward(12_000)
+    for kind in ("date", "datetime", "date_dmy"):
+        types = dict.fromkeys(("day", "two_ways", "zones", "unclear", "few", "blanks"), kind)
+        whole = core.cast_table(lf, types).collect()
+        parts = [core.cast_table(lf.slice(i, 4000), types).collect() for i in range(0, 12_000, 4000)]
+        assert whole.equals(pl.concat(parts))
+
+
+def test_a_large_import_writes_the_typed_rows_at_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(data, "LARGE", 0)
+    keep = ["whole", "decimal", "blanks", "day", "two_ways", "few", "many"]
+    _awkward(12_000).select(keep).sink_csv(tmp_path / "a.csv")
+    project = lc.create(tmp_path / "p")
+    folder = project.store.path / "data" / project.add(tmp_path / "a.csv", "a")["id"]
+    (written,) = folder.glob("view-*.parquet")
+    assert data.view_path(project.store, "a") == written
+    at_import = pl.read_parquet(written)
+    written.with_suffix(".json").unlink()
+    written.unlink()
+    assert pl.read_parquet(data.view_path(project.store, "a")).equals(at_import)
+
+
+def test_facts_match_numpy_and_are_kept(tmp_path):
+    rng = np.random.default_rng(3)
+    for values in (rng.normal(size=999), rng.integers(0, 5, 400), np.array([2.0]), np.full(9, 3)):
+        found, x = profile.describe(pl.Series(values)), values.astype(float)
+        counts, edges = np.histogram(x, bins=min(20, len(np.unique(x))))
+        assert found["histogram"] == {"edges": edges.tolist(), "counts": counts.tolist()}
+        assert found["unique"] == len(np.unique(x)) and found["mean"] == x.mean()
+        assert list(found["quantiles"].values()) == np.quantile(x, profile.QUANTILES).tolist()
+    labels = pl.Series([f"v{i % 40}" for i in range(4000)] + ["v7", None])
+    found = profile.describe(labels)
+    assert (found["unique"], found["longest"], found["top"][0]) == (40, 3, {"value": "v7", "count": 101})
+    assert [t["value"] for t in found["top"][1:4]] == ["v0", "v1", "v10"]
+
+    (tmp_path / "a.csv").write_text("x,y\n1,a\n2,b\n")
+    project = lc.create(tmp_path / "p")
+    project.add(tmp_path / "a.csv", "a")
+    first = project.profile("a")
+    calls = []
+    original, profile.describe = profile.describe, lambda c: calls.append(c.name) or original(c)
+    try:
+        assert project.profile("a") == first and not calls
+        project.types("a", x="category")  # other rows, so other facts
+        assert project.profile("a")["columns"][0]["kind"] == "category" and set(calls) == {"x", "y"}
+    finally:
+        profile.describe = original
+
+
+def test_damaged_facts_are_measured_again(project):
+    first = project.profile("people")
+    (kept,) = project.store.path.glob("data/*/*.facts")
+    for damaged in ("{", "[]", '{"version": 1}'):
+        kept.write_text(damaged)
+        assert project.profile("people") == first

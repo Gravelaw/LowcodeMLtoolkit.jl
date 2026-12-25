@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from scipy.stats import rankdata
+import scipy
 
 from . import cluster, patterns
 from . import data as tables
@@ -325,7 +325,7 @@ def _levels(column: pl.Series) -> tuple[str, np.ndarray | None]:
     if not core._is_numeric(column.dtype):
         return "label", None
     values = core._as_float(column)
-    ranks = rankdata(values, nan_policy="omit")
+    ranks = scipy.stats.rankdata(values, nan_policy="omit")
     low, high = (np.nanmin(ranks), np.nanmax(ranks)) if not np.isnan(ranks).all() else (0, 0)
     level = (ranks - low) / (high - low) if high > low else np.where(np.isnan(ranks), np.nan, 0.5)
     return "date" if column.dtype.is_temporal() else "number", level
@@ -336,10 +336,10 @@ def _direction(level: np.ndarray | None, push: np.ndarray) -> float | None:
     if level is None:
         return None
     keep = ~np.isnan(level)
-    ranks = rankdata(push[keep])
+    ranks = scipy.stats.rankdata(push[keep])
     if keep.sum() < 3 or np.ptp(level[keep]) == 0 or np.ptp(ranks) == 0:
         return None
-    return float(np.corrcoef(rankdata(level[keep]), ranks)[0, 1])
+    return float(np.corrcoef(scipy.stats.rankdata(level[keep]), ranks)[0, 1])
 
 
 def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dict]:
@@ -738,7 +738,7 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         model["kind"] == "random_forest"
     ):  # the trees are averaged, and the overall average counts as one more tree
         [booster], trees = core.load_boosters(model, x.shape[1]), model["trees"]
-        raw = np.asarray(booster.predict(x, pred_contrib=True), dtype=np.float64)
+        raw = np.asarray(core.ask_forest(booster, x, pred_contrib=True), dtype=np.float64)
         raw[:, -1] += trees * model.get("center", [0.0])[0] + (model["prior"][0] if model["prior"] else 0.0)
         return raw[:, None, :] / (trees + bool(model["prior"]))
     if model["kind"] == "linear":

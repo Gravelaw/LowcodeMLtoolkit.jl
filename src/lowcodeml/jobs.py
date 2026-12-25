@@ -16,10 +16,12 @@ from pathlib import Path
 
 import psutil
 
+from .folds import MEMORY_LIMIT, kill_tree, tree
 from .portable import PipelineError
 from .project import Store, now, read_json, write_json
 
 FINISHED = {"succeeded", "failed", "cancelled", "interrupted"}
+CANCELLED = "cancelled"  # a file in the folder of a job that somebody stopped
 
 
 def job_folder(store: Store, job_id: str) -> Path:
@@ -75,6 +77,7 @@ class JobRunner:
         if job["state"] in FINISHED:
             return job
         self._cancelled.add(job_id)
+        (job_folder(store, job_id) / CANCELLED).touch()  # also tells another app that waits for this job
         if process := self._running.get(job_id):
             kill_tree(process.pid)
         else:
@@ -116,6 +119,7 @@ class JobRunner:
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
+                env={**os.environ, MEMORY_LIMIT: str(self.limit)},
             )
         self._running[job_id] = process
         try:
@@ -124,7 +128,7 @@ class JobRunner:
             too_much = self._watch(process)
         finally:
             self._running.pop(job_id, None)
-        if job_id in self._cancelled:
+        if job_id in self._cancelled or (folder / CANCELLED).exists():
             _finish(store, job_id, "cancelled")
         elif too_much:
             limit = f"{self.limit / 2**30:.1f} GB"
@@ -172,28 +176,12 @@ def _same_process(pid: int | None, started: float | None) -> bool:
         return False
 
 
-def _tree(pid: int) -> list[psutil.Process]:
-    """A process and its children. In a Windows venv the started process is only a launcher for the real one."""
-    with contextlib.suppress(psutil.Error):
-        parent = psutil.Process(pid)
-        return [*parent.children(recursive=True), parent]
-    return []
-
-
 def _memory(pid: int) -> int:
     total = 0
-    for process in _tree(pid):
+    for process in tree(pid):
         with contextlib.suppress(psutil.Error):
             total += process.memory_info().rss
     return total
-
-
-def kill_tree(pid: int) -> None:
-    killed = _tree(pid)
-    for process in killed:
-        with contextlib.suppress(psutil.Error):
-            process.kill()
-    psutil.wait_procs(killed, timeout=3)
 
 
 def work(project: str, job_id: str) -> int:
