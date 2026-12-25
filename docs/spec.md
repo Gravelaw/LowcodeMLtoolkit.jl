@@ -67,6 +67,7 @@ No requirement has been accepted on the reference machine yet. "Met" therefore m
 | PR-33 Patterns downstream | Groups and unusual rows are stored like runs. Batch, stream and HTTP scoring, versions, gates, drift, lineage, the report and the export work with them. Test rows that were set aside stay out. | Met | `tests/test_patterns.py`. Not for groups: an explanation of one row. Not for either: grids, comparison and the final evaluation, which need a target. |
 | PR-34 Forecasting | The next periods of one or many series, with a range around each value. Dates become regular periods, with a stated rule for gaps and repeated rows. The last periods are the locked test and earlier windows the validation. Models: last season, last value, exponential smoothing, ridge and boosted trees on past values and the calendar. Trend, season and autocorrelation can be seen before any model. | Met | `tests/test_forecasting.py`; browser in `tests/test_ui.py`. Past values and the calendar are the only inputs: no prices or promotions, and no ARIMA. |
 | PR-35 Forecasts downstream | Tuning, comparison, one final evaluation, importance, report, versions, gates, batch and HTTP scoring, lineage and the export work with forecasts. Drift becomes a check of the accuracy on newer periods. | Met | `tests/test_forecasting.py` runs an export and a registered model. Not for forecasts: stream scoring, reasons per row and output contracts. |
+| PR-36 AI assistants | An MCP server lets an assistant such as Claude do the work of the workbench in the same projects. Files come from approved folders only. Opening or unlocking the test rows, changing the live model, and removing or replacing a table need the user's yes. Long work can be waited for and stopped. | Met | `tests/test_mcp.py` starts the real program and goes from a file to a live model, and tries each risky action with a no, without an answer and in an app without forms. Needs the `mcp` extra. Not offered: stream scoring, the HTTP service, `.lcml` files and charts as pictures. |
 
 ## 5. Quality requirements
 
@@ -82,7 +83,7 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 | NFR-06 Training speed | Logistic regression, 10 million by 50, in 5 minutes | Met | 101 s for 2 folds and the refit. The default is 5 folds, which was not measured at this size. LightGBM with 100 trees: 341 s. |
 | NFR-07 Reproducibility | Identical output for the same package versions, operating system and processor type. Elsewhere, scores within 1e-9. | Partly | Same machine: identical. Across machines: not tried. |
 | NFR-08 Memory | At most 12 GB for the NFR-01 work, and a clear message before the system stops the process | Partly | Peak memory: import 0.2 GB, profile 0.9 GB, split 1.1 GB, logistic regression 10.5 GB, LightGBM 6.6 GB. The limit for background jobs is tested (`tests/test_jobs.py`). The command line has no limit. |
-| NFR-09 Offline | No network after install, no telemetry | Met | No code opens an outside connection |
+| NFR-09 Offline | No network after install, no telemetry | Met | No code opens an outside connection. An AI assistant that the user connects sends the results it reads to its own provider; the setup says so. |
 | NFR-10 Accessibility | Keyboard only, WCAG 2.1 AA contrast, tables for charts | Partly | axe finds no WCAG 2.1 A or AA violation on the pages, light and dark. No full keyboard-only or screen reader run yet. |
 | NFR-11 Pinned dependencies | Builds use the versions in `uv.lock` | Met | CI runs `uv sync --locked`. CI keeps a download cache, so an unchanged lock file normally downloads nothing. |
 
@@ -92,12 +93,13 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 
 ## 6. Architecture rules
 
-- One Python package and one engine. The command line, the Python API, the HTTP API and the browser only call it.
+- One Python package and one engine. The command line, the Python API, the HTTP API, the MCP server and the browser only call it.
 - `portable.py` holds all calculations of a run, imports nothing from the package and is copied into every run and export. `portable_forecast.py` does the same for forecasts and uses only `portable.py`.
 - Heavy work from the browser runs in its own process, so it can be cancelled and limited.
 - SQL runs in DuckDB, inside the process. Only the parsed forms on a short list are run, with file access off except for the tables in the query.
 - `project.toml` is the only file that changes by editing. A change made on an old revision is refused.
 - The workbench listens on 127.0.0.1 only. Each call needs a random token, the exact host name and no foreign origin. The browser cannot add approved folders or write Python code.
+- The MCP server uses standard input and output, never a port. What needs the user's yes is asked by the server, not left to the assistant.
 - The CPU is always enough. A GPU is an option.
 
 ## 7. Not planned

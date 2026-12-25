@@ -55,7 +55,9 @@ class JobRunner:
         folder = store.path / "jobs" / job_id
         folder.mkdir(parents=True)
         write_json(folder / "request.json", {"kind": kind, "params": params, "created": _precise_now()})
-        write_json(folder / "status.json", {"state": "queued", "stage": "Waiting", "share": None})
+        # The workbench and an assistant can work on one project at once. Each must know whose job is waiting.
+        owner = {"owner": os.getpid(), "owner_started": psutil.Process().create_time()}
+        write_json(folder / "status.json", {"state": "queued", "stage": "Waiting", "share": None, **owner})
         self._queue.put((store, job_id))
         return get_job(store, job_id)
 
@@ -76,11 +78,12 @@ class JobRunner:
         return get_job(store, job_id)
 
     def recover(self, store: Store) -> None:
-        """After a restart, mark jobs whose process is gone."""
+        """After a restart, mark jobs whose process is gone. Those waiting in another running app are left alone."""
         for job in list_jobs(store, 10_000):
             if job["state"] in FINISHED or job["id"] in self._running:
                 continue
-            if not _same_process(job.get("pid"), job.get("process_started")):
+            waiting = _same_process(job.get("owner"), job.get("owner_started"))
+            if not waiting and not _same_process(job.get("pid"), job.get("process_started")):
                 _finish(
                     store, job["id"], "interrupted", {"message": "The app closed while this was running."}
                 )
@@ -89,7 +92,8 @@ class JobRunner:
         while True:
             store, job_id = self._queue.get()
             try:
-                if job_id not in self._cancelled:
+                # Another app may have cancelled it in the project folder.
+                if job_id not in self._cancelled and get_job(store, job_id)["state"] not in FINISHED:
                     self._run(store, job_id)
             except Exception as error:  # the queue must keep going whatever one job does
                 with contextlib.suppress(Exception):
@@ -99,7 +103,7 @@ class JobRunner:
         folder = store.path / "jobs" / job_id
         with open(folder / "log.txt", "wb") as log:
             process = subprocess.Popen(
-                [sys.executable, "-m", "lowcodeml.jobs", str(store.path), job_id],
+                [sys.executable, "-P", "-m", "lowcodeml.jobs", str(store.path), job_id],
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,

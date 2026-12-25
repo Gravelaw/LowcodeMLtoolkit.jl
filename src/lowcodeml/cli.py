@@ -84,6 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true")
 
+    p = command(
+        "mcp", "Let an AI assistant such as Claude work with your projects (MCP server)", project=False
+    )
+    p.add_argument("workspace", nargs="?", default=".", help="folder that holds your projects")
+    p.add_argument("--root", action="append", default=[], help="another folder whose files may be imported")
+    p.add_argument("--setup", action="store_true", help="show how to connect Claude and other apps")
+
     p = command("create", "Start a project in a new folder", project=False)
     p.add_argument("path")
     p.add_argument("--task", choices=TASKS, default="analysis")
@@ -360,6 +367,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         open_ui(args.workspace, args.root, args.port, not args.no_browser)
         return None, 0
+    if name == "mcp":
+        return _run_mcp(args), 0
     if name == "create":
         store = Store.create(args.path, args.task)
         return {"project": str(store.path), "task": args.task}, 0
@@ -494,6 +503,20 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         result = project.drift(args.model, args.source, **limits, **({"options": options} if options else {}))
         return result, 5 if result["status"] == "alert" else 0
     return registry.lineage(store, args.file), 0
+
+
+def _run_mcp(args: argparse.Namespace) -> str | None:
+    try:
+        from .mcp_server import serve, setup_text
+    except ModuleNotFoundError as error:
+        if (error.name or "").partition(".")[0] != "mcp":
+            raise
+        text = 'This needs the mcp extra. Install it with: uv tool install "./LowcodeMLtoolkit.jl[mcp]"'
+        raise PipelineError(text, "usage") from error
+    if args.setup:
+        return setup_text(args.workspace, args.root)
+    serve(args.workspace, args.root)
+    return None
 
 
 def _write_shap(project: Any, args: argparse.Namespace) -> str:

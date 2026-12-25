@@ -62,6 +62,11 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 56 | The neural network is scikit-learn's, stops by left-out rows that follow the split, and is then trained again on all rows | Two layers of 64 are enough for tables of this size, and nothing new has to be installed. Groups and time order also hold inside training. | PyTorch, a very large install; scikit-learn's own early stopping, which ignores groups and time | Owner asked for neural networks |
 | 57 | A stack is a weighted average: shares are zero or more, add up to one, and are learned from inner folds | People can read a share. A bad model gets nothing, and the answer stays between those of its models. | A second model on top of the answers, which can overfit and is hard to read | Owner asked for a stack of chosen models |
 | 58 | Where no exact SHAP is available, it is estimated from pairs of opposite orders against 24 stored typical rows | It works for any model, gives the same answer every time and always adds up | No explanations for these models; the shap package | Owner asked that every stage supports new features |
+| 59 | AI assistants get an MCP server, as one more door to the same actions | The owner asked for it. It is a file of thin tools, so the numbers cannot differ from the workbench. | A chat inside the workbench, which needs an account and a key | Owner |
+| 60 | The server talks over standard input and output only | The app starts it on the same computer, so there is no port to protect | An HTTP server with sign-in | MCP work |
+| 61 | Opening or unlocking test rows, changing the live model, and removing or replacing a table need the user's yes in a form. Without a form the tool refuses and names the command. | An assistant can be misled by text inside a data file. A "confirm" argument would let it say yes for the user. | A confirm argument; trusting that every app asks first | MCP work |
+| 62 | MCP is an extra, not part of the normal install | It brings 16 packages that nobody else needs | A standard dependency; our own code for the protocol | MCP work |
+| 63 | An assistant adds to the report by naming a question. The numbers are computed again. | Invented numbers must not reach a report | Letting it write findings as text | Follows from the rule that numbers come from a computation |
 
 ## Dropped from the old project
 

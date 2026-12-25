@@ -400,3 +400,45 @@ lowcodeml stream --model survival --in events.jsonl --out scored.jsonl
 - From standard input there is no replay, so delivery is best effort.
 - Records that cannot be scored go to `scored.jsonl.rejects.jsonl` with the reason and the original bytes.
 - To read from Kafka or another broker, write a class with `poll` and `commit` like `FileSource` in `stream.py`. None is included.
+
+## AI assistants
+
+`lowcodeml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
+
+**Connect it.** Install the extra with `uv tool install "./LowcodeMLtoolkit.jl[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. Then print the setup for your folder:
+
+```
+lowcodeml mcp my-projects --root path/to/data --setup
+```
+
+- *Claude Code*: run the `claude mcp add` line it prints. `/mcp` then lists `lowcodeml`.
+- *Claude Desktop*: paste the JSON into Settings, Developer, Edit Config. If the file already has other servers, add only the `lowcodeml` part. Quit the app and open it again.
+- *Cursor and other apps*: paste the same JSON into their own MCP file.
+
+`my-projects` is an existing folder that holds your projects. The assistant can import files from it and from each `--root`, and from nowhere else.
+
+**Ask for a result, not for a tool.**
+
+- "What is in the passengers table, and is anything wrong with it?"
+- "Why did the average order fall in March? Test whether the difference is real."
+- "Train three models on churn, compare them, and explain the best one."
+- "Forecast the next eight weeks for each shop and add the result to the report."
+
+**What it can do.** Projects, import, types and roles, table steps, SQL, summaries, changes, tests, clustermaps, groups, unusual rows, training, tuning, comparison, explanations, forecasts, scoring, export, model versions, drift and the report. Everything it makes is in the project folder, so the workbench shows it after a reload. Streaming, the HTTP service and your own `steps.py` stay with you.
+
+**What it has to ask you.** These need your yes, in a form that the assistant cannot fill in:
+
+| Action | Why |
+| --- | --- |
+| Score on the test rows | It is only honest once, and it is recorded |
+| Make a version live, or roll back | It changes what others use |
+| Remove or replace a table | Later work would use other rows |
+| Split again, change the task, or import the split file once more | The locked test rows could be seen |
+
+Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
+
+**What leaves your computer.** The assistant reads column names, results and the rows it asks for. The company that runs the assistant receives them. Leave out data that must stay with you. Locked test rows are only shown if you agree to unlock them.
+
+**Long work.** Training runs in its own process. After 45 seconds the assistant gets a job number and checks again. Closing the app stops the work that it started.
+
+**Check the answer.** An assistant can still choose a wrong column or draw a wrong conclusion. The numbers in the report are always computed by lowcodeml, and a comment from the assistant is marked as one.
