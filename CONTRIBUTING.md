@@ -39,6 +39,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
 | `sql.py` | SQL over the project's tables, and what a query may do |
+| `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `training.py` | splits, training, comparison, final evaluation |
 | `forecasting.py` | forecasting runs, their charts, trend and season, the accuracy check |

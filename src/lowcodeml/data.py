@@ -66,8 +66,12 @@ def add_table(
     *,
     like: str | None = None,
     options: dict,
+    defaults: dict | None = None,
 ) -> dict:
-    """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project."""
+    """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project.
+
+    `defaults` are types and roles to start with when the name is new and `like` is not used.
+    """
     name = check_name(name, "table name")
     if like:
         store.table_entry(like)
@@ -102,7 +106,7 @@ def add_table(
         meta["id"], meta["file"] = snapshot, source.name
         write_json(work / "meta.json", meta)
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
-        store.update(lambda manifest: _name_table(store, manifest, name, like, meta, work))
+        store.update(lambda manifest: _name_table(store, manifest, name, like, meta, work, defaults))
     made = {"inputs": list(meta["source"]["inputs"])} if "inputs" in meta["source"] else {}
     store.audit(
         "table made with SQL" if made else "table imported",
@@ -114,7 +118,15 @@ def add_table(
     return {"table": name, **meta}
 
 
-def _name_table(store: Store, manifest: dict, name: str, like: str | None, meta: dict, work: Path) -> None:
+def _name_table(
+    store: Store,
+    manifest: dict,
+    name: str,
+    like: str | None,
+    meta: dict,
+    work: Path,
+    defaults: dict | None,
+) -> None:
     """Put the finished files in place and the table in the manifest."""
     snapshot = meta["id"]
     (store.path / "data").mkdir(exist_ok=True)
@@ -132,6 +144,9 @@ def _name_table(store: Store, manifest: dict, name: str, like: str | None, meta:
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
         if old.get("prep"):
             entry["prep"] = old["prep"]
+    elif defaults:
+        entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
+        entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
     manifest["tables"][name] = entry
     if manifest.get("active_split", {}).get("table") == name and old and old["snapshot"] != snapshot:
         manifest.pop("active_split")  # a split belongs to the exact data it was made from
