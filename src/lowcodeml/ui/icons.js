@@ -1,0 +1,25 @@
+// Line icons, drawn for this app on a 24 by 24 grid. They only repeat what the words next to them say.
+import { s } from "./core.js";
+
+const PATHS = {
+  data: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+  explore: "M4 20V4M4 20h16M8 16l4-5 3 3 5-7",
+  model: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5",
+  deploy: "M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 002 2h12a2 2 0 002-2v-4",
+  report: "M6 3h9l4 4v14H6zM9 12h7M9 16h7M14 3v5h5",
+  folder: "M3 6h6l2 2h10v11H3z",
+  settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+  plus: "M12 5v14M5 12h14",
+  clean: "M14 4l6 6M4 20l2-7L15 4l5 5-9 9zM13 6l5 5",
+  join: "M9 6a6 6 0 100 12 6 6 0 000-12zM15 6a6 6 0 100 12 6 6 0 000-12z",
+  sql: "M5 7l5 5-5 5M12 18h7",
+  lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3",
+  moon: "M20 14.5A8.5 8.5 0 119.5 4a7 7 0 0010.5 10.5z",
+  sun: "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19",
+  search: "M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5",
+  jobs: "M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2",
+  disk: "M4 14h16v5H4zM6 5h12l2 9H4z",
+};
+
+export const icon = (name, size = 18) =>
+  s("svg", { class: "icon", viewBox: "0 0 24 24", width: size, height: size, "aria-hidden": "true" }, s("path", { d: PATHS[name] }));

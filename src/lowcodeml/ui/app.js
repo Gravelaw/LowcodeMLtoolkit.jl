@@ -1,7 +1,8 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { button, closer, dialog, facts, field, fold, follow, form, get, h, input, jobs, notice, pct, post, problem, put, section, select, split, start, table, toast, url, when } from "./core.js";
+import { button, closer, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, plural, post, problem, put, section, select, split, start, table, toast, url, when } from "./core.js";
+import { icon } from "./icons.js";
 import { strip } from "./strip.js";
-import { dataPage } from "./pages-data.js";
+import { addData, dataPage } from "./pages-data.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
@@ -72,8 +73,9 @@ async function show(moveFocus = true) {
     const shown = await draw(app);
     if (mine !== turn) return;
     const focused = moveFocus ? null : describe(document.activeElement);
-    const title = h("h1", { tabindex: -1, class: shown.quiet ? "unseen" : "" }, shown.title);
-    main.replaceChildren(...[shown.table && strip(app, shown.table), title, shown.body].flat().filter(Boolean));
+    const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
+    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about)), shown.actions && h("div", { class: "acts" }, shown.actions));
+    main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
     document.title = `${shown.title} – lowcodeml`;
     if (moveFocus) {
       scrollTo(0, 0);
@@ -89,32 +91,49 @@ async function show(moveFocus = true) {
 /** Enough to find the same control again after the page is drawn anew. */
 const describe = (node) => (document.getElementById("main").contains(node) && node.tagName !== "H1" ? { tag: node.tagName, name: node.getAttribute("aria-label") ?? node.closest("label")?.textContent ?? node.textContent } : null);
 
-// ---- top bar
+// ---- the side menu, which is a bar at the top on a small screen
 
-const menu = (id, label, name, ...body) => [
-  h("button", { type: "button", popovertarget: id, "aria-label": name }, label),
+const menu = (id, label, name, kind, ...body) => [
+  h("button", { type: "button", popovertarget: id, "aria-label": name, class: kind }, label),
   h("div", { id, popover: "auto", class: "menu" }, body),
 ];
+const short = (n) => (n < 1e5 ? num(n) : n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 }));
 function bar() {
-  const top = document.getElementById("top");
-  const dark = document.documentElement.dataset.theme === "dark";
-  const link = (to, text, current) => h("a", { href: to, "aria-current": current ? "page" : null }, text);
-  const others = app.info.projects.filter((p) => p.id !== app.id && !p.error).slice(0, 8);
-  top.replaceChildren(
-    h("div", { class: "project" }, menu("projects", h("span", null, app.id ?? "lowcodeml", " ▾"), app.id ? `Project ${app.id}` : "Menu",
-      app.id && link(app.address("project"), "Project settings and log", app.page === "project"),
-      link("#/", "All projects", !app.id), others.map((p) => link(`#/${url(p.id)}/data`, p.id)),
-      button(dark ? "Light colours" : "Dark colours", () => {
-        const next = dark ? "light" : "dark";
-        document.documentElement.dataset.theme = next;
-        localStorage.setItem("theme", next);
-        bar();
-        top.querySelector("button").focus();
-      }))),
-    h("nav", { "aria-label": "Pages" }, app.id && Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), key === "report" && app.view.findings ? `${text} (${app.view.findings})` : text, key === app.page))),
-    h("div", { id: "jobs" }),
-    h("div", { class: "search" }, app.id && button("Search", jump, "", { title: "Ctrl K" })),
-  );
+  const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
+  const dark = document.documentElement.dataset.theme === "dark", { id, view } = app;
+  const link = (to, text, current, kind) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null }, text);
+  const others = app.info.projects.filter((p) => p.id !== id && !p.error).slice(0, 8);
+  const names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
+  top.dataset.page = app.page ?? "";
+  top.replaceChildren(...[
+    h("a", { class: "brand", href: "#/", "aria-label": "lowcodeml, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "lowcodeml")),
+    id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), " ▾"], `Project ${id}`, "side",
+      link(app.address("project"), "Project settings and log", app.page === "project"),
+      link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
+    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), [icon(key, 19), key === "report" && view.findings ? `${text} (${view.findings})` : text], key === app.page, "side"))
+      : link("#/", [icon("folder", 19), "Projects"], true, "side")),
+    id && h("nav", { class: "tables", "aria-label": "Tables" }, h("h2", null, "Tables"),
+      h("ul", null, names.map((n) => h("li", null, link(app.address("data", { table: n }), [h("span", null, n), h("small", { title: plural(view.tables[n].rows, "row") }, short(view.tables[n].rows))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open, "side")))),
+      button([icon("plus", 16), "Add data…"], () => addData(app), "side")),
+    h("div", { class: "tail" }, id && [
+      h("div", { id: "jobs" }),
+      button([icon("search"), h("span", null, "Search")], jump, "side", { title: "Ctrl K" }),
+      link(app.address("data", { view: "space" }), [icon("disk"), h("span", null, "Disk space")], app.page === "data" && app.query.view === "space", "side")],
+    button([icon(dark ? "sun" : "moon"), h("span", null, dark ? "Light colours" : "Dark colours")], () => {
+      const next = dark ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      localStorage.setItem("theme", next);
+      bar();
+      top.querySelector(".tail > :last-child").focus();
+    }, "side")),
+  ].filter(Boolean));
+  const list = top.querySelector(".tables ul"), here = list?.querySelector("[aria-current]");
+  if (list) list.scrollTop = scrolled;
+  if (here) { // keep the open table in sight, in the menu and in the line it becomes on a small screen
+    const below = here.offsetTop - list.offsetTop;
+    if (below < list.scrollTop || below + here.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = below - 40;
+    list.parentElement.scrollLeft = here.offsetLeft - 60;
+  }
   working();
 }
 function working() {
@@ -126,7 +145,7 @@ function working() {
     const old = box.querySelector(".going");
     if (old) old.textContent = words;
     else box.replaceChildren(h("span", { class: "going" }, words), button("Cancel", () => going.cancel(), "text"));
-  } else if (!box.querySelector("#recent")) box.replaceChildren(...menu("recent", "Jobs", "Recent jobs", recentJobs()));
+  } else if (!box.querySelector("#recent")) box.replaceChildren(...menu("recent", [icon("jobs"), h("span", null, "Jobs")], "Recent jobs", "side", recentJobs()));
 }
 jobs.changed = working;
 function recentJobs() {
@@ -186,17 +205,16 @@ function jump() {
 // ---- projects
 
 function projectsPage() {
-  const rows = app.info.projects;
+  const rows = app.info.projects, begin = button([icon("plus"), "New project…"], newProject, "main");
   return {
     title: "Projects",
-    body: h("div", { class: "says" },
-      h("p", null, `Each project is a folder in ${app.info.workspace}. Nothing leaves this computer.`),
-      rows.length > 0 && table([
-        { key: "id", label: "Name", sort: true, render: (p) => (p.error ? p.id : h("a", { href: `#/${url(p.id)}/data` }, p.id)) },
-        { key: "task", label: "Purpose", wrap: true, render: (p) => p.error ?? TASK_WORDS[p.task] },
-        { key: "tables", label: "Tables", num: true }, { key: "created", label: "Created", sort: true, render: (p) => (p.created ? when(p.created) : "–") },
-      ], rows),
-      h("p", null, button("New project…", newProject, "main"))),
+    about: `Each project is a folder in ${app.info.workspace}. Nothing leaves this computer.`,
+    actions: rows.length > 0 && begin,
+    body: !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file."), begin)
+      : h("ul", { class: "cards" }, rows.map((p) => h("li", null,
+        h("h2", null, icon("folder", 20), p.error ? p.id : h("a", { href: `#/${url(p.id)}/data` }, p.id)),
+        h("p", { class: p.error ? "bad" : "" }, p.error ?? TASK_WORDS[p.task]),
+        !p.error && h("small", null, [plural(p.tables, "table"), p.created && `made ${when(p.created)}`].filter(Boolean).join(", "))))),
   };
 }
 function newProject() {
@@ -221,6 +239,7 @@ async function projectPage() {
   const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k}: ${v}`).join(", ") }));
   return {
     title: "Project settings and log",
+    about: "What this project is for, and everything that was done in it.",
     body: split([
       form("Save purpose", async () => {
         await app.act("task", { task: purpose.value });

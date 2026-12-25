@@ -1,5 +1,5 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
-import { button, checkbox, facts, field, fold, form, h, input, list, notice, num, pct, plural, rowsGone, section, select, table, tick, when } from "./core.js";
+import { button, checkbox, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, picks, plural, rowsGone, section, select, table, tick, when } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { exportRun, metricName, register, scoreTest } from "./pages-model.js";
 
@@ -28,6 +28,11 @@ export function forecastSplitForm(app, name, info, done) {
 
 // ---- training
 
+const WHY = {
+  baseline: "The simplest forecast. Always scored next to the others.", last_value: "Tomorrow is like today.", ets: "Follows level, trend and season. A good first model.",
+  ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.",
+};
+
 export function forecastTrainForm(app, now, old) {
   const all = app.info.forecasters, spec = old?.spec, holder = h("div", { class: "form" });
   const metric = select(app.info.metrics.forecasting.map((m) => [m, metricName(m)]), old?.metric ?? "mae"), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" }), log = checkbox(spec?.log_target);
@@ -50,14 +55,14 @@ export function forecastTrainForm(app, now, old) {
     };
     holder.replaceChildren(...(boxes.length ? [h("div", { class: "two" }, boxes.map(([p, box]) => field(words[p] ?? p, box))), LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination.")].filter(Boolean) : []));
   };
-  const first = all[spec?.model] ? spec.model : "ets", model = select(Object.entries(all).map(([k, m]) => [k, m.label]), first, show), { settings } = now;
+  const first = all[spec?.model] ? spec.model : "ets", model = picks("Model", "model", Object.entries(all).map((m) => modelPick(m, WHY)), first, show), { settings } = now;
   show(first);
   return [h("h2", null, "New forecast"), old && h("small", null, `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
       const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, `Train ${all[model.value].label}`, { say, at: app.address("model") });
       if (run) app.go("model", { run: run.id, reuse: 1 });
-    }, field("Model", model), holder, field("Choose by", metric), tick("Work with the logarithm (when swings grow with the level)", log), fold("More", field("Name of this run", name), field("Seed", seed)))];
+    }, model.node, holder, field("Choose by", metric), tick("Work with the logarithm (when swings grow with the level)", log), fold("More", field("Name of this run", name), field("Seed", seed)))];
 }
 
 // ---- one run

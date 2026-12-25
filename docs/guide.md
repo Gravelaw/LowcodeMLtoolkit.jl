@@ -161,7 +161,7 @@ Write a column name with spaces as `[Total due]`.
 
 Filling with an average, scaling (standardizing) and encoding are not steps, because they learn from many rows. They are under "4 Prepare for models" on the same page, and learn from the training rows only.
 
-**Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. Removing a table keeps its files, because runs may need them. On the Data page, *Disk space* lists what no table uses any more.
+**Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. Removing a table keeps its files, because runs may need them. *Disk space* in the menu lists what no table uses any more.
 
 ```python
 p.disk_space()["items"]  # size, and what would be lost

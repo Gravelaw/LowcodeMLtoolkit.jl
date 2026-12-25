@@ -1,6 +1,6 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { button, checks, closer, dialog, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, toast, when } from "./core.js";
+import { button, checks, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, toast, when } from "./core.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { exportRun, register } from "./pages-model.js";
 
@@ -24,7 +24,7 @@ export function patternForm({ app, name, holder }, task) {
   if (run) {
     get(`${app.home()}/runs/${run.id}`).then((full) => holder.replaceChildren(...(groups ? groupsShown : unusualShown)(app, full), earlierRuns(app, earlier, run)))
       .catch((error) => holder.replaceChildren(notice("bad", error.message)));
-  } else holder.replaceChildren(h("p", null, groups ? "Puts rows that resemble each other into groups and says what sets each group apart. Nothing has to be predicted." : "Ranks rows by how much they differ from the rest and says which columns make them stand out. Nothing has to be predicted."));
+  } else holder.replaceChildren(empty(groups ? "Which rows are alike?" : "Which rows are unusual?", h("p", null, groups ? "Puts rows that resemble each other into groups and says what sets each group apart. Nothing has to be predicted." : "Ranks rows by how much they differ from the rest and says which columns make them stand out. Nothing has to be predicted.")));
   return form(groups ? "Find groups" : "Find unusual rows", async (say) => {
     const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value }, seed: Number(seed.value), label: label.value.trim() };
     const made = groups

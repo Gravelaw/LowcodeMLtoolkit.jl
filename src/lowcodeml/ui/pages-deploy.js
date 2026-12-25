@@ -1,19 +1,19 @@
 // Deploy: use a model on new rows, watch for drift, and move versions in and out of production.
-import { blob, button, checkbox, closer, copyText, dialog, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
+import { blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
 import { liveSection } from "./pages-live.js";
 import { metricName, person, remember } from "./pages-model.js";
 
 export async function deployPage(app) {
-  const { models } = app.view, runs = [...app.view.runs, ...app.view.patterns].sort((a, b) => a.id.localeCompare(b.id)), page = { title: "Deploy", quiet: true };
+  const { models } = app.view, runs = [...app.view.runs, ...app.view.patterns].sort((a, b) => a.id.localeCompare(b.id)), page = { title: "Deploy", about: "Use a model on new rows, and keep an eye on how it does." };
   const versions = models.flatMap((m) => [...(m.production ? [[m.name, `${m.name}, in production (${m.production})`]] : []), ...m.versions.map((v) => [`${m.name}@${v.version}`, `${m.name}, version ${v.version}`])]);
   const options = [...versions, ...runs.toReversed().map((r) => [`run:${r.id}`, `Run ${r.id}, ${r.label} (not registered)`])];
-  if (!options.length) return { ...page, body: h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), ", or find groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ", first. Then it can answer for new rows here, on a schedule, as a service or in a stream.") };
+  if (!options.length) return { ...page, body: empty("No model to use yet", h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), ", or find groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ", first. Then it can answer for new rows here, on a schedule, as a service or in a stream.")) };
   const model = options.some(([k]) => k === app.query.model) ? app.query.model : options[0][0];
   const ahead = taskOf(app, model) === "forecasting";
   const result = h("div", { class: "says" });
   return { ...page, body: split(useForm(app, options, model, result, ahead), [
-    models.length ? models.map((m) => versionTable(app, m)) : h("p", null, "No registered model yet. A registered version never changes, can be promoted to production, and can be rolled back. Register one from a run on the ", h("a", { href: app.address("model") }, "Model page"), ", or from groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), "."),
+    models.length ? models.map((m) => versionTable(app, m)) : section("Registered models", null, h("p", null, "No registered model yet. A registered version never changes, can be promoted to production, and can be rolled back. Register one from a run on the ", h("a", { href: app.address("model") }, "Model page"), ", or from groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ".")),
     result, !model.startsWith("run:") && liveSection(app, model), elsewhere(app, model, ahead),
   ]) };
 }

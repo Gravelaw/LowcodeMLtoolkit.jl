@@ -123,7 +123,6 @@ export function enliven(svg) {
   let part = [...whole], drag = null;
   tip.className = "kept-tip";
   tip.hidden = true;
-  doc.body.append(tip);
   svg.style.touchAction = "pan-x pan-y";
   for (const words of svg.querySelectorAll("title")) {
     words.parentNode.words = words.textContent; // the browser's own note would show the same twice
@@ -147,6 +146,7 @@ export function enliven(svg) {
     const words = e.target.words;
     tip.hidden = !words;
     if (!words) return;
+    if (!tip.isConnected) svg.after(tip); // beside the drawing, so that both go together
     tip.textContent = words;
     tip.style.left = `${Math.max(4, Math.min(e.clientX + 14, doc.documentElement.clientWidth - tip.offsetWidth - 4))}px`;
     tip.style.top = `${e.clientY + tip.offsetHeight + 20 > doc.documentElement.clientHeight ? e.clientY - tip.offsetHeight - 10 : e.clientY + 16}px`;

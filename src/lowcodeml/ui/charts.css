@@ -111,7 +111,13 @@
   gap: 2px 14px;
   margin-bottom: 8px;
 }
+.legend .key .dot {
+  margin: 0;
+}
 .legend .key {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
   min-height: 24px;
   padding: 0 2px;
   background: none;
@@ -168,6 +174,9 @@
   min-width: 170px;
 }
 .menu.saves button {
+  display: block;
+  width: 100%;
+  text-align: left;
   border-color: transparent;
 }
 .hint {
@@ -190,6 +199,10 @@
 .adjust fieldset {
   gap: 8px;
   align-content: start;
+}
+.adjust legend {
+  color: var(--soft);
+  font-size: 12px;
 }
 .adjust .two {
   gap: 8px;

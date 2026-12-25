@@ -132,6 +132,24 @@ export const notice = (kind, text, ...more) => h("div", { class: `notice ${kind}
 export const list = (items) => h("ul", null, items.map((i) => h("li", null, i)));
 export const facts = (pairs) => h("dl", { class: "facts" }, pairs.filter(Boolean).map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
 export const fold = (title, ...body) => h("details", null, h("summary", null, title), h("div", { class: "folded" }, body));
+/** The heading of one of several steps that follow each other. */
+export const step = (number, title) => h("h2", { class: "step" }, h("span", { class: "number" }, String(number)), " ", title);
+/** A page or a part that has nothing to show yet: what it is for, and how to begin. */
+export const empty = (title, ...body) => h("section", { class: "empty" }, h("h2", null, title), body);
+/**
+ * One choice out of a few, as cards with a line of explanation. options: [value, label, hint].
+ * `value` of the result is the chosen one.
+ */
+export function picks(legend, name, options, value, onchange) {
+  const node = h("fieldset", { class: "picks" }, h("legend", null, legend), options.map(([key, label, hint]) =>
+    h("label", { class: "pick" }, h("input", { type: "radio", name, value: key, checked: key === value, onchange: () => onchange?.(key) }), h("b", null, label), hint && [" ", h("small", null, hint)])));
+  return { node, get value() { return node.querySelector("input:checked").value; } };
+}
+/** A model as a choice: [key, short name, why to take it]. What the engine writes in brackets goes to the second line. */
+export const modelPick = ([key, { label }], hints) => {
+  const [name, more] = label.split(/ \((.*)\)$/);
+  return [key, name, [more && `${more[0].toUpperCase()}${more.slice(1)}.`, hints[key]].filter(Boolean).join(" ")];
+};
 /** Left: what you decide. Right: what the data says. */
 export const split = (left, right) => h("div", { class: "split" }, h("aside", { class: "panel" }, left), h("div", { class: "says" }, right));
 
@@ -245,6 +263,10 @@ function precision(values) {
 }
 const cell = (v) => (v == null ? h("i", null, "missing") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
 
+/** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. */
+const sizes = new ResizeObserver((seen) => {
+  for (const { target: box } of seen) box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
+});
 /** columns: [{key, label, num, render, wrap, sort}]; sort: a key or a function of the row. */
 export function table(columns, rows, { picked, label, more } = {}) {
   const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : []) }));
@@ -274,8 +296,9 @@ export function table(columns, rows, { picked, label, more } = {}) {
     return head;
   });
   draw(rows);
-  return h("div", { class: "scroll", tabindex: rows.length > 12 || shown.length > 7 ? 0 : null, role: "region", "aria-label": label ?? "Table" },
-    h("table", null, h("thead", null, h("tr", null, heads)), body));
+  const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, h("table", null, h("thead", null, h("tr", null, heads)), body));
+  sizes.observe(box);
+  return box;
 }
 const plain = (v) => (v == null ? "" : String(v));
 
