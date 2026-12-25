@@ -441,6 +441,27 @@ def test_preparations_are_tried_and_groups_become_inputs(page, workbench, tmp_pa
     assert not problems
 
 
+def test_a_page_is_not_drawn_again_when_its_own_measuring_ends(page, workbench, tmp_path):
+    """On a busy computer the list of jobs can arrive before the answer to the request that started one."""
+    shoppers()[0].write_csv(tmp_path / "shoppers.csv")
+    lc.create(tmp_path / "projects" / "shop").add(tmp_path / "shoppers.csv")
+    page.add_init_script("""
+        const send = fetch, wait = (ms) => new Promise((done) => setTimeout(done, ms));
+        window.fetch = async (to, options) => {
+          if (/\\/jobs$/.test(to) && options.method === "GET") await wait(120);
+          const answer = await send(to, options);
+          if (/\\/jobs$/.test(to) && options.method === "POST") await wait(1500);
+          return answer;
+        };""")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.locator(".steps").evaluate("(node) => (node.id = 'first')")
+    expect(page.get_by_text("Measuring the columns")).to_be_visible()
+    expect(page.get_by_text("Measuring the columns")).to_have_count(0)
+    page.wait_for_timeout(500)
+    expect(page.locator("#first")).to_have_count(1)
+
+
 def test_groups_and_unusual_rows(page, workbench, tmp_path):
     """No target: find groups, read the charts, keep one, then find unusual rows and score with them."""
     problems = []

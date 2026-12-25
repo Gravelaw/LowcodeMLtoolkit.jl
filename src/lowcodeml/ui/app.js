@@ -180,7 +180,8 @@ async function resume(id) {
   if (resumed.has(id)) return;
   resumed.add(id);
   for (const job of await get(`projects/${url(id)}/jobs`)) {
-    if (["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) follow(id, job, job.kind.replaceAll("_", " ")).then(() => app.id === id && app.reload()).catch((e) => toast(e.message, true));
+    // The page that shows a profile asks for it itself. Following it here too would draw the page again under the user's hands.
+    if (job.kind !== "profile" && ["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) follow(id, job, job.kind.replaceAll("_", " ")).then(() => app.id === id && app.reload()).catch((e) => toast(e.message, true));
   }
 }
 
