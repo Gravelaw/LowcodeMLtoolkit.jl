@@ -33,6 +33,108 @@ export function ticks({ low, high, log }, count = 5) {
   return out;
 }
 
+// ---- dates along an axis
+
+const MINUTE = 6e4, DAY = 864e5, MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// Round steps, finest first: [length, months]. Weeks start on a Monday; 1 January 1970 was a Thursday.
+const STEPS = [...[1, 5, 15, 30, 60, 180, 360, 720].map((n) => [n * MINUTE]), [DAY], [2 * DAY], [7 * DAY, 0, 4 * DAY], ...[1, 3, 6, 12, 24, 60, 120, 240, 600].map((n) => [0, n])];
+const floorDate = (ms, [length, months, from = 0]) => {
+  if (length) return Math.floor((ms - from) / length) * length + from;
+  const d = new Date(ms), all = d.getUTCFullYear() * 12 + d.getUTCMonth();
+  return Date.UTC(1970, Math.floor(all / months) * months - 1970 * 12);
+};
+const read = new WeakMap();
+/** The moments behind words such as 2025-02-03 21:30, 2025-02-03 or 2025-02. Null when one of them is no date. */
+export function moments(names) {
+  if (!names) return null;
+  if (!read.has(names)) {
+    const found = [];
+    for (const name of names) {
+      const m = /^(\d{4})-(\d\d)(?:-(\d\d)(?:[ T](\d\d):(\d\d)(?::(\d\d)(?:\.\d+)?)?)?)?$/.exec(name), ms = m ? Date.UTC(m[1], m[2] - 1, m[3] ?? 1, m[4] ?? 0, m[5] ?? 0, m[6] ?? 0) : NaN;
+      if (!m || new Date(ms).getUTCMonth() !== m[2] - 1) break;
+      found.push(ms);
+    }
+    read.set(names, found.length && found.length === names.length ? found : null);
+  }
+  return read.get(names);
+}
+/**
+ * Words for ticks at these moments, [[place, words, below]]. What changes from tick to tick stands above. The day or
+ * the year it belongs to stands below, once, where it begins.
+ */
+function dated(places, times) {
+  const parts = times.map((ms) => new Date(ms).toISOString()), clock = parts.some((p) => p.slice(11, 16) !== "00:00"), days = parts.some((p) => p.slice(8, 10) !== "01");
+  const month = (p) => MONTHS[p.slice(5, 7) - 1], day = (p) => `${Number(p.slice(8, 10))} ${month(p)}`, year = (p) => p.slice(0, 4);
+  const yearly = !clock && !days && parts.every((p) => p.slice(5, 7) === "01"), above = clock ? (p) => p.slice(11, 16) : days ? day : yearly ? year : month, below = clock ? (p) => `${day(p)} ${year(p)}` : yearly ? () => "" : year;
+  return parts.map((p, i) => [places[i], above(p), i && below(p) === below(parts[i - 1]) ? "" : below(p)]);
+}
+const LETTERS = 6.8, wordsWide = (text, t) => text.length * LETTERS * t;
+/** Ticks whose words do not touch: of two that would, the later one goes. Words below may also run on to the right. */
+export function apart(list, at, t, right) {
+  const kept = [];
+  let end = -Infinity, endBelow = -Infinity;
+  for (const [v, text, below = ""] of list) {
+    const wide = wordsWide(text, t), p = at(v), from = p + wide / 2 > right ? right - wide : p - wide / 2;
+    if (from < end + 8 * t) continue;
+    end = from + wide;
+    const start = Math.min(from, right - wordsWide(below, t)), fits = below && start >= endBelow + 10 * t;
+    if (fits) endBelow = start + wordsWide(below, t);
+    kept.push({ x: from, text, below: fits ? below : "", belowAt: start });
+  }
+  return kept;
+}
+const allFit = (list, at, t, right) => {
+  const kept = apart(list, at, t, right);
+  return kept.length === list.length && kept.filter((k) => k.below).length === list.filter((k) => k[2]).length;
+};
+
+/** Ticks for places with names: round moments when the names are dates, else every so many places. */
+export function placeTicks(names, at, t, right) {
+  const from = Math.max(0, Math.ceil(at.low - 1e-9)), to = Math.min(names.length - 1, Math.floor(at.high + 1e-9)), times = moments(names);
+  if (to < from) return [];
+  const span = Array.from({ length: to - from + 1 }, (_, i) => from + i), most = (at(to) - at(from)) / (24 * t) + 1;
+  if (times) {
+    for (const step of STEPS) {
+      const round = span.filter((i) => floorDate(times[i], step) === times[i]);
+      if (round.length < 3 || round.length > most) continue;
+      // Days that are missing would leave some ticks far apart, and then counting places reads better.
+      const gaps = round.slice(1).map((i, k) => i - round[k]), widest = Math.max(...gaps, round[0] - from, to - round.at(-1));
+      if (widest > 2.2 * Math.min(...gaps)) continue;
+      const list = dated(round, round.map((i) => times[i]));
+      if (allFit(list, at, t, right)) return list;
+    }
+  }
+  for (const every of everyFew(span.length)) {
+    if (span.length / every > most) continue;
+    const some = span.filter((_, i) => i % every === 0), list = times ? dated(some, some.map((i) => times[i])) : some.map((i) => [i, String(names[i])]);
+    if (some.length === 1 || allFit(list, at, t, right)) return list;
+  }
+  return [];
+}
+function* everyFew(count) {
+  for (let base = 1; ; base *= 10) for (const m of [1, 2, 3, 4, 5, 6, 8]) {
+    yield m * base;
+    if (m * base >= count) return;
+  }
+}
+/** Ticks for an axis of moments in milliseconds. */
+export function momentTicks(at, t, right) {
+  for (const step of STEPS) {
+    if (step[0] && (at.high - at.low) / step[0] > 100) continue;
+    const list = [];
+    for (let ms = floorDate(at.low, step), n = 0; ms <= at.high && n < 400; n++) {
+      if (ms >= at.low) list.push(ms);
+      const next = new Date(ms);
+      ms = step[0] ? ms + step[0] : Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + step[1]);
+    }
+    if (list.length < 2) break;
+    const words = dated(list, list);
+    if (allFit(words, at, t, right)) return words;
+  }
+  const middle = [at.low, at.high].map((ms) => Math.round(ms / 1000) * 1000);
+  return middle.map((ms) => [ms, new Date(ms).toISOString().slice(0, at.high - at.low < 2 * DAY ? 16 : 10).replace("T", " ")]);
+}
+
 /** The range of the values with some air around it. */
 export const padded = (values, share = 0.04) => {
   let low = Infinity, high = -Infinity;
