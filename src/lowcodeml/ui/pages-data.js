@@ -1,10 +1,11 @@
 // Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
-import { button, checkbox, closer, dialog, empty, facts, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tick, toast, url, when } from "./core.js";
+import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tick, toast, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
-import { cleanDialog, describeStep, prepDialog, prepWords } from "./pages-clean.js";
+import { cleanDialog, prepDialog, prepWords } from "./pages-clean.js";
 import { combinePage } from "./pages-combine.js";
+import { beforeAfter, changesList, changesOf, saveAsDialog, sinceImport, whereDialog } from "./pages-saved.js";
 import { spacePage } from "./pages-space.js";
 import { sqlPage } from "./pages-sql.js";
 import { inputsOf, targetDialog, targetOf } from "./pages-target.js";
@@ -30,6 +31,10 @@ export async function dataPage(app) {
   }
   /** Say on the Clean card how many columns have blanks, once they are counted. */
   const measured = (profile) => {
+    if (!info.counted && !recounted.has(stateOf(app, name))) { // measuring ran the steps, so the rows are known now
+      recounted.add(stateOf(app, name));
+      setTimeout(() => app.page === "data" && !document.querySelector("dialog") && app.reload());
+    }
     const bare = profile.columns.filter((c) => c.missing > 0 && info.roles[c.name] !== "ignore"), empty = bare.filter((c) => !c.count).length;
     const holes = bare.filter((c) => c.count).sort((a, b) => b.missing - a.missing);
     blanks.hidden = !holes.length;
@@ -39,7 +44,7 @@ export async function dataPage(app) {
   if (known) measured(known);
   return {
     title: name,
-    about: `${plural(info.rows, "row")} and ${count}`,
+    about: `${plural(info.rows, "row")} and ${count}${sinceImport(info)}`,
     actions: [combine, sql, button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "main")],
     table: name,
     body: [h("div", { class: "steps" }, cards), h("section", null, ...(view === "rows" ? [h("header", null, tabs), await rowsView(app, name)] : columnsView(app, name, info, measured, tabs)))],
@@ -57,28 +62,22 @@ function made(app, name, info, blanks) {
     toast(`Updated ${name}. ${plural(result.rows, "row")} now.`);
     app.reload();
   };
-  const save = async (steps) => {
-    const { steps: log } = await app.act("steps", { table: name, steps, revision: app.view.revision });
-    toast(log.length ? `Saved. ${num(log.at(-1).after)} rows after the last step.` : "Saved. No steps left.");
-    app.reload();
-  };
-  const attempt = (steps) => save(steps).catch((error) => said.replaceChildren(problem(error)));
-  const move = (i, by) => {
-    const next = [...info.steps];
-    next.splice(i + by, 0, ...next.splice(i, 1));
-    return attempt(next);
-  };
+  const { any, count } = changesOf(info), view = { table: name, view: "rows" };
+  const changes = changesList(app, name, info, (words) => {
+    toast(words);
+    return app.reload();
+  });
   const target = targetOf(info), choose = (at) => () => targetDialog(app, name, at);
   return [
-    h("div", { class: "part" }, step(1, made ? "Combined tables" : info.source.inputs ? "SQL query" : "File"), h("p", null, info.source.name),
+    h("div", { class: "part" }, step(1, made ? "Combined tables" : info.source.inputs ? "SQL query" : info.source.copied ? "Copy" : "File"), h("p", null, info.source.name),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${made ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, made && button("Update this table", update)),
-      info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => fileDetails(app, name, info), "text")),
+      info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.original.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => whereDialog(app, name, () => removeTable(app, name)), "text")),
     h("div", { class: "part" }, step(2, "Clean"), blanks,
-      info.steps.length ? h("ol", null, info.steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), h("div", { class: "tools" },
-        i > 0 && button("Up", () => move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
-        i < info.steps.length - 1 && button("Down", () => move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
-        button("Remove", () => attempt(info.steps.filter((_, n) => n !== i)), "text", { "aria-label": `Remove step ${i + 1}` })))))
-        : h("small", null, "Fill blanks, fix spellings, remove rows, add columns."), button("See what to clean…", () => cleanDialog(app, name), "text"), said),
+      any ? [beforeAfter(info), changes] : h("small", null, "Fill blanks, fix spellings, remove rows, add columns. Nothing is changed yet."),
+      button("See what to clean…", () => cleanDialog(app, name), "text"),
+      count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),
+      any && button("Save as a new table or file…", () => saveAsDialog(app, name), "text"),
+      h("small", null, any ? "Saved in this project. " : "Changes are saved in this project. ", `${info.source.inputs || info.source.copied ? "The rows it was made from stay" : `${info.source.name} stays`} as ${info.source.inputs || info.source.copied ? "they are" : "it is"}. `, button("Where?", () => whereDialog(app, name, () => removeTable(app, name)), "text", { "aria-label": `Where is ${name} saved?` }))),
     app.view.task !== "analysis" && h("div", { class: "part" }, step(3, "Target and test rows"),
       target ? h("p", null, "Predict ", h("b", null, target), app.view.task === "forecasting" ? "" : ` from ${plural(inputsOf(info).length, "column")}`) : h("p", null, "What do you want to predict, and from which columns?"),
       mine ? [
@@ -90,20 +89,6 @@ function made(app, name, info, blanks) {
     ["classification", "regression"].includes(app.view.task) && h("div", { class: "part" }, step(4, "Prepare for models"), h("p", null, prepWords(app, info)[0]), h("small", null, prepWords(app, info)[1]),
       button("Scale, fill, encode…", () => prepDialog(app, name), "text")),
   ];
-}
-
-async function fileDetails(app, name, info) {
-  const audit = await get(`${app.home()}/audit`);
-  const { close } = dialog(name, [
-    facts([[info.source.inputs ? "Made from" : "File", info.source.name], ["Size", size(info.source.bytes)], ["Added", when(info.imported)], ["SHA-256", h("code", null, info.source.sha256)], ["Snapshot", h("code", null, info.id)], !info.source.inputs && Object.keys(info.options).length > 0 && ["Options", JSON.stringify(info.options)]]),
-    info.source.inputs && [h("h3", null, "Query"), h("pre", null, info.options.sql)],
-    info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes)],
-    h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),
-    h("p", null, button("Remove this table…", () => {
-      close();
-      removeTable(app, name);
-    }, "text")),
-  ]);
 }
 
 /** Ask, then take a table out of the project. Opened from the menu beside its name and from its details. */
@@ -139,11 +124,12 @@ export function removeTable(app, name) {
 
 const WIDE = 40; // columns of the rows that are drawn at first: hundreds take a second and nobody reads them all
 async function rowsView(app, name) {
-  const holder = h("div"), many = 100;
+  const holder = h("div"), many = 100, imported = app.query.as === "imported", { count } = changesOf(app.view.tables[name]);
+  const which = count || imported ? field("Show", select([["", "As it is now, with your changes"], ["imported", "As it was imported"]], imported ? "imported" : "", (as) => app.go("data", { table: name, view: "rows", as }))) : null;
   const find = input("", { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => draw(), style: { width: "200px" } });
   let page, all = false, draw = () => {};
   async function open(offset) {
-    page = await get(`${app.home()}/tables/${url(name)}/rows?offset=${offset}&limit=${many}`);
+    page = await get(`${app.home()}/tables/${url(name)}/rows?offset=${offset}&limit=${many}${imported ? "&imported=true" : ""}`);
     const grid = h("div");
     draw = () => {
       const wanted = find.value.trim().toLowerCase(), hits = page.columns.filter((c) => c.toLowerCase().includes(wanted)), few = all ? hits : hits.slice(0, WIDE);
@@ -151,10 +137,10 @@ async function rowsView(app, name) {
         ...(few.length < hits.length ? [h("p", null, h("small", null, `The first ${WIDE} of ${plural(hits.length, "column")}. `), button("Show all", () => { all = true; draw(); }, "text"))] : []));
     };
     draw();
-    holder.replaceChildren(section(`Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}`, [
+    holder.replaceChildren(...[which, section(`Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}`, [
       page.columns.length > 12 && find,
       button("Previous", () => open(Math.max(0, offset - many)), "", { disabled: offset === 0 }), button("Next", () => open(offset + many), "", { disabled: offset + many >= page.total }),
-    ], page.note && h("p", null, h("small", null, page.note)), grid));
+    ], page.note && h("p", null, h("small", null, page.note)), grid)].filter(Boolean));
   }
   await open(0);
   return holder;
@@ -169,7 +155,7 @@ const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used" };
 const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with the target", missing: "Not in the rows to score", "new values": "New values", empty: "Empty", constant: "Never changes", "repeated id": "Repeated identifier", identifier: "Almost all different" };
 const SHOWN = 300, QUICK = 2_000_000;
 // Profiles take time on large tables, so one is kept per table state while the page is open.
-const profiles = new Map(), measuring = new Map();
+const profiles = new Map(), measuring = new Map(), recounted = new Set();
 /** What somebody changed in the list of columns and did not save yet, how it is sorted and what was searched, per table. */
 const lists = new Map();
 const listOf = (app, name) => {
@@ -297,7 +283,7 @@ function columnsView(app, name, info, measured, tabs) {
           }
           if (Object.keys(roles).length) await app.act("roles", { table: name, roles, ...(saved ? {} : { revision: app.view.revision }) });
           edits.clear();
-          toast("Saved.");
+          toast(`Saved in ${name}. Your file stays as it is.`);
           app.reload();
         } catch (error) {
           if (error.code === "stale" && !saved) { // the edits stay, as they do after a visit to another page

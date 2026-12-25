@@ -78,7 +78,7 @@ export function fillDialog(app, name, start = []) {
       const prep = { ...info.prep, numeric_missing: "auto", columns: own };
       await app.act("prep", { table: name, prep, revision: app.view.revision });
       close();
-      toast("Saved. New models fill blanks this way.");
+      toast(`Saved for new models of ${name}, under "Prepare for models". The table keeps its blanks.`);
       app.reload();
     }, h("p", null, "Your table keeps its blanks. Each time a model learns, it works out these values from its training rows only, and gets a mark beside every number that was blank."),
     h("div", { class: "blanks" }, parts),

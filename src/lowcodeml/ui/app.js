@@ -94,7 +94,7 @@ app.keep = async (finding) => {
     // Someone who opened the report before this was saved is looking at a list without it.
     if (location.hash.split("?")[0] === app.address("report").split("?")[0]) app.reload();
   }
-  toast("Added to the report.");
+  toast("Added to the report.", false, app.address("report", {}, id));
 };
 
 let turn = 0, broken = false;
@@ -270,7 +270,7 @@ function recentJobs() {
 const JOBS = {
   import: "Import a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", save_combine: "Save combined tables", profile: "Measure columns",
   suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", blank_map: "Draw the blanks", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
-  find_unusual: "Find unusual rows", save_result: "Save a result as a table", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
+  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
 const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " ");

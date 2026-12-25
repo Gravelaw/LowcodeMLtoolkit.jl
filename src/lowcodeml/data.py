@@ -153,11 +153,15 @@ def add_table(
         write_json(work / "meta.json", meta)
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
         store.update(lambda manifest: _name_table(store, manifest, name, like, meta, work, defaults))
-    made = {"inputs": list(meta["source"]["inputs"])} if "inputs" in meta["source"] else {}
+    event, made = "table imported", {"file": meta["source"]["name"]}
+    if "inputs" in meta["source"]:
+        event, made = "table made with SQL", {"inputs": list(meta["source"]["inputs"])}
+    elif "copied" in meta["source"]:
+        event, made = "table copied", {"copy_of": meta["source"]["copied"]["table"]}
     store.audit(
-        "table made with SQL" if made else "table imported",
+        event,
         table=name,
-        **(made or {"file": meta["source"]["name"]}),
+        **made,
         sha256=meta["source"]["sha256"],
         rows=meta["rows"],
     )
@@ -953,6 +957,91 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     return read_json(path.with_suffix(".json"))
 
 
+def step_log(store: Store, table: str) -> list[dict] | None:
+    """Row counts before and after each step, or None when the steps have not run on these rows yet."""
+    steps = store.table_entry(table)["steps"]
+    if not steps:
+        return []
+    path = view_file(store, table, steps).with_suffix(".json")
+    return json.loads(read_kept(path)) if path.is_file() else None
+
+
+def save_copy(
+    store: Store, table: str, name: str, restore: bool = False, progress: Progress = silent
+) -> dict:
+    """Keep a table as it is now under a new name. The steps become part of its rows, so later changes to
+    either table do not touch the other. With `restore`, the first table goes back to how it was imported.
+
+    The copy holds every row, also those that a split of the first table has set aside as test rows."""
+    entry, source = store.table_entry(table), table_meta(store, table)["source"]
+    name = check_name(name, "table name")
+    if name in store.manifest()["tables"]:
+        raise PipelineError(f"There is already a table named '{name}'. Choose another name.", "exists")
+    progress("Applying the fixes")
+    view, types = view_path(store, table), table_types(store, table)
+    columns = [c for c in pl.scan_parquet(view, glob=False).collect_schema() if c != ROW]
+
+    def fetch(work: Path) -> tuple[Path, dict]:
+        progress("Writing the new table")
+        file = work / "source.parquet"
+        pl.scan_parquet(view, glob=False).drop(ROW).sink_parquet(file)
+        meta = new_meta(f"copy of {table}", core.sha256_file(file), file.stat().st_size, {}, [])
+        meta["source"]["copied"] = {"table": table, "steps": entry["steps"]}
+        meta["source"]["origins"] = origins(table_meta(store, table))
+        if found := {c: made for c, made in source.get("found", {}).items() if c in columns}:
+            meta["source"]["found"] = found
+        return file, meta
+
+    # Labels stay labels, also when they are written as numbers. The file knows all other types.
+    labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in columns}
+    defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
+    made = add_table(store, name, fetch, options={}, defaults=defaults, progress=progress)
+    if entry.get("prep"):
+        store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))
+    if restore:
+        store.update(lambda m: _restore(m["tables"][table], set(made["columns"]) - set(types)))
+    return {"table": name, "rows": made["rows"], "columns": len(made["columns"]), "restored": restore}
+
+
+def _restore(entry: dict, derived: set[str]) -> None:
+    """Take away changed types and steps, and what was set for columns that only the steps made."""
+    entry |= {"types": {}, "steps": []}
+    entry["roles"] = {c: r for c, r in entry["roles"].items() if c not in derived}
+    if "columns" in entry.get("prep", {}):
+        entry["prep"]["columns"] = {c: s for c, s in entry["prep"]["columns"].items() if c not in derived}
+
+
+def save_file(store: Store, table: str, name: str, progress: Progress = silent) -> dict:
+    """Write a table as it is now, with every row, to a CSV or Parquet file in the exports folder."""
+    store.table_entry(table)
+    kind = Path(name).suffix.lower()
+    if Path(name.replace("\\", "/")).name != name or name.startswith("."):
+        raise PipelineError("The file needs a plain name, without a folder.", "usage")
+    check_name(Path(name).stem, "file name")
+    if kind not in (".csv", ".parquet"):
+        raise PipelineError("The name must end in .csv or .parquet.", "usage")
+    out = store.path / "exports" / name
+    if out.exists():
+        raise PipelineError(f"There is already a file {out}. Choose another name.", "exists")
+    progress("Applying the fixes")
+    lf = pl.scan_parquet(view_path(store, table), glob=False).drop(ROW)
+    for folder in (out.parent, store.path / ".tmp"):
+        folder.mkdir(exist_ok=True)
+    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{kind}"
+    progress("Writing the file")
+    try:
+        if kind == ".csv":
+            lf.sink_csv(temporary, include_bom=True)  # without the mark, Excel misreads letters such as ø
+        else:
+            lf.sink_parquet(temporary)
+        replace(temporary, out)
+    finally:
+        temporary.unlink(missing_ok=True)
+    rows = lf.select(pl.len()).collect().item()
+    store.audit("table written to a file", table=table, file=name, rows=rows)
+    return {"file": name, "path": str(out), "rows": rows, "bytes": out.stat().st_size}
+
+
 def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
     """A forecast is made from a history that holds the target, so there steps may use it."""
     target = next((c for c, r in roles.items() if r == "target"), None)
@@ -1098,7 +1187,11 @@ def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, li
         raise PipelineError("scope must be auto or all.")
     active = store.manifest().get("active_split")
     if scope == "auto" and active and active["table"] == table:
-        split = read_json(store.path / "splits" / active["id"] / "split.json")
+        from .training import get_split
+
+        split = get_split(store, active["id"])
+        if split["stale"]:
+            return _changed_since(store, table, split)
         note = f"{split['rows']['dev']:,} rows; the {split['rows']['test']:,} test rows are left out"
         found = {"scope": "development rows", "total": split["rows"]["dev"], "note": note}
         return split_file(store, active["id"], "dev"), [ROW, core.FOLD], found
@@ -1107,14 +1200,60 @@ def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, li
     return path, [ROW], {"scope": "all rows", "total": rows, "note": f"all {rows:,} rows"}
 
 
+def learn_file(view: Path, split_id: str) -> Path:
+    """Where the rows of a changed table are kept without the test rows of a split made before the change."""
+    return view.with_name(f"{view.stem}-without-{split_id}.parquet")
+
+
+def _changed_since(store: Store, table: str, split: dict) -> tuple[Path, list[str], dict]:
+    """The table as it is now, for a split that was made before its types or steps changed. The rows of the
+    split would show the table without that change. Its test rows stay out."""
+    view = view_path(store, table)
+    path = learn_file(view, split["id"])
+    if not path.exists():
+        temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}.parquet"
+        temporary.parent.mkdir(exist_ok=True)
+        try:
+            _without_test_rows(store, pl.scan_parquet(view, glob=False), split["id"]).sink_parquet(temporary)
+            replace(temporary, path)
+        except PermissionError:  # Windows: another process finished the same file and reads it
+            if not path.exists():
+                raise
+        finally:
+            temporary.unlink(missing_ok=True)
+    rows = pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
+    note = f"{rows:,} rows of the table as it is now; the {split['rows']['test']:,} test rows are left out"
+    return path, [ROW], {"scope": "development rows", "total": rows, "note": note}
+
+
+def _without_test_rows(store: Store, lf: pl.LazyFrame, split_id: str) -> pl.LazyFrame:
+    test = pl.scan_parquet(split_file(store, split_id, "test"), glob=False).select(ROW)
+    return lf.join(test, on=ROW, how="anti", maintain_order="left")
+
+
 def scoped_scan(store: Store, table: str, scope: str = "auto") -> tuple[pl.LazyFrame, dict]:
     """The same rows as a lazy table, with their row numbers."""
     path, hidden, found = scoped_file(store, table, scope)
     return pl.scan_parquet(path, glob=False).drop(set(hidden) - {ROW}), found
 
 
-def preview(store: Store, table: str, offset: int = 0, limit: int = 100) -> dict:
-    lf, scope = scoped_scan(store, table)
+def _as_imported(store: Store, table: str) -> tuple[pl.LazyFrame, dict]:
+    """The rows as they were read from the file, without the types and steps that were changed since. Locked
+    test rows stay out here too."""
+    meta = table_meta(store, table)
+    lf, rows, left_out = _typed_rows(store, table, meta["types"]), meta["rows"], ""
+    active = store.manifest().get("active_split")
+    if active and active["table"] == table:
+        lf = _without_test_rows(store, lf, active["id"])
+        test = read_json(store.path / "splits" / active["id"] / "split.json")["rows"]["test"]
+        rows, left_out = rows - test, f"; the {test:,} test rows are left out"
+    note = f"{rows:,} rows as they were imported, without your fixes{left_out}"
+    return lf, {"scope": "imported rows", "total": rows, "note": note}
+
+
+def preview(store: Store, table: str, offset: int = 0, limit: int = 100, imported: bool = False) -> dict:
+    """Some rows of a table as it is now, or as it was when it was `imported`."""
+    lf, scope = _as_imported(store, table) if imported else scoped_scan(store, table)
     df = lf.slice(max(offset, 0), min(max(limit, 1), 1000)).collect()
     return {"columns": [c for c in df.columns if c != ROW], "rows": json_rows(df), "offset": offset, **scope}
 

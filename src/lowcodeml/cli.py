@@ -170,6 +170,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("table")
     p.add_argument("file", nargs="?")
 
+    p = command("save", "Keep a cleaned table as a table of its own, or write it to a file")
+    p.add_argument("table")
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--as", dest="new_name", metavar="NAME", help="name of the new table")
+    group.add_argument("--file", metavar="NAME", help="a .csv or .parquet file in the exports folder")
+    p.add_argument("--restore", action="store_true", help="with --as: undo the steps on the first table")
+
     p = command("clean", "Show what may need cleaning, with a ready step for each finding")
     p.add_argument("table")
 
@@ -587,6 +594,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
             ), 0
         return store.table_entry(args.table)["steps"], 0
+    if name == "save":
+        if args.file and args.restore:
+            raise PipelineError("--restore only works together with --as.", "usage")
+        if args.file:
+            return data.save_file(store, args.table, args.file), 0
+        return data.save_copy(store, args.table, args.new_name, args.restore), 0
     if name == "space":
         wanted = list(args.delete or [])
         if args.safe:
