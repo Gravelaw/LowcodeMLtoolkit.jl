@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import platform
 import re
@@ -517,52 +518,52 @@ def train(
     with PeakMemory() as memory:
         trials, best, learned = [], None, {}  # the preparation does not depend on the settings of a trial
         specs = [{**spec, "params": core.check_model(model, task, one)} for one in trials_params]
-        results = folds.run_folds(rows, df, specs, k, cores, learned)
-        for number, trial_spec in enumerate(specs):
-            trial_clock = time.perf_counter()
+        took: list[float] = []
+        results = folds.run_folds(rows, df, specs, k, cores, learned, took)
+        with contextlib.closing(results):  # ends the workers, also when a fold fails
+            for number, trial_spec in enumerate(specs):
 
-            def on_fold(done: int, of: int, number: int = number) -> None:
-                now_in = min(done + 1, of)  # this is called when a fold is finished
-                stage = (
-                    f"Trial {number + 1} of {total}, fold {now_in} of {of}"
-                    if total > 1
-                    else f"Fold {now_in} of {of}"
+                def on_fold(done: int, of: int, number: int = number) -> None:
+                    now_in = min(done + 1, of)  # this is called when a fold is finished
+                    stage = (
+                        f"Trial {number + 1} of {total}, fold {now_in} of {of}"
+                        if total > 1
+                        else f"Fold {now_in} of {of}"
+                    )
+                    progress(stage, (number * k + done) / (total * k + 1))
+
+                on_fold(0, k)
+
+                members = _Members(df, trial_spec)
+                scores, oof, actual, last = core.cross_validate(
+                    df, trial_spec, on_fold, learned, members.add, results
                 )
-                progress(stage, (number * k + done) / (total * k + 1))
-
-            on_fold(0, k)
-
-            members = _Members(df, trial_spec)
-            scores, oof, actual, last = core.cross_validate(
-                df, trial_spec, on_fold, learned, members.add, results
-            )
-            summary = core.summarize(scores)
-            if metric not in summary:
-                raise PipelineError(
-                    f"{metric} cannot be computed on every fold. Use fewer folds or another metric."
+                summary = core.summarize(scores)
+                if metric not in summary:
+                    raise PipelineError(
+                        f"{metric} cannot be computed on every fold. Use fewer folds or another metric."
+                    )
+                trials.append(
+                    {
+                        "trial": number + 1,
+                        "params": trial_spec["params"],
+                        "mean": summary[metric]["mean"],
+                        "sd": summary[metric]["sd"],
+                        "seconds": round(sum(took[number * k :]), 3),
+                    }
                 )
-            trials.append(
-                {
-                    "trial": number + 1,
-                    "params": trial_spec["params"],
-                    "mean": summary[metric]["mean"],
-                    "sd": summary[metric]["sd"],
-                    "seconds": round(time.perf_counter() - trial_clock, 3),
-                }
-            )
-            sign = -1 if metric in core.HIGHER_IS_BETTER else 1
-            if best is None or sign * summary[metric]["mean"] < best["rank"]:
-                best = {
-                    "rank": sign * summary[metric]["mean"],
-                    "number": number + 1,
-                    "spec": trial_spec,
-                    "scores": scores,
-                    "oof": oof,
-                    "actual": actual,
-                    "last": last,
-                    "members": members,
-                }
-        results.close()
+                sign = -1 if metric in core.HIGHER_IS_BETTER else 1
+                if best is None or sign * summary[metric]["mean"] < best["rank"]:
+                    best = {
+                        "rank": sign * summary[metric]["mean"],
+                        "number": number + 1,
+                        "spec": trial_spec,
+                        "scores": scores,
+                        "oof": oof,
+                        "actual": actual,
+                        "last": last,
+                        "members": members,
+                    }
         spec = best["spec"]
         # A time split never validates its first block.
         used = ~np.isnan(best["oof"][:, 0] if multiclass else best["oof"])

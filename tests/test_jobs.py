@@ -1,11 +1,14 @@
 """Jobs run in their own process: they report, fail, stop and never take the app down."""
 
+import contextlib
 import subprocess
 import sys
 import time
 
 import psutil
+import pytest
 
+from lowcodeml.folds import usable_cores
 from lowcodeml.jobs import FINISHED, JobRunner, _memory, get_job, kill_tree, list_jobs
 from lowcodeml.project import read_json, write_json
 
@@ -16,6 +19,16 @@ def wait(store, job, until=FINISHED, seconds=60) -> dict:
         assert time.monotonic() < deadline, now
         time.sleep(0.05)
     return now
+
+
+def helpers_of(process) -> list[psutil.Process]:
+    """The workers that train folds for this process."""
+    found = []
+    for child in process.children(recursive=True):
+        with contextlib.suppress(psutil.Error):
+            if "popen_loky" in " ".join(child.cmdline()):
+                found.append(child)
+    return found
 
 
 def test_result_and_failure(split):
@@ -98,3 +111,19 @@ def test_memory_counts_child_processes():
             time.sleep(0.05)
     finally:
         kill_tree(process.pid)
+
+
+def test_cancelling_ends_the_workers_too(split):
+    if usable_cores() < 2:
+        pytest.skip("one core: there are no workers")
+    grid = {"n_estimators": [2000 + i for i in range(100)]}
+    job = JobRunner().submit(split.store, "train", {"model": "lightgbm", "grid": grid})
+    job = wait(split.store, job, {"running"})
+    main = psutil.Process(job["pid"])
+    deadline = time.monotonic() + 60
+    while len(helpers_of(main)) < 2:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    family = [main, *main.children(recursive=True)]
+    assert JobRunner().cancel(split.store, job["id"])["state"] == "cancelled"
+    assert psutil.wait_procs(family, timeout=5)[1] == []

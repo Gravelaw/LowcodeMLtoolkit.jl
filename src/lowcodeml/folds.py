@@ -13,6 +13,7 @@ import os
 import sys
 import time
 from collections.abc import Iterator
+from concurrent.futures import BrokenExecutor
 from pathlib import Path
 
 import polars as pl
@@ -34,38 +35,60 @@ def usable_cores() -> int:
 
 
 def run_folds(
-    path: Path, df: pl.DataFrame, specs: list[dict], folds: int, cores: int, learned: dict
+    path: Path, df: pl.DataFrame, specs: list[dict], folds: int, cores: int, learned: dict, took: list[float]
 ) -> Iterator[dict]:
     """The result of `portable.fit_fold` for every fold of every trial, in order. `df` holds the rows in `path`.
+    `took` gets the seconds of each fold: side by side, the clock on the wall cannot tell them.
 
     The first fold runs here. Its time and memory tell whether workers are worth starting.
     """
     todo = [(spec, number) for spec in specs for number in range(folds)]
-    clock, used = time.perf_counter(), time.process_time()
-    first = core.fit_fold(df, *todo[0], learned.get(0))
-    seconds, used = time.perf_counter() - clock, time.process_time() - used
+    used = time.process_time()
+    first = _fit(df, *todo[0], learned.get(0), took)
+    used = time.process_time() - used
     yield first
     left = todo[1:]
-    workers = _workers(len(left), seconds, used / max(seconds, 1e-9), cores)
+    workers = _workers(len(left), took[0], used / max(took[0], 1e-9), cores)
     if workers == 1 or any(_on_gpu(spec) for spec in specs):
         for spec, number in left:
-            yield core.fit_fold(df, spec, number, learned.get(number))
+            yield _fit(df, spec, number, learned.get(number), took)
         return
     from joblib.externals.loky import ProcessPoolExecutor
 
     inner = max(1, cores // workers)
     limits = dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS"), str(inner))
-    pool = ProcessPoolExecutor(workers, env=limits)
+    pool, jobs, done = ProcessPoolExecutor(workers, env=limits), [], 0
     try:
         jobs = [
-            pool.submit(_in_worker, str(path), df.columns, {**spec, "threads": inner}, number, folds)
+            pool.submit(
+                _in_worker,
+                str(path),
+                df.columns,
+                {**spec, "threads": min(inner, spec["threads"])},
+                number,
+                folds,
+            )
             for spec, number in left
         ]
         jobs.reverse()
         while jobs:  # a finished result is let go of as soon as it is used
-            yield jobs.pop().result()
+            result, seconds = jobs.pop().result()
+            took.append(seconds)
+            done += 1
+            yield result
+    except BrokenExecutor:  # the system stopped a worker, most likely because memory ran out
+        jobs.clear()
     finally:
         pool.shutdown(wait=True, kill_workers=True)
+    for spec, number in left[done:]:  # one at a time needs the least memory
+        yield _fit(df, spec, number, learned.get(number), took)
+
+
+def _fit(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None, took: list[float]) -> dict:
+    clock = time.perf_counter()
+    found = core.fit_fold(df, spec, number, state)
+    took.append(time.perf_counter() - clock)
+    return found
 
 
 def _workers(left: int, seconds: float, busy: float, cores: int) -> int:
@@ -97,11 +120,12 @@ _rows: dict[str, pl.DataFrame] = {}
 _learned: dict[int, list[dict]] = {}  # the preparation of a fold is the same for every trial
 
 
-def _in_worker(path: str, columns: list[str], spec: dict, number: int, folds: int) -> dict:
+def _in_worker(path: str, columns: list[str], spec: dict, number: int, folds: int) -> tuple[dict, float]:
     if path not in _rows:
         _rows[path] = pl.read_parquet(path, columns=columns, glob=False)
-    found = core.fit_fold(_rows[path], spec, number, _learned.get(number))
+    took: list[float] = []
+    found = _fit(_rows[path], spec, number, _learned.get(number), took)
     _learned[number] = found["prep"]
     if number < folds - 1:  # only the last fold is explained, and a forest is large to send
         found["fitted"] = None
-    return found
+    return found, took[0]
