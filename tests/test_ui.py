@@ -523,9 +523,8 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     page.get_by_role("button", name="Why is id 7 unusual?").click()
     expect(page.get_by_role("figure", name="Why id 7 is unusual")).to_contain_text("spend = 900")
     page.get_by_role("link", name="Answer for new rows").click()
-    page.get_by_role("combobox", name="Rows").select_option(
-        "shoppers"
-    )  # it learned from these, so they are not proposed
+    # It learned from the only table, so that one is not proposed.
+    page.get_by_role("combobox", name="Rows").first.select_option("shoppers")
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("heading", name="600 predictions for shoppers")).to_be_visible(timeout=60_000)
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
