@@ -256,13 +256,15 @@ def kill_tree(pid: int) -> None:
 
 def _work() -> None:
     """Answer one fold after the other, until the process that asks closes the pipe or ends."""
-    out, asked = os.fdopen(os.dup(1), "wb"), SimpleQueue()
+    source, out, asked = os.fdopen(os.dup(0), "rb"), os.fdopen(os.dup(1), "wb"), SimpleQueue()
     os.dup2(2, 1)  # what a library prints must not end up between the answers
+    # On Windows, a library that looks at its standard input would wait for the thread that reads it below.
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
 
     def listen() -> None:
         try:
             while True:
-                asked.put(pickle.load(sys.stdin.buffer))
+                asked.put(pickle.load(source))
         except (EOFError, OSError, pickle.UnpicklingError):
             os._exit(0)  # the process that asks is gone, so nobody needs the fold that is being fitted
 
