@@ -14,6 +14,9 @@ from playwright.sync_api import Error, expect, sync_playwright
 from test_forecasting import shops
 from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
+from test_patterns import shoppers
+
+import lowcodeml as lc
 
 
 @pytest.fixture
@@ -212,4 +215,38 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     expect(page.locator(".lead")).to_contain_text("accurate", timeout=60_000)
     go("Report")
     expect(page.get_by_text("Forecast of sales, Rome").first).to_be_visible()
+
+
+def test_groups_and_unusual_rows(page, workbench, tmp_path):
+    """No target: find groups, read the charts, keep one, then find unusual rows and score with them."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    shoppers()[0].write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "shop")
+    project.add(tmp_path / "shoppers.csv")
+    project.roles("shoppers", id="id")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_label("Which rows are alike?").check()
+    page.get_by_role("button", name="Find groups").click()
+    expect(page.get_by_role("figure", name="Map of the rows")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("figure", name="How many groups?")).to_be_visible()
+    page.get_by_label("Group to describe").select_option("2")
+    profile = page.get_by_role("figure", name="What sets group 2 apart")
+    expect(profile).to_be_visible()
+    profile.locator("xpath=..").get_by_role("button", name="Add to report").click()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+
+    page.get_by_label("Which rows are unusual?").check()
+    page.get_by_role("button", name="Find unusual rows").click()
+    expect(page.get_by_role("figure", name="Spread of the scores")).to_be_visible(timeout=60_000)
+    page.get_by_role("button", name="Why is id 7 unusual?").click()
+    expect(page.get_by_role("figure", name="Why id 7 is unusual")).to_contain_text("spend = 900")
+    page.get_by_role("link", name="Answer for new rows").click()
+    page.get_by_role("button", name="Predict", exact=True).click()
+    expect(page.get_by_role("heading", name="600 predictions for shoppers")).to_be_visible(timeout=60_000)
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_text("This project answers questions about data")).to_be_visible()
     assert not problems

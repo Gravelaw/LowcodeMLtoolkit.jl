@@ -105,6 +105,17 @@ lowcodeml score --run 1 --in ../sales.csv --out ../next-8-weeks.csv
 
 Every model is tested on past windows and compared with repeating the last season. The [guide](docs/guide.md#forecasting) has the details.
 
+## Groups and unusual rows
+
+Neither needs a column to predict, and both work in any project.
+
+```
+lowcodeml groups passengers
+lowcodeml unusual passengers --share 0.02 --save "odd passengers"
+```
+
+`groups` puts similar rows together and says what sets each group apart. It also tells you when the groups are no clearer than in shuffled data. `unusual` flags the share of rows you ask for and names the columns that make each one stand out. Both results can score new rows, be registered, served and exported like a model. In the browser they are two questions on Explore.
+
 ## Browser workbench
 
 ```

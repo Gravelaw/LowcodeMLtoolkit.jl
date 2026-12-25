@@ -456,3 +456,16 @@ def test_the_command_line(tmp_path, capsys):
     capsys.readouterr()
     assert main(["backtest", *p, "1", "--series", "Oslo"]) == 0
     assert "window 3" in capsys.readouterr().out
+
+
+def test_groups_and_forecasts_live_in_one_project(sales, tmp_path):
+    shops().with_columns(size=pl.col("sales").log()).write_csv(tmp_path / "sizes.csv")
+    sales.add(tmp_path / "sizes.csv", "sizes")
+    forecast, groups = sales.train("ets"), sales.find_groups("sizes", 2)
+    made = sales.register(groups, "kinds")
+    assert (made["forecast"], made["task"]) == (None, "clustering")
+    sales.predict(groups, "sizes", tmp_path / "kinds.csv")
+    assert pl.read_csv(tmp_path / "kinds.csv").height == shops().height
+    with pytest.raises(PipelineError):
+        sales.backtest(groups)
+    assert sales.forecast(forecast, "sales").height == 12

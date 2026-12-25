@@ -23,6 +23,8 @@ app.go = (page, query) => {
   location.hash = next;
 };
 app.reload = () => show(false);
+/** Where a run is shown: groups and unusual rows are answers on Explore, the others are models. */
+app.runAddress = (run) => (run.task === "clustering" || run.task === "anomaly" ? app.address("explore", { q: run.task === "clustering" ? "alike" : "unusual", table: run.table, run: run.id }) : app.address("model", { run: run.id }));
 app.home = () => `projects/${url(app.id)}`;
 app.act = (action, params) => post(`${app.home()}/actions/${action}`, params);
 /**
@@ -61,7 +63,8 @@ async function show(moveFocus = true) {
     const [info, view, runs, models, findings] = await Promise.all([get("app"), ...(id ? [home, `${home}/runs`, `${home}/models`, `${home}/findings`].map(get) : [])]);
     if (mine !== turn) return;
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
-    Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs, models, findings: findings.length } : null });
+    const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
+    Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     bar();
     if (id) resume(id);
     const draw = !id ? projectsPage : page === "project" ? projectPage : PAGES[page]?.[1];
@@ -155,7 +158,7 @@ function jump() {
     ...(Object.keys(app.view.tables).length ? [["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
     ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.address(key)]),
     ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
-    ...app.view.runs.map((r) => ["run", `${r.id} ${r.label}`, app.address("model", { run: r.id })]),
+    ...[...app.view.runs, ...app.view.patterns].map((r) => ["run", `${r.id} ${r.label}`, app.runAddress(r)]),
   ];
   const found = h("ul", { class: "files" });
   const refresh = () => {

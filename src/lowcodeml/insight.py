@@ -13,13 +13,13 @@ import numpy as np
 import polars as pl
 from scipy.stats import rankdata
 
-from . import cluster
+from . import cluster, patterns
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, read_json
 from .scoring import Scorer, records_to_frame
-from .training import get_run
+from .training import get_model_run, get_run, raw_inputs
 
 BACKGROUND_ROWS = 20_000  # rows behind the average that linear models are compared with
 MAX_LABELS = 15
@@ -46,6 +46,9 @@ def explain_row(
     the table the run learned from, without the test rows, or from another `table` with the same columns.
     With three or more classes, `outcome` is the class to explain. The default is the predicted one.
     """
+    run, scorer = _named(store, run_id)
+    if run["task"] in core.PATTERN_TASKS:
+        return _explain_pattern(store, run, scorer, id, row, table)
     run, scorer = _open(store, run_id)
     spec = scorer.spec
     if (id is None) == (row is None):
@@ -73,9 +76,14 @@ def explain_records(
     scorer: Scorer, rows: list[dict], outcome: str | None = None
 ) -> tuple[list[dict], list[str]]:
     """Why a registered model gives these records their predictions. It needs no project, only the bundle."""
-    _check_explainable(scorer)
+    pattern = scorer.spec["task"] in core.PATTERN_TASKS
+    usual = _usual(scorer) if pattern else _check_explainable(scorer)
+    if pattern and outcome is not None:
+        raise PipelineError("There are no classes to choose from when looking for unusual rows.", "usage")
     frame, notes = records_to_frame(rows, scorer.spec["inputs"])
     frame = scorer.frame(frame.lazy())
+    if pattern:
+        return patterns.explain_unusual(scorer.fitted, frame, usual), notes
     why = _explain(scorer, frame, _stored_center(scorer))
     ids = _ids(frame, scorer.spec)
     return [
@@ -86,8 +94,11 @@ def explain_records(
 def add_reasons(scorer: Scorer, frame: pl.DataFrame, table: pl.DataFrame, count: int) -> pl.DataFrame:
     """Predictions with the columns that pushed each of them most, such as `calls = 5 (+0.42)`.
 
-    With three or more classes, the reasons are those for the predicted class.
+    With three or more classes, the reasons are those for the predicted class. For unusual rows they are the
+    columns that make the row stand out most, such as `calls = 90 (usual: 2)`.
     """
+    if scorer.spec["task"] in core.PATTERN_TASKS:
+        return table.with_columns(patterns.reason_columns(scorer.fitted, frame, _usual(scorer), count))
     _check_explainable(scorer)
     why = _explain(scorer, frame, _stored_center(scorer))
     at = np.zeros(frame.height, dtype=int)
@@ -166,6 +177,41 @@ def explain_rows(
         "total": total,
         "notes": why.notes,
     }
+
+
+def _explain_pattern(
+    store: Store, run: dict, scorer: Scorer, id: str | int | None, row: int | None, table: str | None
+) -> dict:
+    """Why a row is unusual."""
+    usual = _usual(scorer)
+    if (id is None) == (row is None):
+        raise PipelineError("Give either the id of the row or its number.", "usage")
+    if id is not None and not scorer.spec["id"]:
+        raise PipelineError("This run has no id column. Give the row number instead.", "usage")
+    if table not in (None, run["table"]):
+        found = _find_other(store, scorer, table, id, row)
+        return _placed(run, table, found, patterns.explain_unusual(scorer.fitted, found, usual)[0])
+    rows = patterns.learned_rows(store, run)[ROW]
+    if id is None:
+        rows = rows.filter(rows == row - 1)
+    found = scorer.frame(raw_inputs(store, run, scorer.spec["inputs"], rows).lazy())
+    if id is not None:
+        found = found.filter(pl.col(scorer.spec["id"]).cast(pl.String) == str(id).strip())
+    found = _single(found, id, row, f" among the rows run {run['id']} learned from")
+    return _placed(run, run["table"], found, patterns.explain_unusual(scorer.fitted, found, usual)[0])
+
+
+def _placed(run: dict, table: str, found: pl.DataFrame, story: dict) -> dict:
+    return {"run": run["id"], "table": table, "row": int(found[ROW][0]) + 1, **story}
+
+
+def _usual(scorer: Scorer) -> dict:
+    """The row that unusual rows are compared with. For groups, their profile is the explanation."""
+    if scorer.spec["task"] == "clustering":
+        raise PipelineError(
+            "Only unusual rows are explained one by one. For groups, read their profile.", "usage"
+        )
+    return read_json(scorer.folder / CENTER)["usual"]
 
 
 def _shap_map(spec: dict, pushes: np.ndarray, columns: np.ndarray) -> dict | None:
@@ -398,7 +444,7 @@ def _grid(present: pl.Series, points: int) -> pl.Series:
 
 
 def _table_run(store: Store, run_id: str | int) -> dict:
-    run = get_run(store, run_id)
+    run = get_model_run(store, run_id)
     _refuse_forecast(run)
     return run
 
@@ -411,18 +457,23 @@ def _refuse_forecast(about: dict) -> None:
         )
 
 
-def _open(store: Store, reference: str | int) -> tuple[dict, Scorer]:
+def _named(store: Store, reference: str | int) -> tuple[dict, Scorer]:
     """A run by its number, or a registered model such as `churn@2` together with the run it came from."""
     if str(reference).isdigit():
-        run = _table_run(store, reference)
-        scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
-    else:
-        from . import registry
+        run = get_run(store, reference)
+        return run, Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
+    from . import registry
 
-        folder = registry.resolve(store, str(reference))
-        registry.verify(folder)
-        scorer = Scorer(folder, str(reference))
-        run = _table_run(store, scorer.run)
+    folder = registry.resolve(store, str(reference))
+    registry.verify(folder)
+    scorer = Scorer(folder, str(reference))
+    return get_run(store, scorer.run), scorer
+
+
+def _open(store: Store, reference: str | int) -> tuple[dict, Scorer]:
+    """The same, for questions that only a model with a target can answer."""
+    run, scorer = _named(store, reference)
+    _table_run(store, run["id"])
     _check_explainable(scorer)
     return run, scorer
 

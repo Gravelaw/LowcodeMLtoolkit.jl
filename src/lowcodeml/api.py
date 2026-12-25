@@ -29,7 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from . import __version__, data, registry, sql, training
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
-from .portable import FUNCTIONS, MODELS, TYPES, PipelineError
+from .portable import FUNCTIONS, MODELS, PATTERNS, TYPES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import ROLES, TASKS, Store, check_name, file_lock, now, read_json, write_json
 
@@ -173,6 +173,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
             "models": {name: {k: m[k] for k in ("label", "tasks", "params")} for name, m in MODELS.items()},
+            "patterns": {
+                name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()
+            },
         }
 
     @app.get("/api/gpu")
@@ -227,7 +230,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "rows",
             "seconds",
         )
-        keep += ("test_exposed", "table", "strategy", "device", "notes", "best_trial")
+        keep += ("task", "test_exposed", "table", "strategy", "device", "notes", "best_trial")
         out = []
         for run in training.list_runs(workspace.store(project)):
             out.append(
@@ -243,7 +246,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {
             **found,
             "folder": str(store.path / "runs" / found["id"]),
-            "split_info": training.get_split(store, found["split"]),
+            "split_info": training.get_split(store, found["split"]) if found["split"] else None,
         }
 
     @app.get("/api/projects/{project}/models")

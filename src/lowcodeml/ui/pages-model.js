@@ -8,6 +8,7 @@ const METRIC = {
   log_loss: ["Log loss", "how far the predicted chances are from what happened"], roc_auc: ["ROC AUC", "how often a yes is ranked above a no"], pr_auc: ["PR AUC", "precision over all thresholds, useful when yes is rare"],
   brier: ["Brier score", "average squared error of the chances"], accuracy: ["Accuracy", "share of right answers"], f1: ["F1", "balance of precision and recall"], precision: ["Precision", "share of predicted yes that is right"], recall: ["Recall", "share of real yes that is found"],
   roc_auc_macro: ["ROC AUC, average of classes", "how often a row of a class is ranked above the others"], balanced_accuracy: ["Balanced accuracy", "share of right answers, every class counts the same"], f1_macro: ["F1, average of classes", "balance of precision and recall, every class counts the same"],
+  silhouette: ["Silhouette", "how much closer rows are to their own group than to the next"], stability: ["Stability", "how alike the answers are when learned from other rows"],
   rmse: ["RMSE", "typical error, large errors count more"], mae: ["MAE", "average error"], r2: ["R²", "share of variation explained"], rmsle: ["RMSLE", "typical relative error"],
   wape: ["Error share", "all errors as a share of all real values"], mase: ["Error against usual change", "average error divided by how much the series usually changes"],
 };

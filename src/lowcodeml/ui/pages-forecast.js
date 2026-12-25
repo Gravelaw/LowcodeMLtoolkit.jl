@@ -144,15 +144,15 @@ export function accuracyResult(app, r, model, source) {
   const said = { ok: "The forecast is as accurate as in validation.", warning: "The forecast is less accurate than in validation.", alert: "The forecast is much less accurate than in validation. Train again on newer rows." }[r.status];
   const rows = [{ what: `${r.from} to ${r.to}`, error: r.scores.mase }, { what: "Validation, average window", error: r.usual }, { what: "Validation, worst window", error: r.worst }];
   const columns = [{ key: "what", label: "Periods" }, T("error", metricName("mase"))], scope = `The last periods of ${source}, forecast from the rows before them`;
-  return section(title, button("Add to report", () => app.keep({ title, table: source, text: said, scope, columns, rows })), h("p", { class: `lead ${tone ?? ""}` }, said),
-    r.notes.length > 0 && notice("warn", r.notes.join(" ")), chart({ title, svg: bars(title, rows.map((x) => ({ label: x.what, value: x.error }))), data: { columns, rows }, note: "Error divided by the usual change of each series." }),
+  return section(title, null, h("p", { class: `lead ${tone ?? ""}` }, said),
+    r.notes.length > 0 && notice("warn", r.notes.join(" ")), chart({ title, keep: (picked) => app.keep({ title, table: source, text: said, scope, ...picked }), svg: bars(title, rows.map((x) => ({ label: x.what, value: x.error }))), data: { columns, rows }, note: "Error divided by the usual change of each series." }),
     r.in_range != null && h("p", null, `${pct(r.in_range, 0)} of the real values were inside the ${pct(r.range_level, 0)} range.`),
     r.series.length > 1 && fold("Per series", table([{ key: "series", label: "Series" }, T("mase", metricName("mase"), { sort: true })], r.series)));
 }
 
 // ---- Explore: trend, season and autocorrelation
 
-export function patternForm({ app, name, columns, holder }) {
+export function trendForm({ app, name, columns, holder }) {
   const info = app.view.tables[name], role = (r) => Object.keys(info.roles).find((c) => info.roles[c] === r);
   const dates = [...new Set([role("time"), ...columns.dates, ...Object.keys(info.types).filter((c) => info.types[c] === "integer")].filter(Boolean))];
   if (!dates.length || !columns.numbers.length) return h("p", null, "This needs a column with dates and a column with numbers.");

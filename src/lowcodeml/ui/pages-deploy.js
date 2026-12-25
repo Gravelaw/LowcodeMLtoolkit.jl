@@ -4,22 +4,17 @@ import { accuracyResult, futureChart } from "./pages-forecast.js";
 import { metricName, person, remember } from "./pages-model.js";
 
 export async function deployPage(app) {
-  const { models, runs } = app.view, page = { title: "Deploy", quiet: true };
+  const { models } = app.view, runs = [...app.view.runs, ...app.view.patterns].sort((a, b) => a.id.localeCompare(b.id)), page = { title: "Deploy", quiet: true };
   const versions = models.flatMap((m) => [...(m.production ? [[m.name, `${m.name}, in production (${m.production})`]] : []), ...m.versions.map((v) => [`${m.name}@${v.version}`, `${m.name}, version ${v.version}`])]);
   const options = [...versions, ...runs.toReversed().map((r) => [`run:${r.id}`, `Run ${r.id}, ${r.label} (not registered)`])];
-  if (!options.length) return { ...page, body: h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), " first. Then it can predict here, on a schedule, as a service or in a stream.") };
+  if (!options.length) return { ...page, body: h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), ", or find groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ", first. Then it can answer for new rows here, on a schedule, as a service or in a stream.") };
   const model = options.some(([k]) => k === app.query.model) ? app.query.model : options[0][0];
-  const ahead = model.startsWith("run:") ? runs.find((r) => `run:${r.id}` === model).strategy === "horizon" : versionOf(models, model)?.forecast != null;
+  const ahead = taskOf(app, model) === "forecasting";
   const result = h("div", { class: "says" });
   return { ...page, body: split(useForm(app, options, model, result, ahead), [
-    models.length ? models.map((m) => versionTable(app, m)) : h("p", null, "No registered model yet. A registered version never changes, can be promoted to production, and can be rolled back. Register one from a run on the ", h("a", { href: app.address("model") }, "Model page"), "."),
+    models.length ? models.map((m) => versionTable(app, m)) : h("p", null, "No registered model yet. A registered version never changes, can be promoted to production, and can be rolled back. Register one from a run on the ", h("a", { href: app.address("model") }, "Model page"), ", or from groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), "."),
     result, elsewhere(app, model, ahead),
   ]) };
-}
-
-function versionOf(models, reference) {
-  const [name, version] = reference.split("@"), found = models.find((m) => m.name === name);
-  return found?.versions.find((v) => (version ? String(v.version) === version : v.production));
 }
 
 // ---- left: predict or check
@@ -36,18 +31,26 @@ function useForm(app, options, model, result, ahead) {
     h("fieldset", { "aria-label": "What to do" }, job("predict", ahead ? "Forecast" : "Predict"), job("drift", `${ahead ? "Check the accuracy on newer rows" : "Compare with the training rows"}${isRun ? " (register the run first)" : ahead ? "" : " (drift)"}`, isRun)), holder];
 }
 
+/** What a run or a registered version does. */
+function taskOf(app, model) {
+  const [name, version] = model.split("@");
+  if (model.startsWith("run:")) return [...app.view.runs, ...app.view.patterns].find((r) => r.id === model.slice(4)).task;
+  const { production, versions } = app.view.models.find((m) => m.name === name);
+  return versions.find((v) => v.version === Number(version ?? production)).task;
+}
+
 function predictForm(app, model, rows, result, ahead) {
   const names = Object.keys(app.view.tables), contract = select([["", "Standard columns"], ...names.map((n) => [n, `Same as "${n}"`])], ""), file = input("predictions.csv", { required: true });
-  const reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
-  const output = select([["label", "The answer"], ["probability", "The chance"], ["both", "Both"]], "label");
+  const task = taskOf(app, model), found = { clustering: "How well it fits", anomaly: "The score" }[task], choice = found ?? (task === "classification" && "The chance");
+  const output = select([["label", "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
   return form(ahead ? "Forecast" : "Predict", async (say) => {
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
-    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(app.view.task === "classification" ? { output: output.value } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
+    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
     if (!r) return;
     const name = file.value, chart = ahead ? await futureChart(app, source, rows.value) : null;
     result.replaceChildren(section(ahead ? `${num(r.rows)} forecast values from ${rows.value}` : `${num(r.rows)} predictions for ${rows.value}`, button("Download", async () => save(await blob(`${app.home()}/exports/${url(name)}`), name), "main"),
       h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it."), chart, r.warnings?.length > 0 && notice("warn", "Read before you use them:", list(r.warnings))));
-  }, app.view.task === "classification" && field("Write", output), !ahead && field("Reasons for each row", reasons, "The columns that pushed the prediction most (SHAP)."), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
+  }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ."), task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
 }
 
 function driftForm(app, model, rows, result, ahead) {
@@ -73,8 +76,8 @@ function driftForm(app, model, rows, result, ahead) {
 function versionTable(app, m) {
   const score = (scores, v) => (scores ? `${metricName(v.metric)} ${num(scores[v.metric])}` : "not done");
   return section(`Versions of ${m.name}`, m.versions.length > 1 && m.production ? button("Roll back…", () => rollBack(app, m)) : null, table([
-    { key: "version", label: "Version", render: (v) => (v.production ? h("b", null, `${v.version}, in production`) : String(v.version)) }, { key: "label", label: "Model", wrap: true }, { key: "run", label: "Run", render: (v) => h("a", { href: app.address("model", { run: v.run }) }, v.run) },
-    { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => score(v.test, v) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
+    { key: "version", label: "Version", render: (v) => (v.production ? h("b", null, `${v.version}, in production`) : String(v.version)) }, { key: "label", label: "Model", wrap: true }, { key: "run", label: "Run", render: (v) => h("a", { href: app.runAddress(app.view.patterns.find((r) => r.id === v.run) ?? { id: v.run }) }, v.run) },
+    { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => (["clustering", "anomaly"].includes(v.task) ? "no target" : score(v.test, v)) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
     { key: "do", label: "", render: (v) => (v.production ? "" : button("Promote…", () => promote(app, m.name, v.version), "text", { "aria-label": `Promote ${m.name} version ${v.version}` })) },
   ], m.versions.toReversed()));
 }
