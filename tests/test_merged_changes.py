@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import shlex
 import subprocess
 import sys
 
@@ -60,8 +61,8 @@ def test_registering_a_run_of_someone_else_asks_for_a_file_that_exists(split, tm
     assert file == str(folder / "runs" / "0001" / "steps.py")
     # The command in the message works from any folder.
     monkeypatch.chdir(tmp_path)
-    assert f'-p "{folder}"' in str(refused.value)
-    assert main(["code", "allow", "-p", str(folder), file]) == 0
+    words = shlex.split(str(refused.value).split("allow it with: ithax-ml ")[1], posix=False)
+    assert main([w.strip('"') for w in words]) == 0
     split.register(1, "churn")
 
 

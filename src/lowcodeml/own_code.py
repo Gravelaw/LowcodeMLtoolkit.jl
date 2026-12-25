@@ -47,10 +47,10 @@ def require(file: Path) -> Path:
     sha256 = sha256_file(file)
     if sha256 not in allowed():
         home = _project_of(file.absolute().parent / "x")
-        inside = f'-p "{home}" ' if home else ""
+        inside = f' -p "{home}"' if home else ""  # after the file: Python 3.11 refuses it in between
         raise PipelineError(
             f"{file} is Python code that you have not allowed on this computer yet, or it changed since. Read it, "
-            f'then allow it with: ithax-ml code allow {inside}"{file}"',
+            f'then allow it with: ithax-ml code allow "{file}"{inside}',
             "code",
             [{"file": str(file), "sha256": sha256}],
         )
