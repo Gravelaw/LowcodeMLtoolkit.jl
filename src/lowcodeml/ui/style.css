@@ -929,11 +929,6 @@ section,
   justify-items: start;
   padding: 16px 18px;
 }
-.steps > .part > ol {
-  width: 100%;
-  max-height: 190px;
-  overflow: auto;
-}
 .steps > .part > button:last-of-type:not(.text) {
   margin-top: 4px;
 }
@@ -1371,6 +1366,30 @@ dialog.large {
   padding: 12px 0;
   background: var(--bg);
   border-top: 1px solid var(--line);
+}
+.onward.saved {
+  justify-content: space-between;
+  align-items: center;
+}
+/* What was changed since the import, each with the way back. */
+.changes {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+.steps .changes {
+  max-height: 230px;
+  overflow: auto;
+}
+.changes li {
+  max-width: none;
+}
+.changes li > .tools {
+  gap: 0 8px;
+}
+dialog .changes li > .tools {
+  display: inline-flex;
+  margin-left: 14px;
 }
 .fixes {
   display: grid;

@@ -1031,6 +1031,83 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     assert not problems
 
 
+def test_what_was_saved_is_shown_and_can_be_undone(page, workbench, tmp_path):
+    """Also after test rows were set aside, when the rows of the split no longer show the table."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rows = range(100)
+    pl.DataFrame(
+        {
+            "round": [None if i % 4 == 0 else i for i in rows],
+            "league": ["NFL"] * 100,
+            "starts": [["yes", "no"][i % 3 == 0] for i in rows],
+        }
+    ).write_csv(tmp_path / "players.csv")
+    p = lc.create(tmp_path / "projects" / "nfl", task="classification")
+    p.add(tmp_path / "players.csv")
+    p.roles("players", starts="target")
+    p.split("players")
+    dialog, main = page.get_by_role("dialog"), page.locator("#main")
+
+    def click(name, place=page):
+        place.get_by_role("button", name=name, exact=True).first.click()
+
+    page.goto(workbench)
+    page.get_by_role("link", name="nfl").first.click()
+    click("Clean this table…")
+    saved = dialog.get_by_role("status").last
+    expect(saved).to_have_text("Nothing is changed in players yet.")
+    click("Remove rows with blanks…")
+    dialog.get_by_label("round", exact=True).check()
+    click("Show what changes")
+    click("Save this fix")
+    expect(saved).to_have_text("Saved in players as fix 1. 25 rows removed, 75 left. Undo the last fix")
+    click("Undo the last fix")
+    expect(saved).to_have_text("Undone. players has no fixes left.")
+    assert p.store.table_entry("players")["steps"] == []
+    p.steps("players", [{"op": "drop_missing", "columns": ["round"]}])
+    p.roles("players", league="ignore")
+    click("Close", dialog)
+
+    expect(main.locator(".head")).to_contain_text(
+        "75 rows and 3 columns, after 1 change (100 rows as imported)"
+    )
+    page.get_by_role("link", name="Rows", exact=True).click()
+    expect(main).to_contain_text("rows of the table as it is now; the 20 test rows are left out")
+    expect(main.get_by_role("table").get_by_text("blank", exact=True)).to_have_count(0)
+    page.get_by_role("link", name="See it as imported").click()
+    expect(main).to_contain_text("80 rows as they were imported, without your fixes")
+    expect(main.get_by_role("table").get_by_text("blank", exact=True).first).to_be_visible()
+    click("Use league again")
+    expect(page.get_by_text("league is used again")).to_be_visible()
+
+    click("Where is players saved?")
+    expect(dialog).to_contain_text(str(p.store.path / "project.toml"))
+    click("Save as a new table or file…", dialog)
+    dialog.get_by_label("Also undo the 1 change in players").check()
+    click("Save", dialog)
+    expect(page.get_by_role("heading", name="players cleaned")).to_be_visible()
+    assert p.frame("players cleaned").height == 75
+    assert p.store.table_entry("players")["steps"] == []
+
+    click("Details…")
+    click("Save as a new table or file…", dialog)
+    dialog.get_by_role("radio", name="A file").check()
+    dialog.get_by_label("Name", exact=True).fill("for excel")
+    click("Save", dialog)
+    expect(dialog).to_contain_text(str(p.store.path / "exports" / "for excel.csv"))
+    with page.expect_download() as download:
+        click("Download", dialog)
+    assert download.value.suggested_filename == "for excel.csv"
+    click("Close", dialog)
+
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_text("What is saved here").click()
+    expect(main).to_contain_text("Nothing on this page changes")
+    assert not problems
+
+
 def test_blanks_in_a_wide_table_are_decided_per_group(page, workbench, tmp_path):
     problems = []
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)

@@ -217,7 +217,7 @@ def _names(store: Store) -> dict[tuple, str]:
     return {
         (e["sha256"], e.get("rows")): e["table"]
         for e in store.audit_log()
-        if e["event"] in ("table imported", "table made with SQL")
+        if e["event"] in ("table imported", "table made with SQL", "table copied")
     }
 
 
@@ -229,8 +229,15 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
     """Typed copies that no table uses. The list of steps next to a copy goes first: without it, a copy
     counts as not made yet."""
     current: dict[str, set[str]] = {}
+    active = manifest.get("active_split", {})
     for table, entry in manifest["tables"].items():
-        current.setdefault(entry["snapshot"], set()).add(data.view_file(store, table, entry["steps"]).stem)
+        view, stems = (
+            data.view_file(store, table, entry["steps"]),
+            current.setdefault(entry["snapshot"], set()),
+        )
+        stems.add(view.stem)
+        if active.get("table") == table:
+            stems.add(data.learn_file(view, active["id"]).stem)
     old = [
         path
         for snapshot, stems in current.items()

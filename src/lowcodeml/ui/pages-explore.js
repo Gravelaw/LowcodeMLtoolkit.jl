@@ -4,6 +4,7 @@ import { columnPicker } from "./columns.js";
 import { cleanDialog } from "./pages-clean.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, chart, heatmap, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
+import { whatStays } from "./pages-saved.js";
 import { patternForm } from "./pages-patterns.js";
 
 const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
@@ -41,7 +42,7 @@ export async function explorePage(app) {
       names.length > 1 && field("Table", select(names, name, (n) => app.go("explore", { q, table: n }))),
       picks("Question", "question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, h("hr"), asked,
       h("hr"), h("p", null, h("small", null, "Blanks, odd values or mixed spellings? "), button("Clean this table…", () => cleanDialog(app, name), "text")),
-    ], [holder, log]),
+    ], [holder, log, whatStays(app, name)]),
   };
 }
 

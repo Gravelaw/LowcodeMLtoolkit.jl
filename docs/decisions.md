@@ -143,6 +143,9 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 137 | The next step names the test rows only when a model beats a simple guess | The test rows are for one look. Spending it on a model that is no use cannot be undone | Always offering the best run | Design review |
 | 138 | A list with more than 30 names opens a dialog with a search | A menu of 295 names cannot be read, and the browser's own menu has no search | A search field above every list; a library for menus | Design review |
 | 139 | With two outcomes, a number is reported as perhaps the answer when it is right for more than 98% of pairs of rows, with at least 10 rows of each outcome | The old limit was a rank correlation of 0.95, which two outcomes can never reach. On the breast cancer data the best real measurement is right for 97.5% of pairs and stays silent, as do 200 random columns with 1% yes | A lower limit, which calls good inputs a leak; leaving the column out by itself | Found while building decision 133 |
+| 140 | When a table changed after its test rows were set aside, Rows, Explore and SQL show the table as it is now, without those test rows | They showed the rows of the old split, so a fix seemed to do nothing and a new column could not be used | All rows, which would open the test rows; asking for a new split first | Owner found the interaction odd |
+| 141 | Fixes stay a list on the same table. A copy of the cleaned table is made only when asked for | Models repeat the steps on new files, which a copy cannot. A new table per fix would fill the menu and the disk | A new table after every fix | Owner had no idea where the data was saved |
+| 142 | A copy and a file hold every row, also the test rows, and the dialog says so. The copy is known to come from the same file | A cleaned file without a fifth of its rows would be wrong without anybody noticing | Leaving the test rows out | Same work |
 
 ## Dropped from the old project
 

@@ -32,12 +32,8 @@ MOST_LINES = 12  # and how many groups of columns it shows
 
 
 def _rows(store: Store, table: str) -> tuple[pl.LazyFrame, str]:
-    """The rows to look at. Locked test rows stay out; an outdated split no longer describes the table."""
-    from .training import get_split
-
-    active = store.manifest().get("active_split")
-    stale = bool(active) and active["table"] == table and get_split(store)["stale"]
-    lf, scope = tables.scoped_scan(store, table, "all" if stale else "auto")
+    """The rows to look at. Locked test rows stay out."""
+    lf, scope = tables.scoped_scan(store, table)
     return lf, scope["note"]
 
 
