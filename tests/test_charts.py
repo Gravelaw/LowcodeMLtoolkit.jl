@@ -313,10 +313,16 @@ def test_a_zoom_into_a_large_table_loads_its_rows(page, workbench, tmp_path):  #
     expect(box.get_by_text("In this area")).to_have_count(0)
 
     # The report keeps the values: in the app, and in the saved file without the app.
+    # Opening the report before the chart is saved must not leave it looking empty.
+    saving = []
+    page.route("**/findings/*", saving.append)
     box.get_by_role("button", name="Add to report").click()
     page.get_by_role("navigation").get_by_role("link", name="Report").click()
+    expect(page.get_by_role("heading", name="Your report is empty")).to_be_visible()
+    saving[0].continue_()
     kept = page.locator("svg.kept")
     expect(kept).to_be_visible()
+    page.unroute("**/findings/*")
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
     saved.value.save_as(tmp_path / "report.html")

@@ -47,9 +47,14 @@ app.run = async (kind, params, title, { say, at, always } = {}) => {
 };
 /** Keep a result for the report. */
 app.keep = async (finding) => {
+  const id = app.id;
   const { count } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, finding);
-  app.view.findings = count;
-  bar();
+  if (app.id === id) {
+    app.view.findings = count;
+    bar();
+    // Someone who opened the report before this was saved is looking at a list without it.
+    if (location.hash.split("?")[0] === app.address("report").split("?")[0]) app.reload();
+  }
   toast("Added to the report.");
 };
 
