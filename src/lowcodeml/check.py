@@ -174,6 +174,13 @@ def _similar(name: str, others: list[str]) -> list[str]:
     return [folded[m] for m in difflib.get_close_matches(key, folded, n=1, cutoff=0.6)]
 
 
+def similar_names(name: str, others: list[str]) -> list[str]:
+    """Columns that may be the same one under another name: spelled alike, or with this name in theirs."""
+    within = [o for o in others if min(len(name), len(o)) > 2]
+    within = [o for o in within if name.lower() in o.lower() or o.lower() in name.lower()]
+    return list(dict.fromkeys([*_similar(name, others), *within]))[:3]
+
+
 def _storage_fits(dtype: pl.DataType, kind: str) -> bool:
     if kind == "integer":
         return dtype.is_integer()

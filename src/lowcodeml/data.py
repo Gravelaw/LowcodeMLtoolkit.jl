@@ -845,23 +845,33 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     return {c: why for c, why in out.items() if c != target and c not in roles}
 
 
+NOT_KNOWN = "no longer known before the outcome"
+
+
 def known_before(store: Store, table: str, target: str) -> list[str]:
     """Columns of which somebody said that they are known before the outcome."""
     said = store.table_entry(table).get("known_before", {})
     return said.get("columns", []) if said.get("target") == target else []
 
 
-def set_known_before(store: Store, table: str, columns: list[str], revision: int | None = None) -> dict:
-    """Remember that these columns are known before the outcome, so that nobody is asked again."""
+def set_known_before(
+    store: Store, table: str, columns: list[str], revision: int | None = None, known: bool = True
+) -> dict:
+    """Remember that these columns are known before the outcome, so that nobody is asked again. With `known` false
+    that answer is taken back, and the question comes again."""
     target = next((c for c, r in store.table_entry(table)["roles"].items() if r == "target"), None)
     if target is None:
         raise PipelineError("Choose the target column first: the column you want to predict.", "no_target")
     _check_columns(columns, {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")})
-    known = list(dict.fromkeys([*known_before(store, table, target), *columns]))
-    store.update(
-        lambda m: m["tables"][table].update(known_before={"target": target, "columns": known}), revision
-    )
-    return {"known_before": known}
+    before = known_before(store, table, target)
+    now_ = list(dict.fromkeys([*before, *columns])) if known else [c for c in before if c not in columns]
+    if now_ != before:
+        store.update(
+            lambda m: m["tables"][table].update(known_before={"target": target, "columns": now_}), revision
+        )
+        changed = [c for c in columns if (c in before) != known]
+        store.audit("known before the outcome" if known else NOT_KNOWN, table=table, columns=changed)
+    return {"known_before": now_}
 
 
 def outdated(store: Store, table: str, seen: frozenset[str] = frozenset()) -> list[str]:
@@ -986,7 +996,13 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         if role not in ROLES:
             raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(ROLES)}.")
 
+    unsure: list[str] = []  # who leaves a column out no longer says that it is known before the outcome
+
     def change(manifest: dict) -> None:
+        said = manifest["tables"][table].get("known_before", {}).get("columns", [])
+        unsure[:] = [c for c in said if roles.get(c) == "ignore"]
+        if unsure:
+            manifest["tables"][table]["known_before"]["columns"] = [c for c in said if c not in unsure]
         current = manifest["tables"][table]["roles"]
         for role in ("target", "id", "group", "time"):
             chosen = [c for c, r in roles.items() if r == role]
@@ -1001,6 +1017,8 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         check_steps(manifest["tables"][table]["steps"], current, manifest["task"])
 
     store.update(change, revision)
+    if unsure:
+        store.audit(NOT_KNOWN, table=table, columns=unsure)
 
 
 def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> list[dict]:

@@ -8,6 +8,7 @@ import pytest
 from conftest import people
 
 from lowcodeml.cli import main
+from lowcodeml.project import Store
 
 
 @pytest.fixture
@@ -207,3 +208,6 @@ def test_a_stale_way_back_and_a_question_about_a_column(cli, capsys):
     assert cli("model", "rollback", "churn", *go, "--from", "1")[0] == 3
     assert cli("model", "rollback", "churn", *go, "--from", "2")[1]["production"] == 1
     assert cli("roles", "people", "--known-before", "income")[0] == 0
+    assert cli("roles", "people", "--not-known-before", "income")[0] == 0
+    log = [e["event"] for e in Store(".").audit_log()]
+    assert log[-2:] == ["known before the outcome", "no longer known before the outcome"]

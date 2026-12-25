@@ -240,6 +240,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
             "tables": {name: _table(store, name) for name in manifest["tables"]},
+            "known_before": {
+                n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
+            },
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
@@ -279,7 +282,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 {k: run[k] for k in keep}
                 | {"trials": len(run["trials"]), "features": len(run["spec"]["features"])}
                 | {"settings": _settings(run), "left_out": run.get("left_out", [])}
-                | {"suspects": _suspects(store, run), "inputs": list(run["spec"].get("inputs", {}))}
+                | {
+                    "suspects": training.open_suspects(store, run),
+                    "inputs": list(run["spec"].get("inputs", {})),
+                }
+                | {"calmer": training.calmer(run["spec"])}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
         return out
@@ -293,7 +300,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "folder": str(store.path / "runs" / found["id"]),
             "split_info": training.get_split(store, found["split"]) if found["split"] else None,
             "rows_deleted": data.rows_deleted(store, found),
-            "suspects": _suspects(store, found),
+            "suspects": training.open_suspects(store, found),
+            "calmer": training.calmer(found["spec"]),
             "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
             if found["table"] in store.manifest()["tables"]
             else [],
@@ -446,17 +454,6 @@ def _settings(run: dict) -> dict:
     return {k: spec.get(k) for k in names}
 
 
-def _suspects(store: Store, run: dict) -> list[dict]:
-    """Inputs of a run that may give the answer away and that nobody has vouched for. `out`: the table leaves the
-    column out now, so only this run still has it."""
-    found, tables = run.get("suspects") or [], store.manifest()["tables"]
-    if not found or run["table"] not in tables:
-        return [{**s, "out": False} for s in found]
-    known = data.known_before(store, run["table"], run["spec"]["target"])
-    roles = tables[run["table"]]["roles"]
-    return [{**s, "out": roles.get(s["column"]) == "ignore"} for s in found if s["column"] not in known]
-
-
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     if key := params.pop("upload", None):
         folder = store.path / ".tmp" / f"upload-{key}"
@@ -535,7 +532,13 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
     workspace, token, port = Workspace(folder, roots), secrets.token_urlsafe(24), free_port(port)
     address = f"http://127.0.0.1:{port}/#token={token}"
 
+    runner = JobRunner()
+
     class Server(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            runner.close()
+            super().handle_exit(sig, frame)
+
         async def startup(self, sockets=None) -> None:
             await super().startup(sockets)
             # Only now can a browser connect.
@@ -549,6 +552,6 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
             if open_browser:
                 threading.Thread(target=webbrowser.open, args=[address], daemon=True).start()
 
-    app = create_app(workspace, token, port)
+    app = create_app(workspace, token, port, runner=runner)
     with contextlib.suppress(KeyboardInterrupt):
         Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).run()

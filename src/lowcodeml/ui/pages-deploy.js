@@ -1,5 +1,6 @@
 // Deploy: use a model on new rows, watch for drift, and move versions in and out of production.
 import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
+import { brief } from "./columns.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
 import { liveSection } from "./pages-live.js";
 import { metricName, person, remember } from "./pages-model.js";
@@ -23,17 +24,31 @@ export async function deployPage(app) {
 function useForm(app, options, model, result, ahead) {
   const { tables } = app.view, names = Object.keys(tables), isRun = model.startsWith("run:"), { run, inputs } = sourceOf(app, model), learned = run?.table ?? app.view.split?.table;
   const lacks = (n) => inputs.filter((c) => !(c in tables[n].types)), fits = names.filter((n) => !lacks(n).length);
-  // Rows that the model has not learned from come first. A table that lacks its columns cannot be used at all.
+  // Rows that the model has not learned from come first. A table that lacks its columns can be chosen, to see which.
   const first = (ahead && fits.includes(learned) ? learned : null) ?? fits.findLast((n) => n !== learned) ?? "", about = (n) => (lacks(n).length ? `${n} (misses ${plural(lacks(n).length, "column")})` : n === learned && !ahead ? `${n} (it learned from this one)` : n);
   const rows = select([...(first ? [] : [["", fits.length || !names.length ? "Choose a table" : "No table has its columns"]]), ...names.map((n) => [n, about(n)])], first);
   rows.required = true;
-  for (const option of rows.options) option.disabled = option.value !== "" && lacks(option.value).length > 0;
+  const misses = h("div", { role: "status" });
+  /** Name the columns that the chosen table lacks, with those that may be the same ones. Nothing can be worked out until then. */
+  const fit = async () => {
+    const chosen = rows.value, gone = chosen ? lacks(chosen) : [], off = holder.querySelector(".go > .main");
+    if (off) off.disabled = gone.length > 0;
+    misses.replaceChildren();
+    if (!gone.length) return;
+    const { similar } = await app.act("missing_columns", { table: chosen, inputs });
+    if (rows.value !== chosen) return;
+    misses.replaceChildren(notice("warn", `${chosen} lacks ${brief(gone)}, which the model needs. ${similar.length ? `Similar in this table: ${brief(similar)}. If it is the same column, rename it in your file and add the file again.` : `Add a file that has ${gone.length > 1 ? "them" : "it"}.`}`));
+  };
   const jobs = { predict: predictForm, drift: driftForm };
   const holder = h("div");
-  const show = (job) => holder.replaceChildren(jobs[job](app, model, rows, result, ahead));
+  const show = (job) => {
+    holder.replaceChildren(jobs[job](app, model, rows, result, ahead));
+    fit();
+  };
+  rows.addEventListener("change", fit);
   const job = (key, text, off) => tick(text, h("input", { type: "radio", name: "job", checked: key === "predict", disabled: off, onchange: () => show(key) }));
   show("predict");
-  return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m }))), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : !first && ["Add the file with new rows on the ", h("a", { href: app.address("data") }, "Data page"), "."]),
+  return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m }))), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : !first && ["Add the file with new rows on the ", h("a", { href: app.address("data") }, "Data page"), "."]), misses,
     h("fieldset", { "aria-label": "What to do" }, job("predict", ahead ? "Forecast" : "Predict"), job("drift", `${ahead ? "Check the accuracy on newer rows" : "Compare with the training rows"}${isRun ? " (register the run first)" : ahead ? "" : " (drift)"}`, isRun)), holder];
 }
 
@@ -72,7 +87,8 @@ function predictForm(app, model, rows, result, ahead) {
     result.replaceChildren(section(ahead ? `${num(r.rows)} forecast values from ${rows.value}` : `${num(r.rows)} predictions for ${rows.value}`, button("Download", async () => save(await blob(`${app.home()}/exports/${url(name)}`), name), "main"),
       !chart && r.notes.length > 0 && notice("warn", "Read before you use them:", list(r.notes)),
       h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name."), chart,
-      !chart && r.first && table(r.columns.map((key) => ({ key, num: typeof r.first[0]?.[key] === "number", sort: true, ...(r.first.every((x) => Number.isInteger(x[key])) ? { render: (x) => String(x[key]) } : {}) })), r.first, { label: r.rows > r.first.length ? `The first ${r.first.length} rows` : "All rows" })));
+      !chart && r.first && r.rows > r.first.length && h("p", null, `The first ${r.first.length} of ${num(r.rows)} rows. All of them are in the file.`),
+      !chart && r.first && table(r.columns.map((key) => ({ key, num: typeof r.first[0]?.[key] === "number", sort: r.rows === r.first.length, ...(r.first.every((x) => Number.isInteger(x[key])) ? { render: (x) => String(x[key]) } : {}) })), r.first, { label: r.rows > r.first.length ? `The first ${r.first.length} of ${num(r.rows)} rows` : "All rows" })));
   }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ."), task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
 }
 
@@ -107,7 +123,7 @@ function versionTable(app, m) {
     { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => (["clustering", "anomaly"].includes(v.task) ? "no target" : score(v.test, v)) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
   ], m.versions.toReversed()),
   h("p", null, last ? `Version ${last.version} ${last.event === "model rolled back" ? "was put back" : "went live"} on ${when(last.time)} by ${last.by}: “${last.reason.replace(/\.$/, "")}”.` : "No version is in production yet.",
-    waived.length > 0 && h("span", { class: "warn" }, ` ${plural(waived.length, "check")} failed and ${waived.length === 1 ? "was" : "were"} set aside: ${waived.join(", ")}.`), last && [" ", h("a", { href: app.address("project") }, "Log")]));
+    waived.length > 0 && h("span", { class: "warn" }, `${last.event === "model rolled back" ? " When it was promoted," : ""} ${plural(waived.length, "check")} failed and ${waived.length === 1 ? "was" : "were"} set aside: ${waived.join(", ")}.`), last && [" ", h("a", { href: app.address("project") }, "Log")]));
 }
 
 /** Do what was decided in a dialog. When production changed since the page was drawn, the page shows it behind the message. */

@@ -3,7 +3,7 @@ import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, fac
 import { brief, columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
-import { inputsOf, leakQuestions } from "./pages-target.js";
+import { inputsOf, leakQuestions, vouched } from "./pages-target.js";
 import { waiting } from "./pages-data.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { testRowsNext } from "./strip.js";
@@ -59,10 +59,11 @@ export async function modelPage(app) {
 
 /** The settings of a new run stay as they were left while somebody looks at other runs or pages. `old`: a run to copy them from. */
 function settingsForm(app, now, old) {
-  const info = app.view.tables[now.table], make = () => ({ of: old?.id ?? null, chose: app.query.choose, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, (run) => (part.of = run.id))) });
+  const calmer = old && app.query.calmer ? old.calmer : null, wanted = old ? `${old.id}${calmer ? ", calmer" : ""}` : null;
+  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, calmer, (run) => (part.of = run.id))) });
   const key = ["train", app.id, now.id, app.view.task, info];
   let part = kept(key, make);
-  if (old && part.of !== old.id) {
+  if (old && part.of !== wanted) {
     forget(key);
     part = kept(key, make);
   }
@@ -121,7 +122,8 @@ const WHY = {
   random_forest: "Many small trees that vote.", svm: "For smaller tables with curved patterns.", neural_network: "For many rows and curved patterns.", lightgbm: "Often the strongest on tables.", glm: "For counts and amounts that are never below 0.", quantile: "Predicts a low or high level instead of the average.", stack: "Combines the models you pick.",
 };
 
-function trainForm(app, now, info, old, done) {
+/** `calmer`: values to try instead of those of `old`, whose chances are too bold. */
+function trainForm(app, now, info, old, calmer, done) {
   const { task } = app.view, several = now.classes?.length > 2;
   const models = Object.entries(app.info.models).filter(([, m]) => m.tasks.includes(task));
   const usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== now.target);
@@ -156,7 +158,7 @@ function trainForm(app, now, info, old, done) {
   const settings = (key, front = "") => {
     const { choices } = app.info.models[key], all = front ? app.info.models[key].params : paramsOf(app.info.models[key], task), old = spec?.model === (front ? "stack" : key) ? spec.params : {};
     const boxes = Object.entries(all).filter(([p]) => p !== "models").map(([p, standard]) => {
-      const now = old[front + p] ?? standard;
+      const now = calmer?.[p]?.join(", ") ?? old[front + p] ?? standard;
       return [p, choices[p] ? select(choices[p].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
     return {
@@ -203,8 +205,8 @@ function trainForm(app, now, info, old, done) {
       return { params, grid: Object.keys(grid).length ? grid : null };
     };
     const all = paramsOf(app.info.models[key], task), any = Object.keys(all).length;
-    const changed = spec?.model === key && Object.entries(all).some(([p, standard]) => !SETTING[p] && String(spec.params[p] ?? standard) !== String(standard)) || old?.trials?.length > 1;
-    const box = any ? fold("Settings of this model", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip) : "";
+    const changed = spec?.model === key && Object.entries(all).some(([p, standard]) => !SETTING[p] && String(spec.params[p] ?? standard) !== String(standard)) || old?.trials?.length > 1 || calmer;
+    const box = any ? fold("Settings of this model", !changed && h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip) : "";
     if (any && changed) box.open = true;
     holder.replaceChildren(own.goals, box);
   };
@@ -252,7 +254,7 @@ function trainForm(app, now, info, old, done) {
   prep.node, tries.node,
   fold("More", field("Name of this run", name), several ? null : task === "classification" ? field("Say yes", threshold, "With two outcomes, the model gives a chance. This is where yes begins.") : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)));
   countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : tries.grid(prep.read())) }));
-  return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}.`), asForm];
+  return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`), asForm];
 }
 
 /** Say beside the button how often a model will be trained, before it starts. `grid` reads the lists of values. */
@@ -388,7 +390,7 @@ function detail(app, run) {
       h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict new rows"), h("a", { href: app.address("model", { run: run.id, reuse: 1 }), onclick: openPanel }, "Reuse settings"))),
     verdict(app, run),
     rowsGone(run),
-    run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)),
+    notesOf(run),
     mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     allScores(run, "Always the average"),
@@ -409,14 +411,29 @@ function verdict(app, run) {
   const leans = run.model !== "baseline" && !run.suspects.length && top.length > 1 && top[0].importance > 0 && top[0].importance >= 5 * top[1].importance && beatsSimple(run) && !run.known_before.includes(top[0].feature);
   const answered = (columns, action, params, said) => async () => {
     await app.act(action, { table: run.table, ...params, revision: app.view.revision });
-    toast(said);
+    if (said) toast(said);
     app.go("model", { ...app.query, run: run.id, reuse: action === "roles" ? 1 : app.query.reuse });
   };
-  return [h("p", { class: "lead" }, inPlainWords(run)),
-    open.length > 0 && h("ul", { class: "found" }, leakQuestions(run.spec.target, open, (columns) => answered(columns, "known_before", { columns }, "Saved. You will not be asked again.")(),
+  return [worth(run),
+    open.length > 0 && h("ul", { class: "found" }, leakQuestions(run.spec.target, open, (columns) => answered(columns, "known_before", { columns }, "Saved.")(),
       (columns) => answered(columns, "roles", { roles: Object.fromEntries(columns.map((c) => [c, "ignore"])) }, `${brief(columns)} is left out from now on. Train again to see what the model can do without it.`)())),
+    vouched(run.spec.target, run.known_before.filter((c) => run.spec.features.includes(c)), (columns) => answered(columns, "known_before", { columns, known: false })()),
     out.length > 0 && notice("warn", `This run still learned from ${brief(out.map((s) => s.column))}, which you left out since. Do not trust its scores. Train again.`),
     leans && h("p", null, `This model leans mostly on ${top[0].feature}. Would you know ${top[0].feature} before ${run.spec.target}?`)];
+}
+
+const useless = (run) => run.model !== "baseline" && !beatsSimple(run);
+/** What a run is worth. One that is no better than a simple guess says so first: other numbers about it can look good. */
+export function worth(run) {
+  if (!useless(run)) return h("p", { class: "lead" }, inPlainWords(run));
+  const x = run.curves.confusion, said = x && x.true_positive + x.false_positive, yes = (run.spec.labels ?? run.spec.classes)?.[1];
+  return h("div", { class: "form" }, h("p", { class: "lead" }, `By ${scoreWords(run.metric)}, this model is not better than ${run.task === "forecasting" ? "repeating the last season" : "always predicting the average"}.`),
+    h("p", null, said ? `It says "${yes}" for ${pct(said / (said + x.false_negative + x.true_negative), 0)} of the rows. ` : "", inPlainWords(run)));
+}
+/** The notes of a run. That it is not better than a simple guess was said above them. */
+export function notesOf(run) {
+  const notes = run.notes.map((n) => (useless(run) ? n.replace(/^By .+?, this model is not better than .+?\.(\s+|$)/, "") : n)).filter(Boolean);
+  return notes.length > 0 && notice("warn", notes.length === 1 ? notes[0] : "Good to know:", notes.length > 1 && list(notes));
 }
 
 /** One sentence about how good a run is, without the name of a score. */
@@ -701,7 +718,7 @@ export function register(app, run) {
     if (!made) return;
     toast(`Registered ${made.name}, version ${made.version}.`);
     app.go("deploy", { model: `${made.name}@${made.version}` });
-  }, h("p", null, "Makes a numbered version that never changes, with checksums, known answers and a model card."), field("Model name", name)), [closer("Cancel")]);
+  }, h("p", null, "Makes a numbered version that never changes, with checksums, known answers and a model card."), run.suspects?.length > 0 && h("p", { class: "warn" }, `This run learned from ${brief(run.suspects.map((s) => s.column))}, which may give ${run.spec.target} away. Its scores may be too good.`), field("Model name", name)), [closer("Cancel")]);
 }
 
 export function exportRun(app, run) {

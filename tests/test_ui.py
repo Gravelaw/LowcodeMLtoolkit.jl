@@ -13,6 +13,7 @@ import sys
 import numpy as np
 import polars as pl
 import pytest
+from conftest import people
 from playwright.sync_api import Error, expect, sync_playwright
 from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
@@ -1771,6 +1772,69 @@ def test_a_model_that_is_no_use_is_not_scored_next(page, workbench, tmp_path):
     expect(page.get_by_role("cell", name="% worse").first).to_be_visible()
 
 
+def test_bold_chances_are_corrected_from_the_best_run(page, workbench, tmp_path):
+    """The next step fills in what the advice says, so that one press of Train helps. A run that loses says so first."""
+    rng = np.random.default_rng(1)
+    noise = rng.normal(size=(300, 60))
+    yes = 2 * noise[:, 0] + rng.logistic(size=300) > 0
+    frame = pl.DataFrame({f"x{i}": noise[:, i] for i in range(60)} | {"yes": yes})
+    frame.write_csv(tmp_path / "wide.csv")
+    p = lc.create(tmp_path / "projects" / "wide", task="classification")
+    p.add(tmp_path / "wide.csv")
+    p.roles("wide", yes="target")
+    p.split("wide")
+    p.train("logistic", params={"C": 10.0})
+    p.train("logistic", params={"C": 1000.0})
+    page.goto(workbench)
+    page.get_by_role("link", name="wide").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    run = page.locator("[data-run]")
+    expect(run.locator(".lead")).to_have_text(
+        "By log loss, this model is not better than always predicting the average."
+    )
+    expect(run.locator(".lead + p")).to_contain_text("it is right in")
+    page.locator(".next").get_by_role("link", name="Correct the chances of run 0001").click()
+    expect(page.get_by_label("Freedom to fit the rows")).to_have_value("0.01, 0.1, 1")
+    page.locator(".next").get_by_role("link").click()
+    train = page.locator(".panel").get_by_role("button", name="Train", exact=True)
+    expect(train).to_be_focused()
+    train.click()
+    expect(page.locator('[data-run="0003"]')).to_be_visible(timeout=60_000)
+    expect(page.locator(".next")).not_to_contain_text("Correct the chances")
+    assert p.runs()[-1]["summary"]["log_loss"]["mean"] < p.runs()[-1]["baseline"]["log_loss"]["mean"]
+
+
+def test_closing_the_target_dialog_asks_only_when_something_is_lost(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "small", task="classification")
+    rows = {"a": range(60), "b": [i * 7 % 13 for i in range(60)], "code": [i % 3 for i in range(60)]}
+    pl.DataFrame({**rows, "answer": ["yes", "no"] * 30}).write_csv(tmp_path / "small.csv")
+    p.add(tmp_path / "small.csv")
+    p.roles("small", answer="target")
+    page.goto(workbench)
+    page.get_by_role("link", name="small").first.click()
+    box = page.get_by_role("dialog")
+
+    def opened(step=None):
+        page.get_by_role("button", name="Change target or columns…").first.click()
+        if step:
+            box.get_by_role("button", name=step).click()
+
+    def close():
+        box.get_by_role("button", name="Close", exact=True).click()
+
+    opened()
+    box.get_by_label("code").check()
+    box.get_by_label("answer").check()  # back to what it was
+    close()
+    expect(box).to_have_count(0)
+    opened("Test rows")
+    box.get_by_label("Test rows (%)").fill("30")
+    close()
+    expect(box).to_contain_text("Your settings for the test rows are not saved. Close again to drop them.")
+    close()
+    expect(box).to_have_count(0)
+
+
 CODE = '''def money_lost(actual, predicted):
     """What a row costs on average."""
     return (500 * ((actual == 1) & (predicted == 0)) + 20 * ((actual == 0) & (predicted == 1))).mean()
@@ -2213,9 +2277,16 @@ def test_a_column_that_may_give_the_answer_away_holds_up_the_test_rows(page, wor
     expect(run).to_contain_text("Do you know reason before response?")
     expect(run.get_by_role("button", name="Score test rows…")).not_to_have_class("main")
 
-    # The step is on this very page, so its link leads to the button instead of nowhere.
+    # The step is on this very page, so its link leads to a place on it instead of nowhere.
     following.get_by_role("link", name="Say whether you know reason before the outcome").click()
-    expect(run.get_by_role("button", name="Yes, I know reason before")).to_be_focused()
+    # It leads to the question, not to one of the answers: one more Enter must not give it.
+    question = run.get_by_role("listitem").filter(has_text="Do you know reason before response?")
+    expect(question).to_be_focused()
+    run.get_by_role("button", name="Yes, I know reason before").click()
+    expect(run).to_contain_text("You said that you know reason before response.")
+    expect(page.get_by_role("row", name="0001")).not_to_contain_text("May know the answer beforehand")
+    run.get_by_role("button", name="Change the answer about reason").click()
+    expect(run).to_contain_text("Do you know reason before response?")
     run.get_by_role("button", name="No, leave reason out").click()
     expect(following).to_contain_text("Train again without reason")
     following.get_by_role("link").click()
@@ -2252,6 +2323,11 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     split.register(split.train("logistic"), "churn")
     split.register(1, "churn")
     split.register(1, "churn")
+    rows = people(100, seed=5)
+    rows.write_csv(tmp_path / "more.csv")
+    rows.rename({"income": "income_k"}).write_csv(tmp_path / "renamed.csv")
+    split.add(tmp_path / "more.csv")
+    split.add(tmp_path / "renamed.csv")
     for version in (1, 2, 3):
         split.promote("churn", version, by="Ada", reason=f"number {version}", waive=True)
     shutil.copytree(split.store.path, tmp_path / "projects" / "demo")
@@ -2271,7 +2347,21 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     expect(box).to_contain_text("Production is now version 2, not 3.")
     assert there.models()[0]["production"] == 2
     box.get_by_role("button", name="Cancel").click()
-    expect(page.get_by_text("Version 2 was put back on")).to_be_visible()
+    expect(page.get_by_text("Version 2 was put back on")).to_contain_text(
+        "When it was promoted, 1 check failed"
+    )
+
+    # A table without a column of the model can be chosen, to see which one is missing.
+    page.get_by_role("combobox", name="Rows").select_option("renamed")
+    expect(page.locator(".panel")).to_contain_text(
+        "renamed lacks income, which the model needs. Similar in this table: income_k."
+    )
+    expect(page.get_by_role("button", name="Predict", exact=True)).to_be_disabled()
+    page.get_by_role("combobox", name="Rows").select_option("more")
+    page.get_by_role("button", name="Predict", exact=True).click()
+    result = page.locator(".says").last
+    expect(result.get_by_text(re.compile(r"^The first 20 of \d+ rows\."))).to_be_visible(timeout=60_000)
+    expect(result.locator("th button")).to_have_count(0)  # sorting 20 rows would not find the highest of all
 
 
 def test_what_is_found_is_named_before_test_rows_and_fixed_in_all_columns(page, workbench, tmp_path):

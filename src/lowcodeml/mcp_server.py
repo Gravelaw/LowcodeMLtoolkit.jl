@@ -699,6 +699,9 @@ def _projects_and_data(app: Server) -> None:
                 "Ask the user. For one that is not, set the role ignore"
             ),
         ] = None,
+        not_known_before: Annotated[
+            list[str] | None, Field(description="Take that answer back, so that it is asked again")
+        ] = None,
     ) -> dict:
         """Say what columns hold and what they are for. The result lists all types and roles."""
         store = app.store(project)
@@ -709,6 +712,8 @@ def _projects_and_data(app: Server) -> None:
             run_action(store, "roles", {"table": table, "roles": roles})
         if known_before:
             out |= app.act(project, "known_before", table=table, columns=known_before)
+        if not_known_before:
+            out |= app.act(project, "known_before", table=table, columns=not_known_before, known=False)
         return out | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
 
     @app.tool("Suggest cleaning", reads=True)

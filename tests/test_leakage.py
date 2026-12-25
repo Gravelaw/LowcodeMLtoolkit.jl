@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import data, training
+from lowcodeml import data, registry, training
 from lowcodeml import portable as core
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import read_json
@@ -215,3 +215,48 @@ def test_values_from_the_rows_of_the_target_are_left_out_over_more_tables(tmp_pa
     p.combine("orders", ["lines"], links=None, save="per_order")
     out = data.left_out(p.store, "per_order", "average_sales")
     assert [c for c, why in out.items() if why == "same rows"] == ["number_of_lines", "average_line"]
+
+
+def test_the_answer_known_before_can_be_taken_back_and_is_in_the_log(trial):
+    def asked():
+        return [w["column"] for w in trial.profile("trial")["warnings"] if w["kind"] == "answer"]
+
+    def logged():
+        return [(e["event"], e["columns"]) for e in trial.store.audit_log() if "known before" in e["event"]]
+
+    data.set_known_before(trial.store, "trial", ["reason"])
+    data.set_known_before(trial.store, "trial", ["reason"])  # nothing new, so no second line
+    assert asked() == []
+    assert [w["column"] for w in trial.profile("trial")["answered"]] == ["reason"]
+    data.set_known_before(trial.store, "trial", ["reason"], known=False)
+    assert asked() == ["reason"]
+    data.set_known_before(trial.store, "trial", ["reason"])
+    trial.split("trial")
+    run = trial.train("logistic")
+    assert training.open_suspects(trial.store, run) == []
+    # Leaving the column out says that it is not known before, so the run that has it is in doubt again.
+    trial.roles("trial", reason="ignore")
+    assert data.known_before(trial.store, "trial", "response") == []
+    assert [s["out"] for s in training.open_suspects(trial.store, run)] == [True]
+    yes, no = "known before the outcome", "no longer known before the outcome"
+    assert logged() == [(yes, ["reason"]), (no, ["reason"])] * 2
+    assert "Death" not in json.dumps(trial.store.audit_log())
+
+
+def test_a_model_that_may_know_the_answer_needs_a_reason_to_go_live(trial):
+    trial.split("trial")
+    trial.train("logistic")
+    made = trial.register(1, "trial")
+    assert "learned from reason, which may give response away" in made["notes"][0]
+    assert "Death" not in json.dumps(made["notes"])
+    trial.final_evaluation(1)
+
+    def gate():
+        name = "does not know the answer beforehand"
+        return next(g for g in registry.gates(trial.store, "trial", 1) if g["gate"] == name)
+
+    assert not gate()["passed"]
+    assert gate()["waivable"]
+    assert "reason" in gate()["detail"]
+    data.set_known_before(trial.store, "trial", ["reason"])
+    assert gate()["passed"]
