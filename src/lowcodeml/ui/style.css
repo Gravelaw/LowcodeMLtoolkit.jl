@@ -268,7 +268,24 @@ form,
   color: var(--soft);
 }
 .stage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
   color: var(--soft);
+}
+.go .stage {
+  flex-basis: 100%;
+  order: 1; /* below the buttons, which then stay where they are */
+}
+.stage .part {
+  min-width: 4ch;
+  font-variant-numeric: tabular-nums;
+}
+progress {
+  width: 160px;
+  height: 10px;
+  accent-color: var(--accent);
 }
 details > summary {
   cursor: pointer;

@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) on the left, its columns or rows on the right.
-import { button, checkbox, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, post, problem, section, select, size, split, table, tick, toast, url, when } from "./core.js";
+import { button, checkbox, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, problem, progress, section, select, size, split, table, tick, toast, upload, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { cleanDialog, describeStep, prepDialog, prepWords } from "./pages-clean.js";
 import { splitForm } from "./pages-model.js";
@@ -153,7 +153,7 @@ function columnsView(app, name, info) {
     for (const w of profile?.warnings ?? []) found.set(w.column, [...(found.get(w.column) ?? []), w]);
     const wanted = find.value.toLowerCase();
     const rows = all.filter((c) => c.column.toLowerCase().includes(wanted) && (!only.checked || found.has(c.column)));
-    const fact = (c, read) => (facts.has(c.column) ? read(facts.get(c.column)) : profile ? "–" : h("i", null, "…"));
+    const fact = (c, read) => (facts.has(c.column) ? read(facts.get(c.column)) : profile ? "–" : measuring.has(key) ? h("i", null, "…") : ""); // dots only while the numbers are on their way
     const value = (read) => (c) => (facts.has(c.column) ? read(facts.get(c.column)) : null);
     grid.replaceChildren(table([
       { key: "tick", label: "", render: (c) => checkbox(ticked.has(c.column), { "aria-label": `Select ${c.column}`, onclick: (e) => {
@@ -210,23 +210,41 @@ function columnsView(app, name, info) {
       app.view.split?.table === name && h("small", null, "A changed type or target makes the split out of date."), said));
   }
   async function measure() {
-    status.replaceChildren();
+    const { node, say } = progress();
+    let going = measuring.get(key);
+    if (!going) {
+      going = { said: ["Waiting"] };
+      const pass = (stage, cancel, share) => going.show(...(going.said = [stage, () => { going.stopped = true; return cancel(); }, share]));
+      going.done = app.run("profile", { table: name }, `Measure ${name}`, { always: true, say: pass }).finally(() => measuring.delete(key));
+      measuring.set(key, going);
+    }
+    // The work outlives this view: whoever comes back to the table sees how far it is.
+    going.show = (stage, ...more) => say(`Measuring the columns. ${stage}`, ...more);
+    going.show(...going.said);
+    status.replaceChildren(node);
+    draw();
     try {
-      if (!measuring.has(key)) measuring.set(key, app.run("profile", { table: name }, `Measure ${name}`, { always: true }).finally(() => measuring.delete(key)));
-      const result = await measuring.get(key);
-      if (!result) return offer("Measuring made way for other work.");
+      const result = await going.done;
+      if (!result) {
+        offer(going.stopped ? "Measuring was cancelled." : "Measuring made way for other work.");
+        return draw();
+      }
+      status.replaceChildren();
       profiles.set(key, result);
       profile = result;
       draw();
     } catch (error) {
       status.replaceChildren(problem(error));
+      draw();
     }
   }
   const offer = (why) => status.replaceChildren(h("p", null, `${why} `, button("Measure the columns", measure, "text")));
   const status = h("div");
-  if (!profile && info.rows <= QUICK) measure();
-  else if (!profile) offer(`${plural(info.rows, "row")}: measuring every column takes a while.`);
-  draw();
+  if (!profile && (info.rows <= QUICK || measuring.has(key))) measure();
+  else {
+    if (!profile) offer(`${plural(info.rows, "row")}: measuring every column takes a while.`);
+    draw();
+  }
   return h("div", { class: "form" }, info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), status, top, grid, bar);
 }
 
@@ -276,8 +294,9 @@ export function addData(app) {
     if (!source) throw new Error("Choose a file first.");
     const params = { name: name.value, like: like.value || null, sheet: sheet.value || null, header_row: Number(header.value) || 1, sql: sql.value.trim() || null };
     if (source.upload instanceof Blob) {
-      say(`Copying ${source.upload.name} (${size(source.upload.size)})`);
-      source = { upload: (await post(`${app.home()}/uploads?name=${url(source.upload.name)}`, source.upload)).upload };
+      const sent = await upload(app.id, source.upload, say);
+      if (!sent) return;
+      source = { upload: sent.upload };
     }
     try {
       const result = await app.run("import", { ...params, ...source }, `Import ${name.value}`, { say, at: app.address("data", { table: name.value }) });
@@ -291,7 +310,7 @@ export function addData(app) {
       }
       throw error;
     }
-  }, drop, chosen, field("Table name", name), names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."), options), [closer("Cancel")]);
+  }, drop, chosen, field("Table name", name), names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."), options), [closer()]);
 }
 
 function browser(app, choose) {

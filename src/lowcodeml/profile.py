@@ -8,16 +8,22 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
-from .project import Store
+from .project import Progress, Store, silent
 
 SAMPLE = 200_000  # rows used for relationships between columns; column facts always use every row
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
 
 
 def profile(
-    store: Store, table: str, *, columns: list[str] | None = None, scoring_table: str | None = None
+    store: Store,
+    table: str,
+    *,
+    columns: list[str] | None = None,
+    scoring_table: str | None = None,
+    progress: Progress = silent,
 ) -> dict:
     """Describe each column from all rows in scope, one column at a time to keep memory low."""
+    progress("Reading the table")
     lf, scope = tables.scoped_scan(store, table)
     schema = lf.collect_schema()
     names = columns or [c for c in schema if c != ROW]
@@ -26,13 +32,15 @@ def profile(
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
     types = tables.table_types(store, table)
     facts = []
-    for name in names:
+    for done, name in enumerate(names):
+        progress(f"Column {done + 1} of {len(names)}: {name}", done / len(names))
         column = lf.select(name).collect().to_series()
         facts.append({"name": name, "type": types.get(name, "derived"), **describe(column)})
     roles = store.table_entry(table)["roles"]
     target = next((c for c, r in roles.items() if r == "target"), None)
     out = {"table": table, **scope, "columns": facts, "target": target, "warnings": []}
     if target and target in schema:
+        progress(f"Comparing the columns with {target}")
         out["warnings"] = leakage_warnings(store, lf, schema, target, roles, scope["total"], scoring_table)
         out["target_relation"] = _relations(lf, schema, target, scope["total"])
     out["warnings"] += _shape_warnings(facts, roles, scope["total"])

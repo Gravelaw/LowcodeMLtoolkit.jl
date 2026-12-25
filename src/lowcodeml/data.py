@@ -18,7 +18,19 @@ import polars as pl
 
 from . import portable as core
 from .portable import ROW, PipelineError
-from .project import ROLES, Store, check_name, digest, fill_folder, now, read_json, replace, write_json
+from .project import (
+    ROLES,
+    Progress,
+    Store,
+    check_name,
+    digest,
+    fill_folder,
+    now,
+    read_json,
+    replace,
+    silent,
+    write_json,
+)
 
 CHUNK = 8 << 20
 TEXT_FILES = {".csv", ".tsv", ".txt"}
@@ -40,6 +52,7 @@ def import_table(
     separator: str | None = None,
     encoding: str | None = None,
     sql: str | None = None,
+    progress: Progress = silent,
 ) -> dict:
     """Copy a file into the project, read every row and record its checksum.
 
@@ -56,7 +69,14 @@ def import_table(
         "encoding": encoding,
         "sql": sql,
     }
-    return add_table(store, name, lambda work: _copy_in(path, work, options), like=like, options=options)
+    return add_table(
+        store,
+        name,
+        lambda work: _copy_in(path, work, options, progress),
+        like=like,
+        options=options,
+        progress=progress,
+    )
 
 
 def add_table(
@@ -67,6 +87,7 @@ def add_table(
     like: str | None = None,
     options: dict,
     defaults: dict | None = None,
+    progress: Progress = silent,
 ) -> dict:
     """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project.
 
@@ -82,6 +103,7 @@ def add_table(
         source, meta = fetch(work)
         meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
         try:
+            progress("Counting the rows")
             lf = core.scan(source, meta["dialect"])
             meta["rows"] = lf.select(pl.len()).collect(engine="streaming").item()
             schema = lf.collect_schema()
@@ -95,6 +117,7 @@ def add_table(
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
             comma = meta["dialect"].get("separator") == ";"  # used where the comma is the decimal mark
+            progress(f"Working out the types from {meta['rows']:,} rows")
             meta["types"], notes = infer_types(lf, meta["rows"], prefer_comma=comma)
         except pl.exceptions.PolarsError as error:
             message = f"The file could not be read: {_first_line(error)}."
@@ -180,10 +203,11 @@ def _likely_header(widths: list[int], header_row: int) -> int | None:
     return row if row > header_row else None
 
 
-def _copy_in(path: Path, work: Path, options: dict) -> tuple[Path, dict]:
+def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent) -> tuple[Path, dict]:
     suffix = path.suffix.lower()
     pattern = str(path)
     if not path.is_file() and ("*" in pattern or path.is_dir()):
+        progress("Reading the files")
         return _copy_parquet_files(
             pattern if "*" in pattern else f"{glob.escape(pattern)}/**/*.parquet", work
         )
@@ -197,15 +221,16 @@ def _copy_in(path: Path, work: Path, options: dict) -> tuple[Path, dict]:
         )
     real = path.resolve()  # follow links once, here; everything after reads our own copy
     if suffix == ".parquet":
-        sha, size = _copy(real, work / "source.parquet")
+        sha, size = _copy(real, work / "source.parquet", progress)
         return work / "source.parquet", new_meta(path.name, sha, size, {}, [])
     if suffix in TEXT_FILES:
-        return _copy_text(real, work, options, path)
+        return _copy_text(real, work, options, path, progress)
     if suffix in EXCEL_FILES:
-        return _copy_excel(real, work, options, path)
+        return _copy_excel(real, work, options, path, progress)
     if suffix in DATABASE_FILES:
         with open(real, "rb") as handle:
             duck = handle.read(12)[8:] == b"DUCK"
+        progress("Reading the database")
         return (_copy_duckdb if duck else _copy_sqlite)(real, work, options, path)
     raise PipelineError(
         f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, Parquet, SQLite or DuckDB.",
@@ -218,20 +243,24 @@ def new_meta(name: str, sha: str, size: int, dialect: dict, notes: list[str]) ->
     return {"source": source, "dialect": dialect, "notes": notes, "likely_header": None}
 
 
-def _copy(source: Path, target: Path) -> tuple[str, int]:
+def _copy(source: Path, target: Path, progress: Progress) -> tuple[str, int]:
     """Copy and hash in one pass, so the checksum describes exactly the bytes that are later parsed."""
-    sha, size = hashlib.sha256(), 0
+    sha, size, total = hashlib.sha256(), 0, source.stat().st_size
     with open(source, "rb") as reader, open(target, "wb") as writer:
         while chunk := reader.read(CHUNK):
             sha.update(chunk)
             size += len(chunk)
             writer.write(chunk)
+            progress("Copying the file into the project", min(size / max(total, 1), 1))
     return sha.hexdigest(), size
 
 
-def _copy_text(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
+def _copy_text(
+    source: Path, work: Path, options: dict, original: Path, progress: Progress
+) -> tuple[Path, dict]:
     target, notes = work / "source.csv", []
-    sha, size = _copy(source, target)
+    sha, size = _copy(source, target, progress)
+    progress("Checking how the file is written")
     encoding = options["encoding"] or _detect_encoding(target)
     if encoding != "utf-8":
         _transcode(target, encoding)
@@ -325,11 +354,14 @@ def _detect_separator(head: str, header_row: int) -> str:
     return best
 
 
-def _copy_excel(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
+def _copy_excel(
+    source: Path, work: Path, options: dict, original: Path, progress: Progress
+) -> tuple[Path, dict]:
     import fastexcel
 
     raw = work / "original"
-    sha, size = _copy(source, raw)
+    sha, size = _copy(source, raw, progress)
+    progress("Reading the sheet")
     data = raw.read_bytes()
     raw.unlink()
     try:
