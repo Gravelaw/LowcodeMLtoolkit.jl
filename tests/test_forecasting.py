@@ -350,6 +350,11 @@ def test_a_registered_forecaster_in_production(sales, tmp_path, capsys):
     own = sales.forecast(run, "sales").filter(pl.col("shop") == "Oslo")["sales"].to_list()
     assert [a["sales"] for a in answer] == pytest.approx(own)
     assert client.get("/v1/schema").json()["forecast"]["horizon"] == 4
+    assert "whole history" in client.post("/v1/explain", json={"rows": rows}).text
+    with pytest.raises(PipelineError, match="whole history"):
+        sales.explain_rows("demand@1")
+    with pytest.raises(PipelineError, match="whole history"):
+        sales.importance(run)
 
     (tmp_path / "events.jsonl").write_text("{}\n")
     out = ["--in", str(tmp_path / "events.jsonl"), "--out", str(tmp_path / "s.jsonl"), "--once"]
