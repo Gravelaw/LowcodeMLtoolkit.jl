@@ -16,6 +16,7 @@ from pathlib import Path
 
 import psutil
 
+from .folds import MEMORY_LIMIT
 from .portable import PipelineError
 from .project import Store, now, read_json, write_json
 
@@ -116,6 +117,7 @@ class JobRunner:
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
+                env={**os.environ, MEMORY_LIMIT: str(self.limit)},
             )
         self._running[job_id] = process
         try:
@@ -189,11 +191,17 @@ def _memory(pid: int) -> int:
 
 
 def kill_tree(pid: int) -> None:
-    killed = _tree(pid)
-    for process in killed:
+    """End a process and all that it started. They are paused first, so that none can start another meanwhile."""
+    killed: dict[int, psutil.Process] = {}
+    while fresh := [p for p in _tree(pid) if p.pid not in killed]:
+        for process in fresh:
+            killed[process.pid] = process
+            with contextlib.suppress(psutil.Error):
+                process.suspend()
+    for process in killed.values():
         with contextlib.suppress(psutil.Error):
             process.kill()
-    psutil.wait_procs(killed, timeout=3)
+    psutil.wait_procs(list(killed.values()), timeout=3)
 
 
 def work(project: str, job_id: str) -> int:

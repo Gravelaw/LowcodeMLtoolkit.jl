@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import itertools
-import os
 import platform
 import re
 import sys
@@ -17,9 +16,10 @@ import numpy as np
 import polars as pl
 import psutil
 
-from . import cluster, forecasting
+from . import cluster, folds, forecasting
 from . import data as tables
 from . import portable as core
+from .answers import Answers
 from .features import describe as features_used
 from .portable import FOLD, ROW, TEST, PipelineError
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
@@ -454,7 +454,10 @@ def train(
         trials_params = _own_settings(trials_params)
     if threads is None:
         # Small tables gain nothing from more threads, and idle threads fight with other programs.
-        threads = 1 if split["rows"]["dev"] < SMALL_TABLE else min(8, os.cpu_count() or 1)
+        cores = folds.usable_cores()
+        threads = 1 if split["rows"]["dev"] < SMALL_TABLE else cores
+    else:
+        cores = threads
     if split["settings"]["strategy"] == "horizon":
         if features or prep or threshold != 0.5:
             raise PipelineError(
@@ -507,13 +510,15 @@ def train(
     # Models that split their training rows again also need the column that puts rows in order of time.
     moment = [split["settings"]["time"]] if "time" in split["settings"] and core.checks_itself(model) else []
     wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *moment, *chosen])
-    df = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=list(wanted), glob=False)
+    rows = tables.split_file(store, split["id"], "dev")
+    df = pl.read_parquet(rows, columns=list(wanted), glob=False)
     k, total = split["settings"]["folds"], len(trials_params)
 
     with PeakMemory() as memory:
         trials, best, learned = [], None, {}  # the preparation does not depend on the settings of a trial
-        for number, trial_params in enumerate(trials_params):
-            trial_spec = {**spec, "params": core.check_model(model, task, trial_params)}
+        specs = [{**spec, "params": core.check_model(model, task, one)} for one in trials_params]
+        results = folds.run_folds(rows, df, specs, k, cores, learned)
+        for number, trial_spec in enumerate(specs):
             trial_clock = time.perf_counter()
 
             def on_fold(done: int, of: int, number: int = number) -> None:
@@ -528,7 +533,9 @@ def train(
             on_fold(0, k)
 
             members = _Members(df, trial_spec)
-            scores, oof, actual, last = core.cross_validate(df, trial_spec, on_fold, learned, members.add)
+            scores, oof, actual, last = core.cross_validate(
+                df, trial_spec, on_fold, learned, members.add, results
+            )
             summary = core.summarize(scores)
             if metric not in summary:
                 raise PipelineError(
@@ -555,6 +562,7 @@ def train(
                     "last": last,
                     "members": members,
                 }
+        results.close()
         spec = best["spec"]
         # A time split never validates its first block.
         used = ~np.isnan(best["oof"][:, 0] if multiclass else best["oof"])
@@ -836,17 +844,19 @@ def explain(
     sample, truth = df[chosen], actual[chosen]
     if metric in ("roc_auc", "pr_auc", "roc_auc_macro") and len(np.unique(truth)) < 2:
         metric = "log_loss"
-    reference = core.score_metrics(truth, core.predict_pipeline(fitted, sample)[0], spec["task"])[metric]
+    answers = Answers(fitted, sample)
+
+    def score(predicted: np.ndarray) -> float:
+        return core.score_metrics(truth, predicted, spec["task"], only=metric)[metric]
+
+    reference = score(answers.usual)
     sign = 1 if metric in core.HIGHER_IS_BETTER else -1
 
     def shuffle(columns: list[str]) -> dict:
         """How much worse the score gets when these columns are shuffled, all in the same new order."""
-        drops = []
-        for _ in range(repeats):
-            order = rng.permutation(sample.height)
-            shuffled = sample.with_columns(sample[c][order].alias(c) for c in columns)
-            score = core.score_metrics(truth, core.predict_pipeline(fitted, shuffled)[0], spec["task"])
-            drops.append(sign * (reference - score[metric]))
+        orders = [rng.permutation(sample.height) for _ in range(repeats)]
+        found = answers.with_other([sample.select(columns)[order] for order in orders])
+        drops = [sign * (reference - score(predicted)) for predicted in found]
         return {"importance": float(np.mean(drops)), "sd": float(np.std(drops))}
 
     permutation = [{"feature": f, **shuffle([f])} for f in spec["features"]]
@@ -1053,15 +1063,19 @@ def environment() -> dict:
 
 
 class PeakMemory:
-    """Highest memory use of this process while the block runs, sampled every 50 ms."""
+    """Highest memory use while the block runs: this process every 50 ms, and its workers twice a second."""
 
     def __enter__(self) -> PeakMemory:
         self.peak, self._stop = 0, threading.Event()
         process = psutil.Process()
 
         def watch() -> None:
+            workers, looks = 0, 0
             while True:
-                self.peak = max(self.peak, process.memory_info().rss)
+                if looks % 10 == 9:
+                    workers = sum(_size(p) for p in process.children(recursive=True))
+                looks += 1
+                self.peak = max(self.peak, process.memory_info().rss + workers)
                 if self._stop.wait(0.05):
                     return
 
@@ -1072,3 +1086,10 @@ class PeakMemory:
     def __exit__(self, *_: object) -> None:
         self._stop.set()
         self._thread.join()
+
+
+def _size(process: psutil.Process) -> int:
+    try:
+        return process.memory_info().rss
+    except psutil.Error:  # it has just ended
+        return 0

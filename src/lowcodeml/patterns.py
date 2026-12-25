@@ -8,7 +8,6 @@ test stay out, as everywhere else.
 from __future__ import annotations
 
 import math
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -19,6 +18,7 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from . import sql
+from .folds import usable_cores
 from .portable import ROW, PipelineError
 from .project import Store, now, write_json
 from .training import (
@@ -203,7 +203,7 @@ def _find(
         raise PipelineError(f"{df.height} rows are too few for {params['groups']} groups. Use fewer groups.")
     if threads is None:
         # Many short fits: with more threads they wait for each other, above all on a busy computer.
-        threads = 1 if df.height < SMALL_TABLE else min(2, os.cpu_count() or 1)
+        threads = 1 if df.height < SMALL_TABLE else min(2, usable_cores())
     name = "group" if task == "clustering" else "unusual"
     spec = {
         "task": task,

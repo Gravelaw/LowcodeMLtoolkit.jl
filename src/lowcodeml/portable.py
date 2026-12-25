@@ -1054,7 +1054,7 @@ def fit_prep(
     def compete(protected: set[str]) -> None:
         _select(sample, state, need_target("Choosing columns"), classes, choose, seed, threads, protected)
 
-    with threadpool_limits(threads):
+    with threadpool_limits(1):
         if choose != "all":
             _drop_copies(sample, state)
         if choose not in ("all", "auto"):
@@ -1584,6 +1584,7 @@ _LIMITS = {  # lowest and highest value for each setting
     },
 }
 SVM_ROWS = 20_000  # the time of a curved SVM grows with the square of the rows, or faster
+KEPT_CELLS = 20_000_000  # largest matrix that waits in memory for the next member of a stack
 WEIGHT_ROWS = 200_000  # rows that decide the shares in a stack
 
 
@@ -1719,7 +1720,8 @@ def fit_model(
             "ridge": lambda: Ridge(alpha=float(params["alpha"])),
             "logistic": lambda: LogisticRegression(C=float(params["C"]), max_iter=int(params["max_iter"])),
         }[name]()
-        with threadpool_limits(threads), warnings.catch_warnings(record=True) as caught:
+        # More threads gain nothing here, and their number would change the last digits.
+        with threadpool_limits(1), warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             estimator.fit(x, y)
         notes = (
@@ -1743,7 +1745,7 @@ def fit_model(
 
     if name in ("svm", "neural_network"):
         fit = _fit_svm if name == "svm" else _fit_network
-        with threadpool_limits(threads):
+        with threadpool_limits(1):
             return fit(params, classify, x.astype(np.float64, copy=False), y, seed, classes, inner)
     names = prep_names(state)
     categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes"]
@@ -1771,9 +1773,10 @@ def fit_model(
             "verbosity": -1,
         }
         data = lgb.Dataset(x, y, categorical_feature=categorical or "auto", params={"verbosity": -1})
-        booster = lgb.train(settings, data, num_boost_round=int(params["n_estimators"]))
+        text, booster = _train_booster(settings, data, int(params["n_estimators"]))
+        _keep_boosters(((text,), x.shape[1], classes, "lightgbm"), [booster])
         gain = booster.feature_importance("gain").astype(float).tolist()
-        return {"kind": "lightgbm", "text": booster.model_to_string(), "gain": gain, "notes": []}
+        return {"kind": "lightgbm", "text": text, "gain": gain, "notes": []}
     goal = "multi:softprob" if several else "binary:logistic" if classify else "reg:squarederror"
     return _fit_xgboost(params, {"objective": goal, **several}, x, y, categorical, seed, threads)
 
@@ -1810,7 +1813,7 @@ def _fit_random_forest(params, classify, x, y, categorical, seed, threads, class
         "force_col_wise": True,
         "verbosity": -1,
     }
-    trees, texts, gain = int(params["n_estimators"]), [], np.zeros(x.shape[1])
+    trees, texts, boosters, gain = int(params["n_estimators"]), [], [], np.zeros(x.shape[1])
     targets = [(y == c).astype(np.float64) for c in range(classes)] if classes > 1 else [y]
     # LightGBM gives a tree without a split the value 0. The target is centred, so that 0 is the average.
     centers = [float(t.mean()) for t in targets]
@@ -1823,9 +1826,11 @@ def _fit_random_forest(params, classify, x, y, categorical, seed, threads, class
     )
     for target, center in zip(targets, centers, strict=True):
         data.set_label(target - center)
-        booster = lgb.train(settings, data, num_boost_round=trees)
-        texts.append(booster.model_to_string())
+        text, booster = _train_booster(settings, data, trees)
+        texts.append(text)
+        boosters.append(booster)
         gain += booster.feature_importance("gain")
+    _keep_boosters((tuple(texts), x.shape[1], classes, "random_forest"), boosters)
     return {
         "kind": "random_forest",
         "texts": texts,
@@ -2073,7 +2078,9 @@ def _fit_xgboost(params, objective, x, y, categorical, seed, threads):
     }
 
 
-_BOOSTERS: dict[tuple[str, int], Any] = {}
+# Read and checked models, by their text. Those that were trained here are put in directly: the check is for text
+# that comes from a file.
+_BOOSTERS: dict[tuple, list[Any]] = {}
 _LGB_HEADER = {
     *("version", "num_class", "num_tree_per_iteration", "label_index", "max_feature_idx", "objective"),
     *("feature_names", "monotone_constraints", "feature_infos", "tree_sizes"),
@@ -2194,13 +2201,8 @@ def load_boosters(model: dict, features: int) -> list[Any]:
     texts = model["texts"] if forest else [model["text"]]
     if len(texts) != (classes if forest else 1):
         raise PipelineError("The forest does not fit the classes of this pipeline.", "integrity")
-    digest = hashlib.sha256()
-    for text in texts:
-        digest.update(hashlib.sha256(text.encode()).digest())
-    key = (digest.hexdigest(), classes, model["kind"])
+    key = (tuple(texts), features, classes, model["kind"])
     if key not in _BOOSTERS:
-        if len(_BOOSTERS) > 16:
-            _BOOSTERS.clear()
         if model["kind"] == "xgboost":
             import xgboost as xgb
 
@@ -2215,8 +2217,23 @@ def load_boosters(model: dict, features: int) -> list[Any]:
             for text in texts:
                 check_lightgbm_text(text, features, 1 if forest else classes, forest)
             loaded = [lgb.Booster(model_str=text) for text in texts]
-        _BOOSTERS[key] = loaded
+        _keep_boosters(key, loaded)
     return _BOOSTERS[key]
+
+
+def _keep_boosters(key: tuple, boosters: list[Any]) -> None:
+    if len(_BOOSTERS) > 16:
+        _BOOSTERS.clear()
+    _BOOSTERS[key] = boosters
+
+
+def _train_booster(settings: dict, data: Any, rounds: int) -> tuple[str, Any]:
+    """The text of a new LightGBM model, and the model as read back from it, so that it answers as stored."""
+    import lightgbm as lgb
+
+    # Without `keep_training_booster`, LightGBM writes and reads the text once more by itself.
+    text = lgb.train(settings, data, num_boost_round=rounds, keep_training_booster=True).model_to_string()
+    return text, lgb.Booster(model_str=text)
 
 
 def load_booster(model: dict, features: int) -> Any:
@@ -2233,8 +2250,9 @@ def xgb_matrix(model: dict, x: np.ndarray) -> Any:
 def _weighted(x: np.ndarray, weights: np.ndarray, start: np.ndarray) -> np.ndarray:
     """`x @ weights + start`, summed column by column: BLAS results depend on the batch size."""
     total = np.tile(start, (x.shape[0], 1))
+    x, step = x.astype(np.float64, copy=False), np.empty_like(total)
     for j, row in enumerate(weights):
-        total += x[:, j, None].astype(np.float64) * row
+        total += np.multiply(x[:, j, None], row, out=step)
     return total
 
 
@@ -2249,7 +2267,7 @@ def _linked(scores: np.ndarray, link: str) -> np.ndarray:
 
 
 def _in_parts(x: np.ndarray, rows: int, answer: Any) -> np.ndarray:
-    """Work through a large matrix in pieces, so that the memory stays small."""
+    """Work through a large matrix in pieces that fit into the fast memory of a processor."""
     rows = max(1, rows)
     return np.concatenate([answer(x[i : i + rows]) for i in range(0, max(len(x), 1), rows)])
 
@@ -2261,14 +2279,15 @@ def _predict_kernel(model: dict, x: np.ndarray) -> np.ndarray:
     def scores(part: np.ndarray) -> np.ndarray:
         part = part.astype(np.float64)
         near = np.zeros((len(part), len(vectors)))
+        gap = np.empty_like(near)
         for j in range(vectors.shape[1]):
-            gap = part[:, j, None] - vectors[:, j]
+            np.subtract(part[:, j, None], vectors[:, j], out=gap)
             gap *= gap
             near += gap
         near = np.exp(-model["gamma"] * near)
         return np.column_stack([(near * w).sum(axis=1) + b for w, b in zip(weights, start, strict=True)])
 
-    out = _linked(_in_parts(x, 1_000_000 // max(len(vectors), 1), scores), model["link"])
+    out = _linked(_in_parts(x, 40_000 // max(len(vectors), 1), scores), model["link"])
     return out if model["link"] == "softmax" else out[:, 0]
 
 
@@ -2280,7 +2299,7 @@ def _predict_network(model: dict, x: np.ndarray) -> np.ndarray:
             part = np.maximum(_weighted(part, weights, start), 0.0)
         return _weighted(part, *layers[-1])
 
-    out = _linked(_in_parts(x, 4096, scores), model["link"])
+    out = _linked(_in_parts(x, 1024, scores), model["link"])
     return out if model["link"] == "softmax" else out[:, 0]
 
 
@@ -2295,6 +2314,12 @@ def _predict_forest(model: dict, x: np.ndarray) -> np.ndarray:
     shares = np.clip(np.column_stack(raw), 0.0, 1.0)
     shares = (shares * model["trees"] + np.array(model["prior"])) / (model["trees"] + 1)
     return shares / shares.sum(axis=1, keepdims=True) if len(raw) > 1 else shares[:, 0]
+
+
+def matrix_columns(state: list[dict]) -> list[range]:
+    """The places in the matrix that belong to each entry of the preparation."""
+    ends = np.cumsum([0, *(len(prep_names([s])) for s in state)]).tolist()
+    return [range(a, b) for a, b in itertools.pairwise(ends)]
 
 
 def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
@@ -2370,8 +2395,16 @@ def inner_folds(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int) -
     )
 
 
-def _fit_part(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, state: list[dict] | None = None) -> dict:
-    """Preparation and model, learned from the training rows."""
+def _fit_part(
+    df: pl.DataFrame,
+    spec: dict,
+    mask: np.ndarray | None,
+    state: list[dict] | None = None,
+    made: dict | None = None,
+) -> dict:
+    """Preparation and model, learned from the training rows.
+
+    `made` holds the prepared rows of these same training rows, for the next model that prepares them alike."""
     target = df[spec["target"]] if mask is None else df[spec["target"]].filter(pl.Series(mask))
     y = encode_target(target, spec)
     if spec["task"] == "classification" and len(np.unique(y)) < 2:
@@ -2383,6 +2416,8 @@ def _fit_part(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, state: list
         # A group or time split can keep a class out of the training rows. The model learns the others.
         seen, y = np.unique(y, return_inverse=True)
         classes, outcomes = len(seen), [spec["classes"][int(c)] for c in seen]
+    alike = "tree" if spec["model"] in TREES else "linear" if spec["model"] == "linear" else "other"
+    state, x = (made or {}).get(alike, (state, None))
     if state is None:
         prep = {} if spec["model"] == "baseline" else spec["prep"]
         options = {"classes": classes, "outcomes": outcomes, "seed": spec["seed"], "threads": spec["threads"]}
@@ -2391,7 +2426,10 @@ def _fit_part(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, state: list
     groups = df[groups] if groups in df.columns else None
     if groups is not None and mask is not None:
         groups = groups.filter(pl.Series(mask))
-    x = training_matrix(df, state, mask, y, classes=classes, groups=groups, seed=spec["seed"])
+    if x is None:
+        x = training_matrix(df, state, mask, y, classes=classes, groups=groups, seed=spec["seed"])
+    if made is not None and x.size <= KEPT_CELLS:
+        made[alike] = state, x
 
     def inner(k: int) -> list:
         return inner_folds(df, spec, mask, k)
@@ -2421,8 +2459,11 @@ def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndar
             if spec["task"] == "classification" and len(np.unique(y[learn])) < 2:
                 continue
             here, there = (np.isin(np.arange(df.height), places[rows]) for rows in (learn, check))
+            made, seen = {}, {}
             try:
-                parts = [_answer(_fit_part(df, sub, here), sub, df, there)[0] for sub in subs]
+                parts = [
+                    _answer(_fit_part(df, sub, here, None, made), sub, df, there, seen)[0] for sub in subs
+                ]
             except PipelineError as error:
                 if error.code != "too_few_rows":
                     raise
@@ -2433,9 +2474,9 @@ def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndar
             shares = _shares(np.concatenate(answers), np.concatenate(used), spec)
         else:
             notes.append("There were too few rows to learn the shares, so every model counts the same.")
-    members = []
+    members, made = [], {}
     for sub, share in zip(subs, shares, strict=True):
-        part = _fit_part(df, sub, mask)
+        part = _fit_part(df, sub, mask, None, made)
         members.append({"name": sub["model"], "share": float(share), **part})
         label = MODELS[sub["model"]]["label"]
         notes += [f"{label}: {n}" for n in part["model"]["notes"]]
@@ -2492,8 +2533,12 @@ def fit_pipeline(
     return {"format": FORMAT, "spec": spec, **_fit_part(df, spec, mask, state)}
 
 
-def _answer(part: dict, spec: dict, df: pl.DataFrame, mask: np.ndarray | None = None):
-    """What a fitted model says, before a log target is turned back. Also reports unseen labels."""
+def _answer(
+    part: dict, spec: dict, df: pl.DataFrame, mask: np.ndarray | None = None, made: dict | None = None
+):
+    """What a fitted model says, before a log target is turned back. Also reports unseen labels.
+
+    `made` holds the prepared rows of these same rows, for the next model with the very same preparation."""
     model = part["model"]
     if model["kind"] == "stack":
         total, unseen = 0.0, {}
@@ -2501,7 +2546,10 @@ def _answer(part: dict, spec: dict, df: pl.DataFrame, mask: np.ndarray | None = 
             values, new = _answer(member, spec, df, mask)
             total, unseen = total + member["share"] * values, unseen | new
         return total, unseen
-    x, unseen = apply_prep(df, part["prep"], mask)
+    ready = (made or {}).get(id(part["prep"]))
+    x, unseen = ready[1:] if ready else apply_prep(df, part["prep"], mask)
+    if made is not None and x.size <= KEPT_CELLS:
+        made[id(part["prep"])] = part["prep"], x, unseen  # with the preparation, so that its id stays taken
     if is_multiclass(spec):
         out = np.zeros((x.shape[0], len(spec["classes"])))
         out[:, model["seen"]] = predict_model(model, x)
@@ -2556,9 +2604,11 @@ def _score_classes(actual: np.ndarray, predicted: np.ndarray) -> dict[str, float
 
 
 def score_metrics(
-    actual: np.ndarray, predicted: np.ndarray, task: str, threshold: float = 0.5
+    actual: np.ndarray, predicted: np.ndarray, task: str, threshold: float = 0.5, only: str | None = None
 ) -> dict[str, float]:
-    """`actual` is 0/1 for two classes, a class number for more, and the original value for regression."""
+    """`actual` is 0/1 for two classes, a class number for more, and the original value for regression.
+
+    With `only`, scores that take long are left out when they are not the one asked for."""
     if predicted.ndim == 2:
         return _score_classes(actual, predicted)
     from sklearn import metrics as m
@@ -2575,9 +2625,15 @@ def score_metrics(
                 np.sqrt(np.mean((np.log1p(actual) - np.log1p(np.maximum(predicted, 0))) ** 2))
             )
         return out
+    chance = np.clip(predicted, 1e-15, 1 - 1e-15)
+    if only == "log_loss":
+        return {only: float(m.log_loss(actual, chance, labels=[0, 1]))}
+    if only in ("roc_auc", "pr_auc"):
+        rank = m.roc_auc_score if only == "roc_auc" else m.average_precision_score
+        return {only: float(rank(actual, predicted))}
     label = (predicted >= threshold).astype(float)
     out = {
-        "log_loss": float(m.log_loss(actual, np.clip(predicted, 1e-15, 1 - 1e-15), labels=[0, 1])),
+        "log_loss": float(m.log_loss(actual, chance, labels=[0, 1])),
         "brier": float(np.mean((actual - predicted) ** 2)),
         "accuracy": float(np.mean(actual == label)),
         "precision": float(m.precision_score(actual, label, zero_division=0)),
@@ -2596,30 +2652,48 @@ HIGHER_IS_BETTER = {
 }
 
 
-def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None, learned: dict | None = None, on_member=None):
+def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None = None) -> dict:
+    """Fit one fold and answer its validation rows. `state` is a preparation learned from the same rows before.
+
+    For a stack, `members` holds the share of each member and what it says alone."""
+    train, valid = fold_masks(df[FOLD].to_numpy(), spec["split"])[number]
+    fitted = fit_pipeline(df, spec, train, state)
+    members, answers, made = [], None, {}
+    for member in fitted["model"].get("members", []):
+        values = _answer(member, spec, df, valid, made)[0]
+        answers = (0.0 if answers is None else answers) + member["share"] * values
+        members.append((member["share"], decode(values, spec)))
+    if answers is None:
+        answers = _answer(fitted, spec, df, valid)[0]
+    return {"fitted": fitted, "prep": fitted["prep"], "answers": decode(answers, spec), "members": members}
+
+
+def cross_validate(
+    df: pl.DataFrame, spec: dict, on_fold=None, learned: dict | None = None, on_member=None, results=None
+):
     """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit.
 
     `learned` collects the preparation of each fold. Pass it again to try other model settings faster.
     For a stack, `on_member(fold, number, rows, share, predictions)` also gets what each member said.
+    `results` gives what `fit_fold` found for each fold, when the folds are computed elsewhere.
     """
     learned = {} if learned is None else learned
     masks = fold_masks(df[FOLD].to_numpy(), spec["split"])
     raw_target = df[spec["target"]]
     actual = encode_target(raw_target, {**spec, "log_target": False})
     oof = np.full((df.height, len(spec["classes"])) if is_multiclass(spec) else df.height, np.nan)
-    scores, fitted = [], None
-    for number, (train, valid) in enumerate(masks):
-        fitted = fit_pipeline(df, spec, train, learned.get(number))
-        learned[number] = fitted["prep"]
-        oof[valid], _ = predict_pipeline(fitted, df, valid)
+    scores, found = [], {}
+    for number, (_, valid) in enumerate(masks):
+        found = next(results) if results else fit_fold(df, spec, number, learned.get(number))
+        learned[number] = found["prep"]
+        oof[valid] = found["answers"]
         scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"]))
         if on_member:
-            for i, alone in enumerate(members_of(fitted)):
-                share = fitted["model"]["members"][i]["share"]
-                on_member(number, i, valid, share, predict_pipeline(alone, df, valid)[0])
+            for i, (share, predicted) in enumerate(found["members"]):
+                on_member(number, i, valid, share, predicted)
         if on_fold:
             on_fold(number + 1, len(masks))
-    return scores, oof, actual, fitted
+    return scores, oof, actual, found["fitted"]
 
 
 def predicted_labels(values: np.ndarray, spec: dict) -> pl.Series:

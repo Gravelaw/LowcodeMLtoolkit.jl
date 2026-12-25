@@ -1,0 +1,109 @@
+"""What a model says about the same rows when some of their input columns change."""
+
+from __future__ import annotations
+
+import numpy as np
+import polars as pl
+
+from . import portable as core
+
+BLOCK_CELLS = 10_000_000  # cells of the model matrix that are answered at once
+
+
+class Answers:
+    """A fitted pipeline with some rows that are already prepared.
+
+    Asking again with other values in a few columns only prepares those columns again. The answers are the ones
+    `portable.predict_pipeline` gives for the changed rows; only for a neural network the last digits can differ,
+    because here its many rows are multiplied in one go.
+    """
+
+    def __init__(self, fitted: dict, rows: pl.DataFrame):
+        self.spec, self.rows = fitted["spec"], rows
+        members = fitted["model"].get("members")
+        self.shares = [m["share"] for m in members] if members else None
+        self.parts = [_Part(p, rows) for p in core.members_of(fitted) or [fitted]]
+        self._usual = [self._said(p, p.x) for p in self.parts]
+        self.usual = self._together(self._usual)
+
+    def with_other(self, columns: list[pl.DataFrame]) -> list[np.ndarray]:
+        """The answers for each of these tables, which hold new values for the same few columns."""
+        said = [self._changed(p, usual, columns) for p, usual in zip(self.parts, self._usual, strict=True)]
+        return [self._together(list(values)) for values in zip(*said, strict=True)]
+
+    def _changed(self, part: _Part, usual: np.ndarray, columns: list[pl.DataFrame]) -> list[np.ndarray]:
+        places, entries, others = part.touched(set(columns[0].columns))
+        if not places:
+            return [usual] * len(columns)
+        height, out = len(part.x), []
+        at_once = max(1, BLOCK_CELLS // max(part.x.size, 1))
+        for i in range(0, len(columns), at_once):
+            some = columns[i : i + at_once]
+            block = np.concatenate([part.x] * len(some))
+            for k, table in enumerate(some):
+                table = table.with_columns(self.rows[c] for c in others)
+                block[k * height : (k + 1) * height, places] = core.apply_prep(table, entries)[0]
+            out += np.split(self._said(part, block), len(some))
+        return out
+
+    def _said(self, part: _Part, x: np.ndarray) -> np.ndarray:
+        model = part.model
+        values = _network(model, x) if model["kind"] == "network" else core.predict_model(model, x)
+        if not core.is_multiclass(self.spec):
+            return values
+        out = np.zeros((len(x), len(self.spec["classes"])))
+        out[:, model["seen"]] = values
+        return out
+
+    def _together(self, values: list[np.ndarray]) -> np.ndarray:
+        if self.shares is None:
+            return core.decode(values[0], self.spec)
+        total = 0.0
+        for share, said in zip(self.shares, values, strict=True):
+            total = total + share * said
+        return core.decode(total, self.spec)
+
+
+class _Part:
+    """One model, its prepared rows, and which columns of the matrix come from which input."""
+
+    def __init__(self, fitted: dict, rows: pl.DataFrame):
+        self.model, self.prep = fitted["model"], fitted["prep"]
+        self.x = core.apply_prep(rows, self.prep)[0]
+        self.places = core.matrix_columns(self.prep)
+        self.used = np.ones(self.x.shape[1], dtype=bool)
+        if self.model["kind"] in ("lightgbm", "random_forest"):
+            splits = [b.feature_importance("split") for b in core.load_boosters(self.model, self.x.shape[1])]
+            self.used = np.sum(splits, axis=0) > 0
+
+    def touched(self, columns: set[str]) -> tuple[list[int], list[dict], list[str]]:
+        """Matrix columns that depend on these inputs, the entries of the preparation that make them, and the
+        other inputs those need. Nothing when the model never looks at them."""
+        hit = [s["kind"] not in ("empty", "dropped") and bool(_inputs(s) & columns) for s in self.prep]
+        places = [j for h, at in zip(hit, self.places, strict=True) if h for j in at]
+        if not self.used[places].any():
+            return [], [], []
+        mixed = [_inputs(s) for h, s in zip(hit, self.prep, strict=True) if h and "of" in s]
+        needed = set().union(*mixed) - columns
+        entries = [
+            s if h else {**s, "hidden": True, "flag": False}  # read for a mixture, without a place of its own
+            for h, s in zip(hit, self.prep, strict=True)
+            if h or (s["kind"] == "number" and s["name"] in needed)
+        ]
+        return places, entries, sorted(needed)
+
+
+def _inputs(entry: dict) -> set[str]:
+    return set(entry["of"]) if "of" in entry else {entry["name"]}
+
+
+def _network(model: dict, x: np.ndarray) -> np.ndarray:
+    from threadpoolctl import threadpool_limits
+
+    with threadpool_limits(1):  # their number would change the last digits
+        for i, layer in enumerate(model["layers"]):
+            x = x @ np.array(layer["weights"], np.float64) + np.array(layer["start"], np.float64)
+            if i < len(model["layers"]) - 1:
+                x = np.maximum(x, 0.0)
+    out = core._linked(x, model["link"])
+    return out if model["link"] == "softmax" else out[:, 0]
