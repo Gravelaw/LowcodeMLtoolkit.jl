@@ -1,15 +1,33 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
 import { ApiError, button, checkbox, empty, field, fold, form, h, input, notice, num, plural, problem, s, section, select, split, step, table, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
+import { diagram } from "./diagram.js";
 import { sqlFrom } from "./pages-sql.js";
 
 const WORDS = { average: "average", total: "total", lowest: "lowest", highest: "highest", median: "median", spread: "spread (SD)", different: "how many different", most_common: "most common" };
-const LATER = { on: null, repeats: null, measures: null, columns: null, loose: false };
+/** What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. It is not part of the recipe. */
+const LATER = { on: null, repeats: null, measures: null, columns: null, loose: false, auto: false };
+const LINK = { to: null, keep: "all", ...LATER };
+const ALIKE = 0.7; // as in combine.py: tables of one kind share this part of their columns
+/** Also reads a combination that was saved when it could have only one link. */
+const linksOf = ({ how, base, tables, links, alike, ...link }) => (how === "rows" ? [] : links ?? [{ to: null, ...link, tables }]).map((l) => ({ ...LINK, ...l }));
+const SAMPLE = { how: "first", rows: 100, seed: 0, column: null, values: [] }, FEWEST = 100, MOST = 10000, PAGE = 100;
 // What was chosen stays while the app is open, also when the page is drawn anew.
 const drafts = new Map();
 
 const plainNumber = (v) => (v == null ? h("i", null, "missing") : Number.isInteger(v) ? String(v) : num(v)); // ids and years are not amounts
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+/** Many rows, a page at a time, because a browser is slow with thousands of them at once. */
+function pages(columns, rows, label) {
+  const box = h("div"), from = (at) => {
+    const last = Math.min(at + PAGE, rows.length);
+    box.replaceChildren(table(columns, rows.slice(at, last), { label }), ...(rows.length > PAGE ? [h("div", { class: "row" },
+      button("Back", () => from(at - PAGE), "", { disabled: at === 0 }), h("span", { role: "status" }, `Rows ${num(at + 1)} to ${num(last)} of ${num(rows.length)}`), button("Next", () => from(last), "", { disabled: last === rows.length }))] : []));
+  };
+  from(0);
+  return box;
+}
 
 /** Two small tables and what becomes of them. */
 function picture(how) {
@@ -27,33 +45,68 @@ export function combinePage(app) {
   const from = tables[app.query.from]?.options.combine ? app.query.from : null;
   const under = (app.query.under ?? "").split(",").filter((n) => tables[n]); // files that were just added together
   const key = JSON.stringify([app.id, from, under]);
+  const inUse = (one) => (one.how === "rows" ? one.tables : [one.base, ...one.links.flatMap((l) => l.tables)]);
   let state = drafts.get(key);
-  if (!state || [state.base, ...state.tables].some((n) => n && !tables[n])) {
+  if (!state || inUse(state).some((n) => !tables[n])) {
     const base = names.includes(app.query.table) ? app.query.table : names[0];
-    state = { how: "columns", keep: "all", base, tables: names.length === 2 ? names.filter((n) => n !== base) : [], ...LATER, ...(under.length > 1 ? { how: "rows", tables: under } : {}), ...(from ? tables[from].options.combine : {}) };
-    if (from && [state.base, ...state.tables].some((n) => n && !tables[n])) state = { ...state, base: names[0], tables: [], ...LATER };
+    const links = names.length === 2 ? [{ ...LINK, tables: names.filter((n) => n !== base) }] : [];
+    const fresh = { how: "columns", base, tables: [], links, sample: SAMPLE, picked: 0 };
+    state = under.length > 1 ? { ...fresh, how: "rows", tables: under } : fresh;
+    const made = from && tables[from].options.combine;
+    if (made) state = { ...fresh, how: made.how, base: made.base ?? base, tables: made.how === "rows" ? made.tables : [], links: linksOf(made) };
+    if (inUse(state).some((n) => !tables[n])) state = { ...fresh, links: [] };
     drafts.set(key, state);
-  } else if (!from && app.query.table && tables[app.query.table] && state.base !== app.query.table && !state.tables.length) state.base = app.query.table;
+  } else if (!from && app.query.table && tables[app.query.table] && state.base !== app.query.table && !state.links.length) state.base = app.query.table;
 
-  const pick = h("div", { class: "form" }), match = h("div", { class: "form" }), status = h("div", { role: "status", class: "working" }), answer = h("div", { class: "says" }), adding = h("div"), first = h("div", { class: "says" }), keepAs = h("div", { class: "part" });
-  const complete = () => (state.how === "rows" ? state.tables.length > 1 : state.base && state.tables.length > 0);
+  const pick = h("div", { class: "form" }), match = h("div", { class: "form" }), status = h("div", { role: "status", class: "working" }), answer = h("div", { class: "says" }), drawing = h("div"), adding = h("div", { class: "says" }), trying = h("div"), first = h("div", { class: "says" }), keepAs = h("div", { class: "part" });
+  const complete = () => (state.how === "rows" ? state.tables.length > 1 : state.links.length > 0);
   const columnsOf = (name) => [...Object.keys(tables[name].types), ...tables[name].derived].map((c) => c.toLowerCase()).sort().join("\n");
 
-  const recipe = () => ({ ...state, base: state.how === "rows" ? null : state.base });
+  const own = (name) => [...Object.keys(tables[name].types), ...tables[name].derived];
+  const recipe = () => (state.how === "rows" ? { how: "rows", tables: state.tables } : { base: state.base, links: state.links.map(({ auto, ...link }) => link) });
+  /** The link whose settings are shown, and what is known about it. */
+  const chosen = () => state.links[state.picked], facts = () => found?.links?.[state.picked];
+  /** What hangs on each table, so that a change can be seen. */
+  function passed() {
+    const behind = (l) => state.links.filter((x) => x !== l && x.on?.length && l.tables.includes(x.to)).map((x) => [x.tables, x.on, x.keep, x.repeats, x.measures, x.columns, behind(x)]);
+    return new Map(state.links.map((l) => [l.tables[0], JSON.stringify(behind(l))]));
+  }
+  const holder = (name) => state.links.find((l) => l.tables.includes(name));
+
+  /** The rows to show. Until a value is typed, these are the first ones. */
+  const wanted = () => {
+    const { how, rows, seed, column, values } = state.sample;
+    return how !== "chosen" ? { how, rows, seed } : values.length ? { how, rows, column, values } : { how: "first", rows };
+  };
 
   // ---- asking for the result, again after every change
 
   let asked = 0, timer = null, stop = null, found = null, typed = null;
   /** `anew`: the tables or the match changed, so the choices below them are suggested again. */
   function change(update, anew = false) {
+    const before = passed();
     Object.assign(state, update);
+    // The choices of a table can name columns that another one passes on to it. They change together.
+    const now = passed();
+    state.links = state.links.map((l) => ((l.measures || l.columns) && before.get(l.tables[0]) !== now.get(l.tables[0]) ? { ...l, renew: true } : l));
+    state.picked = Math.max(0, Math.min(state.picked, state.links.length - 1));
     if (anew) {
       found = null;
       drawMatch();
       adding.replaceChildren();
+      trying.replaceChildren();
     }
     look(anew ? 150 : 500);
+    drawDiagram();
   }
+  /** Change the link that is shown. */
+  const relink = (update, anew = false) => change({ links: state.links.with(state.picked, { ...chosen(), ...update }) }, anew);
+  /** Reports on a job, and cancels it when something newer was asked for. */
+  const saying = (mine) => (text, cancel) => {
+    if (mine !== asked) return cancel?.();
+    stop = cancel;
+    status.replaceChildren(...(text ? [h("p", { class: "stage" }, `${text}…`)] : []));
+  };
   function look(wait = 0) {
     const mine = ++asked;
     clearTimeout(timer);
@@ -64,27 +117,27 @@ export function combinePage(app) {
     if (!complete()) {
       status.replaceChildren();
       first.replaceChildren();
+      trying.replaceChildren();
       for (const node of [answer, first]) node.style.opacity = 1;
-      answer.replaceChildren(empty(state.how === "rows" ? "Which tables belong under each other?" : "Which table has the other columns?", h("p", null, state.how === "rows" ? "Tick the tables that hold the same kind of rows, such as one file per year." : `Tick the table whose columns you want to add to ${state.base}. You will see the result here before anything is saved.`)));
+      answer.replaceChildren(empty(state.how === "rows" ? "Which tables belong under each other?" : "Which table has the other columns?", h("p", null, state.how === "rows" ? "Tick the tables that hold the same kind of rows, such as one file per year." : `Tick the tables whose columns you want to add to ${state.base}. You will see the result here before anything is saved.`)));
       return;
     }
     for (const node of [answer, first]) node.style.opacity = 0.45;
     timer = setTimeout(async () => {
-      const say = (text, cancel) => {
-        if (mine !== asked) return cancel?.();
-        stop = cancel;
-        status.replaceChildren(...(text ? [h("p", { class: "stage" }, `${text}…`)] : []));
-      };
+      const say = saying(mine);
       say("Working out the result");
       try {
-        const result = await app.run("combine", recipe(), "Combine tables", { say, always: true });
+        const result = await app.run("combine", { ...recipe(), sample: wanted() }, "Combine tables", { say, always: true });
         if (mine !== asked) return;
         if (!result) return;
         found = result;
-        const guessed = !state.on || !state.repeats;
-        Object.assign(state, result.recipe, { base: state.base });
+        const guessed = state.links.some((l) => !l.on || (l.on.length && !l.repeats));
+        if (state.how === "columns") state.links = linksOf(result.recipe).map((l, i) => ({ ...l, auto: result.links[i].suggested || state.links[i].auto }));
         if (guessed || !match.querySelector("select")) drawMatch();
         if (guessed || !adding.children.length) drawAdding();
+        drawDiagram();
+        if (!result.ready) trying.replaceChildren();
+        else if (!trying.children.length) drawTrying();
         answer.replaceChildren(...shown().flat());
         first.replaceChildren(...preview());
       } catch (error) {
@@ -102,67 +155,189 @@ export function combinePage(app) {
     }, wait);
   }
 
+  /** The same combination for other rows. Nothing is counted again, so this is quicker than `look`. */
+  async function again() {
+    if (!found?.ready) return look(150);
+    const mine = ++asked, now = found;
+    clearTimeout(timer);
+    stop?.();
+    first.style.opacity = 0.45;
+    const say = saying(mine);
+    say("Working out the sample");
+    try {
+      const result = await app.run("combine_sample", { ...recipe(), sample: wanted() }, "Show other rows", { say, always: true });
+      if (mine !== asked || !result) return;
+      now.preview = result;
+      first.replaceChildren(...preview());
+    } catch (error) {
+      if (mine === asked) first.replaceChildren(problem(error));
+    } finally {
+      if (mine === asked) {
+        stop = null;
+        status.replaceChildren();
+        first.style.opacity = 1;
+      }
+    }
+  }
+
   // ---- left: the choices
 
   const radios = (name, value, options, onchange) => h("fieldset", { "aria-label": name }, options.map(([k, label]) => tick(label, h("input", { type: "radio", name, checked: k === value, onchange: () => onchange(k) }))));
 
+  /** Whether two tables hold the same kind of rows, such as a file per year. */
+  function alike(a, b) {
+    const [x, y] = [a, b].map((n) => new Set(own(n).map((c) => c.toLowerCase())));
+    return [...x].filter((c) => y.has(c)).length >= ALIKE * Math.max(x.size, y.size);
+  }
+  function add(name) {
+    const at = state.links.findIndex((l) => alike(l.tables[0], name));
+    if (at < 0) return change({ links: [...state.links, { ...LINK, tables: [name] }], picked: state.links.length }, true);
+    // What was chosen for one year still holds when another year is added, except that a match can now have several rows.
+    const link = state.links[at];
+    change({ links: state.links.with(at, { ...link, tables: names.filter((n) => n === name || link.tables.includes(n)), repeats: link.repeats === "each" ? null : link.repeats }), picked: at }, true);
+  }
+  function remove(name) {
+    const links = state.links.map((l) => ({ ...l, tables: l.tables.filter((n) => n !== name) })).filter((l) => l.tables.length);
+    const there = (n) => n === state.base || links.some((l) => l.tables.includes(n));
+    // A column can be gone with its table, so the choices that name columns are suggested again.
+    change({ links: links.map((l) => {
+      const old = holder(l.tables[0]);
+      if (l.to === name && !there(name)) return { ...l, ...LATER, to: holder(name).tables.find((n) => n !== name) ?? null };
+      return old.tables.length === l.tables.length ? l : { ...l, ...LATER };
+    }) }, true);
+  }
+
   function drawPick() {
-    const others = names.filter((n) => n !== from && (state.how === "rows" || n !== state.base));
-    const alike = state.tables.length ? others.filter((n) => !state.tables.includes(n) && columnsOf(n) === columnsOf(state.tables[0])) : [];
-    const chosen = (list) => {
-      // What was chosen for one year still holds when another year is added.
-      const there = new Set(list.flatMap((n) => columnsOf(n).split("\n")));
-      const used = [...(state.on ?? []).map(([, b]) => b), ...Object.keys(state.measures ?? {}), ...(state.columns ?? [])];
-      const fits = state.on?.length && list.length && used.every((c) => there.has(c.toLowerCase()));
-      const summary = fits && state.repeats === "each" ? { repeats: null } : {}; // more tables can mean several rows for one match
-      change(fits ? { tables: list, ...summary } : { tables: list, ...LATER }, true);
+    const wide = state.how === "columns", others = names.filter((n) => n !== from && (!wide || n !== state.base));
+    const used = wide ? state.links.flatMap((l) => l.tables) : state.tables;
+    const group = wide ? chosen()?.tables ?? [] : state.tables;
+    const same = group.length ? others.filter((n) => !used.includes(n) && columnsOf(n) === columnsOf(group[0])) : [];
+    const toggle = (list, on) => {
+      if (wide) for (const n of list) on ? add(n) : remove(n);
+      else change({ tables: others.filter((n) => (list.includes(n) ? on : used.includes(n))) }, true);
       drawPick();
     };
-    pick.replaceChildren(
-      state.how === "columns" && field("Start from", select(names.filter((n) => n !== from), state.base, (base) => {
-        change({ base, tables: state.tables.filter((n) => n !== base), ...LATER }, true);
+    const stacked = state.links.filter((l) => l.tables.length > 1);
+    pick.replaceChildren(...[
+      wide && field("Start from", select(names.filter((n) => n !== from), state.base, (base) => {
+        const rest = state.links.map((l) => l.tables.filter((n) => n !== base)).filter((list) => list.length);
+        change({ base, links: rest.map((list) => ({ ...LINK, tables: list })), sample: { ...state.sample, column: null, values: [] } }, true);
         drawPick();
       }), "Its rows are the rows of the result."),
-      h("fieldset", null, h("legend", null, state.how === "columns" ? "Add columns from" : "Put under each other"),
-        others.map((n) => tick([n, h("small", null, ` ${plural(tables[n].rows, "row")}`)], checkbox(state.tables.includes(n), { onchange: (e) => chosen(others.filter((o) => (o === n ? e.target.checked : state.tables.includes(o)))) })))),
-      alike.length > 0 && h("div", { class: "form" }, h("small", null, `${joined(alike)} ${alike.length === 1 ? "has" : "have"} the same columns as ${state.tables[0]}.`), button(`Use ${alike.length === 1 ? "it" : "them"} too`, () => chosen(others.filter((n) => state.tables.includes(n) || alike.includes(n))), "text")),
-      state.how === "columns" && state.tables.length > 1 && h("small", null, "They are put under each other first, then matched."));
-    for (const node of [...pick.childNodes]) if (node.nodeType === 3) node.remove(); // "false" of a part that is not shown
+      h("fieldset", null, h("legend", null, wide ? "Add columns from" : "Put under each other"),
+        others.map((n) => tick([n, h("small", null, ` ${plural(tables[n].rows, "row")}`)], checkbox(used.includes(n), { onchange: (e) => toggle([n], e.target.checked) })))),
+      same.length > 0 && h("div", { class: "form" }, h("small", null, `${joined(same)} ${same.length === 1 ? "has" : "have"} the same columns as ${group[0]}.`), button(`Use ${same.length === 1 ? "it" : "them"} too`, () => toggle(same, true), "text")),
+      ...(wide ? stacked : []).map((l) => h("div", { class: "form" }, h("small", null, `${joined(l.tables)} hold the same kind of rows, so they are put under each other first.`), button("Add them separately", () => {
+        change({ links: state.links.flatMap((x) => (x === l ? l.tables.map((n) => ({ ...LINK, to: l.to, tables: [n] })) : [x])) }, true);
+        drawPick();
+      }, "text"))),
+    ].filter(Boolean));
+  }
+
+  /** The table or group with this name in the diagram. */
+  const boxOf = (name) => (name == null || name === state.base ? state.base : holder(name)?.tables[0]);
+  /** Whether `name` gets its place in the diagram through `other`. */
+  function below(name, other) {
+    for (let at = name, steps = 0; at !== state.base && steps <= state.links.length; steps++) {
+      const link = holder(at);
+      if (!link?.on?.length) return false;
+      at = boxOf(link.to);
+      if (at === other) return true;
+    }
+    return false;
+  }
+  /** A line between two columns. The table farther from the start gives its columns to the nearer one. */
+  function link(a, columnA, b, columnB) {
+    const linked = (n) => n === state.base || holder(n).on?.length > 0;
+    /** How far a table is from the start. One without a line is the farthest. */
+    const steps = (n, seen = 0) => (n === state.base ? 0 : !linked(n) || seen > state.links.length ? Infinity : 1 + steps(boxOf(holder(n).to), seen + 1));
+    const beside = (n, other) => n !== state.base && linked(n) && boxOf(holder(n).to) === other;
+    // Whether b gives its columns to a. Tables that are linked already keep their direction, otherwise the far one moves.
+    const hangs = beside(b, a) || (!beside(a, b) && b !== state.base && (a === state.base || steps(b) > steps(a)));
+    const [near, far, pair] = hangs ? [a, b, [columnA, columnB]] : [b, a, [columnB, columnA]];
+    const at = state.links.indexOf(holder(far)), old = state.links[at];
+    // A second line narrows the match down. A line at a column that has one, or beside a suggested one, replaces it.
+    const more = old.on?.length && !old.auto && boxOf(old.to) === near && !old.on.some(([x, y]) => x === pair[0] || y === pair[1]);
+    change({ links: state.links.with(at, { ...old, ...LATER, loose: old.loose, to: near, on: more ? [...old.on, pair] : [pair] }), picked: at }, true);
+    drawPick();
+  }
+  const board = diagram({
+    pick(name) {
+      state.picked = state.links.indexOf(holder(name));
+      drawPick();
+      drawMatch();
+      drawAdding();
+      drawDiagram();
+      if (found) answer.replaceChildren(...shown().flat());
+    },
+    link,
+    unlink(name, at) {
+      const i = state.links.indexOf(holder(name)), old = state.links[i];
+      change({ links: state.links.with(i, { ...old, ...LATER, loose: old.loose, on: old.on.toSpliced(at, 1) }), picked: i }, true);
+    },
+  });
+  function drawDiagram() {
+    if (state.how === "rows" || !complete()) return drawing.replaceChildren();
+    if (!drawing.children.length) drawing.append(section("How the tables belong together", null, board.node));
+    const words = (i) => {
+      const { left } = found?.links?.[i] ?? {};
+      if (!left) return "…";
+      return left.matched === 0 ? "none match" : left.matched === left.rows ? "all match" : `${left.matched < 0.01 * left.rows ? "under 1" : Math.floor((100 * left.matched) / left.rows)}% match`;
+    };
+    board.draw({
+      boxes: [{ key: state.base, title: state.base, rows: tables[state.base].rows, columns: own(state.base) }, ...state.links.map((l) => ({
+        key: l.tables[0], title: joined(l.tables), rows: l.tables.reduce((sum, n) => sum + tables[n].rows, 0), columns: [...new Set(l.tables.flatMap(own))],
+      }))],
+      links: state.links.map((l, i) => ({ key: l.tables[0], to: boxOf(l.to), pairs: l.on ?? [], words: words(i), more: found?.links?.[i]?.sentence, bad: found?.links?.[i]?.left?.matched === 0 })),
+      picked: chosen()?.tables[0],
+    });
   }
 
   function drawMatch() {
     if (state.how === "rows") return match.replaceChildren();
-    if (!found?.options) return match.replaceChildren(h("div", { class: "part" }, step(3, "Match rows"), h("small", null, "The columns that belong together are suggested once you tick a table.")));
-    const { left, right, other } = found.options;
-    const pairs = state.on?.length ? state.on : [["", ""]];
+    const info = facts(), now = chosen();
+    if (!info) return match.replaceChildren(h("div", { class: "part" }, step(3, "Match rows"), h("small", null, "The columns that belong together are suggested once you tick a table.")));
+    const near = boxOf(now.to), far = info.other, left = info.options.left, right = Object.fromEntries(info.own.map((c) => [c, info.options.right[c]]));
+    const pairs = now.on?.length ? now.on : [["", ""]];
     const drawn = (on) => {
       const full = on.filter(([a, b]) => a && b);
-      hint.textContent = `Left: ${state.base}. Right: ${other}.`;
-      if (full.length) change({ on: full, repeats: null, measures: null, columns: null }, false);
-      const again = found;
-      found = again ?? { options: { left, right, other } };
+      hint.textContent = `Left: ${near}. Right: ${far}.`;
+      if (full.length) {
+        relink({ ...LATER, loose: now.loose, to: near, on: full });
+        adding.replaceChildren();
+      }
       pairsBox.replaceChildren(...rows(on));
-      found = again;
     };
     const rows = (on) => [on.map(([a, b], i) => h("div", { class: "match" },
-      select([["", "Choose…"], ...Object.keys(left)], a, (v) => drawn(on.with(i, [v, b || (v in right ? v : "")])), { "aria-label": `Column of ${state.base}, match ${i + 1}` }), h("span", null, "="),
-      select([["", "Choose…"], ...Object.keys(right)], b, (v) => drawn(on.with(i, [a || (v in left ? v : ""), v])), { "aria-label": `Column of ${other}, match ${i + 1}` }),
+      select([["", "Choose…"], ...Object.keys(left)], a, (v) => drawn(on.with(i, [v, b || (v in right ? v : "")])), { "aria-label": `Column of ${near}, match ${i + 1}` }), h("span", null, "="),
+      select([["", "Choose…"], ...Object.keys(right)], b, (v) => drawn(on.with(i, [a || (v in left ? v : ""), v])), { "aria-label": `Column of ${far}, match ${i + 1}` }),
       on.length > 1 && button("Remove", () => drawn(on.toSpliced(i, 1)), "text", { "aria-label": `Remove match ${i + 1}` }))),
     button("+ Also match on…", () => pairsBox.replaceChildren(...rows([...on, ["", ""]]).flat()), "text")].flat();
     const pairsBox = h("div", { class: "form" }, rows(pairs));
     const text = pairs.some(([a, b]) => left[a] === "text" && right[b] === "text");
-    const hint = h("small", null, `Left: ${state.base}. Right: ${other}. ${found.ready && found.suggested ? "Suggested, because the names and values fit. Change it if it is wrong." : ""}`);
-    const parts = [h("div", { class: "part" }, step(3, "Match rows where"), hint, pairsBox,
-      text && tick("Ignore capitals and spaces", checkbox(state.loose, { onchange: (e) => change({ loose: e.target.checked }) })))];
-    if (found.ready) {
+    const hint = h("small", null, `Left: ${near}. Right: ${far}. ${info.linked && now.auto ? "Suggested, because the names and values fit. Change it if it is wrong." : ""}`);
+    const nears = [state.base, ...state.links.filter((l) => l !== now && l.on?.length && !below(l.tables[0], now.tables[0])).map((l) => l.tables[0])];
+    const parts = [h("div", { class: "part" }, step(3, "Match rows where"),
+      state.links.length > 1 && field("Table to link", select(state.links.map((l) => [l.tables[0], joined(l.tables)]), now.tables[0], (n) => {
+        state.picked = state.links.indexOf(holder(n));
+        drawPick();
+        drawMatch();
+        drawAdding();
+        drawDiagram();
+        answer.replaceChildren(...shown().flat());
+      })),
+      nears.length > 1 && field("Link it to", select(nears, near, (to) => relink({ ...LATER, loose: now.loose, to }, true))),
+      hint, pairsBox,
+      text && tick("Ignore capitals and spaces", checkbox(now.loose, { onchange: (e) => relink({ loose: e.target.checked }) })))];
+    if (info.linked && info.left.matched) {
       const keys = joined(pairs.map(([a]) => a));
-      if (found.right.most > 1) parts.push(h("div", { class: "part" }, h("h3", null, "Several rows for one match"), h("small", null, `One ${keys} has up to ${num(found.right.most)} rows in ${other}.`),
-        radios("Several rows for one match", state.repeats, [["summary", ["Summarize them. No row is repeated.", h("br"), h("small", null, "Choose what to calculate on the right.")]], ["each", `Keep them all. Rows of ${state.base} are repeated.`]], (repeats) => {
+      if (info.right.most > 1) parts.push(h("div", { class: "part" }, h("h3", null, "Several rows for one match"), h("small", null, `One ${keys} has up to ${num(info.right.most)} rows in ${far}.`),
+        radios("Several rows for one match", now.repeats, [["summary", ["Summarize them. No row is repeated.", h("br"), h("small", null, "Choose what to calculate on the right.")]], ["each", `Keep them all. Rows of ${near} are repeated.`]], (repeats) => {
           adding.replaceChildren();
-          change({ repeats, measures: null, columns: null });
+          relink({ repeats, measures: null, columns: null });
         })));
-      parts.push(h("div", { class: "part" }, h("h3", null, `Rows of ${state.base} without a match`),
-        radios("Rows without a match", state.keep, [["all", "Keep them, with blanks"], ["matching", "Leave them out"]], (keep) => change({ keep }))));
+      parts.push(h("div", { class: "part" }, h("h3", null, `Rows of ${near} without a match`),
+        radios("Rows without a match", now.keep, [["all", "Keep them, with blanks"], ["matching", "Leave them out"]], (keep) => relink({ keep }))));
     }
     match.replaceChildren(...parts);
   }
@@ -174,7 +349,7 @@ export function combinePage(app) {
       words();
     } });
     const hint = h("small");
-    keepAs.replaceChildren(step(state.how === "rows" ? 3 : 4, "Save"), form("Save as table", async (say) => {
+    keepAs.replaceChildren(step(state.how === "rows" ? 3 : 4, "Save"), form("Save as a new table", async (say) => {
       if (!found) throw new ApiError({ title: "Wait until the new result is shown." });
       const result = await app.run("save_combine", { name: name.value, ...recipe() }, `Save ${name.value}`, { say, at: app.address("data", { table: name.value }) });
       if (!result) return;
@@ -184,13 +359,13 @@ export function combinePage(app) {
     }, field("Table name", name), hint));
     const words = () => {
       const replaces = name.value === from;
-      keepAs.querySelector("button.main").textContent = replaces ? `Replace ${from}` : "Save as table";
-      hint.textContent = replaces ? "Settings you made on it stay. Type another name to keep both." : "Your other tables stay as they are.";
+      keepAs.querySelector("button.main").textContent = replaces ? `Replace ${from}` : "Save as a new table";
+      hint.textContent = replaces ? `The table ${from} gets all ${plural(found.rows, "row")} of this result. Settings you made on it stay. Type another name to keep both.` : `This makes a new table with all ${plural(found.rows, "row")}, not only the sample. ${inUse(state).length > 3 ? "Your other tables" : joined(inUse(state))} stay as they are.`;
     };
     words();
   }
   function suggestion() {
-    const wanted = (state.how === "rows" ? `${found.label ?? state.tables[0]}_all` : `${state.base}_${found.options.other}`).replace(/[^A-Za-z0-9 _-]+/g, "_").slice(0, 60);
+    const wanted = (state.how === "rows" ? `${found.label ?? state.tables[0]}_all` : `${state.base}_${state.links.length > 1 ? "combined" : found.links[0].other}`).replace(/[^A-Za-z0-9 _-]+/g, "_").slice(0, 60);
     let name = wanted;
     for (let i = 2; tables[name]; i++) name = `${wanted}_${i}`;
     return name;
@@ -199,21 +374,21 @@ export function combinePage(app) {
   // ---- right: what the data says
 
   function shown() {
-    const keep = (extra) => app.keep({ title: `Combined: ${joined([state.base, ...state.tables].filter(Boolean))}`, text: found.sentence, scope: found.scope.note, notes: found.warnings, code: found.sql, ...extra });
-    const parts = [h("section", null, h("p", { class: "lead" }, found.sentence), found.warnings.map((w) => notice("warn", w, found.would_match > 0 && w.includes("if capitals") && button("Match them too", () => {
-      change({ loose: true });
+    const keep = (extra) => app.keep({ title: `Combined: ${joined(inUse(state))}`, text: found.sentence, scope: found.scope.note, notes: found.warnings, code: found.sql, ...extra });
+    const parts = [h("section", null, h("p", { class: "lead" }, found.sentence), found.warnings.map((w) => notice("warn", w, w.includes("if capitals") && button("Match them too", () => {
+      change({ links: state.links.map((l, i) => (found.links[i].would_match > 0 ? { ...l, loose: true } : l)) });
       match.replaceChildren();
     }, "text"))))];
     if (state.how === "rows") {
       const rows = found.tables.map((t) => ({ label: t.table, value: t.rows }));
       parts.push(chart({ title: "Rows from each table", keep, svg: bars("Rows from each table", rows), data: { columns: [{ key: "label", label: "table" }, { key: "value", label: "rows", num: true }], rows } }));
       if (found.partly.length) parts.push(fold("Columns that are not in every table", table([{ key: "column", label: "Column" }, { key: "missing", label: "Missing in", wrap: true }], found.partly.map((p) => ({ column: p.column, missing: joined(p.missing_in) })))));
-    } else if (found.left) {
-      const sides = [found.left, found.right];
+    } else if (facts()?.linked) {
+      const sides = [facts().left, facts().right];
       const blank = sides.some((x) => x.blank), title = "How many rows find a match";
       const kinds = [["Match", "--c1", "matched"], ["No match", "--c-rest", "alone"], ...(blank ? [["Nothing to match on", "--c2", "blank"]] : [])];
       const data = { columns: [{ key: "table" }, { key: "rows", num: true }, ...kinds.map(([label, , k]) => ({ key: k, label: label.toLowerCase(), num: true }))], rows: sides };
-      parts.push(section("What matches", null,
+      parts.push(section(state.links.length > 1 ? `What matches between ${sides[0].table} and ${sides[1].table}` : "What matches", null,
         chart({ title, keep, legend: legendOf(kinds), svg: shares(title, sides.map((x) => ({ label: x.table, total: x.rows, parts: kinds.map(([label, tone, k]) => ({ label, tone, value: x[k] })) }))), data }),
         h("div", null, sides.map((x) => x.examples.length > 0 && h("p", null, h("b", null, `Only in ${x.table}: `), `${joined(x.examples)}${x.keys - x.matched_keys > x.examples.length ? `, and ${num(x.keys - x.matched_keys - x.examples.length)} more` : ""}`)))));
     }
@@ -227,31 +402,67 @@ export function combinePage(app) {
         const number = rows.some((r) => typeof r[k] === "number");
         return { key: k, num: number, render: number && rows.every((r) => r[k] == null || Number.isInteger(r[k])) ? (r) => plainNumber(r[k]) : null };
       });
-      parts.push(section(rows.length < found.rows && state.how === "rows" ? "A few rows from each table" : rows.length < found.rows ? `The first ${num(rows.length)} rows of the result` : "The result", null, table(list, rows, { label: "Preview of the result" })));
+      parts.push(section("The result for these rows", null, h("p", null, found.preview.about), found.preview.notes.map((n) => notice("warn", n)), rows.length > 0 && pages(list, rows, "Preview of the result")));
       parts.push(fold("For experts: the SQL behind this", h("pre", null, found.sql), h("p", null, button("Change it as SQL", () => sqlFrom(app, found.sql), "text"))));
     }
     return parts;
   }
 
+  /** Which rows the preview shows. It is not drawn again while the result changes, so typing goes on. */
+  function drawTrying() {
+    const sample = state.sample, set = (update) => {
+      state.sample = { ...state.sample, ...update };
+      again();
+    };
+    const all = found.columns;
+    const rows = input(sample.rows, { type: "number", min: FEWEST, max: MOST, step: 1, onchange: () => {
+      rows.value = Math.min(MOST, Math.max(FEWEST, Math.round(Number(rows.value)) || FEWEST));
+      set({ rows: Number(rows.value) });
+    } });
+    const example = () => found?.preview?.rows.map((r) => r[column.value]).find((v) => v != null);
+    const hint = () => (values.placeholder = example() == null ? "" : `such as ${example()}`);
+    const column = select(all, all.includes(sample.column) ? sample.column : all[0], () => {
+      values.value = "";
+      hint();
+      set({ column: column.value, values: [] });
+    });
+    const values = h("textarea", { rows: 3, value: sample.values.join("\n"), onchange: () => set({ column: column.value, values: values.value.split("\n").map((v) => v.trim()).filter(Boolean) }) });
+    const looking = h("div", { class: "row" }, field("Column", column), field("Values, one per line", values), button("Show these rows", () => {}));
+    const other = button("Other random rows", () => set({ seed: state.sample.seed + 1 }));
+    const fit = (how) => {
+      looking.hidden = how !== "chosen";
+      other.hidden = how !== "random";
+      hint();
+    };
+    const what = state.how === "columns" ? `rows of ${state.base}` : "rows of each table";
+    trying.replaceChildren(section("Try it on a sample", null, h("p", null, h("small", null, "The sample is only for looking. The saved table gets all rows.")),
+      radios("Rows of the sample", sample.how, [["first", `The first ${what}`], ["random", `Random ${what}`], ["chosen", "Rows with certain values, such as a few names"]], (how) => {
+        fit(how);
+        set({ how });
+      }), looking, h("div", { class: "row" }, field("How many rows", rows, `From ${FEWEST} to ${num(MOST)}`), other)));
+    fit(sample.how);
+  }
+
   /** Which columns the other table gives. It stays on screen while the result is worked out again. */
   function drawAdding() {
-    if (state.how === "rows" || !found?.ready) return adding.replaceChildren();
-    const { right, fits, other } = found.options, used = new Set(state.on.map(([, b]) => b));
+    const info = facts(), now = chosen();
+    if (state.how === "rows" || !info?.linked || !info.left.matched) return adding.replaceChildren();
+    const { right, fits, other } = info.options, used = new Set(now.on.map(([, b]) => b));
     const columns = Object.keys(right).filter((c) => !used.has(c));
-    if (state.repeats === "summary") {
-      const measures = { ...state.measures }, all = Object.keys(WORDS);
+    if (now.repeats === "summary") {
+      const measures = { ...now.measures }, all = Object.keys(WORDS);
       const toggle = (c, m, on) => {
         const now = all.filter((x) => (x === m ? on : measures[c]?.includes(x)));
         now.length ? (measures[c] = now) : delete measures[c];
-        change({ measures: { ...measures } });
+        relink({ measures: { ...measures } });
       };
       adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column. The number of rows is always added.`)),
         table([{ key: "column", label: "Column" }, ...all.map((m) => ({ key: m, label: WORDS[m], render: (r) => fits[r.column].includes(m) ? checkbox(measures[r.column]?.includes(m), { "aria-label": `${WORDS[m]} of ${r.column}`, onchange: (e) => toggle(r.column, m, e.target.checked) }) : h("i", { "aria-hidden": "true" }, "–") }))], columns.map((column) => ({ column })), { label: `How to summarize ${other}` })));
     } else {
-      const chosen = new Set(state.columns ?? columns);
-      adding.replaceChildren(section(`Columns to add from ${other}`, null, h("fieldset", { class: "across", "aria-label": `Columns to add from ${other}` }, columns.map((c) => tick(c, checkbox(chosen.has(c), { onchange: (e) => {
-        e.target.checked ? chosen.add(c) : chosen.delete(c);
-        change({ columns: columns.filter((x) => chosen.has(x)) });
+      const ticked = new Set(now.columns ?? columns);
+      adding.replaceChildren(section(`Columns to add from ${other}`, null, h("fieldset", { class: "across", "aria-label": `Columns to add from ${other}` }, columns.map((c) => tick(c, checkbox(ticked.has(c), { onchange: (e) => {
+        e.target.checked ? ticked.add(c) : ticked.delete(c);
+        relink({ columns: columns.filter((x) => ticked.has(x)) });
       } }))))));
     }
   }
@@ -259,13 +470,14 @@ export function combinePage(app) {
   drawPick();
   drawMatch();
   look();
+  drawDiagram();
   return split([
     h("div", { class: "part" }, step(1, "What do you want?"), h("fieldset", { class: "form", "aria-label": "What do you want?" },
-      [["columns", "Add columns from another table", "The same people or things, with more facts about each"], ["rows", "Put tables under each other", "The same columns, with more rows: a file per year"]].map(([how, label, hint]) =>
+      [["columns", "Add columns from other tables", "The same people or things, with more facts about each"], ["rows", "Put tables under each other", "The same columns, with more rows: a file per year"]].map(([how, label, hint]) =>
         h("label", { class: "pick" }, h("input", { type: "radio", name: "how", checked: state.how === how, onchange: () => {
-          change({ how, base: state.base ?? names[0], tables: [], ...LATER }, true);
+          change({ how, tables: [], links: [], sample: { ...state.sample, column: null, values: [] } }, true);
           drawPick();
         } }), h("b", null, label), " ", h("small", null, hint), picture(how))))),
     h("div", { class: "part" }, step(2, "Which tables?"), pick), match, keepAs,
-  ], [status, answer, adding, first]);
+  ], [status, drawing, answer, adding, trying, first]);
 }

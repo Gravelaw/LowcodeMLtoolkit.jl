@@ -261,3 +261,197 @@ def test_an_id_of_every_row_is_not_summarized(tmp_path):
         "number_of_visits",
         "average_minutes",
     ]
+
+
+@pytest.mark.parametrize("options", [{}, {"repeats": "each"}, {"keep": "matching"}])
+def test_a_sample_is_a_part_of_the_saved_table(league, options):
+    league.combine("players", YEARS, save="all", **options)
+    saved = [tuple(r.values()) for r in data.json_rows(league.query('FROM "all"'))]
+    for sample in (
+        {"rows": 2},
+        {"rows": 2, "how": "random", "seed": 3},
+        {"rows": 5, "column": "name", "values": ["bo ", "Di"]},
+    ):
+        shown = league.combine("players", YEARS, sample=sample, **options)
+        again = combine.try_sample(league.store, sample, **shown["recipe"])
+        assert again == shown["preview"]
+        rows = [tuple(r.values()) for r in again["rows"]]
+        assert 0 < len(rows) <= sample["rows"] and set(rows) <= set(saved)
+
+
+def test_certain_rows_of_a_sample(league):
+    def look(values, column="name", **options):
+        sample = {"rows": 4, "column": column, "values": values}
+        return league.combine("players", YEARS, sample=sample, **options)["preview"]
+
+    found = look(["BO", "Di", "Zed"])
+    assert [r["name"] for r in found["rows"]] == ["Bo", "Di"]
+    assert found["about"].startswith("2 rows of players with BO or Di in name.")
+    assert found["notes"] == ["players has no Zed in name."]
+    left_out = look(["Bo", "Di"], keep="matching")
+    assert left_out["notes"] == ["Left out, because there is no match in track: Di."]
+    assert look(["Zed"])["rows"] == []
+    assert [r["nfl_id"] for r in look(["007", "x"], "nfl_id")["rows"]] == [7]
+    # Every value gets its turn, also if the first one alone would fill the sample.
+    turns = {"rows": 2, "column": "nfl_id", "values": [7, 8]}
+    rows = league.combine("track_2023", "players", sample=turns)["preview"]["rows"]
+    assert [r["nfl_id"] for r in rows] == [7, 8]
+
+
+def test_a_sample_of_tables_under_each_other(league):
+    found = league.stack(YEARS, sample={"rows": 4, "how": "random"})["preview"]
+    assert [r["from_table"] for r in found["rows"]] == ["track_2023"] * 2 + ["track_2024"] * 2
+    found = league.stack(YEARS, sample={"column": "nfl_id", "values": [9, 55]})["preview"]
+    assert [r["nfl_id"] for r in found["rows"]] == [9]
+    assert found["notes"] == ["No table has 55 in nfl_id."]
+
+
+def test_a_sample_that_cannot_be_shown(league):
+    for sample, words in (
+        ({"rows": 0}, "1 to 10,000 rows"),
+        ({"how": "last"}, "how must be one of"),
+        ({"how": "chosen", "column": "name"}, "at least one value"),
+        ({"column": "height", "values": ["1"]}, "no column named 'height'"),
+        ({"limit": 5}, "Unknown setting"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            league.combine("players", YEARS, sample=sample)
+    with pytest.raises(PipelineError, match="always has all rows"):
+        league.combine("players", YEARS, save="t", sample={"rows": 5})
+
+
+def test_tables_of_different_kinds_get_their_own_link(league):
+    found = league.combine("players", [*YEARS, "results"])
+    links = found["recipe"]["links"]
+    assert [(x["tables"], x["to"], x["repeats"]) for x in links] == [
+        (YEARS, "players", "summary"),
+        (["results"], "players", "each"),
+    ]
+    assert found["sentence"] == "The result has 4 rows and 7 columns: one row for each row of players."
+    league.combine("players", [*YEARS, "results"], save="all")
+    rows = league.query('SELECT name, number_of_track, average_s, jump FROM "all"').rows()
+    assert rows == [("Ann", 1, 2.0, 3.5), ("Bo", 3, 4.0, 1.5), ("Cy", 1, 5.0, 2.5), ("Di", 0, None, None)]
+    mixed = league.combine("players", [*YEARS, "results"], on={"nfl_id": "nfl_id"}, alike=True)
+    assert "links" not in mixed["recipe"] and mixed["rows"] == 4
+    with pytest.raises(PipelineError, match="None of the added tables has a column named 'height'"):
+        league.combine("players", [*YEARS, "results"], columns=["height"])
+
+
+def test_a_mixed_table_from_before_can_be_updated(league, monkeypatch):
+    options = {"on": [["nfl_id", "nfl_id"]], "tables": [*YEARS, "results"], "base": "players"}
+    combine.save(league.store, "mixed", **options, alike=True)
+    recipe = data.table_meta(league.store, "mixed")["options"]["combine"]
+    old = {k: v for k, v in recipe.items() if k != "alike"}
+    monkeypatch.setattr(data, "table_meta", _without(data.table_meta, "alike"))
+    combine.save(league.store, "mixed", **old)
+    assert "links" not in data.table_meta(league.store, "mixed")["options"]["combine"]
+
+
+def _without(read, key):
+    def reading(store, name):
+        meta = read(store, name)
+        meta["options"].get("combine", {}).pop(key, None)
+        return meta
+
+    return reading
+
+
+@pytest.fixture
+def season(league, tmp_path):
+    """The league, with facts about each game. Players have no game number, so games only fit the tracking."""
+    games = {"game_id": [1, 2, 3], "week": [1, 2, 5], "home": ["Oslo", "Rome", "Oslo"]}
+    pl.DataFrame(games).write_csv(tmp_path / "games.csv")
+    league.add(tmp_path / "games.csv")
+    return league
+
+
+def test_a_table_can_hang_on_an_added_one(season):
+    found = season.combine("players", ["games", *YEARS])
+    assert [(x["tables"], x["to"]) for x in found["recipe"]["links"]] == [
+        (["games"], "track_2023"),
+        (YEARS, "players"),
+    ]
+    season.combine("players", ["games", *YEARS], save="wide")
+    rows = season.query("SELECT name, number_of_track, average_week FROM wide").rows()
+    assert rows == [("Ann", 1, 5.0), ("Bo", 3, 7 / 3), ("Cy", 1, 2.0), ("Di", 0, None)]
+    assert data.outdated(season.store, "wide") == []
+
+
+def test_choices_follow_the_columns_that_a_far_table_passes_on(season):
+    recipe = season.combine("players", ["games", *YEARS])["recipe"]
+    games, track = recipe["links"]
+    track["measures"] = {"s": ["highest"], "week": ["highest"]}
+    away = [{**games, "on": []}, track]
+    with pytest.raises(PipelineError, match="track has no column named 'week'"):
+        season.combine("players", [], links=away)
+    renewed = season.combine("players", [], links=[away[0], {**track, "renew": True}])
+    assert renewed["recipe"]["links"][1]["measures"] == {"s": ["highest"]}
+    late = season.combine(
+        "players", [], links=[{"tables": ["games"]}, track | {"measures": {"s": ["total"]}}]
+    )
+    assert late["recipe"]["links"][1]["measures"] == {"s": ["total"], "week": ["average"]}
+    back = season.combine(
+        "players", [], links=[games, {**track, "measures": {"s": ["highest"]}, "renew": True}]
+    )
+    assert back["recipe"]["links"][1]["measures"] == {"s": ["highest"], "week": ["average"]}
+
+
+@pytest.mark.parametrize("keep", ["all", "matching"])
+@pytest.mark.parametrize("far", ["all", "matching"])
+def test_links_that_repeat_rows_agree_with_a_plain_join(season, keep, far):
+    links = [
+        {"tables": ["track_2023"], "on": [["nfl_id", "nfl_id"]], "repeats": "each", "keep": keep},
+        {"tables": ["track_2024"], "on": [["nfl_id", "nfl_id"]], "repeats": "each"},
+        {"tables": ["games"], "to": "track_2024", "on": [["game_id", "game_id"]], "keep": far},
+    ]
+    links[2] |= {"repeats": "each"}
+    found = season.combine("players", [], links=links)
+    season.combine("players", [], links=links, save="wide")
+    join = {"all": "LEFT JOIN", "matching": "JOIN"}
+    expected = season.query(
+        f"""SELECT p.*, a.s AS s1, b.s AS s2, b.week FROM players p {join[keep]} track_2023 a USING (nfl_id)
+        LEFT JOIN (SELECT * FROM track_2024 {join[far]} games USING (game_id)) b USING (nfl_id)"""
+    )
+    got = season.query("SELECT nfl_id, name, team, s_track_2023 AS s1, s_track_2024 AS s2, week FROM wide")
+    assert found["rows"] == got.height
+    assert sorted(got.rows(), key=str) == sorted(expected.rows(), key=str)
+    for sample in ({"rows": 2, "how": "random"}, {"rows": 9, "column": "name", "values": ["Bo"]}):
+        shown = combine.try_sample(season.store, sample, **found["recipe"])
+        assert {str(r) for r in shown["rows"]} <= {str(r) for r in data.json_rows(season.query("FROM wide"))}
+
+
+def test_a_table_without_a_link_is_left_out(season):
+    links = [{"tables": ["results"]}, {"tables": ["track_2023"], "on": []}, {"tables": ["games"]}]
+    found = season.combine("players", [], links=links)
+    assert [x["linked"] for x in found["links"]] == [True, False, False]
+    assert "track_2023 and games are not linked" in found["warnings"][0]
+    season.combine("players", [], links=links, save="some")
+    meta = data.table_meta(season.store, "some")
+    assert [x["tables"] for x in meta["options"]["combine"]["links"]] == [["results"]]
+    assert set(meta["source"]["inputs"]) == {"players", "results"}
+
+
+def test_links_that_go_in_a_circle_are_left_out(season):
+    links = [
+        {"tables": ["games"], "to": "track_2023", "on": [["game_id", "game_id"]]},
+        {"tables": ["track_2023"], "to": "games", "on": [["game_id", "game_id"]]},
+    ]
+    assert season.combine("players", [], links=links)["ready"] is False
+    for wrong, words in (
+        ([{"tables": ["games"], "to": "nobody"}], "not one of the tables"),
+        ([{"tables": ["games"]}, {"tables": ["games"]}], "more than once"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            season.combine("players", [], links=wrong)
+
+
+def test_a_sample_on_the_command_line(league, monkeypatch, capsys):
+    monkeypatch.chdir(league.store.path)
+    assert main(["combine", "players", *YEARS, "--where", "name=Bo,Cy"]) == 0
+    assert "2 rows of players with Bo or Cy in name." in capsys.readouterr().out
+    assert main(["combine", "players", *YEARS, "--rows", "2", "--random"]) == 0
+    assert "2 random rows of players." in capsys.readouterr().out
+    assert main(["combine", "players", *YEARS, "results"]) == 0
+    out = capsys.readouterr().out
+    assert "Matched on: nfl_id = nflId" in out and "3 of the 4 rows of players find a match in track." in out
+    assert main(["combine", "players", *YEARS, "--rows", "2", "--save", "t"]) == 2
