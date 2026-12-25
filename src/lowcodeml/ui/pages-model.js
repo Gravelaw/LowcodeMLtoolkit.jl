@@ -98,7 +98,8 @@ function trainForm(app, now, info, old) {
       },
     };
   };
-  const tip = h("small", null, "Several values, such as 0.03, 0.1, try every combination.");
+  const stopWeak = checkbox(old?.trials?.some((t) => t.mean == null));
+  const tip = h("div", { class: "form" }, h("small", null, "Several values, such as 0.03, 0.1, try every combination."), tick("Save time: only the best third of the combinations goes on after the first fold (from 10,000 rows)", stopWeak));
   const show = (key) => {
     const own = settings(key);
     if (key === "stack") {
@@ -145,7 +146,7 @@ function trainForm(app, now, info, old) {
   return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}.`), form("Train", async (say) => {
     const chosen = prep.read(), asked = read(), grid = { ...asked.grid, ...(model.value === "baseline" ? {} : tries.grid(chosen)) };
     const run = await app.run("train", {
-      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, stop_weak: Object.keys(grid).length > 0 && stopWeak.checked, metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen,
       ...(several ? {} : task === "classification" ? { threshold: threshold.value === "best_f1" ? "best_f1" : 0.5 } : { log_target: logTarget.checked }),
     }, `Train ${app.info.models[model.value].label}`, { say, at: app.address("model") });
@@ -269,11 +270,12 @@ function triedPreps(run) {
 
 /** Every trial in a table, and which value of each setting did well. */
 function trialResult(run, keep) {
-  const rows = run.trials.map((t) => ({ ...settingsOf(t), trial: t.trial, mean: t.mean, sd: t.sd })), keys = Object.keys(settingsOf(run.trials[0])), name = metricName(run.metric);
+  const rows = run.trials.map((t) => ({ ...settingsOf(t), trial: t.trial, mean: t.mean, sd: t.sd, first: t.first_fold })), done = rows.filter((r) => r.mean != null), keys = Object.keys(settingsOf(run.trials[0])), name = metricName(run.metric);
   const differ = keys.filter((k) => new Set(rows.map((r) => String(r[k]))).size > 1), title = "Score by setting", words = (v) => (v === true ? "yes" : v === false ? "no" : String(v));
-  const lanes = differ.flatMap((k) => [...new Map(rows.map((r) => [String(r[k]), r[k]])).values()].map((v) => ({ label: `${k.replace("prep.", "")} = ${words(v)}`, points: rows.filter((r) => String(r[k]) === String(v)).map((r) => ({ x: r.mean, tone: r.trial === run.best_trial ? "--c2" : "--c1", tip: `Trial ${r.trial}: ${num(r.mean)} ± ${num(r.sd)}\n${differ.map((d) => `${d.replace("prep.", "")} = ${words(r[d])}`).join("\n")}` })) })));
-  return h("div", { class: "form" }, lanes.length > 0 && lanes.length <= 40 && chart({ title, keep: keep(title, `${plural(rows.length, "trial")} on the same folds.`), legend: legendOf([["A trial", "--c1"], ["The best trial", "--c2"]]), svg: swarm(title, lanes, name, { zero: false }), data: { columns: [{ key: "trial", label: "#", num: true }, ...differ.map((key) => ({ key })), { key: "mean", label: name, num: true }], rows }, note: `Each line holds every trial with that value. ${HIGHER.has(run.metric) ? "Further right" : "Further left"} is better. When two lines look alike, the setting matters little. Between folds the best trial varies by ±${num(rows.find((r) => r.trial === run.best_trial)?.sd)}, so smaller gaps can be luck.` }),
-    table([{ key: "trial", label: "#", num: true }, ...(keys.length <= 8 ? keys : differ).map((key) => ({ key, num: true, sort: true, render: (t) => words(t[key]) })), { key: "mean", label: name, num: true, sort: true }, { key: "sd", label: "±", num: true }], rows, { picked: (t) => t.trial === run.best_trial }));
+  const lanes = differ.flatMap((k) => [...new Map(done.map((r) => [String(r[k]), r[k]])).values()].map((v) => ({ label: `${k.replace("prep.", "")} = ${words(v)}`, points: done.filter((r) => String(r[k]) === String(v)).map((r) => ({ x: r.mean, tone: r.trial === run.best_trial ? "--c2" : "--c1", tip: `Trial ${r.trial}: ${num(r.mean)} ± ${num(r.sd)}\n${differ.map((d) => `${d.replace("prep.", "")} = ${words(r[d])}`).join("\n")}` })) })));
+  return h("div", { class: "form" }, lanes.length > 0 && lanes.length <= 40 && chart({ title, keep: keep(title, `${plural(done.length, "trial")} on the same folds.`), legend: legendOf([["A trial", "--c1"], ["The best trial", "--c2"]]), svg: swarm(title, lanes, name, { zero: false }), data: { columns: [{ key: "trial", label: "#", num: true }, ...differ.map((key) => ({ key })), { key: "mean", label: name, num: true }], rows: done }, note: `Each line holds every trial with that value. ${HIGHER.has(run.metric) ? "Further right" : "Further left"} is better. When two lines look alike, the setting matters little. Between folds the best trial varies by ±${num(rows.find((r) => r.trial === run.best_trial)?.sd)}, so smaller gaps can be luck.` }),
+    done.length < rows.length && h("small", null, `${plural(rows.length - done.length, "trial")} stopped after the first fold, because others did better there. The table shows their score on that fold.`),
+    table([{ key: "trial", label: "#", num: true }, ...(keys.length <= 8 ? keys : differ).map((key) => ({ key, num: true, sort: true, render: (t) => words(t[key]) })), { key: "mean", label: name, num: true, sort: true, render: (t) => (t.mean == null ? `stopped at ${num(t.first)}` : num(t.mean)) }, { key: "sd", label: "±", num: true, render: (t) => (t.sd == null ? "" : num(t.sd)) }], rows, { picked: (t) => t.trial === run.best_trial }));
 }
 
 /** How much each model counts in a stack, and whether the stack beats its own models. */

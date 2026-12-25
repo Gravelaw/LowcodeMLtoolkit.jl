@@ -752,7 +752,7 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
     else:
         booster = core.load_booster(model, x.shape[1])
         if model["kind"] == "lightgbm":
-            raw = booster.predict(x, pred_contrib=True)
+            raw = booster.predict(x, pred_contrib=True, num_threads=core.asking_threads())
         else:
             raw = booster.predict(core.xgb_matrix(model, x), pred_contribs=True)
         out = np.asarray(raw, dtype=np.float64).reshape(len(x), -1, x.shape[1] + 1)

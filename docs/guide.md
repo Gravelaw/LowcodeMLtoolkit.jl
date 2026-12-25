@@ -227,6 +227,14 @@ t["spec"]["prep"]  # the preparation of the best trial
 
 On the command line: `lowcodeml train logistic --grid prep.groups=0,4,8`. In the browser, open "Try other preparations too" and tick some. A chart shows which values did well. Settings for single columns cannot be tried this way, and forecasts have no preparation. With many trials the best score is a little too good, because it was picked for being the best; the locked test rows give the honest one.
 
+**Save time on large grids.** With `stop_weak=True`, every combination is scored on the first fold, and only the best third (at least three) goes on to the others:
+
+```python
+t = p.tune("lightgbm", {"num_leaves": [7, 15, 31], "learning_rate": [0.03, 0.1]}, stop_weak=True)
+```
+
+The combinations that stopped stay in the list with their score on the first fold. The setting needs at least 10,000 rows to learn from, 4 combinations and 3 folds. Otherwise all of them run to the end, and a note says so. A close second can be stopped by bad luck on one fold, so leave it off for a last, careful comparison. On the command line it is `--stop-weak`, in the browser "Save time" below the settings.
+
 Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the other new settings need a target.
 
 Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.

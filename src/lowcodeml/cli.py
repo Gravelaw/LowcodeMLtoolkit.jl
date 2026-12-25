@@ -209,6 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="try every combination; prep.groups=0,4 tries preparation settings",
     )
     p.add_argument(
+        "--stop-weak",
+        action="store_true",
+        help="with --grid: only the best third of the combinations goes on after the first fold",
+    )
+    p.add_argument(
         "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
     )
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
@@ -538,6 +543,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             seed=args.seed,
             threads=args.threads,
             label=args.label,
+            stop_weak=args.stop_weak,
             progress=lambda stage, share=None: print(stage, file=sys.stderr),
         )
         return result, 0

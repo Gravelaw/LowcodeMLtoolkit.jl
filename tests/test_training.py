@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError
+from lowcodeml import PipelineError, folds, training
 from lowcodeml.project import read_json
 
 
@@ -205,3 +205,39 @@ def test_a_threshold_does_not_make_noise_look_good(project):
 def test_the_baseline_ignores_a_log_target(houses):
     plain, logged = houses.train("ridge"), houses.train("ridge", log_target=True)
     assert plain["baseline"] == logged["baseline"]
+
+
+GRID = {"num_leaves": [2, 3, 4, 6, 8], "learning_rate": [0.02, 0.3]}
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_weak_trials_stop_after_their_first_fold(split, monkeypatch, workers):
+    monkeypatch.setattr(training, "SMALL_TABLE", 100)
+    monkeypatch.setattr(folds, "_workers", lambda *_: workers)
+    params, said = {"n_estimators": 15}, []
+    every = split.tune("lightgbm", GRID, params=params)
+    some = split.tune("lightgbm", GRID, params=params, stop_weak=True, progress=lambda *a: said.append(a[1]))
+    first = [t["first_fold"] for t in some["trials"]]
+    going = [t for t in some["trials"] if t["mean"] is not None]
+    assert len(some["trials"]) == 10 and len(going) == 4
+    assert max(t["first_fold"] for t in going) <= min(
+        t["first_fold"] for t in some["trials"] if t not in going
+    )
+    for trial in going:  # what goes on is scored as if nothing had been stopped
+        whole = every["trials"][trial["trial"] - 1]
+        assert (trial["mean"], trial["sd"], trial["params"]) == (whole["mean"], whole["sd"], whole["params"])
+    assert some["best_trial"] == min(going, key=lambda t: t["mean"])["trial"]
+    assert some["folds"][0]["log_loss"] == pytest.approx(first[some["best_trial"] - 1], abs=1e-15)
+    assert any(n.startswith("Stopped 6 of 10 trials") for n in some["notes"])
+    shares = [s for s in said if s is not None]
+    assert shares == sorted(shares) and shares[-1] <= 1
+
+
+def test_a_small_table_or_a_short_grid_stops_no_trial(split, monkeypatch):
+    params = {"n_estimators": 5}
+    run = split.tune("lightgbm", GRID, params=params, stop_weak=True)
+    assert all(t["mean"] is not None for t in run["trials"])
+    assert any("fewer than 10,000 rows" in n for n in run["notes"])
+    monkeypatch.setattr(training, "SMALL_TABLE", 100)
+    run = split.tune("lightgbm", {"num_leaves": [2, 3]}, params=params, stop_weak=True)
+    assert any("at least 4 trials" in n for n in run["notes"])
