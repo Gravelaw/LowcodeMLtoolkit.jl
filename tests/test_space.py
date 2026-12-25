@@ -65,7 +65,7 @@ def test_runs_that_need_the_rows(split, csv, tmp_path):
     item = items(p)["table"]
     assert item["runs"] == [run, later]
     assert item["models"] == ["churn@1"]
-    with pytest.raises(PipelineError, match="Runs still need"):
+    with pytest.raises(PipelineError, match="still needed"):
         p.free_space([item["id"]])
     assert len(rows_on_disk(p)) == 4  # source, view, dev and test
     p.free_space([item["id"]], accept_losses=True)

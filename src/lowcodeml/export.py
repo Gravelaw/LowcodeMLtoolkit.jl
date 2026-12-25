@@ -316,12 +316,19 @@ def score_table_file(
     contract=None,
     reasons=0,
     run_key=None,
+    recorder=None,
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
     meta = tables.table_meta(store, table)
     source = store.path / "data" / meta["id"] / meta["file"]
     options = {"dialect": meta["dialect"]}
-    chosen = {"output": output, "contract": contract, "reasons": reasons, "run_key": run_key}
+    chosen = {
+        "output": output,
+        "contract": contract,
+        "reasons": reasons,
+        "run_key": run_key,
+        "recorder": recorder,
+    }
     return score_file(scorer, source, out, **chosen, options=options)
 
 

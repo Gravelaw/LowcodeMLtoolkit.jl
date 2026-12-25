@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import tempfile
 from collections import Counter
+from collections.abc import Callable
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
@@ -15,6 +17,9 @@ from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
 from .project import now, read_json, replace, write_json
+
+if TYPE_CHECKING:
+    from .watch import Recorder
 
 
 class Scorer:
@@ -83,11 +88,19 @@ class Scorer:
         return result, notes
 
     def records(
-        self, rows: list[dict], output: str = "both", unseen_total: Counter | None = None
+        self,
+        rows: list[dict],
+        output: str = "both",
+        unseen_total: Counter | None = None,
+        seen: Callable[[pl.DataFrame, pl.DataFrame], None] | None = None,
     ) -> tuple[list[dict], list[str]]:
-        """Score JSON records. They go through the same text-to-type path as a CSV file."""
+        """Score JSON records. They go through the same text-to-type path as a CSV file.
+
+        `seen` gets the rows as they came and the predictions, to keep a record of live use."""
         frame, notes = self.read_records(rows)
         result, more = self.table(self.frame(frame.lazy()), output, unseen_total)
+        if seen:
+            seen(frame, result)
         return tables.json_rows(result), notes + more
 
     def read_records(self, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
@@ -243,12 +256,13 @@ def score_file(
     reasons: int = 0,
     run_key: str | None = None,
     options: dict | None = None,
+    recorder: Recorder | None = None,
 ) -> dict:
     """Score a file and write predictions in one step: either the complete file appears or nothing does.
 
     `contract` is an example of the expected output, such as a Kaggle sample submission. With `run_key`,
     repeating the same request returns the earlier result instead of scoring again. `reasons` adds that many
-    columns with what pushed each prediction most.
+    columns with what pushed each prediction most. A `recorder` counts the rows as live use of the model.
     """
     source, out = Path(source), Path(out)
     if out.suffix.lower() not in (".csv", ".parquet"):
@@ -273,6 +287,9 @@ def score_file(
                 return {**earlier, "unchanged": True}
         frame = scorer.frame(lf)
         result, notes = scorer.table(frame, output)
+        if recorder:
+            both = result if output == "both" else scorer.table(frame, "both")[0]
+            live = core.cast_table(lf, scorer.spec["inputs"]).collect(), both
         if reasons:
             from .insight import add_reasons
 
@@ -318,6 +335,8 @@ def score_file(
         "notes": notes,
     }
     write_json(manifest_path, manifest)
+    if recorder:  # only now, so a file that was not written does not count
+        recorder.add(*live)
     return {**manifest, "path": str(out), "unchanged": False}
 
 

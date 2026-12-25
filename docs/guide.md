@@ -13,7 +13,7 @@ Three ideas apply everywhere:
 | Data | Import, query with SQL, clean up, set types and uses, set test rows aside |
 | Explore | Summaries, charts, statistical tests, why a number changed, groups of similar rows, unusual rows |
 | Model | Train, compare, score the test rows once, register, export |
-| Deploy | Predict, check drift, promote, roll back, copy commands |
+| Deploy | Predict, check drift, watch a model in use, promote, roll back, copy commands |
 | Report | Collect findings and save them as one HTML file |
 
 The strip on top shows the rows to learn from and the locked test rows. Its "Next" link names the next step.
@@ -377,6 +377,21 @@ There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To list
 
 **Check drift.** `lowcodeml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
 
+**Watch a model in use.** Add `--watch` to `serve`, `stream` or `score`. The model then keeps a record in its project, and Deploy shows it under "In use":
+
+```
+lowcodeml serve --model survival@production --watch
+lowcodeml live --model survival@production --outcomes what_happened.csv
+```
+
+- *Drift.* Each day, week or month with 1,000 rows is compared with the training rows: the answers and every column.
+- *Accuracy.* Add what really happened when you know it: a table with the id of each row and the outcome, on Deploy, with `--outcomes`, or over HTTP as `{"outcomes": [{"id": 1, "actual": 1}]}` to `/v1/outcomes`. From 30 outcomes in a period you see the score with the range that chance allows, next to validation. One period clearly worse is a warning, two in a row are an alert.
+- *No id column?* Each answer of the service and the stream comes with a prediction id. Send it back with the outcome, and name the columns with `--key` and `--actual`. A scored file needs an id column.
+- *Forecasts.* Add the history again once it holds the new periods. Each forecast is compared with what happened. There is no drift.
+- *Another computer.* A packaged model writes to a folder: `--watch use/`. Bring it in with `lowcodeml live --model survival@1 --collect use/`. Doing it twice does no harm.
+
+The record holds counts, the answers, the outcomes and checksums of ids, not the values of new rows. "Free up disk space" can delete it. `lowcodeml live` ends with code 5 on an alert.
+
 **Follow a stream.** `lowcodeml stream` ends with its totals. `unseen_values` counts, per column, the labels that the model never saw in training: a rising number means that the source changed.
 
 **Trace a prediction file.** `lowcodeml lineage scored.csv` goes back to the model, the approval, the split and the training file.
@@ -486,7 +501,7 @@ lowcodeml mcp my-projects --root path/to/data --setup
 - "Train three models on churn, compare them, and explain the best one."
 - "Forecast the next eight weeks for each shop and add the result to the report."
 
-**What it can do.** Projects, import, types and roles, table steps, SQL, summaries, changes, tests, clustermaps, groups, unusual rows, training, tuning, comparison, explanations, forecasts, scoring, export, model versions, drift and the report. Everything it makes is in the project folder, so the workbench shows it after a reload. Streaming, the HTTP service and your own `steps.py` stay with you.
+**What it can do.** Projects, import, types and roles, table steps, SQL, summaries, changes, tests, clustermaps, groups, unusual rows, training, tuning, comparison, explanations, forecasts, scoring, export, model versions, drift, models in use and the report. Everything it makes is in the project folder, so the workbench shows it after a reload. Streaming, the HTTP service and your own `steps.py` stay with you.
 
 **What it has to ask you.** These need your yes, in a form that the assistant cannot fill in:
 

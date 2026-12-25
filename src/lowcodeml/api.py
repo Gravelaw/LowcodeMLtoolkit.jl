@@ -302,7 +302,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         blocked = NOT_FROM_BROWSER.get(kind, set()) & set(params)
         if blocked:
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
-        if kind == "drift" and params.get("source") not in store.manifest()["tables"]:
+        if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
             raise PipelineError("Choose a table of this project.")
         if kind == "import":
             params = _import_source(workspace, store, dict(params))

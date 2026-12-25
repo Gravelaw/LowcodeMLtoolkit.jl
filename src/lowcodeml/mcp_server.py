@@ -1257,11 +1257,14 @@ def _operations(app: Server) -> None:
         reasons: Annotated[
             int, Field(ge=0, le=10, description="Add this many columns with the largest pushes")
         ] = 0,
+        live: Annotated[
+            bool, Field(description="Count these rows as real use of the model, for model_in_use")
+        ] = False,
     ) -> dict:
         """Write predictions for every row of a table to a file in the project's exports folder."""
         if (app.store(project).path / "exports" / Path(out).name).exists():
             raise PipelineError(f"{out} already exists in the exports folder. Choose another name.", "exists")
-        options = {"run": run, "model": model, "output": output, "reasons": reasons}
+        options = {"run": run, "model": model, "output": output, "reasons": reasons, "live": live}
         return await app.job(ctx, project, "score", source=table, name=out, **options)
 
     @app.tool("Export a run")
@@ -1366,6 +1369,30 @@ def _operations(app: Server) -> None:
         """Do newer rows still look like the rows the model learned from? For a forecaster: is it still as
         accurate? Fewer than 1,000 rows give no verdict."""
         return await app.job(ctx, project, "drift", model=model, source=table)
+
+    @app.tool("See how a model does in use", reads=True)
+    def model_in_use(
+        project: Project,
+        model: Annotated[str, Field(description="Registered model, such as churn@production")],
+        every: Literal["day", "week", "month"] | None = None,
+    ) -> dict:
+        """Rows, drift and accuracy over time of a model whose use is recorded. Drift needs 1,000 rows in a
+        period, accuracy 30 rows with a known outcome (add_outcomes)."""
+        return app.act(project, "live_use", model=model, every=every)
+
+    @app.tool("Add real outcomes")
+    async def add_outcomes(
+        project: Project,
+        model: Annotated[str, Field(description="Registered model, such as churn@production")],
+        table: Annotated[str, Field(description="Table with the ids and what really happened")],
+        ctx: Context,
+        key: Annotated[str | None, Field(description="Id column; the one of the model if left out")] = None,
+        actual: Annotated[
+            str | None, Field(description="Column with the outcome; the target if left out")
+        ] = None,
+    ) -> dict:
+        """Tell what really happened to rows that a watched model answered, to see its accuracy in use."""
+        return await app.job(ctx, project, "add_outcomes", model=model, source=table, key=key, actual=actual)
 
     @app.tool("Draft a data contract", reads=True)
     def draft_contract(project: Project, table: Table) -> dict:
