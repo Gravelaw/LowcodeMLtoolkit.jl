@@ -1,6 +1,6 @@
 # Guide by role
 
-Every task below works from the command line, from Python, or both. Most also work in the browser: `lowcodeml ui folder`. The examples use the Titanic file from the [README](../README.md).
+Every task below works from the command line, from Python, or both. Most also work in the browser: `ithax-ml ui folder`. The examples use the Titanic file from the [README](../README.md).
 
 Three ideas apply everywhere:
 
@@ -90,7 +90,7 @@ p.clustermap("passengers", method="strength")  # labels too, from 0 to 1
 p.clustermap("passengers", by="Pclass")  # how groups differ, in standard deviations
 ```
 
-It describes the rows and tests nothing. Test a pair that matters with `p.relate`. On the command line: `lowcodeml clustermap passengers --by Pclass`.
+It describes the rows and tests nothing. Test a pair that matters with `p.relate`. On the command line: `ithax-ml clustermap passengers --by Pclass`.
 
 **Find groups of similar rows.** Leave the number out and 2 to 10 are tried.
 
@@ -155,7 +155,7 @@ p.steps(
 
 Write a column name with spaces as `[Total due]`.
 
-**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `lowcodeml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Each finding brings a ready step. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
+**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Each finding brings a ready step. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
 
 **Without a formula.** In the browser, open the Data page and press "Clean this table…". It lists what was found, and has a form for every common fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save. Every fix is a step in the panel on the left, where you can remove it again. The file itself never changes.
 
@@ -171,7 +171,7 @@ p.free_space(["copies"])  # by id
 - *Safe to delete* are copies that can be made again. *Think before you delete* are imports, and rows that runs still need. Your own original file is never touched.
 - A run whose rows are deleted keeps its scores and can still predict. Registered models keep working.
 - To bring the rows back, import the same file and set the same test rows aside.
-- On the command line: `lowcodeml space`, then `lowcodeml space --safe` or `--delete ID`.
+- On the command line: `ithax-ml space`, then `ithax-ml space --safe` or `--delete ID`.
 
 ## Statistician
 
@@ -234,7 +234,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `pca` | a share or a number | mixes the numbers into fewer components |
 | `numeric_missing`, `missing_flag`, `scale`, `max_categories`, `max_words` | | filling, marking, scaling, and how many labels and words to keep |
 
-`outliers`, `transform`, `bins`, `categories`, `text` and `numeric_missing` can differ per column. A free text column needs the role `feature`. On the command line: `lowcodeml prepare logistic --auto-prep`, then `lowcodeml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+`outliers`, `transform`, `bins`, `categories`, `text` and `numeric_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
 
 **Keep the preparation with the table.** `p.prep("passengers", "auto")` stores the settings, and every new run that brings none of its own uses them. In the browser: Data page, "4 Prepare for models". `p.prep("passengers", None)` goes back to the standard ones, and `prep={}` uses the standard ones for one run.
 
@@ -247,7 +247,7 @@ t = p.tune("logistic", {"C": [0.1, 1], "prep.groups": [0, 4, 8], "prep.outliers"
 t["spec"]["prep"]  # the preparation of the best trial
 ```
 
-On the command line: `lowcodeml train logistic --grid prep.groups=0,4,8`. In the browser, open "Try other preparations too" and tick some. A chart shows which values did well. Settings for single columns cannot be tried this way, and forecasts have no preparation. With many trials the best score is a little too good, because it was picked for being the best; the locked test rows give the honest one.
+On the command line: `ithax-ml train logistic --grid prep.groups=0,4,8`. In the browser, open "Try other preparations too" and tick some. A chart shows which values did well. Settings for single columns cannot be tried this way, and forecasts have no preparation. With many trials the best score is a little too good, because it was picked for being the best; the locked test rows give the honest one.
 
 **Save time on large grids.** With `stop_weak=True`, every combination is scored on the first fold, and only the best third (at least three) goes on to the others:
 
@@ -261,7 +261,7 @@ Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the ot
 
 Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
 
-**Check for leakage.** `lowcodeml profile passengers --scoring-table new` warns about columns that nearly equal the target, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
+**Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
 **Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same query, so import them and run it on those tables.
 
@@ -288,7 +288,7 @@ s["members"]  # each model: its share in the stack and its score alone
 p.tune("stack", {"models": ["logistic+svm", "logistic+random_forest"]})  # which mix is best?
 ```
 
-`"combine": "average"` counts all models equally and is about six times as fast. Models of different kinds help each other most. On the Model page, "Is the stack better than its models?" shows if the extra work pays; when the gain is within noise, use the best single model. On the command line: `lowcodeml train stack --param models=logistic+random_forest+svm`.
+`"combine": "average"` counts all models equally and is about six times as fast. Models of different kinds help each other most. On the Model page, "Is the stack better than its models?" shows if the extra work pays; when the gain is within noise, use the best single model. On the command line: `ithax-ml train stack --param models=logistic+random_forest+svm`.
 
 **Look closer.**
 
@@ -306,7 +306,7 @@ p.explain_row(a, id=12)  # or row=12, or table="new" for new rows
 p.partial_dependence(a, "Age")  # the average prediction as one column changes
 ```
 
-For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Boosted trees use the values that LightGBM or XGBoost compute. A random forest for two classes is explained in chances instead of log-odds. For an SVM with curves, a neural network, a stack and a random forest with three or more classes the values are estimated against 24 typical rows: they still add up exactly, but the credit of one column is approximate. Slow models get fewer sample rows, and the result says so. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `lowcodeml explain 1 --id 12` and `lowcodeml effect 1 Age`.
+For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Boosted trees use the values that LightGBM or XGBoost compute. A random forest for two classes is explained in chances instead of log-odds. For an SVM with curves, a neural network, a stack and a random forest with three or more classes the values are estimated against 24 typical rows: they still add up exactly, but the credit of one column is approximate. Slow models get fewer sample rows, and the result says so. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `Ithax-ML explain 1 --id 12` and `Ithax-ML effect 1 Age`.
 
 **Explain the whole model.**
 
@@ -316,7 +316,7 @@ p.explain_rows(a)  # how far each column pushes predictions, and which way
 p.shap_values(a)  # one line per row and one column per input, as a polars table
 ```
 
-The measures answer different questions. *Shuffled* is what the validation score loses without the column. *Push* is how far the column moves predictions, right or wrong. *Gain* is what the trees used while learning, and it favours columns with many different values. Two columns that say much the same hide each other when one is shuffled alone, so they are also shuffled together (`groups`). On the Model page, "Rows with the same reasons" is a clustermap of SHAP values. On the command line: `lowcodeml importance 1`, `lowcodeml explain 1`, and `lowcodeml explain 1 --out shap.csv` for all rows. In all of these, `churn@2` instead of a run number explains a registered model.
+The measures answer different questions. *Shuffled* is what the validation score loses without the column. *Push* is how far the column moves predictions, right or wrong. *Gain* is what the trees used while learning, and it favours columns with many different values. Two columns that say much the same hide each other when one is shuffled alone, so they are also shuffled together (`groups`). On the Model page, "Rows with the same reasons" is a clustermap of SHAP values. On the command line: `Ithax-ML importance 1`, `Ithax-ML explain 1`, and `Ithax-ML explain 1 --out shap.csv` for all rows. In all of these, `churn@2` instead of a run number explains a registered model.
 
 **Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second look at rows from the same file gets a warning, also after a new split.
 
@@ -335,7 +335,7 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 
 **Your own code.** Put functions in `steps.py` in the project folder and call them with `{"op": "python", "function": "my_step"}`. A function gets a polars table and must return the same rows in the same order.
 
-**Hand it over.** `lowcodeml export 1 --out folder` writes a small Python project that repeats the run without lowcodeml. With `--score-table new` it also repeats the prediction file byte for byte. That promise holds for the same package versions, operating system and processor type. Elsewhere, scores agree within 1e-9.
+**Hand it over.** `ithax-ml export 1 --out folder` writes a small Python project that repeats the run without Ithax-ML. With `--score-table new` it also repeats the prediction file byte for byte. That promise holds for the same package versions, operating system and processor type. Elsewhere, scores agree within 1e-9.
 
 ## Forecasting
 
@@ -377,31 +377,31 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 - The models know only past values and the calendar. A price or a promotion is not used.
 - Table steps also apply to a new history, so a formula may use the target here.
 
-**In use.** Give the model a history and it forecasts what follows: `lowcodeml score --model demand@production --in sales.csv --out next.csv`. Over HTTP, the rows you send are that history. `lowcodeml drift` works differently for a forecaster: it forecasts the last periods of the new rows from the rows before them, and compares the error with validation. Streams, reasons per row and output contracts do not apply.
+**In use.** Give the model a history and it forecasts what follows: `ithax-ml score --model demand@production --in sales.csv --out next.csv`. Over HTTP, the rows you send are that history. `ithax-ml drift` works differently for a forecaster: it forecasts the last periods of the new rows from the rows before them, and compares the error with validation. Streams, reasons per row and output contracts do not apply.
 
-On the command line: `lowcodeml pattern sales units day --group shop`, `lowcodeml split sales --horizon 8 --every week --combine sum`, `lowcodeml train ets` and `lowcodeml backtest 1 --series Rome`.
+On the command line: `ithax-ml pattern sales units day --group shop`, `ithax-ml split sales --horizon 8 --every week --combine sum`, `ithax-ml train ets` and `ithax-ml backtest 1 --series Rome`.
 
 ## MLOps engineer
 
 ```
-lowcodeml evaluate 1 --by you
-lowcodeml model register 1 survival
-lowcodeml model check survival@1
-lowcodeml model promote survival@1 --by you --reason "first release"
+ithax-ml evaluate 1 --by you
+ithax-ml model register 1 survival
+ithax-ml model check survival@1
+ithax-ml model promote survival@1 --by you --reason "first release"
 ```
 
-`check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `lowcodeml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
+`check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
 
 A name stands for one question: a run that predicts something else needs a new name.
 
 **Groups and unusual rows as a model.** Register, promote, score, serve, stream, export and check drift with the same commands. There is no test score, so the gates differ: stable when learned from other rows, clearer than in shuffled data and than in one cloud without groups (groups), and a warning that a new version gives the group numbers or scores a new meaning. The output has the group with `group_probability` or `group_distance`, or `unusual` with `unusual_score`. The limit stays the one that was learned, so more flagged rows than before is itself a signal.
 
-**Move a model.** `lowcodeml model package survival@production --out survival.lcml` writes one file. On the other machine, `lowcodeml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. LightGBM models are also checked line by line before LightGBM reads them. Still, open models only from people you trust: XGBoost models do not get that check. A model with its own `steps.py` runs only with `--allow-code`.
+**Move a model.** `ithax-ml model package survival@production --out survival.lcml` writes one file. On the other machine, `ithax-ml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. LightGBM models are also checked line by line before LightGBM reads them. Still, open models only from people you trust: XGBoost models do not get that check. A model with its own `steps.py` runs only with `--allow-code`.
 
 **Score in batch.**
 
 ```
-lowcodeml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
+ithax-ml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
 ```
 
 A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
@@ -409,35 +409,35 @@ A file with title rows needs the same options as the import: `--header-row`, `--
 **Serve over HTTP.**
 
 ```
-lowcodeml serve --model survival.lcml --port 8080
+ithax-ml serve --model survival.lcml --port 8080
 curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
   -d '{"rows": [{"Pclass": "1", "Sex": "female", "Age": 30, "SibSp": 0, "Parch": 0, "Fare": 80, "Embarked": "C", "PassengerId": 1}]}'
 ```
 
 `/v1/explain` takes the same rows and returns the push of every column, up to 1,000 rows at a time. Add `"outcome": "gold"` to choose a class. A model for unusual rows returns its reasons here; groups have none, because their profile is the explanation. A linear model registered before explanations existed must be registered again.
 
-There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `LOWCODEML_API_KEY`. `lowcodeml model dockerfile` prints a Dockerfile.
+There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `ITHAX_ML_API_KEY`. `ithax-ml model dockerfile` prints a Dockerfile.
 
-**Check drift.** `lowcodeml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
+**Check drift.** `ithax-ml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
 
 **Watch a model in use.** Add `--watch` to `serve`, `stream` or `score`. The model then keeps a record in its project, and Deploy shows it under "In use":
 
 ```
-lowcodeml serve --model survival@production --watch
-lowcodeml live --model survival@production --outcomes what_happened.csv
+ithax-ml serve --model survival@production --watch
+ithax-ml live --model survival@production --outcomes what_happened.csv
 ```
 
 - *Drift.* Each day, week or month with 1,000 rows is compared with the training rows: the answers and every column.
 - *Accuracy.* Add what really happened when you know it: a table with the id of each row and the outcome, on Deploy, with `--outcomes`, or over HTTP as `{"outcomes": [{"id": 1, "actual": 1}]}` to `/v1/outcomes`. From 30 outcomes in a period you see the score with the range that chance allows, next to validation. One period clearly worse is a warning, two in a row are an alert.
 - *No id column?* Each answer of the service and the stream comes with a prediction id. Send it back with the outcome, and name the columns with `--key` and `--actual`. A scored file needs an id column.
 - *Forecasts.* Add the history again once it holds the new periods. Each forecast is compared with what happened. There is no drift.
-- *Another computer.* A packaged model writes to a folder: `--watch use/`. Bring it in with `lowcodeml live --model survival@1 --collect use/`. Doing it twice does no harm.
+- *Another computer.* A packaged model writes to a folder: `--watch use/`. Bring it in with `ithax-ml live --model survival@1 --collect use/`. Doing it twice does no harm.
 
-The record holds counts, the answers, the outcomes and checksums of ids, not the values of new rows. "Free up disk space" can delete it. `lowcodeml live` ends with code 5 on an alert.
+The record holds counts, the answers, the outcomes and checksums of ids, not the values of new rows. "Free up disk space" can delete it. `ithax-ml live` ends with code 5 on an alert.
 
-**Follow a stream.** `lowcodeml stream` ends with its totals. `unseen_values` counts, per column, the labels that the model never saw in training: a rising number means that the source changed.
+**Follow a stream.** `ithax-ml stream` ends with its totals. `unseen_values` counts, per column, the labels that the model never saw in training: a rising number means that the source changed.
 
-**Trace a prediction file.** `lowcodeml lineage scored.csv` goes back to the model, the approval, the split and the training file.
+**Trace a prediction file.** `ithax-ml lineage scored.csv` goes back to the model, the approval, the split and the training file.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -481,14 +481,14 @@ The query behind it is under "For experts: the SQL behind this". Use it as a sta
 **Read more than CSV.** Excel, Parquet, partitioned Parquet folders, SQLite and DuckDB files work. For a database with more than one table, give the query. SQLite files use SQLite's SQL.
 
 ```
-lowcodeml add shop.db --name orders --sql "SELECT o.id, c.region, o.total FROM orders o JOIN customers c ON c.id = o.customer"
-lowcodeml add "sales/year=*/*.parquet" --name sales
+ithax-ml add shop.db --name orders --sql "SELECT o.id, c.region, o.total FROM orders o JOIN customers c ON c.id = o.customer"
+ithax-ml add "sales/year=*/*.parquet" --name sales
 ```
 
 **Combine tables from different files.** Import each one, then see [Combine tables](#combine-tables), or query them together. `-` reads the query from standard input.
 
 ```
-lowcodeml query - --save sales_by_region < sales_by_region.sql
+ithax-ml query - --save sales_by_region < sales_by_region.sql
 ```
 
 A result larger than memory allows is worked out on disk. A total that does not fit a 64-bit whole number is an error, never a rounded value.
@@ -496,8 +496,8 @@ A result larger than memory allows is worked out on disk. A total that does not 
 **Guard a hand-over with a contract.**
 
 ```
-lowcodeml contract passengers > passengers.toml
-lowcodeml check new.csv --contract passengers.toml
+ithax-ml contract passengers > passengers.toml
+ithax-ml check new.csv --contract passengers.toml
 ```
 
 The draft holds the types and the share of missing values of the table you started from. Edit it before you use it. Under `[rows]` it only asks for one row: raise `min` to the size you expect, so a file that was cut short is refused. You can add a freshness rule:
@@ -513,7 +513,7 @@ max_age = "26h"
 **Score a stream.** Records are JSON, one per line, from a growing file or from standard input.
 
 ```
-lowcodeml stream --model survival --in events.jsonl --out scored.jsonl
+ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 ```
 
 - From a file, delivery is *at least once*. After a crash the last batch may appear twice. Drop duplicates by `source` and `offset`.
@@ -523,16 +523,17 @@ lowcodeml stream --model survival --in events.jsonl --out scored.jsonl
 
 ## AI assistants
 
-`lowcodeml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
+`ithax-ml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
 
 **Connect it.** Install the extra with `uv tool install "./LowcodeMLtoolkit.jl[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. Then print the setup for your folder:
 
 ```
-lowcodeml mcp my-projects --root path/to/data --setup
+ithax-ml mcp my-projects --root path/to/data --setup
 ```
 
-- *Claude Code*: run the `claude mcp add` line it prints. `/mcp` then lists `lowcodeml`.
-- *Claude Desktop*: paste the JSON into Settings, Developer, Edit Config. If the file already has other servers, add only the `lowcodeml` part. Quit the app and open it again.
+- *Claude Code*: run the `claude mcp add` line it prints. `/mcp` then lists `ithax-ml`.
+- *Claude Desktop*: paste the JSON into Settings, Developer, Edit Config. If the file already has other servers, add only the `ithax-ml` part. Quit the app and open it again.
+- *Connected before the app was renamed?* The entry `lowcodeml` still works. If you add the new one, remove the old one, or the assistant sees every tool twice.
 - *Cursor and other apps*: paste the same JSON into their own MCP file.
 
 `my-projects` is an existing folder that holds your projects. The assistant can import files from it and from each `--root`, and from nowhere else.
@@ -561,4 +562,4 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 
 **Long work.** Training runs in its own process. After 45 seconds the assistant gets a job number and checks again. Closing the app stops the work that it started.
 
-**Check the answer.** An assistant can still choose a wrong column or draw a wrong conclusion. The numbers in the report are always computed by lowcodeml, and a comment from the assistant is marked as one.
+**Check the answer.** An assistant can still choose a wrong column or draw a wrong conclusion. The numbers in the report are always computed by Ithax-ML, and a comment from the assistant is marked as one.

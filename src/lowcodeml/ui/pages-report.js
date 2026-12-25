@@ -50,7 +50,7 @@ export function buildReport(app, title, summary, findings, tests) {
   const grid = (columns, rows) => h("table", null, h("tr", null, columns.map((c) => h("th", null, c.label ?? c.key))), rows.map((r) => h("tr", null, columns.map((c) => h("td", null, show(r[c.key]))))));
   const numbers = (f) => (f.rows.length <= 15 ? grid(f.columns, f.rows) : h("details", null, h("summary", null, `Numbers (${plural(f.rows.length, "row")})`), grid(f.columns, f.rows.slice(0, 200))));
   const different = tests.filter((t) => t.repeat_of == null).length;
-  page.body.append(h("h1", null, title), small(`Made ${new Date().toLocaleDateString([], { dateStyle: "long" })} with lowcodeml ${app.info.version}.`), ...(summary.trim() ? [h("p", null, summary)] : []),
+  page.body.append(h("h1", null, title), small(`Made ${new Date().toLocaleDateString([], { dateStyle: "long" })} with Ithax-ML ${app.info.version}.`), ...(summary.trim() ? [h("p", null, summary)] : []),
     ...findings.map((f) => h("section", null, h("h2", null, f.title), h("p", null, f.text), f.comment && h("p", null, f.comment), f.image && imageOf(f), f.rows && numbers(f),
       f.notes?.length > 0 && small(`Read with care: ${f.notes.join(" ")}`), small([f.table && `Table ${f.table}`, f.scope, f.method].filter(Boolean).join(". ")),
       f.code && h("details", null, h("summary", null, "Code to repeat it"), h("pre", null, f.code)))),

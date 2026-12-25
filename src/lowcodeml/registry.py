@@ -261,7 +261,7 @@ def _read_manifest(folder: Path) -> dict:
         raise PipelineError(f"No model bundle found in {folder}.", "not_found")
     manifest = read_json(folder / "manifest.json")
     if manifest.get("bundle_format") != BUNDLE_FORMAT:
-        raise PipelineError("This bundle was made by an incompatible version of lowcodeml.", "integrity")
+        raise PipelineError("This bundle was made by an incompatible version of Ithax-ML.", "integrity")
     return manifest
 
 

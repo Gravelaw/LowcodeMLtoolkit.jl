@@ -4,7 +4,7 @@
 
 ```
 uv sync
-uv run lowcodeml --version
+uv run ithax-ml --version
 ```
 
 ## Before you push
@@ -27,6 +27,10 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 - **Numbers come from a computation.** Never write a placeholder score. Never show example data in a real project.
 - **Statistics come from SciPy or statsmodels.** Test new ones against published reference values.
 - **Do not weaken a test to make it pass.**
+
+## Names
+
+The app is **Ithax-ML** and its command is `ithax-ml`. The Python package is still `lowcodeml`. Write the new name in everything a user reads.
 
 ## Where things are
 

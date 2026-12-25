@@ -110,6 +110,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 104 | A zoomed scatter chart asks for a new sample of the area that is shown | 2,000 points of millions of rows hide what happens in a small area, and more points would make the browser slow | Sending all rows; one larger sample | Interactive charts |
 | 105 | A chart whose bars do not start at zero says so | The reader may cut an axis, but then the length of a bar no longer shows its size | Refusing to cut it; saying nothing | Interactive charts |
 | 106 | A kept chart goes into the report as a drawing with its values, rebuilt from a list of allowed shapes | Values and zoom work in the saved file, and without scripts the browser still shows the values. Nothing else in a kept picture can reach the page | A still picture; a chart library inside each report | Interactive charts |
+| 107 | The app is called Ithax-ML, with the command `ithax-ml`. The Python package, the `/metrics` names, `.lcml` files and the old command and API key setting keep the old name | People read the new name everywhere. Scripts, connected assistants and monitoring refer to the old names, and must not break | Renaming the package too, with a second package that forwards the old imports | Owner chose the name |
 
 ## Dropped from the old project
 

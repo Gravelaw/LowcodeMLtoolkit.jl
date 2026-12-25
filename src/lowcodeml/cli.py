@@ -61,7 +61,7 @@ def _pair(text: str) -> tuple[str, str]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="lowcodeml", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="ithax-ml", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True, metavar="command")
@@ -74,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     def watch_option(p: argparse.ArgumentParser) -> None:
-        text = "keep a record of live use for `lowcodeml live`: in the project, or in FOLDER"
+        text = "keep a record of live use for `ithax-ml live`: in the project, or in FOLDER"
         p.add_argument("--watch", nargs="?", const=True, default=False, metavar="FOLDER", help=text)
 
     def file_options(p: argparse.ArgumentParser) -> None:
@@ -416,8 +416,8 @@ COPY ${BUNDLE} /model.lcml
 USER app
 EXPOSE 8080
 HEALTHCHECK CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health')"
-# Set LOWCODEML_API_KEY when starting the container.
-CMD ["lowcodeml", "serve", "--model", "/model.lcml", "--host", "0.0.0.0"]
+# Set ITHAX_ML_API_KEY when starting the container.
+CMD ["ithax-ml", "serve", "--model", "/model.lcml", "--host", "0.0.0.0"]
 """
 
 
@@ -451,7 +451,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "serve":
         from .serve import serve
 
-        path, key = _model_path(args.project, args.model), os.environ.get("LOWCODEML_API_KEY")
+        path, key = _model_path(args.project, args.model), os.environ.get("ITHAX_ML_API_KEY")
+        key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
         print(f"Serving {args.model} on http://{args.host}:{args.port}", file=sys.stderr)
         serve(path, args.host, args.port, api_key=key, allow_code=args.allow_code, watch=args.watch)
         return None, 0
@@ -1056,7 +1057,7 @@ def show_space(result: dict) -> str:
     if not result["items"]:
         lines.append("Nothing can be deleted: every file is in use.")
     else:
-        lines += ["", "Delete with: lowcodeml space --safe, or lowcodeml space --delete ID"]
+        lines += ["", "Delete with: ithax-ml space --safe, or ithax-ml space --delete ID"]
     return "\n".join(lines)
 
 

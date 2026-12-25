@@ -2249,7 +2249,7 @@ def probe_cuda() -> str | None:
     try:
         import xgboost as xgb
     except ImportError:
-        return "XGBoost is not installed. Install lowcodeml[gpu]."
+        return "XGBoost is not installed. Install Ithax-ML with its gpu extra."
     if not xgb.build_info().get("USE_CUDA"):
         return "This XGBoost build has no CUDA support."
     try:
@@ -2270,7 +2270,7 @@ def _fit_xgboost(params, objective, x, y, categorical, seed, threads):
     try:
         import xgboost as xgb
     except ImportError as error:
-        raise PipelineError("XGBoost is not installed. Install lowcodeml[gpu], or use lightgbm.") from error
+        raise PipelineError("XGBoost is not installed. Install Ithax-ML with its gpu extra, or use lightgbm.") from error
     requested, reason = str(params["device"]), None
     if requested not in ("cpu", "auto", "cuda"):
         raise PipelineError("device must be cpu, auto or cuda.")
