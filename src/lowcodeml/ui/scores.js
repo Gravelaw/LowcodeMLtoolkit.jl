@@ -32,6 +32,8 @@ export const metricName = (m) => METRIC[m]?.[0] ?? m;
 export const higher = (m, own) => (own ? own.better === "higher" : HIGHER.has(m));
 /** The score as something where less is better. A bias above and below 0 is equally wrong. */
 export const lossOf = (m, value, own) => (m === "bias" ? Math.abs(value) : higher(m, own) ? -value : value);
+/** The same for the score of a run, which holds the average over the folds, and for a bias also its average size. */
+export const costOf = (m, found, own) => lossOf(m, found?.size ?? found?.mean, own);
 export const scoreText = (m, value) => (SHARES.has(m) ? pct(value) : num(value));
 const price = (pair) => Object.entries(pair).map(([k, v]) => `${k} ${num(v)}`).join(", ");
 export function aboutMetric(m, own) {

@@ -5,15 +5,15 @@ import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-fo
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { inputsOf } from "./pages-target.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
-import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, direction, higher, levelPart, lossOf, makeScore, manageScores, metricName, scoreText, thresholdPart } from "./scores.js";
+import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, higher, levelPart, lossOf, makeScore, manageScores, metricName, scoreText, thresholdPart } from "./scores.js";
 
 const CHOICE = {
   cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", ...GOAL,
 };
 /** Whether a run does better than always the average, or than repeating the last season. `r`: a run, or its line in the list of runs. */
 export const beatsSimple = (r) => {
-  const m = r.metric, mine = r.summary[m]?.mean, simple = r.baseline?.[m]?.mean, own = r.own?.[m] ?? r.spec?.metrics?.[m];
-  return mine == null || simple == null || lossOf(m, mine, own) < lossOf(m, simple, own);
+  const m = r.metric, mine = r.summary[m], simple = r.baseline?.[m], own = r.own?.[m] ?? r.spec?.metrics?.[m];
+  return mine == null || simple == null || costOf(m, mine, own) < costOf(m, simple, own);
 };
 const SETTING = { objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)", class_weight: "How much outcomes count", family: "The target holds" };
 export { metricName };
@@ -237,7 +237,7 @@ async function ranking(app, runs, now, chosen) {
   const mine = app.view.own.metrics, metrics = [...new Set(here.flatMap((r) => Object.keys(r.summary)))], metric = metrics.includes(app.query.by) ? app.query.by : here.at(-1).metric;
   // Runs are only ranked by one meaning of a score of the user's own: the present one, or else that of the latest run.
   const holds = here.filter((r) => metric in r.summary), now_ = mine[metric]?.id, own = (holds.find((r) => r.own[metric]?.id === now_) ?? holds.at(-1)).own[metric];
-  const score = (r) => (r.baseline === true || r.own[metric]?.id === own?.id ? r.summary[metric]?.mean : undefined), cost = (r) => lossOf(metric, score(r), own), sign = higher(metric, own) ? -1 : 1;
+  const score = (r) => (r.baseline === true || r.own[metric]?.id === own?.id ? r.summary[metric]?.mean : undefined), cost = (r) => (score(r) == null ? NaN : costOf(metric, r.summary[metric], own)), sign = higher(metric, own) ? -1 : 1;
   const ranked = here.filter((r) => score(r) != null).sort((a, b) => cost(a) - cost(b)), lacking = here.filter((r) => score(r) == null);
   const against = ranked.find((r) => r.id === app.query.against) ?? ranked[0];
   const current = chosen ?? (await get(`${app.home()}/runs/${ranked[0].id}`));
@@ -253,7 +253,7 @@ async function ranking(app, runs, now, chosen) {
     return (c.difference > 0) === (sign > 0) ? "clearly worse" : "clearly better";
   };
   /** A distance from the simple guess, with its direction in words, because lower is better for some scores only. */
-  const simplest = lossOf(metric, base, own), apart = (r, far) => (cost(r) === simplest ? "the same" : h("span", { class: cost(r) < simplest ? "" : "warn" }, `${far} ${cost(r) < simplest ? "better" : "worse"}`));
+  const simplest = costOf(metric, ranked[0].baseline[metric], own), apart = (r, far) => (cost(r) === simplest ? "the same" : h("span", { class: cost(r) < simplest ? "" : "warn" }, `${far} ${cost(r) < simplest ? "better" : "worse"}`));
   const ahead = here[0].strategy === "horizon", simple = ahead ? "repeating the last season" : "always the average";
   const rows = [...ranked, { id: "–", label: simple[0].toUpperCase() + simple.slice(1), baseline: true, summary: ranked[0].baseline }];
   return [

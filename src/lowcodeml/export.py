@@ -264,7 +264,8 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
         "score": None,
         "expected": {
             **({"rows_checksum": run["rows_checksum"]} if pattern else {"split_checksum": split["checksum"]}),
-            "validation": run["summary"],
+            # Without scores that were added or worked out again later: the export repeats the training.
+            "validation": read_json(store.path / "runs" / run["id"] / "run.json")["summary"],
             "environment": run["environment"],
         },
     }

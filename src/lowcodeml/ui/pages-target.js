@@ -27,13 +27,17 @@ export function targetDialog(app, name, at = "target") {
   frame.classList.add("large");
   const steps = { target: ["What to predict", target], inputs: [ahead ? "Dates" : "Columns to learn from", ahead ? dates : inputs], rows: ["Test rows", rows] };
   const table = () => app.view.tables[name];
-  let turn = 0;
+  let turn = 0, keep = null; // `keep` saves what was chosen in the step that is shown
 
   function go(step) {
     const mine = ++turn, chosen = targetOf(table());
+    keep = null;
     const body = h("div", { class: "form" });
     box.replaceChildren(h("ol", { class: "path" }, Object.entries(steps).map(([key, [words]], i) => h("li", { "aria-current": key === step ? "step" : null }, h("span", { class: "number", "aria-hidden": "true" }, String(i + 1)),
-      key === step || (key !== "target" && !chosen) ? h("span", null, words) : button(words, () => go(key), "text")))), body);
+      key === step || (key !== "target" && !chosen) ? h("span", null, words) : button(words, async () => {
+        await keep?.();
+        go(key);
+      }, "text")))), body);
     frame.scrollTop = 0;
     steps[step][1](body, () => mine === turn && frame.open).catch((error) => body.replaceChildren(problem(error)));
   }
@@ -67,10 +71,14 @@ export function targetDialog(app, name, at = "target") {
     const info = table(), before = targetOf(info), columns = [...Object.keys(info.types), ...info.derived];
     const guess = h("div", { class: "form" }), picked = h("b"), { node: stage, say } = progress();
     let facts = new Map();
-    const { next, node } = onward("Next", async () => {
+    const store = async () => {
       const [chosen] = picker.chosen, unfit = facts.get(chosen)?.unfit_target;
       if (unfit) throw new Error(`${chosen} cannot be predicted here. ${unfit}`);
-      if (chosen !== before) await roles({ [chosen]: "target" });
+      if (chosen && chosen !== before) await roles({ [chosen]: "target" });
+    };
+    keep = store;
+    const { next, node } = onward("Next", async () => {
+      await store();
       go("inputs");
     });
     const about = (c) => {
@@ -120,8 +128,13 @@ export function targetDialog(app, name, at = "target") {
     };
     const now = new Set(inputsOf(info)), count = h("b", null), found = h("ul", { class: "found" });
     const picker = picking("Columns to learn from", usable, usable.filter((c) => now.has(c)), note, () => show());
-    const { next, node } = onward("Next", async () => {
+    const store = async () => {
+      if (!picker.chosen.length) throw new Error("Tick at least one column to learn from.");
       await roles(change());
+    };
+    keep = store;
+    const { next, node } = onward("Next", async () => {
+      await store();
       go("rows");
     });
     /** Only what differs, so that columns nobody touched stay automatic. */
@@ -150,6 +163,7 @@ export function targetDialog(app, name, at = "target") {
       const f = facts.get(c);
       return `${f.unique} different values, ${num(f.min)} to ${num(f.max)}`;
     };
+    keep = first; // a step link leaves the codes alone, but not the ticks of the step before
     const count = h("span"), picker = picking("Columns with codes", codes, [], about, () => show());
     const { next, node } = onward("Treat as codes", async () => {
       const types = Object.fromEntries(picker.chosen.map((c) => [c, "category"]));
@@ -163,7 +177,10 @@ export function targetDialog(app, name, at = "target") {
       next.disabled = !picker.chosen.length;
     };
     body.replaceChildren(h("p", null, "Tick the columns whose numbers stand for names, such as 1 = north, 2 = east, 3 = south."), h("p", null, h("small", null, "Leave out counts, such as the number of children, and scales where more means more, such as age groups or the stage of a disease.")),
-      picker.node, node(count, button("Back", () => go("inputs"), "text")));
+      picker.node, node(count, button("Back", async () => {
+        await first();
+        go("inputs");
+      }, "text")));
     show();
   }
 
@@ -174,12 +191,17 @@ export function targetDialog(app, name, at = "target") {
     const all = Object.keys(info.types).filter((c) => c !== goal), dated = all.filter((c) => info.types[c].startsWith("date"));
     const time = select([["", "Choose a column"], ...dated, ...all.filter((c) => !dated.includes(c))], by.time ?? (dated.length === 1 ? dated[0] : ""), () => show());
     const series = select([["", "The table is one series"], ...all], by.group ?? "");
-    const { next, node } = onward("Next", async () => {
+    const store = async () => {
+      if (!time.value) return;
       if (time.value === series.value) throw new Error("The date and the series cannot be the same column.");
       const change = {};
       if (time.value !== by.time) change[time.value] = "time";
       if (series.value !== (by.group ?? "")) change[series.value || by.group] = series.value ? "group" : null;
       await roles(change);
+    };
+    keep = store;
+    const { next, node } = onward("Next", async () => {
+      await store();
       go("rows");
     });
     const show = () => (next.disabled = !time.value);
@@ -219,5 +241,10 @@ function picking(legend, columns, chosen, note, onchange, more = {}) {
     if (typing) search.focus();
   };
   set(chosen);
-  return { node, get chosen() { return list.chosen; }, set(names) { set(names); onchange(); } };
+  return { node, get chosen() { return list.chosen; }, set(names) {
+    const changed = [...names].sort().join("\n") !== [...list.chosen].sort().join("\n");
+    set(names);
+    if (changed) node.dispatchEvent(new Event("input", { bubbles: true })); // the dialog asks before it forgets this
+    onchange();
+  } };
 }

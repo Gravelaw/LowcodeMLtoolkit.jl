@@ -433,7 +433,7 @@ def _refuse_code(code: dict) -> None:
         raise PipelineError(
             "metrics.py in this project is Python code that has not been allowed on this computer, or it changed "
             "since. Read the file, then allow it: on the Model page under 'Your scores', or with: ithax-ml "
-            "metric allow",
+            f'metric allow -p "{Path(code["path"]).parent}"',
             "code",
         )
 

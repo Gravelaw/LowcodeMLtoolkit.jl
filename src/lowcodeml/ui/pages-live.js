@@ -99,11 +99,12 @@ function outcomeForm(app, model, r, redraw) {
     const columns = Object.keys(app.view.tables[name].types);
     key = select(columns, columns.includes(r.outcome.key) ? r.outcome.key : columns.includes("prediction_id") ? "prediction_id" : columns[0]);
     actual = select(columns, columns.includes(r.outcome.actual) ? r.outcome.actual : columns.at(-1));
-    holder.replaceChildren(...(forecast ? [] : [field("Column with the id", key, r.outcome.key ? `Holds the same ids as ${r.outcome.key} in the scored rows.` : "The prediction id that came with each answer."), field("Column with what happened", actual)]));
+    holder.replaceChildren(...(forecast ? [] : [field("Column with the id", key, r.outcome.key ? `Holds the same ids as ${r.outcome.key} in the scored rows.` : "The prediction id that came with each answer over HTTP or on a stream."), field("Column with what happened", actual)]));
   };
   const rows = select(tables, tables.at(-1), show);
   show(rows.value);
-  return fold("Add what really happened", form("Add outcomes", async (say) => {
+  const nameless = !forecast && !r.outcome.key && h("p", null, "This model has no column that names each row. So outcomes can only be added for rows that were asked over HTTP or on a stream, where every answer comes with a prediction id. Rows predicted from a table are counted, but cannot be matched. To match them, use a column as Identifier on the Data page and train again.");
+  return fold("Add what really happened", nameless || null, form("Add outcomes", async (say) => {
     const done = await app.run("add_outcomes", { model, source: rows.value, ...(forecast ? {} : { key: key.value, actual: actual.value }) }, `Add outcomes for ${model}`, { say });
     if (!done) return;
     toast(`${plural(done.added, "outcome")} added.${done.not_answered ? ` ${plural(done.not_answered, "row")} had no answer of this model.` : ""}`);

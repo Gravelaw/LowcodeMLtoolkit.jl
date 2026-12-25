@@ -35,9 +35,10 @@ export async function dataPage(app) {
       recounted.add(stateOf(app, name));
       setTimeout(() => app.page === "data" && !document.querySelector("dialog") && app.reload());
     }
-    const holes = profile.columns.filter((c) => c.missing > 0 && info.roles[c.name] !== "ignore").sort((a, b) => b.missing - a.missing);
+    const bare = profile.columns.filter((c) => c.missing > 0 && info.roles[c.name] !== "ignore"), empty = bare.filter((c) => !c.count).length;
+    const holes = bare.filter((c) => c.count).sort((a, b) => b.missing - a.missing);
     blanks.hidden = !holes.length;
-    blanks.textContent = `${holes.length === 1 ? "1 column has" : `${holes.length} columns have`} blanks, most in ${holes[0]?.name}.`;
+    blanks.textContent = `${holes.length === 1 ? "1 column has" : `${holes.length} columns have`} blanks, most in ${holes[0]?.name}.${empty ? ` ${empty === 1 ? "1 more is" : `${empty} more are`} empty.` : ""}`;
     blanks.parentElement.classList.toggle("gold", holes.length > 0 && !info.steps.length);
   };
   if (known) measured(known);
@@ -285,6 +286,10 @@ function columnsView(app, name, info, measured, tabs) {
           toast(`Saved in ${name}. Your file stays as it is.`);
           app.reload();
         } catch (error) {
+          if (error.code === "stale" && !saved) { // the edits stay, as they do after a visit to another page
+            app.reload();
+            return toast("The project was changed somewhere else in the meantime. Your changes are still here: look at them, then press Save again.", true);
+          }
           said.replaceChildren(saved, problem(error));
         }
       }, "main"), button("Undo", () => { edits.clear(); draw(); }),
