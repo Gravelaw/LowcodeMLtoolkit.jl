@@ -133,17 +133,25 @@ def score_file(
     *,
     output: str = "label",
     contract: str | Path | None = None,
+    reasons: int = 0,
     run_key: str | None = None,
     options: dict | None = None,
 ) -> dict:
     """Score a file and write predictions in one step: either the complete file appears or nothing does.
 
     `contract` is an example of the expected output, such as a Kaggle sample submission. With `run_key`,
-    repeating the same request returns the earlier result instead of scoring again.
+    repeating the same request returns the earlier result instead of scoring again. `reasons` adds that many
+    columns with what pushed each prediction most.
     """
     source, out = Path(source), Path(out)
     if out.suffix.lower() not in (".csv", ".parquet"):
         raise PipelineError("Write predictions to a .csv or .parquet file.")
+    if not 0 <= reasons <= 20:
+        raise PipelineError("Ask for 0 to 20 reasons.", "usage")
+    if reasons and contract:
+        raise PipelineError(
+            "Reasons are extra columns, so they cannot go into a file with a fixed layout.", "usage"
+        )
     refuse_same_file(out, source, *([contract] if contract else []))
     manifest_path = out.with_name(out.name + ".manifest.json")
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
@@ -153,9 +161,15 @@ def score_file(
         if run_key and out.is_file() and manifest_path.is_file():
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
+            same = same and earlier.get("reasons", 0) == reasons
             if same and earlier["output_sha256"] == core.sha256_file(out):
                 return {**earlier, "unchanged": True}
-        result, notes = scorer.table(scorer.frame(lf), output)
+        frame = scorer.frame(lf)
+        result, notes = scorer.table(frame, output)
+        if reasons:
+            from .insight import add_reasons
+
+            result = add_reasons(scorer, frame, result, reasons)
     id_column = scorer.spec.get("id")
     if id_column:
         _check_ids(result[id_column])
@@ -187,6 +201,7 @@ def score_file(
         "model_version": scorer.version,
         "run_id": scorer.run,
         **request,
+        "reasons": reasons,
         "input": origin["name"],
         "rows": result.height,
         "output_sha256": sha,

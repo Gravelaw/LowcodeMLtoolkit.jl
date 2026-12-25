@@ -44,7 +44,7 @@ No requirement has been accepted on the reference machine yet. "Met" therefore m
 | PR-10 Models | Baseline, linear, ridge, logistic and gradient-boosted trees (LightGBM). XGBoost is an optional extra. | Met | `tests/test_training.py`, and `tests/test_multiclass.py` for targets with 3 to 100 classes. XGBoost is tested when it is installed; CI does not install it. |
 | PR-11 Tuning | One setting or a grid. Each trial is scored on validation folds and listed. | Met | `tests/test_training.py`; at most 200 trials |
 | PR-12 Compare | Scores, settings and time side by side, with a corrected interval on the difference. Runs on different splits are not ranked. | Met | `tests/test_training.py` |
-| PR-13 Explain | Coefficients or gain, and permutation importance on validation rows. One row: SHAP values that add up to its prediction. One column: partial dependence. The target never appears, and locked test rows are not explained. | Met | `tests/test_training.py`; `tests/test_insight.py` compares with the Shapley definition, a tree worked out by hand and scikit-learn. Registered models and the HTTP service give no explanations. |
+| PR-13 Explain | Coefficients or gain, and permutation importance on validation rows. SHAP values that add up to the prediction, for one row or many, for runs, registered models, batch files and the HTTP service. Columns that say much the same are also shuffled together. One column: partial dependence. The target never appears, and locked test rows are not explained. | Met | `tests/test_training.py`; `tests/test_insight.py` compares with the Shapley definition, a tree worked out by hand and scikit-learn. `tests/test_scoring.py` covers batch reasons and `/v1/explain`. Standalone exports and stream scoring give no explanations. |
 | PR-14 Predict and export | A prediction file that matches an example output file: columns, one row per id, no missing ids. | Met | `tests/test_scoring.py` |
 | PR-15 Reproducible export | A small Python project that repeats the scores and the prediction file without lowcodeml. | Met | `tests/test_export.py` runs an export in a clean environment |
 | PR-16 Honest states | Loading, empty, error and unsupported states give a reason and a next action. No example data in a real project. | Met | `tests/test_api.py` checks that errors say what to do. The screens were checked by hand. |
@@ -54,13 +54,16 @@ No requirement has been accepted on the reference machine yet. "Met" therefore m
 | PR-20 Model versions | Versions never change. They carry checksums and rows with known answers. Models are not stored as pickle. | Met | `tests/test_registry.py` |
 | PR-21 Promotion | Gates must pass or be waived with a reason. Rollback returns to the earlier version. All of it is in the audit log. | Met | `tests/test_registry.py` |
 | PR-22 Batch scoring | Complete output or none. The same run key does not repeat work. | Met | `tests/test_scoring.py` |
-| PR-23 HTTP service | `/v1/predict`, `/v1/schema`, `/health`, `/metrics`. An API key is required beyond the local computer. | Met | `tests/test_scoring.py` covers the key, the limits and strange requests |
+| PR-23 HTTP service | `/v1/predict`, `/v1/explain`, `/v1/schema`, `/health`, `/metrics`. An API key is required beyond the local computer. | Met | `tests/test_scoring.py` covers the key, the limits and strange requests |
 | PR-24 Drift | New rows are compared with the training rows (PSI). Fewer than 1,000 rows give no verdict. | Met | `tests/test_registry.py` |
 | PR-25 Data contracts | Types, missing share, row counts, unique keys and freshness are checked in one pass. | Met | `tests/test_check.py` |
 | PR-26 Stream scoring | JSON lines from a growing file or standard input, in small batches, with the batch scoring code. At least once from a file, best effort from standard input. | Partly | `tests/test_scoring.py` covers resuming, rejects and strange records. Killing the process in the middle of a batch is not tested. No broker is included. |
 | PR-27 Lineage | From a prediction file back to model, approval, split and source file. | Met | `tests/test_registry.py` |
 | PR-28 Report | Saved findings become one HTML file that opens without the tool. | Met | `tests/test_ui.py` |
 | PR-29 SQL | A query over the tables of a project, joins included, shows its rows or becomes a table that remembers the query and its inputs. It sees typed rows after the steps, never the locked test rows, and cannot read files or change anything. | Met | `tests/test_sql.py` tries to get out in 15 ways and compares the checksums of all data files. Browser: `tests/test_ui.py`. 10 million rows by 12 columns: a join with totals in 0.1 s after a first use of 1.7 s, the whole join sorted and saved in 3.1 s with 1.9 GB. |
+| PR-30 Clustermaps | Correlations between columns, averages of groups, and SHAP values of rows, ordered so that alike ones sit together. Never from locked test rows. | Met | `tests/test_cluster.py` compares every pair with SciPy, also with missing values. Browser: `tests/test_ui.py`. |
+| PR-34 Forecasting | The next periods of one or many series, with a range around each value. Dates become regular periods, with a stated rule for gaps and repeated rows. The last periods are the locked test and earlier windows the validation. Models: last season, last value, exponential smoothing, ridge and boosted trees on past values and the calendar. Trend, season and autocorrelation can be seen before any model. | Met | `tests/test_forecasting.py`; browser in `tests/test_ui.py`. Past values and the calendar are the only inputs: no prices or promotions, and no ARIMA. |
+| PR-35 Forecasts downstream | Tuning, comparison, one final evaluation, importance, report, versions, gates, batch and HTTP scoring, lineage and the export work with forecasts. Drift becomes a check of the accuracy on newer periods. | Met | `tests/test_forecasting.py` runs an export and a registered model. Not for forecasts: stream scoring, reasons per row and output contracts. |
 
 ## 5. Quality requirements
 
@@ -87,7 +90,7 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 ## 6. Architecture rules
 
 - One Python package and one engine. The command line, the Python API, the HTTP API and the browser only call it.
-- `portable.py` holds all calculations of a run, imports nothing from the package and is copied into every run and export.
+- `portable.py` holds all calculations of a run, imports nothing from the package and is copied into every run and export. `portable_forecast.py` does the same for forecasts and uses only `portable.py`.
 - Heavy work from the browser runs in its own process, so it can be cancelled and limited.
 - SQL runs in DuckDB, inside the process. Only the parsed forms on a short list are run, with file access off except for the tables in the query.
 - `project.toml` is the only file that changes by editing. A change made on an old revision is refused.

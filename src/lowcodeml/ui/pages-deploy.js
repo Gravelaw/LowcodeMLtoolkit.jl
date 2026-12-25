@@ -38,15 +38,16 @@ function useForm(app, options, model, result, ahead) {
 
 function predictForm(app, model, rows, result, ahead) {
   const names = Object.keys(app.view.tables), contract = select([["", "Standard columns"], ...names.map((n) => [n, `Same as "${n}"`])], ""), file = input("predictions.csv", { required: true });
+  const reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
   const output = select([["label", "The answer"], ["probability", "The chance"], ["both", "Both"]], "label");
   return form(ahead ? "Forecast" : "Predict", async (say) => {
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
-    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(app.view.task === "classification" ? { output: output.value } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
+    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(app.view.task === "classification" ? { output: output.value } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
     if (!r) return;
     const name = file.value, chart = ahead ? await futureChart(app, source, rows.value) : null;
     result.replaceChildren(section(ahead ? `${num(r.rows)} forecast values from ${rows.value}` : `${num(r.rows)} predictions for ${rows.value}`, button("Download", async () => save(await blob(`${app.home()}/exports/${url(name)}`), name), "main"),
       h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it."), chart, r.warnings?.length > 0 && notice("warn", "Read before you use them:", list(r.warnings))));
-  }, app.view.task === "classification" && field("Write", output), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
+  }, app.view.task === "classification" && field("Write", output), !ahead && field("Reasons for each row", reasons, "The columns that pushed the prediction most (SHAP)."), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
 }
 
 function driftForm(app, model, rows, result, ahead) {

@@ -99,6 +99,12 @@ class Project:
 
         return explain_change(self.store, table, value, before, after, segments, **options)
 
+    def clustermap(self, table: str, columns: list[str] | None = None, **options: Any) -> dict:
+        """Which columns move together, or with `by`, how groups differ. Options: by, method, where."""
+        from .cluster import clustermap
+
+        return clustermap(self.store, table, columns, **options)
+
     def last_periods(self, table: str, date_column: str | None = None) -> dict:
         """Ready-made before and after filters for the last two full months."""
         from .explore import last_periods
@@ -169,7 +175,10 @@ class Project:
         return slices(self.store, _run_id(run), column)
 
     def explain_row(self, run: dict | str | int, **which: Any) -> dict:
-        """Why one row got its prediction (SHAP). Name the row with `id` or `row`; `table` for new rows."""
+        """Why one row got its prediction (SHAP). Name the row with `id` or `row`; `table` for new rows.
+
+        Here and below, `run` can also be a registered model, such as "churn@2".
+        """
         from .insight import explain_row
 
         return explain_row(self.store, _run_id(run), **which)
@@ -190,6 +199,24 @@ class Project:
             out = Path(folder) / "forecast.parquet"
             self.predict(run, source, out)
             return pl.read_parquet(out)
+
+    def explain_rows(self, run: dict | str | int, **options: Any) -> dict:
+        """SHAP values of many rows, summarized. Options: table, outcome, rows."""
+        from .insight import explain_rows
+
+        return explain_rows(self.store, _run_id(run), **options)
+
+    def shap_values(self, run: dict | str | int, **options: Any) -> pl.DataFrame:
+        """SHAP values as a table, one column per input. Options: table, outcome, rows."""
+        from .insight import shap_values
+
+        return shap_values(self.store, _run_id(run), **options)
+
+    def importance(self, run: dict | str | int) -> dict:
+        """What the model relies on: shuffling, average push and gain side by side."""
+        from .insight import importance
+
+        return importance(self.store, _run_id(run))
 
     def largest_errors(self, run: dict | str | int, limit: int = 10) -> list[dict]:
         """The validation rows the run got most wrong."""
@@ -219,7 +246,7 @@ class Project:
         return final_evaluation(self.store, _run_id(run), by)
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, run_key."""
+        """Score a file or an imported table. Options: output, contract, reasons, run_key."""
         from .export import score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run

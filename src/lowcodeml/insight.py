@@ -1,25 +1,31 @@
-"""Why a finished model gives its answers: one row at a time (SHAP), and one column at a time.
+"""Why a finished model gives its answers: one row, many rows (SHAP), one column, and what matters most.
 
-Everything is computed on request from the stored model, so older runs can be explained too. Locked test
-rows are never read.
+Everything is computed on request from the stored model, so older runs can be explained too. A model is
+named by its run (`3`) or as a registered version (`churn@2`). Locked test rows are never read.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import polars as pl
+from scipy.stats import rankdata
 
+from . import cluster
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
-from .project import Store
-from .scoring import Scorer
+from .project import Store, read_json
+from .scoring import Scorer, records_to_frame
 from .training import get_run
 
 BACKGROUND_ROWS = 20_000  # rows behind the average that linear models are compared with
 MAX_LABELS = 15
+MAX_SHAP_ROWS = 5000  # for a summary; `shap_values` has no limit
+MAP_ROWS, MAP_COLUMNS = 120, 20  # what still fits in a picture
+CENTER = "explain.json"  # beside a model: the average row, which linear models are compared with
 
 
 # ---- one row
@@ -41,7 +47,7 @@ def explain_row(
     With three or more classes, `outcome` is the class to explain. The default is the predicted one.
     """
     run, scorer = _open(store, run_id)
-    fitted, spec = scorer.fitted, scorer.spec
+    spec = scorer.spec
     if (id is None) == (row is None):
         raise PipelineError("Give either the id of the row or its number.", "usage")
     if id is not None and not spec["id"]:
@@ -49,46 +55,233 @@ def explain_row(
     own = table in (None, run["table"])
     found = _find_own(store, run, id, row) if own else _find_other(store, scorer, table, id, row)
 
-    x, unseen = core.apply_prep(found, fitted["prep"])
-    predicted = core.predict_pipeline(fitted, found)[0]
-    many = core.is_multiclass(spec)
-    predicted = predicted[0] if many else predicted
-    if many and outcome is None:
-        outcome = spec["classes"][int(predicted.argmax())]
-    at = _class_at(fitted, outcome)
-    every = _contributions(store, run, fitted, x)
-    parts_of, start = every[at, :-1], float(every[at, -1])
-    prediction = float(predicted[fitted["model"]["seen"][at] if many else 0])
-    if not np.isclose(_answers(spec, every.sum(axis=1))[at], prediction, rtol=1e-3, atol=1e-6):
-        raise PipelineError(
-            "The parts do not add up to the prediction. The model file is damaged.", "integrity"
-        )
-
-    values = tables.json_rows(found.select(spec["features"]))[0]
-    parts, place = [], 0
-    for state in fitted["prep"]:  # a column can become several matrix columns; their pushes add up
-        width = len(core.prep_names([state]))
-        name = state["name"]
-        push = float(parts_of[place : place + width].sum())
-        parts.append({"feature": name, "value": values[name], "contribution": push})
-        place += width
-    parts.sort(key=lambda p: -abs(p["contribution"]))
+    why = _explain(scorer, found, _center(store, run, scorer))
+    story = _story(scorer, found, why, 0, outcome)
     return {
         "run": run["id"],
         "table": table or run["table"],
         "row": int(found[ROW][0]) + 1,
-        "id": tables.json_rows(found.select(spec["id"]))[0][spec["id"]] if spec["id"] else None,
-        "outcome": outcome if many else _names(spec)[1] if spec["classes"] else None,
+        "id": _ids(found, spec)[0],
+        **story,
+        "actual": _actual(found, spec) if own else None,
+        "held_out": _held_out(store, run, int(found[ROW][0]), story["outcome"]) if own else None,
+        "notes": why.notes,
+    }
+
+
+def explain_records(
+    scorer: Scorer, rows: list[dict], outcome: str | None = None
+) -> tuple[list[dict], list[str]]:
+    """Why a registered model gives these records their predictions. It needs no project, only the bundle."""
+    _check_explainable(scorer)
+    frame, notes = records_to_frame(rows, scorer.spec["inputs"])
+    frame = scorer.frame(frame.lazy())
+    why = _explain(scorer, frame, _stored_center(scorer))
+    ids = _ids(frame, scorer.spec)
+    return [
+        {"id": ids[i], **_story(scorer, frame, why, i, outcome)} for i in range(frame.height)
+    ], notes + why.notes
+
+
+def add_reasons(scorer: Scorer, frame: pl.DataFrame, table: pl.DataFrame, count: int) -> pl.DataFrame:
+    """Predictions with the columns that pushed each of them most, such as `calls = 5 (+0.42)`.
+
+    With three or more classes, the reasons are those for the predicted class.
+    """
+    _check_explainable(scorer)
+    why = _explain(scorer, frame, _stored_center(scorer))
+    at = np.zeros(frame.height, dtype=int)
+    if core.is_multiclass(scorer.spec):
+        at = why.predicted[:, scorer.fitted["model"]["seen"]].argmax(axis=1)
+    pushes = why.pushes[np.arange(frame.height), at]
+    names = scorer.spec["features"]
+    words = [frame[c].cast(pl.String).fill_null("missing").to_list() for c in names]
+    top = np.argsort(-np.abs(pushes), axis=1, kind="stable")[:, :count]
+    sizes = np.take_along_axis(pushes, top, axis=1)
+    found = {
+        f"reason_{k + 1}": [
+            f"{names[j]} = {words[j][i]} ({push:+.3g})" if push else None
+            for i, (j, push) in enumerate(zip(top[:, k].tolist(), sizes[:, k].tolist(), strict=True))
+        ]
+        for k in range(top.shape[1])
+    }
+    return table.with_columns(pl.Series(name, texts, dtype=pl.String) for name, texts in found.items())
+
+
+# ---- many rows
+
+
+def explain_rows(
+    store: Store,
+    run_id: str | int,
+    *,
+    table: str | None = None,
+    outcome: str | None = None,
+    rows: int = 500,
+) -> dict:
+    """SHAP values of many rows at once: how far each column moves predictions, in which direction, and which
+    rows get their prediction for the same reasons.
+
+    The rows are a repeatable sample of the ones the run learned from, or of another `table`. With three or
+    more classes, `outcome` names the class to explain.
+    """
+    if not 2 <= rows <= MAX_SHAP_ROWS:
+        raise PipelineError(f"Use 2 to {MAX_SHAP_ROWS:,} rows. For more, use shap_values.")
+    run, scorer = _open(store, run_id)
+    spec = scorer.spec
+    if core.is_multiclass(spec) and outcome is None:
+        raise PipelineError(f"Choose the class to follow: {', '.join(spec['classes'])}.", "usage")
+    at = _class_at(scorer.fitted, outcome)
+    frame, total = _many(store, run, scorer, table, rows)
+    if frame.height < 2:
+        raise PipelineError("At least two rows are needed.", "empty")
+    why = _explain(scorer, frame, _center(store, run, scorer))
+    pushes, start = why.pushes[:, at], float(why.start[at])
+    size = np.abs(pushes).mean(axis=0)
+    order = np.argsort(-size, kind="stable")
+    shown = tables.json_rows(frame.select(spec["features"]))
+    features = []
+    for place, j in enumerate(order):
+        name = spec["features"][j]
+        kind, level = _levels(frame[name])
+        entry = {"feature": name, "kind": kind, "average_push": float(size[j])}
+        entry["direction"] = _direction(level, pushes[:, j])
+        if place < MAP_COLUMNS:
+            entry["values"] = [r[name] for r in shown]
+            entry["pushes"] = pushes[:, j].tolist()
+            entry["levels"] = None if level is None else [None if np.isnan(v) else float(v) for v in level]
+        features.append(entry)
+    return {
+        "run": run["id"],
+        "table": table or run["table"],
+        "outcome": _outcome(spec, outcome),
         "scale": _scale(spec),
         "start": start,
-        "total": start + float(parts_of.sum()),
-        "start_prediction": float(_answers(spec, every[:, -1])[at]),
-        "prediction": prediction,
-        "actual": _actual(found, spec) if own else None,
-        "held_out": _held_out(store, run, int(found[ROW][0]), outcome) if own else None,
-        "contributions": parts,
-        "notes": [f"{c}: this label was never seen in training." for c in unseen],
+        "start_prediction": float(_answers(spec, why.start)[at]),
+        "rows": (frame[ROW] + 1).to_list(),
+        "ids": _ids(frame, spec),
+        "predictions": _chances(scorer.fitted, why, at).tolist(),
+        "features": features,
+        "map": _shap_map(spec, pushes, order[size[order] > 0][:MAP_COLUMNS]),
+        "total": total,
+        "notes": why.notes,
     }
+
+
+def _shap_map(spec: dict, pushes: np.ndarray, columns: np.ndarray) -> dict | None:
+    """The clustermap of rows by columns. `rows` are places in the list of explained rows."""
+    if not len(columns):
+        return None
+    places = np.unique(np.linspace(0, len(pushes) - 1, min(MAP_ROWS, len(pushes))).astype(int))
+    values = pushes[np.ix_(places, columns)]
+    found = cluster.cluster_rows(values)
+    return {
+        **found,
+        "rows": places[found["rows"]].tolist(),
+        "columns": [spec["features"][columns[j]] for j in found["columns"]],
+        "values": values[np.ix_(found["rows"], found["columns"])].tolist(),
+    }
+
+
+def shap_values(
+    store: Store,
+    run_id: str | int,
+    *,
+    table: str | None = None,
+    outcome: str | None = None,
+    rows: int | None = 10_000,
+) -> pl.DataFrame:
+    """A table with the SHAP value of every column for many rows, for your own analysis. `rows=None`: all.
+
+    `shap_start` plus the values of a row add up to its prediction, on the scale the model adds up on.
+    """
+    if rows is not None and rows < 1:
+        raise PipelineError("Use at least one row.")
+    run, scorer = _open(store, run_id)
+    spec = scorer.spec
+    if core.is_multiclass(spec) and outcome is None:
+        raise PipelineError(f"Choose the class to follow: {', '.join(spec['classes'])}.", "usage")
+    at = _class_at(scorer.fitted, outcome)
+    frame, _ = _many(store, run, scorer, table, rows)
+    why = _explain(scorer, frame, _center(store, run, scorer))
+    return pl.DataFrame(
+        {
+            "row": frame[ROW] + 1,
+            **({"id": frame[spec["id"]]} if spec["id"] else {}),
+            "prediction": _chances(scorer.fitted, why, at),
+            "shap_start": np.full(frame.height, why.start[at]),
+            **{f"shap_{name}": why.pushes[:, at, j] for j, name in enumerate(spec["features"])},
+        }
+    )
+
+
+def importance(store: Store, run_id: str | int, rows: int = 2000) -> dict:
+    """What a run relies on, measured in several ways side by side.
+
+    `shuffled`: how much worse the validation score gets when the column is shuffled. `push`: how far the
+    column moves a prediction on average (mean size of its SHAP values; over all classes when there are
+    several). `gain`: trees only, its share of the improvement while learning. `groups` are columns that
+    say much the same, shuffled together.
+    """
+    if rows < 1:
+        raise PipelineError("Use at least one row.")
+    run, scorer = _open(store, run_id)
+    fitted, spec, found = scorer.fitted, scorer.spec, run["explanation"]
+    frame = _sample(store, run, rows)
+    why = _explain(scorer, frame, _center(store, run, scorer))
+    push = np.abs(why.pushes).mean(axis=(0, 1))
+    shuffled = {p["feature"]: p for p in found["permutation"]}
+    gain = (
+        _by_feature(fitted, np.array(fitted["model"]["gain"])[None])[0] if "gain" in fitted["model"] else None
+    )
+    whole, groups = push.sum() or 1.0, found.get("groups")
+    out = []
+    for j, name in enumerate(spec["features"]):
+        out.append(
+            {
+                "feature": name,
+                "shuffled": shuffled[name]["importance"],
+                "sd": shuffled[name]["sd"],
+                "push": float(push[j]),
+                "push_share": float(push[j] / whole),
+                "gain_share": None if gain is None else float(gain[j] / (gain.sum() or 1.0)),
+                "moves_with": next(
+                    ([f for f in g["features"] if f != name] for g in groups or [] if name in g["features"]),
+                    [],
+                ),
+            }
+        )
+    out.sort(key=lambda r: -r["push"])
+    return {
+        "run": run["id"],
+        "metric": found["metric"],
+        "scale": _scale(spec),
+        "features": out,
+        "groups": groups,  # None for runs from before groups were measured
+        "rows": {"shuffled": found["rows"], "push": frame.height},
+    }
+
+
+def _levels(column: pl.Series) -> tuple[str, np.ndarray | None]:
+    """Where each value lies among the others, from 0 (lowest) to 1 (highest). None for labels."""
+    if not core._is_numeric(column.dtype):
+        return "label", None
+    values = core._as_float(column)
+    ranks = rankdata(values, nan_policy="omit")
+    low, high = (np.nanmin(ranks), np.nanmax(ranks)) if not np.isnan(ranks).all() else (0, 0)
+    level = (ranks - low) / (high - low) if high > low else np.where(np.isnan(ranks), np.nan, 0.5)
+    return "date" if column.dtype.is_temporal() else "number", level
+
+
+def _direction(level: np.ndarray | None, push: np.ndarray) -> float | None:
+    """Spearman's correlation between value and push: near 1, high values raise the prediction."""
+    if level is None:
+        return None
+    keep = ~np.isnan(level)
+    ranks = rankdata(push[keep])
+    if keep.sum() < 3 or np.ptp(level[keep]) == 0 or np.ptp(ranks) == 0:
+        return None
+    return float(np.corrcoef(rankdata(level[keep]), ranks)[0, 1])
 
 
 def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dict]:
@@ -181,7 +374,7 @@ def partial_dependence(
         "run": run["id"],
         "column": column,
         "kind": kind,
-        "outcome": outcome if many else _names(spec)[1] if spec["classes"] else None,
+        "outcome": _outcome(spec, outcome),
         "points": line,
         "missing": average(None) if sample[column].null_count() else None,
         "average": float(usual.mean()),
@@ -206,35 +399,69 @@ def _grid(present: pl.Series, points: int) -> pl.Series:
 
 def _table_run(store: Store, run_id: str | int) -> dict:
     run = get_run(store, run_id)
-    if run["task"] == "forecasting":
+    _refuse_forecast(run)
+    return run
+
+
+def _refuse_forecast(about: dict) -> None:
+    if about["task"] == "forecasting":
         raise PipelineError(
             "A forecast comes from a whole history, not from one row. Look at its backtest and at what it relies on.",
             "usage",
         )
-    return run
 
 
-def _open(store: Store, run_id: str | int) -> tuple[dict, Scorer]:
-    run = _table_run(store, run_id)
-    scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
-    if run["model"] == "baseline" or not core.prep_names(scorer.fitted["prep"]):
-        raise PipelineError("This model gives every row the same answer, so there is nothing to explain.")
+def _open(store: Store, reference: str | int) -> tuple[dict, Scorer]:
+    """A run by its number, or a registered model such as `churn@2` together with the run it came from."""
+    if str(reference).isdigit():
+        run = _table_run(store, reference)
+        scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
+    else:
+        from . import registry
+
+        folder = registry.resolve(store, str(reference))
+        registry.verify(folder)
+        scorer = Scorer(folder, str(reference))
+        run = _table_run(store, scorer.run)
+    _check_explainable(scorer)
     return run, scorer
+
+
+def _check_explainable(scorer: Scorer) -> None:
+    _refuse_forecast(scorer.spec)
+    if scorer.spec["model"] == "baseline" or not core.prep_names(scorer.fitted["prep"]):
+        raise PipelineError("This model gives every row the same answer, so there is nothing to explain.")
 
 
 def _dev(store: Store, run: dict) -> pl.LazyFrame:
     return pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
 
 
-def _sample(store: Store, run: dict, rows: int) -> pl.DataFrame:
+def _sample(store: Store, run: dict, rows: int, columns: list[str] | None = None) -> pl.DataFrame:
     """The same random development rows each time."""
-    dev = _dev(store, run).select(ROW, *run["spec"]["features"])
+    dev = _dev(store, run).select(ROW, *(columns or run["spec"]["features"]))
     numbers = dev.select(ROW).collect()[ROW]
     if numbers.len() > rows:
         rng = np.random.default_rng(run["spec"]["seed"])
         numbers = numbers[np.sort(rng.choice(numbers.len(), rows, replace=False)).tolist()]
         dev = dev.join(numbers.to_frame().lazy(), on=ROW, how="semi")
     return dev.sort(ROW).collect(engine="streaming")
+
+
+def _many(
+    store: Store, run: dict, scorer: Scorer, table: str | None, rows: int | None
+) -> tuple[pl.DataFrame, int]:
+    """A repeatable sample of the run's own rows or of another table, and how many rows there are."""
+    if table in (None, run["table"]):
+        names = list(dict.fromkeys([*run["spec"]["features"], *filter(None, [run["spec"]["id"]])]))
+        return _sample(store, run, rows or run["rows"], names), run["rows"]
+    lf = tables.source_scan(store, table)
+    core.require_columns(lf.collect_schema(), scorer.spec["inputs"])
+    total = lf.select(pl.len()).collect().item()
+    if rows and total > rows:
+        chosen = np.random.default_rng(run["spec"]["seed"]).choice(total, rows, replace=False)
+        lf = lf.filter(pl.col(ROW).is_in(pl.Series(np.sort(chosen)).implode()))
+    return scorer.frame(lf), total
 
 
 def _find_own(store: Store, run: dict, id: str | int | None, row: int | None) -> pl.DataFrame:
@@ -289,10 +516,51 @@ def _class_at(fitted: dict, outcome: str | None) -> int:
     return seen.index(position)
 
 
-def _contributions(store: Store, run: dict, fitted: dict, x: np.ndarray) -> np.ndarray:
-    """SHAP values of one row: a line per class, a value per matrix column, and the starting point last.
+@dataclass
+class Explained:
+    """SHAP values on the scale the model adds up on: log-odds, scores per class, or the (logged) target.
 
-    They are on the scale the model adds up on: log-odds for two classes, the (logged) target for numbers.
+    `pushes` has a row per case, a line per class the model learned (one line without classes), and a value
+    per input column. `start` has one value per class.
+    """
+
+    pushes: np.ndarray
+    start: np.ndarray
+    predicted: np.ndarray
+    notes: list[str]
+
+
+def _explain(scorer: Scorer, frame: pl.DataFrame, center: np.ndarray | None) -> Explained:
+    fitted, spec = scorer.fitted, scorer.spec
+    x, unseen = core.apply_prep(frame, fitted["prep"])
+    predicted = core.predict_pipeline(fitted, frame)[0]
+    classes = len(fitted["model"].get("seen", [0]))
+    step = max(1, 5_000_000 // (classes * (x.shape[1] + 1)))
+    parts = [_contributions(fitted, x[i : i + step], center) for i in range(0, max(len(x), 1), step)]
+    start = parts[0][0, :, -1] if len(x) else np.zeros(classes)
+    pushes = np.concatenate([_by_feature(fitted, p[:, :, :-1]) for p in parts])
+    expected = predicted[:, fitted["model"]["seen"]] if core.is_multiclass(spec) else predicted[:, None]
+    if not np.allclose(_answers(spec, start + pushes.sum(axis=2)), expected, rtol=1e-3, atol=1e-6):
+        raise PipelineError(
+            "The parts do not add up to the prediction. The model file is damaged.", "integrity"
+        )
+    what = "this label was" if frame.height == 1 else "some labels were"
+    return Explained(pushes, start, predicted, [f"{c}: {what} never seen in training." for c in unseen])
+
+
+def _by_feature(fitted: dict, values: np.ndarray) -> np.ndarray:
+    """A column can become several matrix columns; along the last axis their values add up."""
+    out, place = [], 0
+    for state in fitted["prep"]:
+        width = len(core.prep_names([state]))
+        out.append(values[..., place : place + width].sum(axis=-1))
+        place += width
+    return np.stack(out, axis=-1)
+
+
+def _contributions(fitted: dict, x: np.ndarray, center: np.ndarray | None) -> np.ndarray:
+    """SHAP values per row, class and matrix column, with the starting point last.
+
     Three or more classes have a score each, measured from the average of all classes, because only the
     differences between scores decide the chances. Trees use the values their library computes
     (path-dependent TreeSHAP). For a linear model a value is the weight times the distance from the
@@ -300,25 +568,94 @@ def _contributions(store: Store, run: dict, fitted: dict, x: np.ndarray) -> np.n
     """
     model = fitted["model"]
     if model["kind"] == "linear":
-        usual = core.apply_prep(_sample(store, run, BACKGROUND_ROWS), fitted["prep"])[0]
-        center, weights = usual.mean(axis=0, dtype=np.float64), np.atleast_2d(model["coef"])
+        weights = np.atleast_2d(np.array(model["coef"]))
         start = np.atleast_1d(model["intercept"]) + weights @ center
-        out = np.column_stack([weights * (x[0] - center), start])
+        out = np.concatenate(
+            [weights * (x - center)[:, None, :], np.tile(start[:, None], (len(x), 1, 1))], axis=2
+        )
     else:
         booster = core.load_booster(model, x.shape[1])
         if model["kind"] == "lightgbm":
             raw = booster.predict(x, pred_contrib=True)
         else:
             raw = booster.predict(core.xgb_matrix(model, x), pred_contribs=True)
-        out = np.asarray(raw, dtype=np.float64).reshape(-1, x.shape[1] + 1)
-    return out - out.mean(axis=0) if len(out) > 1 else out
+        out = np.asarray(raw, dtype=np.float64).reshape(len(x), -1, x.shape[1] + 1)
+    return out - out.mean(axis=1, keepdims=True) if out.shape[1] > 1 else out
+
+
+def background(store: Store, split_id: str, fitted: dict) -> dict:
+    """What an explanation needs beside the model: the row that a linear model's explanations start from.
+    Trees carry their own starting point."""
+    if fitted["model"]["kind"] != "linear":
+        return {"average_row": None}
+    usual = _sample(store, {"split": split_id, "spec": fitted["spec"]}, BACKGROUND_ROWS)
+    matrix = core.apply_prep(usual, fitted["prep"])[0]
+    return {"average_row": matrix.mean(axis=0, dtype=np.float64).tolist()}
+
+
+def _center(store: Store, run: dict, scorer: Scorer) -> np.ndarray | None:
+    if (scorer.folder / CENTER).is_file():
+        return _stored_center(scorer)
+    center = background(store, run["split"], scorer.fitted)["average_row"]  # a run from before it was kept
+    return None if center is None else np.array(center)
+
+
+def _stored_center(scorer: Scorer) -> np.ndarray | None:
+    if scorer.fitted["model"]["kind"] != "linear":
+        return None
+    path = scorer.folder / CENTER
+    if not path.is_file():
+        raise PipelineError(
+            "This model is from before linear models carried what an explanation needs. Train it again, or "
+            "register its run again and use the new version.",
+            "not_explainable",
+        )
+    return np.array(read_json(path)["average_row"])
+
+
+def _story(scorer: Scorer, frame: pl.DataFrame, why: Explained, i: int, outcome: str | None) -> dict:
+    """One row: where it starts, each column's push, and where it ends."""
+    fitted, spec = scorer.fitted, scorer.spec
+    if core.is_multiclass(spec) and outcome is None:
+        outcome = spec["classes"][int(why.predicted[i].argmax())]
+    at = _class_at(fitted, outcome)
+    pushes, start = why.pushes[i, at], float(why.start[at])
+    values = tables.json_rows(frame[i].select(spec["features"]))[0]
+    parts = [
+        {"feature": name, "value": values[name], "contribution": float(push)}
+        for name, push in zip(spec["features"], pushes, strict=True)
+    ]
+    parts.sort(key=lambda p: -abs(p["contribution"]))
+    return {
+        "outcome": _outcome(spec, outcome),
+        "scale": _scale(spec),
+        "start": start,
+        "total": start + float(pushes.sum()),
+        "start_prediction": float(_answers(spec, why.start)[at]),
+        "prediction": float(_chances(fitted, why, at)[i]),
+        "contributions": parts,
+    }
+
+
+def _chances(fitted: dict, why: Explained, at: int) -> np.ndarray:
+    """The predictions of the explained class, or simply the predictions."""
+    return why.predicted[:, fitted["model"]["seen"][at]] if why.predicted.ndim > 1 else why.predicted
+
+
+def _outcome(spec: dict, outcome: str | None) -> str | None:
+    return outcome if core.is_multiclass(spec) else _names(spec)[1] if spec["classes"] else None
+
+
+def _ids(frame: pl.DataFrame, spec: dict) -> list:
+    key = spec["id"]
+    return [r[key] for r in tables.json_rows(frame.select(key))] if key else [None] * frame.height
 
 
 def _answers(spec: dict, totals: np.ndarray) -> np.ndarray:
     """From the scale the model adds up on to chances or values of the target."""
     if core.is_multiclass(spec):
-        shares = np.exp(totals - totals.max())
-        return shares / shares.sum()
+        shares = np.exp(totals - totals.max(axis=-1, keepdims=True))
+        return shares / shares.sum(axis=-1, keepdims=True)
     return 1 / (1 + np.exp(-totals)) if spec["classes"] else core.decode(totals, spec)
 
 

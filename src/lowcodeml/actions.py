@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import check, data, explore, export, forecasting, insight, registry, sql, stats, training
+from . import check, cluster, data, explore, export, forecasting, insight, registry, sql, stats, training
 from .portable import PipelineError
 from .profile import profile
 from .project import TASKS, Store
@@ -82,6 +82,7 @@ def score(
     output: str = "label",
     contract: str | None = None,
     name: str = "predictions.csv",
+    reasons: int = 0,
 ) -> dict:
     """Score a table of the project into its exports folder."""
     if Path(name).name != name or name.startswith("."):
@@ -100,7 +101,9 @@ def score(
         scorer = Scorer(folder, model)
     else:
         raise PipelineError("Choose a run or a registered model.")
-    return export.score_table_file(store, scorer, source, out, output=output, contract=example)
+    return export.score_table_file(
+        store, scorer, source, out, output=output, contract=example, reasons=reasons
+    )
 
 
 def drift_check(
@@ -144,6 +147,7 @@ IMMEDIATE: dict[str, Callable] = {
     "remove_table": remove_table,
     "summarize": explore.summarize,
     "scatter": explore.scatter,
+    "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
     "explain_change": explore.explain_change,
     "compare_groups": stats.compare_groups,
@@ -154,6 +158,8 @@ IMMEDIATE: dict[str, Callable] = {
     "compare": training.compare,
     "slices": training.slices,
     "explain_row": insight.explain_row,
+    "explain_rows": insight.explain_rows,
+    "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,
     "time_pattern": forecasting.time_pattern,
