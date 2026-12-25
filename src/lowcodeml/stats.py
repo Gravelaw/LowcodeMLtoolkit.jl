@@ -482,6 +482,14 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
     }
 
 
+def cramers_v(chi2: float, observed: np.ndarray) -> float | None:
+    """Bias-corrected Cramér's V of a table of counts, from its chi-squared statistic."""
+    total, (r, k) = observed.sum(), observed.shape
+    phi = max(0.0, chi2 / total - (k - 1) * (r - 1) / (total - 1))
+    size = min(k - (k - 1) ** 2 / (total - 1), r - (r - 1) ** 2 / (total - 1)) - 1
+    return math.sqrt(phi / size) if size > 0 else None
+
+
 def relate_categories(
     store: Store, table: str, first: str, second: str, *, where: str | None = None, family: str = ""
 ) -> dict:
@@ -498,12 +506,10 @@ def relate_categories(
     counts = dict(((r, c), k) for r, c, k in text.group_by("r", "c").len().iter_rows())
     observed = np.array([[counts.get((r, c), 0) for c in columns] for r in rows])
     chi2, p, df_, expected = st.chi2_contingency(observed, correction=False)
-    total, (r, k) = observed.sum(), observed.shape
-    phi = max(0.0, chi2 / total - (k - 1) * (r - 1) / (total - 1))
-    size = min(k - (k - 1) ** 2 / (total - 1), r - (r - 1) ** 2 / (total - 1)) - 1
+    total = observed.sum()
     effect = {
         "name": "Cramér's V (bias-corrected, 0 to 1)",
-        "value": math.sqrt(phi / size) if size > 0 else None,
+        "value": cramers_v(chi2, observed),
         "interval": None,
     }
     sparse = float((expected < 5).mean())

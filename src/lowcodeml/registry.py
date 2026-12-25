@@ -11,7 +11,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import patterns
+from . import insight, patterns
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
@@ -43,9 +43,12 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         if pattern:
             answers = pl.read_parquet(source / "rows.parquet", glob=False)
             rows, answers = answers[ROW], _names(answers["answer"], run["task"])
+            if (source / insight.CENTER).is_file():
+                shutil.copyfile(source / insight.CENTER, work / insight.CENTER)
         else:
             rows = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)[ROW]
             answers = pl.read_parquet(source / "oof.parquet", glob=False)["predicted"]
+            write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
         raw = raw_inputs(store, split or run, scorer.spec["inputs"], rows)
         write_json(work / "golden.json", _golden(scorer, raw))
         write_json(work / "baseline.json", make_baseline(raw.drop(ROW), answers))
@@ -132,8 +135,11 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
             line("Final test", manifest["test"]),
         ]
         top = ", ".join(r["feature"] for r in run["explanation"]["permutation"][:5])
-        facts, warnings = [f"- Split: {split['settings']}", f"- Relies most on: {top}"], split["warnings"]
-        warnings = warnings + manifest["notes"]
+        linked = "; ".join(" + ".join(g["features"]) for g in run["explanation"].get("groups") or [])
+        facts = [f"- Split: {split['settings']}", f"- Relies most on: {top}"]
+        if linked:
+            facts.append(f"- Columns that say much the same, so they share importance: {linked}")
+        warnings = split["warnings"] + manifest["notes"]
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
     return "\n".join(
         [

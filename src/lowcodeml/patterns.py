@@ -158,6 +158,8 @@ def _find(
     label: str,
     progress: Progress,
 ) -> dict:
+    from . import insight  # it explains unusual rows, so it imports this module
+
     started, clock = now(), time.perf_counter()
     params = core.check_pattern(method, task, params)
     if unknown := set(prep or {}) - set(core.DEFAULT_PREP):
@@ -204,7 +206,7 @@ def _find(
     }
     code = (store.path / "steps.py").read_bytes() if source["code_sha256"] else None
     with PeakMemory() as memory:
-        trials = []
+        trials, usual = [], None
         if task == "clustering" and params["groups"] is None:
             trials = _try_numbers(df, spec, progress)
             spec["params"] = {"groups": next(t["groups"] for t in trials if t["chosen"])}
@@ -231,7 +233,8 @@ def _find(
             notes += _group_notes(view, summary, trials)
         else:
             answers = values
-            view |= _describe_unusual(df, fitted, values)
+            usual = _usual(df, fitted)
+            view |= _describe_unusual(df, fitted, values, usual)
             notes += _unusual_notes(view, summary, share)
     notes += fitted["model"]["notes"]
 
@@ -241,6 +244,8 @@ def _find(
         if code is not None:
             (work / "steps.py").write_bytes(code)
         write_json(work / "model.json", fitted)
+        if usual:
+            write_json(work / insight.CENTER, {"usual": usual})
         pl.DataFrame({ROW: df[ROW], "answer": answers}).write_parquet(work / "rows.parquet")
         run = {
             "created": started,
@@ -471,30 +476,67 @@ def _usual(df: pl.DataFrame, fitted: dict) -> dict:
     return {"matrix": blocks, "values": words}
 
 
-def reasons(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[list[dict]]:
-    """For each row, how much its score falls when one column gets its usual value. Largest first."""
+def _falls(fitted: dict, rows: pl.DataFrame, usual: dict) -> tuple[list[str], np.ndarray]:
+    """How much the score of each row falls when one column gets its usual value: rows by columns."""
     x, _ = core.apply_prep(rows, fitted["prep"])
     before = core.predict_patterns(fitted["model"], x)
-    values = tables.json_rows(rows.select(fitted["spec"]["features"]))
-    out: list[list[dict]] = [[] for _ in values]
-    place = 0
+    names, falls, place = [], [], 0
     for state in fitted["prep"]:
         width = len(core.prep_names([state]))
         if not width:
             continue
-        changed = x.copy()
-        changed[:, place : place + width] = usual["matrix"][place : place + width]
-        after = core.predict_patterns(fitted["model"], changed)
-        name = state["name"]
-        for i, fall in enumerate(before - after):
-            found = {"column": name, "value": values[i][name], "usual": usual["values"][name]}
-            out[i].append({**found, "contribution": float(fall)})
+        kept = x[:, place : place + width].copy()
+        x[:, place : place + width] = usual["matrix"][place : place + width]
+        falls.append(before - core.predict_patterns(fitted["model"], x))
+        x[:, place : place + width] = kept
+        names.append(state["name"])
         place += width
-    return [sorted(found, key=lambda r: -r["contribution"]) for found in out]
+    return names, np.column_stack(falls)
 
 
-def _describe_unusual(df: pl.DataFrame, fitted: dict, scores: np.ndarray) -> dict:
-    spec, usual = fitted["spec"], _usual(df, fitted)
+def reasons(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[list[dict]]:
+    """For each row, how much its score falls when one column gets its usual value. Largest first."""
+    names, falls = _falls(fitted, rows, usual)
+    values = tables.json_rows(rows.select(names))
+    return [
+        [
+            {
+                "column": names[j],
+                "value": values[i][names[j]],
+                "usual": usual["values"][names[j]],
+                "contribution": float(falls[i, j]),
+            }
+            for j in np.argsort(-falls[i], kind="stable")
+        ]
+        for i in range(rows.height)
+    ]
+
+
+def reason_columns(fitted: dict, rows: pl.DataFrame, usual: dict, count: int) -> list[pl.Series]:
+    """The strongest reasons of every row as text columns. Empty where no column makes the row stand out."""
+    names, falls = _falls(fitted, rows, usual)
+    words = [rows[c].cast(pl.String).fill_null("missing").to_list() for c in names]
+    known = [_short(usual["values"][c]) for c in names]
+    top = np.argsort(-falls, axis=1, kind="stable")[:, :count]
+    return [
+        pl.Series(
+            f"reason_{k + 1}",
+            [
+                f"{names[j]} = {words[j][i]} (usual: {known[j]})" if falls[i, j] > 0 else None
+                for i, j in enumerate(top[:, k].tolist())
+            ],
+            dtype=pl.String,
+        )
+        for k in range(top.shape[1])
+    ]
+
+
+def _short(value: Any) -> str:
+    return f"{value:.4g}" if isinstance(value, float) else str(value)
+
+
+def _describe_unusual(df: pl.DataFrame, fitted: dict, scores: np.ndarray, usual: dict) -> dict:
+    spec = fitted["spec"]
     flagged = np.flatnonzero(scores >= spec["threshold"])
     top = flagged[np.argsort(-scores[flagged], kind="stable")][:200]
     why = reasons(fitted, df[top], usual)
@@ -528,7 +570,6 @@ def _describe_unusual(df: pl.DataFrame, fitted: dict, scores: np.ndarray) -> dic
             ({"column": c, "contribution": v} for c, v in totals.items()), key=lambda r: -r["contribution"]
         ),
         "top": listed,
-        "usual": usual,
     }
 
 
@@ -552,20 +593,20 @@ def _unusual_notes(view: dict, summary: dict, share: float) -> list[str]:
 # ---- using a finished result
 
 
-def explain_unusual(run: dict, fitted: dict, found: pl.DataFrame, table: str) -> dict:
-    """Why one row got its score. The falls do not add up: a row can be unusual by a combination."""
-    spec, scores = fitted["spec"], core.predict_pipeline(fitted, found)[0]
-    own = tables.json_rows(found.select(spec["id"]))[0][spec["id"]] if spec["id"] else None
-    return {
-        "run": run["id"],
-        "table": table,
-        "row": int(found[ROW][0]) + 1,
-        "id": own,
-        "score": float(scores[0]),
-        "threshold": spec["threshold"],
-        "unusual": bool(scores[0] >= spec["threshold"]),
-        "reasons": reasons(fitted, found, run["result"]["usual"])[0],
-    }
+def explain_unusual(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[dict]:
+    """Why rows got their score. The falls do not add up: a row can be unusual by a combination."""
+    spec, scores = fitted["spec"], core.predict_pipeline(fitted, rows)[0]
+    own = tables.json_rows(rows.select(spec["id"])) if spec["id"] else [{}] * rows.height
+    return [
+        {
+            "id": own[i].get(spec["id"]),
+            "score": float(score),
+            "threshold": spec["threshold"],
+            "unusual": bool(score >= spec["threshold"]),
+            "reasons": why,
+        }
+        for i, (score, why) in enumerate(zip(scores, reasons(fitted, rows, usual), strict=True))
+    ]
 
 
 def learned_rows(store: Store, run: dict) -> pl.DataFrame:

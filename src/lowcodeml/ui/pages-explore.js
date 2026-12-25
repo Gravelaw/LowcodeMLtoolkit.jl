@@ -1,6 +1,6 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
 import { button, checks, copyTable, copyText, facts, field, fold, form, h, input, list, notice, num, pText, pct, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
-import { bars, chart, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
+import { bars, chart, heatmap, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
 import { patternForm } from "./pages-patterns.js";
 
 const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
@@ -59,10 +59,10 @@ const whereField = () => {
 
 function chartForm({ app, name, columns, holder }) {
   const options = h("div");
-  const kinds = { summary: summaryForm, scatter: scatterForm };
+  const kinds = { summary: summaryForm, scatter: scatterForm, together: togetherForm, groups: groupMapForm };
+  let latest = 0; // shared by all kinds, so a slow answer never replaces a chart chosen after it
   const show = (kind) => {
     const [draw, ...fields] = kinds[kind](app, name, columns);
-    let latest = 0;
     const redraw = async () => {
       const mine = ++latest;
       let shown;
@@ -77,7 +77,7 @@ function chartForm({ app, name, columns, holder }) {
     redraw();
   };
   show("summary");
-  return h("div", { class: "form" }, field("Show", select([["summary", "One number per group or period"], ["scatter", "Two numbers against each other"]], "summary", show)), options);
+  return h("div", { class: "form" }, field("Show", select([["summary", "One number per group or period"], ["scatter", "Two numbers against each other"], ["together", "Clustermap of columns"], ["groups", "Clustermap of groups"]], "summary", show)), options);
 }
 
 const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Median", min: "Lowest", max: "Highest", unique: "Different values" };
@@ -120,6 +120,62 @@ function scatterForm(app, name, columns) {
         note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}`, keep: (extra) => app.keep({ title, table: name, text: "Each point is one row.", scope, image: extra.image }) }))];
   };
   return [draw, field("Across", x), field("Up", y), field("Colour by", tint), fold("Options", whereBox)];
+}
+
+/** The columns of a clustermap. Until someone ticks a box, the choice is left to the server. */
+function columnChoice(options, usual) {
+  const box = checks("Columns", options, usual);
+  let touched = false;
+  const all = box.querySelector(".tools");
+  all?.addEventListener("click", () => queueMicrotask(() => box.dispatchEvent(new Event("change", { bubbles: true }))));
+  box.addEventListener("change", () => (touched = true));
+  const chosen = () => {
+    if (touched && !box.chosen.length) throw new Error("Tick at least one column.");
+    return touched ? box.chosen : null;
+  };
+  return [chosen, box];
+}
+const mapNote = (r, more) => [more, sentence(r.scope.note) + ".", ...r.notes].join(" ");
+
+function togetherForm(app, name, columns) {
+  const { roles } = app.view.tables[name], plain = (c) => !["id", "ignore"].includes(roles[c]);
+  const holder = h("div");
+  let chosen;
+  const offer = () => {
+    const options = method.value === "strength" ? columns.all : [...new Set([...columns.values, ...columns.dates])];
+    const [read, box] = columnChoice(options, options.filter(plain));
+    chosen = read;
+    holder.replaceChildren(box);
+  };
+  const method = select([["spearman", "Steady rise or fall (Spearman)"], ["pearson", "Straight line (Pearson)"], ["strength", "Any link, labels too (0 to 1)"]], "spearman", offer), [where, whereBox] = whereField();
+  offer();
+  const draw = async () => {
+    const r = await app.act("clustermap", { table: name, columns: chosen(), method: method.value, where: where() }), title = "Columns that move together";
+    const strength = r.method === "strength", pair = (i, j) => `${r.rows[i]}\n${r.columns[j]}\n${r.values[i][j] == null ? "not defined" : num(r.values[i][j], 2)}`;
+    const svg = heatmap(title, r, { limit: 1, lowest: strength ? 0 : -1, tip: pair, scaleLabel: strength ? "strength of the link" : "correlation" });
+    const text = strength ? "0 means no link, 1 means that one column gives away the other." : "Blue: both rise together. Orange: one falls as the other rises.", best = r.pairs.find((p) => p.value != null);
+    const lead = best && `Strongest: ${best.first} and ${best.second} (${num(best.value, 2)}).`;
+    return [section(title, best && h("a", { href: app.address("explore", { table: name, q: "relate", a: best.first, b: best.second }) }, "Test the strongest pair"), lead && h("p", { class: "lead" }, lead),
+      chart({ title, svg, data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: strength ? "strength" : "correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs },
+        note: mapNote(r, `${text} Columns that are alike sit next to each other, and the tree shows how early they join. This describes the rows; it is not a test.`), keep: (extra) => app.keep({ title, table: name, text: [lead, text].filter(Boolean).join(" "), scope: r.scope.note, notes: r.notes, ...extra }) }))];
+  };
+  return [draw, field("Look for", method), fold("Options", holder, whereBox)];
+}
+
+function groupMapForm(app, name, columns) {
+  const { roles } = app.view.tables[name], by = select(columns.labels, columns.labels[0]);
+  const [chosen, box] = columnChoice([...new Set([...columns.values, ...columns.dates])], columns.values.filter((c) => !["id", "ignore"].includes(roles[c]))), [where, whereBox] = whereField();
+  const draw = async () => {
+    const picked = chosen()?.filter((c) => c !== by.value) ?? null;
+    if (picked && !picked.length) throw new Error("Tick a column other than the one that makes the groups.");
+    const r = await app.act("clustermap", { table: name, by: by.value, columns: picked, where: where() }), title = `Groups of ${r.by} compared`;
+    const largest = Math.max(...r.values.flat().map((v) => Math.abs(v ?? 0)), 0.1);
+    const svg = heatmap(title, r, { limit: largest, scaleLabel: "standard deviations from the average", tip: (i, j) => `${r.by} = ${r.rows[i]} (${plural(r.sizes[i], "row")})\naverage ${r.columns[j]}: ${num(r.averages[i][j])}\n${r.values[i][j] == null ? "no values" : `${num(r.values[i][j], 2)} standard deviations from the average`}` });
+    const data = { columns: [{ key: "group", label: r.by }, { key: "size", label: "rows", num: true, sort: true }, ...r.columns.map((c, j) => ({ key: `c${j}`, label: `average ${c}`, num: true, sort: true }))], rows: r.rows.map((group, i) => ({ group, size: r.sizes[i], ...Object.fromEntries(r.columns.map((_, j) => [`c${j}`, r.averages[i][j]])) })) };
+    const text = "Blue: the group's average is above that of all rows. Orange: below. Small groups differ more by chance.";
+    return [section(title, null, chart({ title, svg, data, note: mapNote(r, `${text} Groups and columns that are alike sit next to each other.`), keep: (extra) => app.keep({ title, table: name, text, scope: r.scope.note, notes: r.notes, ...extra }) }))];
+  };
+  return [draw, field("Groups in", by), fold("Options", box, whereBox)];
 }
 
 // ---- questions

@@ -240,13 +240,22 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
 
 
 def score_table_file(
-    store: Store, scorer: Scorer, table: str, out: Path, *, output="label", contract=None, run_key=None
+    store: Store,
+    scorer: Scorer,
+    table: str,
+    out: Path,
+    *,
+    output="label",
+    contract=None,
+    reasons=0,
+    run_key=None,
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
     meta = tables.table_meta(store, table)
     source = store.path / "data" / meta["id"] / meta["file"]
     options = {"dialect": meta["dialect"]}
-    return score_file(scorer, source, out, output=output, contract=contract, run_key=run_key, options=options)
+    chosen = {"output": output, "contract": contract, "reasons": reasons, "run_key": run_key}
+    return score_file(scorer, source, out, **chosen, options=options)
 
 
 def _pyproject(run: dict) -> str:

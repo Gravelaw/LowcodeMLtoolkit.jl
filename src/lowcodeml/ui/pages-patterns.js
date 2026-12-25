@@ -1,7 +1,7 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
 import { button, checks, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, section, select, table, toast, when } from "./core.js";
-import { bars, chart, curve, histogram, legendOf, padded, scatterPlot } from "./charts.js";
+import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { exportRun, register } from "./pages-model.js";
 
 const TONES = ["--c1", "--c2", "--c3"];
@@ -114,9 +114,25 @@ function groupsShown(app, run) {
       part("What sets a group apart", h("label", null, "Group ", pick(groups.map((g) => [g.group, `Group ${g.group}`]), describe, "Group to describe")), profile),
       part(sizes, chart({ title: sizes, svg: bars(sizes, groups.map((g) => ({ label: `Group ${g.group}`, value: g.rows, tip: `${num(g.rows)} rows\n${pct(g.share)}` }))), data: { columns: [{ key: "group", label: "Group" }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true }], rows: groups.map(({ group, rows, share }) => ({ group: String(group), rows, share })) }, keep: keeper(app, run, sizes, "") })),
       run.trials.length > 1 && part("How many groups?", numberChart(app, run))),
+    groups.length > 1 && part("All groups side by side", sideBySide(app, run, value)),
     fold("All columns in all groups", table([{ key: "column", label: "Column" }, { key: "all", label: "All rows", render: (c) => value(c, c.overall) }, ...groups.map((g, i) => ({ key: `g${i}`, label: `Group ${g.group}`, render: (c) => value(c, c.groups[i].value) }))], columns, { label: "All columns in all groups" })),
     about(run),
   ];
+}
+
+/** How far every group is from all rows, in every column. The columns that differ most come first. */
+function sideBySide(app, run, value) {
+  const { groups, columns } = run.result, title = "All groups side by side", largest = (c) => Math.max(...c.groups.map((g) => Math.abs(g.difference)));
+  const shown = [...columns].sort((a, b) => largest(b) - largest(a)).slice(0, 25), names = groups.map((g) => `Group ${g.group}`);
+  const values = groups.map((_, i) => shown.map((c) => c.groups[i].difference));
+  return chart({
+    title, svg: heatmap(title, { rows: names, columns: shown.map((c) => c.column), values, row_tree: [], column_tree: [] }, {
+      limit: Math.max(0.1, ...shown.map(largest)), scaleLabel: "standard deviations from all rows",
+      tip: (i, j) => `${names[i]} (${plural(groups[i].rows, "row")})\n${shown[j].column}: ${value(shown[j], shown[j].groups[i].value)}\n${num(values[i][j], 2)} standard deviations from all rows`,
+    }),
+    data: { columns: [{ key: "group", label: "Group" }, ...shown.map((c, j) => ({ key: `c${j}`, label: c.column, num: true }))], rows: names.map((group, i) => ({ group, ...Object.fromEntries(shown.map((_, j) => [`c${j}`, values[i][j]])) })) },
+    keep: keeper(app, run, title, "Blue: above all rows. Orange: below."), note: `Blue: above all rows. Orange: below. For labels: how much more or less often the group's most common label occurs.${shown.length < columns.length ? ` The ${shown.length} columns that differ most are shown.` : ""}`,
+  });
 }
 
 /** The measure that chose the number of groups, for each number tried. */

@@ -40,15 +40,15 @@ function taskOf(app, model) {
 function predictForm(app, model, rows, result) {
   const names = Object.keys(app.view.tables), contract = select([["", "Standard columns"], ...names.map((n) => [n, `Same as "${n}"`])], ""), file = input("predictions.csv", { required: true });
   const task = taskOf(app, model), found = { clustering: "How well it fits", anomaly: "The score" }[task], choice = found ?? (task === "classification" && "The chance");
-  const output = select([["label", "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label");
+  const output = select([["label", "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
   return form("Predict", async (say) => {
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
-    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(choice ? { output: output.value } : {}) }, `Predict ${rows.value}`, { say });
+    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, reasons: Number(reasons.value), ...(choice ? { output: output.value } : {}) }, `Predict ${rows.value}`, { say });
     if (!r) return;
     const name = file.value;
     result.replaceChildren(section(`${num(r.rows)} predictions for ${rows.value}`, button("Download", async () => save(await blob(`${app.home()}/exports/${url(name)}`), name), "main"),
       h("p", null, "Written to ", h("code", null, r.path), ", in the original order, with a manifest beside it."), r.warnings?.length > 0 && notice("warn", "Read before you use them:", list(r.warnings))));
-  }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ."), fold("Layout and file name", field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
+  }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ."), task !== "clustering" && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), fold("Layout and file name", field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
 }
 
 function driftForm(app, model, rows, result) {

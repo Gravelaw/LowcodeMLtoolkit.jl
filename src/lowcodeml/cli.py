@@ -104,6 +104,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("table")
     p.add_argument("--scoring-table")
 
+    p = command("clustermap", "Show which columns move together, or how groups differ")
+    p.add_argument("table")
+    p.add_argument("columns", nargs="*", help="default: every column that fits")
+    p.add_argument("--by", help="compare the groups of this column on the averages of the others")
+    p.add_argument(
+        "--method",
+        choices=["spearman", "pearson", "strength"],
+        default="spearman",
+        help="strength also takes labels",
+    )
+    p.add_argument("--where", help="only rows where this formula holds")
+
     p = command("split", "Set test rows aside and make validation folds")
     p.add_argument("table")
     p.add_argument("--strategy", choices=STRATEGIES)
@@ -152,13 +164,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("evaluate", "Score a run on the test rows. This is recorded")
     p.add_argument("run")
     p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
-    p = command("explain", "Show why a run gave one row its prediction")
-    p.add_argument("run")
-    which = p.add_mutually_exclusive_group(required=True)
+    p = command("explain", "Show why a run gives its predictions, over many rows or for one")
+    p.add_argument("run", help="run number, or a registered model such as churn@2")
+    which = p.add_mutually_exclusive_group()
     which.add_argument("--id", help="value in the id column")
     which.add_argument("--row", type=int, help="row number; 1 is the first data row")
     p.add_argument("--table", help="table with the row (default: the one the run learned from)")
     p.add_argument("--class", dest="outcome", help="class to explain, with three or more classes")
+    p.add_argument("--out", help="write the SHAP values of all rows to this .csv or .parquet file")
+    p = command("importance", "Show what a run relies on, measured in several ways")
+    p.add_argument("run")
     p = command("effect", "Show how the average prediction changes with one column")
     p.add_argument("run")
     p.add_argument("column")
@@ -183,6 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True, help=".csv or .parquet file")
     p.add_argument("--output", choices=["label", "probability", "both"], default="label")
     p.add_argument("--contract", help="example of the expected output file")
+    p.add_argument("--reasons", type=int, default=0, help="add this many columns with the largest pushes")
     p.add_argument("--data-contract", help="TOML contract the input must pass first")
     p.add_argument("--run-key", help="repeat the same key safely: finished work is not redone")
     file_options(p)
@@ -394,6 +410,15 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.compare(*args.runs, metric=args.metric), 0
     if name == "evaluate":
         return project.final_evaluation(args.run, args.by), 0
+    if name == "clustermap":
+        options = {"by": args.by, "method": args.method, "where": args.where}
+        return project.clustermap(args.table, args.columns or None, **options), 0
+    if name == "importance":
+        return project.importance(args.run), 0
+    if name == "explain" and args.out:
+        return _write_shap(project, args), 0
+    if name == "explain" and args.id is None and args.row is None:
+        return project.explain_rows(args.run, table=args.table, outcome=args.outcome), 0
     if name == "explain":
         return project.explain_row(
             args.run, id=args.id, row=args.row, table=args.table, outcome=args.outcome
@@ -414,6 +439,20 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         result = project.drift(args.model, args.source, **limits, **({"options": options} if options else {}))
         return result, 5 if result["status"] == "alert" else 0
     return registry.lineage(store, args.file), 0
+
+
+def _write_shap(project: Any, args: argparse.Namespace) -> str:
+    out = Path(args.out)
+    if args.id is not None or args.row is not None:
+        raise PipelineError("--out writes all rows. Leave out --id and --row.", "usage")
+    if out.suffix.lower() not in (".csv", ".parquet"):
+        raise PipelineError("Write SHAP values to a .csv or .parquet file.", "usage")
+    values = project.shap_values(args.run, table=args.table, outcome=args.outcome, rows=None)
+    if out.suffix.lower() == ".csv":
+        values.write_csv(out)
+    else:
+        values.write_parquet(out)
+    return f"Wrote the SHAP values of {values.height:,} rows to {out}."
 
 
 def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
@@ -471,6 +510,7 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
         args.out,
         output=args.output,
         contract=args.contract,
+        reasons=args.reasons,
         run_key=args.run_key,
         options=_file_options(args),
     ), 0
@@ -515,7 +555,7 @@ def show(result: Any) -> str:
         return "\n".join([f"Run {result['id']} · {result['label']} · {result['seconds']} s", scores, *notes])
     if "result" in result and "summary" in result:
         return show_pattern(result)
-    if "reasons" in result:
+    if "reasons" in result and "threshold" in result:
         verdict = "unusual" if result["unusual"] else "not flagged"
         head = f"Row {result['row']}: score {result['score']:.4g}, {verdict} (from {result['threshold']:.4g})"
         lines = [
@@ -533,6 +573,31 @@ def show(result: Any) -> str:
             f"  {p['contribution']:+10.4g}  {p['feature']} = {p['value']}" for p in result["contributions"]
         ]
         return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
+    if "column_tree" in result:
+        return show_clustermap(result)
+    if "start_prediction" in result and "features" in result:
+        what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+        lines = [
+            f"Average push on the {what}, in {result['scale']} units, over {len(result['rows']):,} of {result['total']:,} rows:"
+        ]
+        for f in result["features"]:
+            way = f["direction"] or 0
+            words = "higher values raise it" if way > 0.3 else "higher values lower it" if way < -0.3 else ""
+            lines.append(f"  {f['average_push']:10.4g}  {f['feature']:24} {words}".rstrip())
+        return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
+    if "features" in result and "groups" in result:
+        lines = [f"{'':24} {'shuffled':>10} {'push':>7} {'gain':>7}"]
+        for f in result["features"]:
+            gain = "" if f["gain_share"] is None else f"{f['gain_share']:7.1%}"
+            together = f"  moves with {', '.join(f['moves_with'])}" if f["moves_with"] else ""
+            lines.append(
+                f"{f['feature']:24} {f['shuffled']:10.4g} {f['push_share']:7.1%} {gain}{together}".rstrip()
+            )
+        lines += [
+            f"Shuffled together: {', '.join(g['features'])}: {g['importance']:.4g}"
+            for g in result["groups"] or []
+        ]
+        return "\n".join([*lines, f"shuffled: how much worse {result['metric']} gets on validation rows"])
     if "usual_range" in result:
         what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
         points = [(p["value"], p["prediction"]) for p in result["points"]]
@@ -607,6 +672,25 @@ def show_pattern(run: dict) -> str:
     if "saved" in run:
         lines.append(f"Kept as table '{run['saved']['table']}'.")
     return "\n".join([*lines, *(f"note: {n}" for n in run["notes"])])
+
+
+def show_clustermap(result: dict) -> str:
+    lines = []
+    if result["by"]:
+        lines.append("Standard deviations from the average of all rows:")
+        head = [f"{c[:11]:>11}" for c in result["columns"]]
+        lines.append(f"{result['by'][:24]:24} " + " ".join(head))
+        for name, row in zip(result["rows"], result["values"], strict=True):
+            lines.append(
+                f"{name[:24]:24} " + " ".join(f"{'' if v is None else f'{v:+.2f}':>11}" for v in row)
+            )
+    else:
+        lines.append(f"Columns, alike ones together: {', '.join(result['columns'])}")
+        lines.append(f"Strongest pairs ({result['method']}):")
+        lines += [
+            f"  {p['value']:+.2f}  {p['first']} and {p['second']}" for p in result["pairs"][:15] if p["value"]
+        ]
+    return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["scope"]["note"]])
 
 
 def show_rows(result: dict) -> str:

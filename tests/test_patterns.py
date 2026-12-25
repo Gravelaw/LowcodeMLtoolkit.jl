@@ -15,6 +15,7 @@ import lowcodeml as lc
 from lowcodeml import PipelineError, registry
 from lowcodeml import portable as core
 from lowcodeml.cli import main
+from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
@@ -80,7 +81,7 @@ def test_known_groups_are_found(shop, method):
 
 
 def test_the_number_of_groups_is_chosen_and_every_trial_is_kept(shop):
-    run = shop.find_groups("shoppers", features=["visits", "basket", "city"])
+    run = shop.find_groups("shoppers", features=["visits", "basket"])
     assert run["spec"]["params"]["groups"] == 3
     assert [t["groups"] for t in run["trials"]] == list(range(2, 11))
     assert [t["groups"] for t in run["trials"] if t["chosen"]] == [3]
@@ -294,6 +295,35 @@ def test_http_and_stream(shop, groups, unusual, tmp_path):
         scorer, source, JsonlSink(tmp_path / "out.jsonl"), JsonlSink(tmp_path / "bad.jsonl"), follow=False
     )
     assert len((tmp_path / "out.jsonl").read_text().splitlines()) == 20
+
+
+def test_reasons_travel_with_a_registered_model(shop, groups, unusual, tmp_path):
+    shop.register(unusual, "odd")
+    shop.register(groups, "kinds")
+    run = shop.explain_row(unusual, id=7)
+    assert shop.explain_row("odd@1", id=7) == run
+
+    odd = Scorer(registry.resolve(shop.store, "odd@1"))
+    out = score_file(odd, tmp_path / "shoppers.csv", tmp_path / "out.csv", output="both", reasons=2)
+    assert out["columns"][-2:] == ["reason_1", "reason_2"]
+    first = pl.read_csv(tmp_path / "out.csv").filter(pl.col("id") == 7)["reason_1"][0]
+    assert first.startswith(f"{run['reasons'][0]['column']} = ") and "(usual: " in first
+
+    row = shoppers()[0].filter(pl.col("id") == 7).with_columns(pl.col("joined").cast(pl.String)).to_dicts()
+    client = TestClient(create_app(shop.store.path / "models" / "odd" / "0001"))
+    found = client.post("/v1/explain", json={"rows": row}).json()["explanations"][0]
+    assert found["unusual"] and found["score"] == pytest.approx(run["score"])
+    assert found["reasons"][0]["column"] == run["reasons"][0]["column"]
+    assert client.post("/v1/explain", json={"rows": row, "outcome": "x"}).status_code == 422
+
+    client = TestClient(create_app(shop.store.path / "models" / "kinds" / "0001"))
+    assert client.post("/v1/explain", json={"rows": row}).status_code == 422
+    with pytest.raises(PipelineError, match="read their profile"):
+        shop.predict(groups, tmp_path / "shoppers.csv", tmp_path / "no.csv", reasons=2)
+    assert not (tmp_path / "no.csv").exists()
+    for ask in (shop.importance, shop.explain_rows, shop.shap_values):
+        with pytest.raises(PipelineError, match="has no target"):
+            ask("odd@1")
 
 
 @pytest.mark.parametrize("kind", ["groups", "unusual"])
