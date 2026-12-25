@@ -97,7 +97,7 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
             place = int(column.filter(missing)[ROW].hash().sum())
             blanks.setdefault((count, place), []).append(name)
         values = column[name].drop_nulls()
-        if not count and task != "analysis" and not roles.get(name) and values.n_unique() == 1:
+        if not count and task != "analysis" and not roles.get(name) and (values == values[0]).all():
             useless["constant"].append(name)
             continue
         if name == fixed:
@@ -344,10 +344,11 @@ def blank_map(store: Store, table: str, groups: list[list[str]]) -> dict:
 
 
 def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
-    counts = values.alias("value").value_counts(sort=True, name="rows")
+    each = values.alias("value").to_frame().lazy().group_by("value").agg(pl.len().alias("rows"))
+    counts = each.collect(engine="streaming")
     if counts.height > MANY_VALUES:
         return []
-    counts = counts.with_columns(
+    counts = counts.sort(["rows", "value"], descending=[True, False]).with_columns(
         pl.col("value").str.strip_chars().str.replace_all(r"\s+", " ").str.to_lowercase().alias("same")
     )
     found = []

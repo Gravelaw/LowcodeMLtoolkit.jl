@@ -5,6 +5,8 @@ import polars as pl
 import pytest
 
 from lowcodeml import PipelineError
+from lowcodeml import data as tables
+from lowcodeml import portable as core
 from lowcodeml.portable import FOLD, ROW, fold_masks
 
 
@@ -86,6 +88,12 @@ def test_missing_targets_are_counted(tmp_path, csv, project):
     assert split["excluded"] == 10
     assert dev.height + test.height == 390
     assert min(dev["id"].min(), test["id"].min()) > 10
+    # Every row keeps its own values and gets the fold that was drawn for it.
+    whole = pl.read_parquet(tables.view_path(project.store, "gaps")).filter(pl.col("left").is_not_null())
+    drawn = core.assign_folds(whole, split["settings"], "left")
+    whole = whole.with_columns(pl.Series(core.FOLD, drawn))
+    assert dev.equals(whole.filter(pl.col(core.FOLD) != core.TEST))
+    assert test.equals(whole.filter(pl.col(core.FOLD) == core.TEST).drop(core.FOLD))
 
 
 def test_split_needs_a_usable_target(project):
