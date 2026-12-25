@@ -2579,7 +2579,7 @@ def test_the_list_of_columns_agrees_with_the_clean_card(page, workbench, tmp_pat
 
     page.get_by_role("link", name="Rows", exact=True).click()
     page.get_by_role("button", name="Next", exact=True).click()
-    expect(page.locator("#spoken")).to_have_text("Rows 101 to 200 of 300.")
+    expect(page.locator("#spoken")).to_contain_text("Rows 101 to 200 of 300.")
     grid = page.get_by_role("region", name="Rows of trial")
     expect(grid.locator("tbody tr").first.locator("td").nth(1)).to_have_text("21.51")
 

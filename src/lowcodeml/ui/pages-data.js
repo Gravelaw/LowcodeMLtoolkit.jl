@@ -189,7 +189,7 @@ async function rowsView(app, name) {
       grid.replaceChildren(few.length ? table(few.map((key) => {
         const number = page.rows.some((r) => typeof r[key] === "number");
         return { key, num: number, render: number ? (r) => (r[key] == null ? h("i", null, "blank") : asStored(r[key])) : null };
-      }), page.rows, { label: `Rows of ${name}`, order, sorting }) : h("p", null, "No column matches."),
+      }), page.rows, { label: `Rows of ${name}`, order, sorting: (key) => void sorting(key).catch((error) => toast(error.message, true)) /* a promise would make the heading take no second click */ }) : h("p", null, "No column matches."),
         ...(few.length < hits.length ? [h("p", null, h("small", null, `The first ${WIDE} of ${plural(hits.length, "column")}. `), button("Show all", () => { all = true; draw(); }, "text"))] : []));
     };
     const title = `Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}${order.key ? `, by ${order.key}, ${order.down ? "highest" : "lowest"} first` : ""}`;

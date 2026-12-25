@@ -259,6 +259,7 @@ export const describeStep = (step, full = false) => {
 // Looking through a large table takes a while, so the answer is kept until the table changes.
 const looked = new Map(), looking = new Map(), seen = new Set();
 const lookedAt = (app, name) => {
+  if (!app.view.tables[name]) return null; // removed while somebody looked through it
   const { rows, counted, log, ...info } = app.view.tables[name]; // these are only known once the steps have run
   return JSON.stringify([app.id, name, info, app.view.split?.id, app.view.split?.stale, app.view.task]);
 };
