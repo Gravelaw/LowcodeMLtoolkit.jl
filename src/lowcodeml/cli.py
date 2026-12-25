@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import Project, __version__
-from .portable import MODELS, PATTERNS, STRATEGIES, PipelineError
+from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .project import TASKS, Store
 
 EXIT = {
@@ -34,6 +34,18 @@ def _value(text: str) -> Any:
         return json.loads(text)
     except json.JSONDecodeError:
         return text
+
+
+def _prep(args: argparse.Namespace) -> dict:
+    """`--prep bins=5` for every column, `--prep age:bins=5` for one, on top of `--auto-prep`."""
+    prep: dict = dict(AUTO_PREP) if args.auto_prep else {}
+    for key, text in args.prep:
+        column, colon, name = key.rpartition(":")
+        if colon:
+            prep.setdefault("columns", {}).setdefault(column, {})[name] = _value(text)
+        else:
+            prep[name] = _value(text)
+    return prep
 
 
 def _pair(text: str) -> tuple[str, str]:
@@ -124,11 +136,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--positive", help="with two classes: the one to predict the probability of")
 
+    p = command("prepare", "Show what preparation settings would do to each column, without training")
+    p.add_argument("model", choices=[m for m in MODELS if m != "baseline"])
+    p.add_argument(
+        "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
+    )
+    p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
+    p.add_argument("--feature", action="append", default=None, dest="features")
+
     p = command("train", "Train a model, or search a grid with --grid")
     p.add_argument("model", choices=MODELS)
     p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
     p.add_argument("--grid", action="append", default=[], type=_pair, metavar="name=v1,v2")
-    p.add_argument("--prep", action="append", default=[], type=_pair, metavar="name=value")
+    p.add_argument(
+        "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
+    )
+    p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--feature", action="append", default=None, dest="features")
     p.add_argument("--metric")
     p.add_argument("--log-target", action="store_true")
@@ -374,6 +397,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "split":
         options = {k: getattr(args, k) for k in ("folds", "test_size", "seed", "positive")}
         return project.split(args.table, args.strategy, **options), 0
+    if name == "prepare":
+        return project.preview_prep(args.model, _prep(args), features=args.features), 0
     if name == "train":
         grid = {k: [_value(v) for v in text.split(",")] for k, text in args.grid}
         result = training.train(
@@ -381,7 +406,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             args.model,
             params={k: _value(v) for k, v in args.param},
             grid=grid or None,
-            prep={k: _value(v) for k, v in args.prep},
+            prep=_prep(args),
             features=args.features,
             metric=args.metric,
             log_target=args.log_target,
@@ -606,6 +631,16 @@ def show(result: Any) -> str:
         return "\n".join(
             [f"Average {what} for each {result['column']}, over {result['rows']:,} rows", *lines]
         )
+    if "matrix_columns" in result:
+        lines = [f"  {c['column']:24} {c['did']}" for c in result["columns"]]
+        lines += [f"  {p['name']:24} added, strength {p['strength']:.2f}" for p in result["products"]]
+        lines += [
+            f"  {c['name']:24} {c['share']:.1%} of the variation, mostly "
+            + ", ".join(w["column"] for w in c["weights"][:3])
+            for c in result["components"]
+        ]
+        head = f"{len(result['columns'])} inputs become {result['matrix_columns']} columns for the model"
+        return "\n".join([head, *lines, *(f"note: {n}" for n in result["notes"])])
     if "columns" in result and "warnings" in result and "total" in result:
         lines = [f"{result['note']}"]
         lines += [
