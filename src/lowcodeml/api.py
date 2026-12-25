@@ -168,7 +168,10 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "roles": ROLES,
             "functions": sorted(FUNCTIONS),
             "metrics": training.METRICS,
-            "models": {name: {k: m[k] for k in ("label", "tasks", "params")} for name, m in MODELS.items()},
+            "models": {
+                name: {"choices": {}} | {k: m[k] for k in ("label", "tasks", "params", "choices") if k in m}
+                for name, m in MODELS.items()
+            },
         }
 
     @app.get("/api/gpu")

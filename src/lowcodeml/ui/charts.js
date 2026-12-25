@@ -202,6 +202,20 @@ export function curve(title, points, labels, ends) {
     points.map((p) => s("circle", { ...(points.length <= 20 ? mark(p.tip) : { "data-tip": p.tip }), cx: x(p.x), cy: y(p.y), r: points.length <= 20 ? 4 : 5, ...(points.length <= 20 ? { style: color("--c1") } : { fill: "transparent" }) })));
 }
 
+/** Several lines over the same axis. series: [{name, tone, points: [{x, y}]}]. `at` = {x, text} marks one place. */
+export function lines(title, series, labels, at) {
+  const height = 320, all = series.flatMap((one) => one.points);
+  const xs = [Math.min(...all.map((p) => p.x)), Math.max(...all.map((p) => p.x))];
+  const { x, y, parts } = frame(xs, padded(all.map((p) => p.y)), height, labels);
+  const few = all.length <= 60;
+  return drawing(height, title, parts,
+    at && [s("path", { class: "ref", d: `M${x(at.x)},24V${height - 44}` }), s("text", { x: x(at.x) + (x(at.x) > W / 2 ? -6 : 6), y: 34, "text-anchor": x(at.x) > W / 2 ? "end" : "start" }, at.text)],
+    series.map((one) => [
+      s("path", { d: one.points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join(""), fill: "none", style: { stroke: `var(${one.tone})` }, "stroke-width": 2, "stroke-linejoin": "round" }),
+      one.points.map((p) => s("circle", { ...(few ? mark(`${one.name}\n${p.tip}`) : { "data-tip": `${one.name}\n${p.tip}` }), cx: x(p.x), cy: y(p.y), r: few ? 3 : 5, ...(few ? { style: color(one.tone) } : { fill: "transparent" }) })),
+    ]));
+}
+
 export function histogram(title, { edges, counts }, name, small = false) {
   const height = small ? 34 : 250, dated = typeof edges[0] === "string";
   const top = Math.max(...counts, 1);

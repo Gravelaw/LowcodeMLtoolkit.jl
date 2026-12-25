@@ -890,6 +890,17 @@ def member_params(params: dict, member: str) -> dict:
     return {k.partition(".")[2]: v for k, v in params.items() if k.startswith(f"{member}.")}
 
 
+def checks_itself(name: str) -> bool:
+    """Whether a model splits its training rows again while it learns."""
+    return name in ("svm", "neural_network", "stack")
+
+
+def says_the_same(fitted: dict) -> bool:
+    """Whether every row gets the same answer, because no column has any values to learn from."""
+    parts = members_of(fitted) or [fitted]
+    return fitted["spec"]["model"] == "baseline" or not any(prep_names(p["prep"]) for p in parts)
+
+
 def packages(spec: dict) -> list[str]:
     """Extra packages that a run needs, besides those that every run needs."""
     names = spec["params"]["models"] if spec["model"] == "stack" else [spec["model"]]

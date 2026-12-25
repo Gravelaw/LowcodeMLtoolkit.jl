@@ -219,7 +219,7 @@ def score_table_file(
 
 def _pyproject(run: dict) -> str:
     wanted = ["polars", "numpy", "scikit-learn", "scipy", "threadpoolctl"]
-    wanted += [run["model"]] if run["model"] in ("lightgbm", "xgboost") else []
+    wanted += core.packages(run["spec"])
     packages = run["environment"]["packages"]
     pins = "".join(f'  "{name}=={packages[name]}",\n' for name in wanted if name in packages)
     python = ".".join(run["environment"]["python"].split(".")[:2])

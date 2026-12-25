@@ -120,14 +120,16 @@ export function select(options, value, onchange, more = {}) {
   return node;
 }
 export const input = (value = "", more = {}) => h("input", { value: String(value ?? ""), ...more });
+/** options: values, or [value, label] pairs. */
 export function checks(legend, options, chosen, hint) {
-  const boxes = options.map((o) => checkbox(chosen.includes(o), { value: o }));
+  const pairs = options.map((o) => (Array.isArray(o) ? o : [o, o]));
+  const boxes = pairs.map(([o]) => checkbox(chosen.includes(o), { value: o }));
   const all = (on) => {
     for (const b of boxes) b.checked = on && !b.closest("label").hidden;
   };
   const node = h("fieldset", null, h("legend", null, legend), hint && h("small", null, hint),
     options.length > 8 && h("div", { class: "tools" }, button("All", () => all(true), "text"), button("None", () => all(false), "text")),
-    h("div", { class: "choices" }, boxes.map((b, i) => tick(options[i], b))));
+    h("div", { class: "choices" }, boxes.map((b, i) => tick(pairs[i][1], b))));
   Object.defineProperty(node, "chosen", { get: () => boxes.filter((b) => b.checked).map((b) => b.value) });
   return node;
 }
