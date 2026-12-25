@@ -25,6 +25,7 @@ from . import (
     insight,
     patterns,
     registry,
+    scores,
     space,
     sql,
     stats,
@@ -139,6 +140,11 @@ def score(
             recorder.close()
 
 
+def metric_code(store: Store) -> dict:
+    """The text of metrics.py, so that the user can read it before allowing it."""
+    return scores.metric_code(store, text=True)
+
+
 def drift_check(
     store: Store,
     model: str,
@@ -167,6 +173,8 @@ BACKGROUND: dict[str, Callable] = {
     "split": training.make_split,
     "preview_prep": features.preview,
     "train": training.train,
+    "add_metric": scores.add_metric,
+    "score_runs": scores.score_runs,
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
@@ -197,6 +205,11 @@ IMMEDIATE: dict[str, Callable] = {
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
     "test_log": stats.test_log,
+    "metrics": scores.list_metrics,
+    "try_metric": scores.try_metric,
+    "remove_metric": scores.remove_metric,
+    "metric_code": metric_code,
+    "allow_code": scores.allow_code,
     "compare": training.compare,
     "slices": training.slices,
     "explain_row": insight.explain_row,

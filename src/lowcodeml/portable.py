@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -338,6 +339,7 @@ FUNCTIONS = {
     "text": _text,
 }
 _PLAIN_ARGUMENTS = {"date": {0}, "round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
+_PLAIN_ARGUMENTS["quantile"] = {1}
 
 
 # Text in quotes is left alone; [Column name] becomes col("Column name"); a list after `in` stays a list.
@@ -370,7 +372,7 @@ def formula_columns(formula: str) -> set[str]:
     return found
 
 
-def compile_formula(formula: str, schema: pl.Schema) -> pl.Expr:
+def compile_formula(formula: str, schema: pl.Schema, functions: dict[str, Callable] = FUNCTIONS) -> pl.Expr:
     """Compile a formula such as `if_else(age < 18, "child", "adult")` or `[Total due] / items`.
 
     Text next to a date column is read as a date, so `day >= "2024-02-01"` works as it does in SQL."""
@@ -434,12 +436,12 @@ def compile_formula(formula: str, schema: pl.Schema) -> pl.Expr:
         name = node.func.id
         if name == "col" and len(node.args) == 1 and isinstance(node.args[0], ast.Constant):
             return column(str(node.args[0].value))
-        if name not in FUNCTIONS:
-            raise PipelineError(f"Unknown function '{name}'. Available: {', '.join(sorted(FUNCTIONS))}.")
+        if name not in functions:
+            raise PipelineError(f"Unknown function '{name}'. Available: {', '.join(sorted(functions))}.")
         plain = _PLAIN_ARGUMENTS.get(name, set())
         try:
             args = [ast.literal_eval(a) if i in plain else walk(a) for i, a in enumerate(node.args)]
-            return FUNCTIONS[name](*args)
+            return functions[name](*args)
         except PipelineError:
             raise
         except (TypeError, ValueError) as error:
@@ -1622,6 +1624,13 @@ def training_matrix(
 
 # ---------------------------------------------------------------- models
 
+# What a model tries to get right while it learns. The settings under "also" exist for one task only.
+_GOAL = {"objective": "squared", "quantile": 0.5}
+OBJECTIVES = ["squared", "absolute", "percentage", "quantile", "poisson", "tweedie"]
+LOG_OBJECTIVES = ("poisson", "tweedie")  # the model adds up on a logarithm, so its answers are above 0
+TWEEDIE_POWER = 1.5  # between counts (1) and amounts without zeros (2)
+_FAIR = {"class_weight": "none"}
+CLASS_WEIGHTS = ["none", "balanced", "costs"]
 MODELS: dict[str, dict] = {
     "baseline": {
         "label": "Baseline (always predicts the average)",
@@ -1630,10 +1639,23 @@ MODELS: dict[str, dict] = {
     },
     "linear": {"label": "Linear regression", "tasks": ["regression"], "params": {}},
     "ridge": {"label": "Ridge regression", "tasks": ["regression"], "params": {"alpha": 1.0}},
+    "glm": {
+        "label": "Regression for counts and amounts (Poisson or Tweedie)",
+        "tasks": ["regression"],
+        "params": {"family": "poisson", "alpha": 0.001},
+        "choices": {"family": ["poisson", "tweedie"]},
+    },
+    "quantile": {
+        "label": "Quantile regression (the middle value, or another level)",
+        "tasks": ["regression"],
+        "params": {"quantile": 0.5, "alpha": 0.0001},
+    },
     "logistic": {
         "label": "Logistic regression",
         "tasks": ["classification"],
         "params": {"C": 1.0, "max_iter": 1000},
+        "also": {"classification": _FAIR},
+        "choices": {"class_weight": CLASS_WEIGHTS},
     },
     "random_forest": {
         "label": "Random forest",
@@ -1645,12 +1667,15 @@ MODELS: dict[str, dict] = {
             "colsample_bynode": 0.4,  # share of the columns that each split may choose from
             "subsample": 0.632,  # share of the rows that each tree sees
         },
+        "also": {"classification": _FAIR},
+        "choices": {"class_weight": CLASS_WEIGHTS},
     },
     "svm": {
         "label": "Support vector machine",
         "tasks": ["regression", "classification"],
         "params": {"kernel": "rbf", "C": 1.0, "gamma": "scale"},
-        "choices": {"kernel": ["rbf", "linear"]},
+        "also": {"classification": _FAIR},
+        "choices": {"kernel": ["rbf", "linear"], "class_weight": CLASS_WEIGHTS},
     },
     "neural_network": {
         "label": "Neural network",
@@ -1670,6 +1695,8 @@ MODELS: dict[str, dict] = {
             "colsample_bytree": 1.0,
             "reg_lambda": 0.0,
         },
+        "also": {"regression": _GOAL, "classification": _FAIR},
+        "choices": {"objective": OBJECTIVES, "class_weight": CLASS_WEIGHTS},
     },
     "xgboost": {
         "label": "Gradient-boosted trees (XGBoost, can use an NVIDIA GPU)",
@@ -1683,7 +1710,12 @@ MODELS: dict[str, dict] = {
             "reg_lambda": 1.0,
             "device": "cpu",
         },
-        "choices": {"device": ["cpu", "auto", "cuda"]},
+        "also": {"regression": _GOAL, "classification": _FAIR},
+        "choices": {
+            "device": ["cpu", "auto", "cuda"],
+            "objective": OBJECTIVES,
+            "class_weight": CLASS_WEIGHTS,
+        },
     },
     "stack": {
         "label": "Stack of several models",
@@ -1699,6 +1731,7 @@ _TREE_LIMITS = {
     "subsample": (0.01, 1),
     "colsample_bytree": (0.001, 1),
     "reg_lambda": (0, 1e9),
+    "quantile": (0.001, 0.999),
 }
 _WHOLE = {  # settings that count something
     *("n_estimators", "max_iter", "num_leaves", "max_depth", "min_child_samples", "layers", "units"),
@@ -1706,6 +1739,8 @@ _WHOLE = {  # settings that count something
 }
 _LIMITS = {  # lowest and highest value for each setting
     "ridge": {"alpha": (0, 1e12)},
+    "glm": {"alpha": (0, 1e12)},
+    "quantile": {"quantile": (0.001, 0.999), "alpha": (0, 1e12)},
     "logistic": {"C": (1e-9, 1e9), "max_iter": (1, 1_000_000)},
     "lightgbm": {
         **_TREE_LIMITS,
@@ -1737,6 +1772,11 @@ KEPT_CELLS = 20_000_000  # largest matrix that waits in memory for the next memb
 WEIGHT_ROWS = 200_000  # rows that decide the shares in a stack
 
 
+def model_settings(name: str, task: str) -> dict:
+    """Every setting of a model for this task, with its standard value."""
+    return {**MODELS[name]["params"], **MODELS[name].get("also", {}).get(task, {})}
+
+
 def check_model(name: str, task: str, params: dict) -> dict:
     """Fill in defaults and reject unknown models, tasks and settings."""
     if name not in MODELS:
@@ -1746,15 +1786,16 @@ def check_model(name: str, task: str, params: dict) -> dict:
         raise PipelineError(f"{entry['label']} does not support {task}.")
     if name == "stack":
         return _check_stack(task, params)
-    unknown = set(params) - set(entry["params"])
+    standard = model_settings(name, task)
+    unknown = set(params) - set(standard)
     if unknown:
-        allowed = ", ".join(entry["params"]) or "none"
+        allowed = ", ".join(standard) or "none"
         raise PipelineError(
             f"{entry['label']} has no setting {', '.join(sorted(unknown))}. Settings: {allowed}."
         )
-    params = {**entry["params"], **params}
+    params = {**standard, **params}
     for key, allowed in entry.get("choices", {}).items():
-        if params[key] not in allowed:
+        if key in params and params[key] not in allowed:
             raise PipelineError(f"{key} must be one of: {', '.join(allowed)}.")
     check_limits(name, entry["label"], params)
     if name == "svm" and params["gamma"] != "scale":
@@ -1767,6 +1808,8 @@ def check_model(name: str, task: str, params: dict) -> dict:
 def check_limits(name: str, label: str, params: dict) -> None:
     """Refuse settings that the library behind a model would refuse, or misread."""
     for key, (low, high) in _LIMITS.get(name, {}).items():
+        if key not in params:  # a setting of another task
+            continue
         value, whole = params[key], key in _WHOLE
         number = isinstance(value, int | float) and not isinstance(value, bool)
         if not number or not low <= value <= high or (whole and value != int(value)):
@@ -1798,10 +1841,63 @@ def _check_stack(task: str, params: dict) -> dict:
                 f"A stack has no setting '{key}'. Write the model in front, such as {names[0]}.setting, and "
                 f"use only models in the stack: {', '.join(names)}."
             )
+        if setting in MODELS[member].get("also", {}).get(task, {}):
+            raise PipelineError(
+                f"'{key}' does not work in a stack: the shares only add up right when every model aims for the "
+                "plain average or the real chances. Train that model on its own."
+            )
         own[member][setting] = value
     for n in names:
-        out |= {f"{n}.{k}": v for k, v in check_model(n, task, own[n]).items()}
+        out |= {f"{n}.{k}": v for k, v in check_model(n, task, own[n]).items() if k in MODELS[n]["params"]}
     return out
+
+
+def adds_on_log(fitted: dict) -> bool:
+    """Whether the parts of the model add up to the logarithm of its answer."""
+    model, params = fitted["model"], fitted["spec"]["params"]
+    boosted = model["kind"] in ("lightgbm", "xgboost")
+    return model.get("link") == "log" or (boosted and params.get("objective") in LOG_OBJECTIVES)
+
+
+def _check_goal(goal: str, y: np.ndarray) -> None:
+    if goal in LOG_OBJECTIVES and (y.min() < 0 or y.max() <= 0):
+        raise PipelineError(
+            f"The {goal} objective is for counts and amounts: the target must not be below 0, and not always 0."
+        )
+    if goal == "percentage" and (y == 0).any():
+        raise PipelineError(
+            "The percentage objective needs a target that is never 0, because errors are divided by it. "
+            "Use the absolute objective."
+        )
+
+
+def sample_weights(spec: dict, y: np.ndarray, seen: np.ndarray | None = None) -> np.ndarray | None:
+    """How much each training row counts, 1 on average, or None when all count the same.
+
+    `balanced`: every class counts the same in total. `costs`: a row counts as much as it costs to get it wrong,
+    by the costs that the model is chosen by. `seen` holds the place of each class number in `classes`."""
+    how = spec["params"].get("class_weight", "none")
+    if how == "none" or spec["task"] != "classification":
+        return None
+    codes = y.astype(int)
+    if how == "balanced":
+        counts = np.bincount(codes)
+        worth = np.divide(1.0, counts, out=np.zeros(len(counts)), where=counts > 0)
+    else:
+        own = spec.get("metrics", {}).get(spec.get("metric")) or {}
+        if own.get("kind") != "costs":
+            raise PipelineError("class_weight=costs needs a score of your own with costs to choose by.")
+        costs = cost_matrix(own["costs"], spec["classes"])
+        places = np.arange(len(costs)) if seen is None else seen.astype(int)
+        others = len(costs) - 1
+        worth = (costs.sum(axis=1) - np.diag(costs)) / others - np.diag(costs)
+        worth = worth[places]
+        if (worth <= 0).any():
+            raise PipelineError(
+                "class_weight=costs needs mistakes that cost more than right answers, for every outcome."
+            )
+    weight = worth[codes]
+    return weight / weight.mean()
 
 
 def member_params(params: dict, member: str) -> dict:
@@ -1838,10 +1934,12 @@ def fit_model(
     threads: int,
     classes: int = 1,
     inner: Any = None,
+    weight: np.ndarray | None = None,
 ):
     """Fit one model and return it as plain JSON data. Nothing is pickled.
 
     `classes` above 1 means: `y` holds class numbers from 0, and the model gives a probability for each.
+    `weight` says how much each row counts, see `sample_weights`.
     `inner(k)` splits these training rows again, for models that must check themselves while they learn.
     """
     from threadpoolctl import threadpool_limits
@@ -1872,9 +1970,12 @@ def fit_model(
             float(np.ravel(estimator.intercept_)[0]),
         )
         return {"kind": "linear", "link": "identity", "coef": coef, "intercept": start, "notes": []}
+    if name in ("glm", "quantile"):
+        with threadpool_limits(1):
+            return (_fit_glm if name == "glm" else _fit_quantile)(params, x.astype(np.float64, copy=False), y)
     if name == "logistic":
         weights, starts, settled = _fit_logistic(
-            x, y, max(1, classes), float(params["C"]), int(params["max_iter"]), threads
+            x, y, max(1, classes), float(params["C"]), int(params["max_iter"]), threads, weight
         )
         many = classes > 1
         return {
@@ -1886,20 +1987,28 @@ def fit_model(
         }
 
     if name in ("svm", "neural_network"):
-        fit = _fit_svm if name == "svm" else _fit_network
+        fit = partial(_fit_svm, weight=weight) if name == "svm" else _fit_network
         with threadpool_limits(1):
             return fit(params, classify, x.astype(np.float64, copy=False), y, seed, classes, inner)
     names = prep_names(state)
     categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes"]
     several = {"num_class": classes} if classes > 1 else {}
     if name == "random_forest":
-        return _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes)
+        return _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes, weight)
+    goal = "squared" if classify else params["objective"]
+    if not classify:
+        _check_goal(goal, y)
+    if goal == "percentage":  # absolute errors, each divided by the real value
+        weight = 1 / np.abs(y)
+        weight /= weight.mean()
     if name == "lightgbm":
         import lightgbm as lgb
 
         settings = {
-            "objective": "multiclass" if several else "binary" if classify else "regression",
+            "objective": "multiclass" if several else "binary" if classify else _LGB_GOALS[goal],
             **several,
+            **({"alpha": float(params["quantile"])} if goal == "quantile" else {}),
+            **({"tweedie_variance_power": TWEEDIE_POWER} if goal == "tweedie" else {}),
             "learning_rate": float(params["learning_rate"]),
             "num_leaves": int(params["num_leaves"]),
             "max_depth": int(params["max_depth"]),
@@ -1914,17 +2023,104 @@ def fit_model(
             "force_col_wise": True,
             "verbosity": -1,
         }
-        data = lgb.Dataset(x, y, categorical_feature=categorical or "auto", params={"verbosity": -1})
+        data = lgb.Dataset(
+            x, y, weight=weight, categorical_feature=categorical or "auto", params={"verbosity": -1}
+        )
         text, booster = _train_booster(settings, data, int(params["n_estimators"]))
         _keep_boosters(((text,), x.shape[1], classes, "lightgbm"), [booster])
         gain = booster.feature_importance("gain").astype(float).tolist()
         return {"kind": "lightgbm", "text": text, "gain": gain, "notes": []}
-    goal = "multi:softprob" if several else "binary:logistic" if classify else "reg:squarederror"
-    return _fit_xgboost(params, {"objective": goal, **several}, x, y, categorical, seed, threads)
+    aim = "multi:softprob" if several else "binary:logistic" if classify else _XGB_GOALS[goal]
+    more = {"quantile_alpha": float(params["quantile"])} if goal == "quantile" else {}
+    more |= {"tweedie_variance_power": TWEEDIE_POWER} if goal == "tweedie" else {}
+    settings = {"objective": aim, **several, **more}
+    return _fit_xgboost(params, settings, x, y, categorical, seed, threads, weight)
+
+
+_LGB_GOALS = {
+    **{"squared": "regression", "absolute": "regression_l1", "percentage": "regression_l1"},
+    **{"quantile": "quantile", "poisson": "poisson", "tweedie": "tweedie"},
+}
+_XGB_GOALS = {
+    **{"squared": "reg:squarederror", "absolute": "reg:absoluteerror", "percentage": "reg:absoluteerror"},
+    **{"quantile": "reg:quantileerror", "poisson": "count:poisson", "tweedie": "reg:tweedie"},
+}
+
+
+def _fit_glm(params: dict, x: np.ndarray, y: np.ndarray) -> dict:
+    """Effects that multiply: the model adds up to the logarithm of the expected count or amount."""
+    from sklearn.linear_model import PoissonRegressor, TweedieRegressor
+
+    _check_goal(params["family"], y)
+    options = {"alpha": float(params["alpha"]), "max_iter": 1000}
+    if params["family"] == "poisson":
+        estimator = PoissonRegressor(**options)
+    else:
+        estimator = TweedieRegressor(power=TWEEDIE_POWER, link="log", **options)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        estimator.fit(x, y)
+    slow = any("converge" in str(w.message) for w in caught)
+    return {
+        "kind": "linear",
+        "link": "log",
+        "coef": estimator.coef_.astype(float).tolist(),
+        "intercept": float(estimator.intercept_),
+        "notes": ["Did not fully converge. Raise alpha, or scale the numbers."] if slow else [],
+    }
+
+
+def _fit_quantile(params: dict, x: np.ndarray, y: np.ndarray) -> dict:
+    """A straight line with a chosen share of the real values below it.
+
+    The error of a quantile has a corner at 0, which this search cannot take. So the corner is rounded off, less
+    in each round. The usual way, linear programming, took 43 s for 20,000 rows by 30 columns; this takes
+    under a second."""
+    from scipy.optimize import minimize
+
+    level, penalty = float(params["quantile"]), float(params["alpha"])
+    center, spread = _middle(y)
+    middle, wide = x.mean(axis=0), x.std(axis=0)
+    wide[wide == 0] = 1.0
+    z, target = (x - middle) / wide, (y - center) / spread
+    flat = np.append(np.zeros(x.shape[1]), np.quantile(target, level))
+    ridge = (
+        penalty / wide**2
+    )  # on the weights for the columns as they come in, whatever the unit of the target
+
+    def error(flat: np.ndarray, corner: float) -> tuple[float, np.ndarray]:
+        gap = target - z @ flat[:-1] - flat[-1]
+        near = np.abs(gap) < corner
+        size = np.where(near, gap * gap / (2 * corner) + corner / 2, np.abs(gap))
+        loss = 0.5 * size + (level - 0.5) * gap
+        slope = 0.5 * np.where(near, gap / corner, np.sign(gap)) + (level - 0.5)
+        down = np.append(-(slope @ z), -slope.sum()) / len(gap)
+        down[:-1] += ridge * flat[:-1]
+        return float(loss.mean() + 0.5 * np.sum(ridge * flat[:-1] ** 2)), down
+
+    for corner in (0.3, 0.1, 0.03, 0.01, 0.003, 0.001):
+        options = {"maxiter": 2000, "maxfun": 4000, "gtol": 1e-7, "ftol": 1e-12}
+        found = minimize(error, flat, args=(corner,), method="L-BFGS-B", jac=True, options=options)
+        flat = found.x
+    weights = flat[:-1] * spread / wide
+    start = float(flat[-1] * spread + center - weights @ middle)
+    return {
+        "kind": "linear",
+        "link": "identity",
+        "coef": weights.tolist(),
+        "intercept": start,
+        "notes": [],
+    }
 
 
 def _fit_logistic(
-    x: np.ndarray, y: np.ndarray, classes: int, strength: float, max_iter: int, threads: int
+    x: np.ndarray,
+    y: np.ndarray,
+    classes: int,
+    strength: float,
+    max_iter: int,
+    threads: int,
+    weight: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, bool]:
     """Weights and start of each class, and whether the search settled.
 
@@ -1946,9 +2142,13 @@ def _fit_logistic(
         for i in range(first, min(first + group, rows), block):
             part, truth = x[i : i + block].astype(np.float64), real[i : i + block]
             raw = part @ weights + start
+            much = None if weight is None else weight[i : i + block]
             if sides == 1:
                 far = np.exp(-np.abs(raw))
-                loss += float(np.sum(np.maximum(raw, 0) + np.log1p(far)) - raw[:, 0] @ truth)
+                if much is None:
+                    loss += float(np.sum(np.maximum(raw, 0) + np.log1p(far)) - raw[:, 0] @ truth)
+                else:
+                    loss += float(much @ (np.maximum(raw, 0) + np.log1p(far) - raw * truth[:, None])[:, 0])
                 off = np.where(raw > 0, 1.0, far) / (1 + far)
                 off[:, 0] -= truth
             else:
@@ -1956,9 +2156,14 @@ def _fit_logistic(
                 off = np.exp(raw - top)
                 total = off.sum(axis=1, keepdims=True)
                 own = np.arange(len(truth)), truth
-                loss += float(np.sum(top + np.log(total)) - np.sum(raw[own]))
+                if much is None:
+                    loss += float(np.sum(top + np.log(total)) - np.sum(raw[own]))
+                else:
+                    loss += float(much @ ((top + np.log(total))[:, 0] - raw[own]))
                 off /= total
                 off[own] -= 1
+            if much is not None:
+                off *= much[:, None]
             slope += part.T @ off
             slope_start += off.sum(axis=0)
         return loss, slope, slope_start
@@ -2000,7 +2205,7 @@ def _class_weights(estimator: Any) -> tuple[np.ndarray, np.ndarray]:
 FOREST_PARTS = 8  # groups of trees that can grow side by side. Another number gives other forests.
 
 
-def _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes):
+def _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes, weight=None):
     """A random forest grown by LightGBM. Each tree sees its own rows, each split its own columns.
 
     One tree on many threads mostly waits. So the trees grow in a fixed number of groups with one thread each,
@@ -2031,10 +2236,11 @@ def _fit_random_forest(params, classify, x, y, categorical, seed, threads, class
     trees, texts, boosters, gain = int(params["n_estimators"]), [], [], np.zeros(x.shape[1])
     targets = [(y == c).astype(np.float64) for c in range(classes)] if classes > 1 else [y]
     # LightGBM gives a tree without a split the value 0. The target is centred, so that 0 is the average.
-    centers = [float(t.mean()) for t in targets]
+    centers = [float(t.mean() if weight is None else np.average(t, weights=weight)) for t in targets]
     data = lgb.Dataset(
         x,
         targets[0],
+        weight=weight,
         categorical_feature=categorical or "auto",
         params={"verbosity": -1, "min_data_in_leaf": leaf, "num_threads": threads},
         free_raw_data=False,
@@ -2090,7 +2296,7 @@ def _middle(y: np.ndarray) -> tuple[float, float]:
     return float(np.mean(y)), float(np.std(y)) or 1.0
 
 
-def _fit_svm(params, classify, x, y, seed, classes, inner):
+def _fit_svm(params, classify, x, y, seed, classes, inner, weight=None):
     """A support vector machine: one score per class, or one for two classes and for numbers.
 
     An SVM gives no chances, so scores become chances with a logistic curve (Platt). The curve is learned
@@ -2125,7 +2331,7 @@ def _fit_svm(params, classify, x, y, seed, classes, inner):
             )
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            machine.fit(x[rows], target[rows])
+            machine.fit(x[rows], target[rows], None if weight is None else weight[rows])
         slow |= any("converge" in str(w.message) for w in caught)
         return machine
 
@@ -2142,18 +2348,20 @@ def _fit_svm(params, classify, x, y, seed, classes, inner):
     if not classify:
         weights, start = weights * spread, start * spread + center
     else:
-        scores, truth = [], []
+        scores, truth, much = [], [], []
         for learn, check in inner(3):
             if all(len(np.unique(t[learn])) == 2 for t in targets):
                 scores.append(np.column_stack([fit(learn, t).decision_function(x[check]) for t in targets]))
                 truth.append(y[check])
+                much.append(None if weight is None else weight[check])
         if not truth or len(np.unique(np.concatenate(truth))) < 2:
             raise PipelineError(
                 "There are too few rows of some class to turn the scores of the SVM into chances. "
                 "Use another model, or fewer folds.",
                 "too_few_rows",
             )
-        curve = LogisticRegression(max_iter=1000).fit(np.vstack(scores), np.concatenate(truth))
+        much = None if weight is None else np.concatenate(much)
+        curve = LogisticRegression(max_iter=1000).fit(np.vstack(scores), np.concatenate(truth), much)
         if classes == 1:
             slope, shift, link = curve.coef_, curve.intercept_, "logit"
         else:
@@ -2267,7 +2475,7 @@ def _xgb_device(booster: Any) -> str:
     return json.loads(booster.save_config())["learner"]["generic_param"]["device"]
 
 
-def _fit_xgboost(params, objective, x, y, categorical, seed, threads):
+def _fit_xgboost(params, objective, x, y, categorical, seed, threads, weight=None):
     try:
         import xgboost as xgb
     except ImportError as error:
@@ -2299,9 +2507,8 @@ def _fit_xgboost(params, objective, x, y, categorical, seed, threads):
     }
     kinds = ["c" if i in categorical else "q" for i in range(x.shape[1])]
     names = [f"f{i}" for i in range(x.shape[1])]
-    data = xgb.DMatrix(
-        x, y, feature_names=names, feature_types=kinds, enable_categorical=True, nthread=threads
-    )
+    options = {"feature_names": names, "feature_types": kinds, "enable_categorical": True}
+    data = xgb.DMatrix(x, y, weight=weight, nthread=threads, **options)
     rounds = int(params["n_estimators"])
     try:
         booster = xgb.train(settings, data, rounds)
@@ -2424,9 +2631,9 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1, forest: bool
             raise ValueError("the header does not fit this pipeline")
         if not all(re.fullmatch(column, info) for info in infos):
             raise ValueError("a column range is not valid")
-        objectives = (
-            {f"multiclass num_class:{classes}"} if classes > 1 else {"regression", "binary sigmoid:1"}
-        )
+        objectives = {"binary sigmoid:1", *_LGB_GOALS.values()}
+        if classes > 1:
+            objectives = {f"multiclass num_class:{classes}"}
         if header["objective"] not in objectives:
             raise ValueError("unknown objective")
         sizes = _lgb_whole(header["tree_sizes"]).tolist()
@@ -2510,6 +2717,8 @@ def _linked(scores: np.ndarray, link: str) -> np.ndarray:
     if link == "logit":
         with np.errstate(over="ignore"):
             return 1.0 / (1.0 + np.exp(-scores))
+    if link == "log":
+        return np.exp(np.minimum(scores, 700))
     if link == "softmax":
         scores = np.exp(scores - scores.max(axis=1, keepdims=True))
         return scores / scores.sum(axis=1, keepdims=True)
@@ -2708,7 +2917,13 @@ def _fit_part(
         return inner_folds(df, spec, mask, k)
 
     settings = (spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
-    model = fit_model(*settings, classes, inner)
+    weight = sample_weights(spec, y, seen)
+    model = fit_model(*settings, classes, inner, weight)
+    if weight is not None:
+        model["notes"].append(
+            "Some outcomes counted more while the model learned, so its chances are not real shares. Use them "
+            "to rank and to decide, not as probabilities."
+        )
     if seen is not None:
         model["seen"] = seen.astype(int).tolist()
     if spec["model"] in ("svm", "neural_network") and not {**DEFAULT_PREP, **spec["prep"]}["scale"]:
@@ -2857,75 +3072,413 @@ def confusion_matrix(actual: np.ndarray, predicted: np.ndarray, classes: int) ->
     return np.bincount(pairs, minlength=classes**2).reshape(classes, classes)
 
 
-def _score_classes(actual: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
-    """Scores for three or more classes. Macro: every class counts the same, however rare it is."""
+def label_scores(tp: Any, fp: Any, fn: Any, tn: Any) -> dict[str, Any]:
+    """Every score that follows from the four counts of right and wrong answers. Also takes arrays of counts."""
+
+    def share(part: Any, whole: Any) -> Any:
+        whole = np.asarray(whole, dtype=np.float64)
+        return np.divide(part, whole, out=np.zeros(whole.shape), where=whole > 0)
+
+    rows = tp + fp + fn + tn
+    recall, specificity = share(tp, tp + fn), share(tn, tn + fp)
+    both = (tp + fn > 0) & (tn + fp > 0)  # with one real outcome, only that one can be right
+    sides = np.sqrt((tp + fp) * 1.0 * (tp + fn)) * np.sqrt((tn + fp) * 1.0 * (tn + fn))
+    by_chance = share((tp + fp) * 1.0 * (tp + fn) + (tn + fn) * 1.0 * (tn + fp), rows * 1.0 * rows)
+    accuracy = share(tp + tn, rows)
+    return {
+        "accuracy": accuracy,
+        "balanced_accuracy": np.where(both, (recall + specificity) / 2, recall + specificity),
+        "precision": share(tp, tp + fp),
+        "recall": recall,
+        "specificity": specificity,
+        "f1": share(2 * tp, 2 * tp + fp + fn),
+        "f2": share(5 * tp, 5 * tp + 4 * fn + fp),  # finding yes counts more
+        "f05": share(1.25 * tp, 1.25 * tp + 0.25 * fn + fp),  # being right about yes counts more
+        "mcc": share(tp * 1.0 * tn - fp * 1.0 * fn, sides),
+        "kappa": share(accuracy - by_chance, 1 - by_chance),
+    }
+
+
+def _score_classes(actual: np.ndarray, predicted: np.ndarray, only: str | None = None) -> dict[str, float]:
+    """Scores for three or more classes. Macro: every class counts the same, however rare it is. Weighted: every
+    class counts by its real rows. Micro: every row counts the same."""
     from sklearn.metrics import roc_auc_score
 
     rows, k = predicted.shape
     matrix = confusion_matrix(actual, predicted.argmax(axis=1), k)
-    right, real, said = np.diag(matrix), matrix.sum(axis=1), matrix.sum(axis=0)
+    right, real, said = (
+        v.astype(np.float64) for v in (np.diag(matrix), matrix.sum(axis=1), matrix.sum(axis=0))
+    )
     own = predicted[np.arange(rows), actual.astype(int)]  # probability given to what really happened
     here, used = real > 0, real + said > 0
+    accuracy = float(right.sum() / rows)
+    f1 = 2 * right / np.maximum(real + said, 1)
+    by_chance = float(real @ said) / rows**2
+    sides = (rows**2 - said @ said) * (rows**2 - real @ real)
     out = {
         "log_loss": float(-np.mean(np.log(np.clip(own, 1e-15, 1.0)))),
         "brier": float(np.mean((predicted**2).sum(axis=1) - 2 * own + 1)),
-        "accuracy": float(right.sum() / rows),
+        "accuracy": accuracy,
         "balanced_accuracy": float(np.mean(right[here] / real[here])),
-        "f1_macro": float(np.mean(2 * right[used] / (real + said)[used])),
+        "f1_macro": float(np.mean(f1[used])),
+        "f1_weighted": float(f1 @ real / rows),
+        "f1_micro": accuracy,  # the same thing when every row has one class
+        "precision_macro": float(np.mean((right / np.maximum(said, 1))[used])),
+        "recall_macro": float(np.mean((right / np.maximum(real, 1))[used])),
+        "mcc": float((right.sum() * rows - real @ said) / np.sqrt(sides)) if sides > 0 else 0.0,
+        "kappa": (accuracy - by_chance) / (1 - by_chance) if by_chance < 1 else 0.0,
     }
+    if only in out:
+        return out
+    above = (predicted > own[:, None]).sum(axis=1)
+    # Of classes with the same chance, the first ones count as higher, as when the answer is chosen.
+    level = predicted == own[:, None]
+    above += (level & (np.arange(k) < actual.astype(int)[:, None])).sum(axis=1)
+    out |= {f"top_{n}_accuracy": float(np.mean(above < n)) for n in (2, 3, 5) if n < k}
     mixed = np.flatnonzero(here & (real < rows))
-    if len(mixed):
+    if len(mixed) and only in (None, "roc_auc_macro"):
         out["roc_auc_macro"] = float(np.mean([roc_auc_score(actual == c, predicted[:, c]) for c in mixed]))
     return out
 
 
+def quantile_error(actual: np.ndarray, predicted: np.ndarray, level: float) -> float:
+    """The error of a level that a share `level` of the real values should stay below (pinball loss)."""
+    gap = actual - predicted
+    return float(np.mean(np.maximum(level * gap, (level - 1) * gap)))
+
+
+def _count_errors(actual: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
+    """Scores for counts and amounts. They exist only when nothing real is below 0 and every answer is above it."""
+    if actual.min() < 0 or predicted.min() <= 0:
+        return {}
+    logs = np.log(np.divide(actual, predicted, out=np.ones(len(actual)), where=actual > 0))
+    p = TWEEDIE_POWER
+    tweedie = (
+        actual ** (2 - p) / ((1 - p) * (2 - p))
+        - actual * predicted ** (1 - p) / (1 - p)
+        + predicted ** (2 - p) / (2 - p)
+    )
+    return {
+        "poisson": float(2 * np.mean(actual * logs - actual + predicted)),
+        "tweedie": float(2 * np.mean(tweedie)),
+    }
+
+
+def _score_numbers(actual: np.ndarray, predicted: np.ndarray, only: str | None = None) -> dict[str, float]:
+    gap = actual - predicted
+    size = np.abs(gap)
+    out = {"rmse": float(np.sqrt(np.mean(gap**2))), "mae": float(np.mean(size))}
+    if only in out:
+        return out
+    out |= {"median_ae": float(np.median(size)), "max_error": float(size.max())}
+    out |= {f"quantile_{q}": quantile_error(actual, predicted, q / 100) for q in (10, 90)}
+    if len(actual) > 1 and np.ptp(actual) > 0:
+        out["r2"] = float(1 - np.sum(gap**2) / np.sum((actual - actual.mean()) ** 2))
+    if (actual != 0).all():
+        out["mape"] = float(np.mean(size / np.abs(actual)))
+    if actual.min() > -1:
+        out["rmsle"] = float(np.sqrt(np.mean((np.log1p(actual) - np.log1p(np.maximum(predicted, 0))) ** 2)))
+    return out | _count_errors(actual, predicted)
+
+
 def score_metrics(
-    actual: np.ndarray, predicted: np.ndarray, task: str, threshold: float = 0.5, only: str | None = None
+    actual: np.ndarray,
+    predicted: np.ndarray,
+    task: str,
+    threshold: float = 0.5,
+    only: str | None = None,
+    own: dict[str, Callable] | None = None,
 ) -> dict[str, float]:
     """`actual` is 0/1 for two classes, a class number for more, and the original value for regression.
 
-    With `only`, scores that take long are left out when they are not the one asked for."""
+    With `only`, scores that take long are left out when they are not the one asked for. A score that these rows
+    do not allow is left out too. `own` holds the user's own scores, see `own_scores`."""
+    own = own or {}
+    if only in own:
+        value = own[only](actual, predicted, threshold)
+        return {} if value is None else {only: value}
     if predicted.ndim == 2:
-        return _score_classes(actual, predicted)
+        out = _score_classes(actual, predicted, only)
+    elif task == "regression":
+        out = _score_numbers(actual, predicted, only)
+    else:
+        out = _score_yes_no(actual, predicted, threshold, only)
+    if only is None:
+        found = {name: score(actual, predicted, threshold) for name, score in own.items()}
+        out |= {name: value for name, value in found.items() if value is not None}
+    return out
+
+
+def _score_yes_no(actual: np.ndarray, predicted: np.ndarray, threshold: float, only: str | None) -> dict:
     from sklearn import metrics as m
 
-    if task == "regression":
-        out = {
-            "rmse": float(np.sqrt(np.mean((actual - predicted) ** 2))),
-            "mae": float(np.mean(np.abs(actual - predicted))),
-        }
-        if len(actual) > 1 and np.ptp(actual) > 0:
-            out["r2"] = float(m.r2_score(actual, predicted))
-        if actual.min() > -1:
-            out["rmsle"] = float(
-                np.sqrt(np.mean((np.log1p(actual) - np.log1p(np.maximum(predicted, 0))) ** 2))
-            )
-        return out
-    chance = np.clip(predicted, 1e-15, 1 - 1e-15)
-    if only == "log_loss":
-        return {only: float(m.log_loss(actual, chance, labels=[0, 1]))}
     if only in ("roc_auc", "pr_auc"):
         rank = m.roc_auc_score if only == "roc_auc" else m.average_precision_score
         return {only: float(rank(actual, predicted))}
-    label = (predicted >= threshold).astype(float)
-    out = {
-        "log_loss": float(m.log_loss(actual, chance, labels=[0, 1])),
-        "brier": float(np.mean((actual - predicted) ** 2)),
-        "accuracy": float(np.mean(actual == label)),
-        "precision": float(m.precision_score(actual, label, zero_division=0)),
-        "recall": float(m.recall_score(actual, label, zero_division=0)),
-        "f1": float(m.f1_score(actual, label, zero_division=0)),
-    }
-    if 0 < actual.mean() < 1:
+    out = {}
+    if only is None or only in LABEL_SCORES:
+        said, real = predicted >= threshold, actual == 1
+        yes, found = int(real.sum()), int((said & real).sum())
+        counts = (found, int(said.sum()) - found, yes - found)
+        scores = label_scores(*(np.int64(c) for c in (*counts, len(actual) - sum(counts))))
+        out = {k: float(v) for k, v in scores.items()}
+        if only:
+            return out
+    chance = np.clip(predicted, 1e-15, 1 - 1e-15)
+    out["log_loss"] = float(m.log_loss(actual, chance, labels=[0, 1]))
+    out["brier"] = float(np.mean((actual - predicted) ** 2))
+    if only is None and 0 < actual.mean() < 1:
         out["roc_auc"] = float(m.roc_auc_score(actual, predicted))
         out["pr_auc"] = float(m.average_precision_score(actual, predicted))
     return out
 
 
-HIGHER_IS_BETTER = {
-    *("roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2"),
-    *("roc_auc_macro", "balanced_accuracy", "f1_macro"),
+# With two classes, these look at yes or no, not at the chance. So they depend on the threshold.
+LABEL_SCORES = {
+    *("accuracy", "balanced_accuracy", "precision", "recall", "specificity"),
+    *("f1", "f2", "f05", "mcc", "kappa"),
 }
+HIGHER_IS_BETTER = {
+    *LABEL_SCORES,
+    *("roc_auc", "pr_auc", "r2", "roc_auc_macro", "f1_macro", "f1_weighted", "f1_micro"),
+    *("precision_macro", "recall_macro", "top_2_accuracy", "top_3_accuracy", "top_5_accuracy"),
+    *("silhouette", "stability", "calinski_harabasz"),
+}
+
+
+def higher_is_better(metric: str, spec: dict | None = None) -> bool:
+    own = ((spec or {}).get("metrics") or {}).get(metric)
+    return own["better"] == "higher" if own else metric in HIGHER_IS_BETTER
+
+
+def loss(metric: str, value: float, spec: dict | None = None) -> float:
+    """The score as something where less is better, so that every score can be ranked alike. A bias can be above or
+    below 0, and both are wrong."""
+    if metric == "bias":
+        return abs(value)
+    return -value if higher_is_better(metric, spec) else value
+
+
+# ---- the user's own scores
+
+# Besides these, a formula for a score can use every function for a single row.
+WHOLE_FUNCTIONS = {
+    "mean": lambda a: a.mean(),
+    "sum": lambda a: a.sum(),
+    "median": lambda a: a.median(),
+    "largest": lambda a: a.max(),
+    "smallest": lambda a: a.min(),
+    "quantile": lambda a, level: a.quantile(level, "linear"),
+    "count": lambda a: a.len(),
+}
+_ROW_FUNCTIONS = (
+    "log",
+    "log1p",
+    "exp",
+    "sqrt",
+    "abs",
+    "round",
+    "min",
+    "max",
+    "if_else",
+    "is_missing",
+    "number",
+)
+SCORE_FUNCTIONS = {**{name: FUNCTIONS[name] for name in _ROW_FUNCTIONS}, **WHOLE_FUNCTIONS}
+
+
+def score_frame(
+    actual: np.ndarray, predicted: np.ndarray, spec: dict, threshold: float | None
+) -> pl.DataFrame:
+    """The columns that a formula for a score can use."""
+    if predicted.ndim == 2:
+        names, real = np.array(spec["classes"], dtype=object), actual.astype(int)
+        return pl.DataFrame(
+            {
+                "actual": pl.Series(names[real], dtype=pl.String),
+                "predicted": pl.Series(names[predicted.argmax(axis=1)], dtype=pl.String),
+                "chance": predicted[np.arange(len(real)), real],
+                "certainty": predicted.max(axis=1),
+            }
+        )
+    if spec["task"] == "classification":
+        said = (predicted >= threshold).astype(np.float64)
+        return pl.DataFrame({"actual": actual.astype(np.float64), "predicted": said, "chance": predicted})
+    return pl.DataFrame({"actual": actual.astype(np.float64), "predicted": predicted})
+
+
+def formula_score(formula: str, frame: pl.DataFrame) -> float | None:
+    """The value of a formula over all rows. A formula about single rows is averaged. None: it has no value here."""
+    test = compile_formula(formula, frame.schema, SCORE_FUNCTIONS)
+    try:
+        found = frame.select(test.cast(pl.Float64, strict=True).alias("score"))["score"]
+    except pl.exceptions.PolarsError as error:
+        raise PipelineError(
+            f"This formula does not give a number: {formula}. Text needs quotes, numbers do not."
+        ) from error
+    if found.null_count():
+        return None
+    value = found.mean()
+    return float(value) if value is not None and math.isfinite(value) else None
+
+
+def cost_matrix(costs: dict, classes: list[str]) -> np.ndarray:
+    """What each answer costs: a line per real class, a column per answer."""
+    if len(classes) == 2:
+        right = float(costs.get("cleared", 0)), float(costs.get("found", 0))
+        return np.array([[right[0], float(costs["false_alarm"])], [float(costs["missed"]), right[1]]])
+    out = np.ones((len(classes), len(classes)))
+    for i, real in enumerate(classes):
+        out[i] = float(costs.get("classes", {}).get(real, 1))
+        out[i, i] = 0.0
+        for j, said in enumerate(classes):
+            if (pair := costs.get("pairs", {}).get(real, {}).get(said)) is not None:
+                out[i, j] = float(pair)
+    return out
+
+
+def _cost_score(
+    costs: dict, spec: dict, actual: np.ndarray, predicted: np.ndarray, threshold: float
+) -> float:
+    """The average cost of a row."""
+    if spec["task"] != "classification":
+        gap = actual - predicted
+        too_low, too_high = float(costs["too_low"]), float(costs["too_high"])
+        return float(np.mean(np.where(gap > 0, too_low * gap, -too_high * gap)))
+    said = predicted.argmax(axis=1) if predicted.ndim == 2 else (predicted >= threshold).astype(int)
+    prices = cost_matrix(costs, spec["classes"])
+    return float((confusion_matrix(actual, said, len(prices)) * prices).sum() / len(actual))
+
+
+def _load_scores(code: Path | None, sha256: str) -> Any:
+    """The user's metrics.py as a module. It must be the very file that the settings speak of."""
+    if code is None or not Path(code).is_file():
+        raise PipelineError("The Python score needs metrics.py, which is not there.", "not_found")
+    source = Path(code).read_bytes()
+    if hashlib.sha256(source).hexdigest() != sha256:
+        raise PipelineError("metrics.py is not the file that this score was made with.", "integrity")
+    module = ModuleType("project_metrics")
+    module.__file__ = str(code)
+    exec(compile(source, str(code), "exec"), module.__dict__)
+    return module
+
+
+def _python_score(own: dict, spec: dict, code: Any, name: str) -> Callable:
+    """A function in metrics.py, called with the real values and the answers of the model."""
+    function: Callable | None = None
+
+    def score(actual: np.ndarray, predicted: np.ndarray, threshold: float) -> float | None:
+        nonlocal function
+        try:
+            if function is None:
+                path = code(own["sha256"]) if code else Path(__file__).with_name("metrics.py")
+                function = getattr(_load_scores(path, own["sha256"]), own["function"])
+            if own["uses"] == "answers" and spec["task"] == "classification":
+                if predicted.ndim == 2:
+                    names = np.array(spec["classes"])
+                    actual, predicted = names[actual.astype(int)], names[predicted.argmax(axis=1)]
+                else:
+                    actual, predicted = actual.astype(int), (predicted >= threshold).astype(int)
+            value = float(function(actual.copy(), predicted.copy()))
+        except (PipelineError, MemoryError):
+            raise
+        except Exception as error:  # any mistake in the user's own code
+            raise PipelineError(
+                f"{own['function']} in metrics.py failed: {type(error).__name__}: {error}", "own_score"
+            ) from error
+        return value if math.isfinite(value) else None
+
+    return score
+
+
+def own_scores(spec: dict, code: Callable[[str], Path | None] | None = None) -> dict[str, Callable]:
+    """The user's own scores in these settings, each as a function of (actual, predicted, threshold).
+
+    `code` finds the metrics.py with a given checksum. Without it, the file beside this one is used, as in an
+    export. A score that fails is left out, unless the model is chosen by it."""
+
+    def guarded(name: str, score: Callable) -> Callable:
+        def careful(actual: np.ndarray, predicted: np.ndarray, threshold: float) -> float | None:
+            try:
+                return score(actual, predicted, threshold)
+            except PipelineError:
+                if name == spec.get("metric"):
+                    raise
+                return None
+
+        return careful
+
+    out = {}
+    for name, own in (spec.get("metrics") or {}).items():
+        if own["kind"] == "costs":
+            score = partial(_cost_score, own["costs"], spec)
+        elif own["kind"] == "formula":
+
+            def score(actual, predicted, threshold, formula=own["formula"]):
+                return formula_score(formula, score_frame(actual, predicted, spec, threshold))
+
+        else:
+            score = _python_score(own, spec, code, name)
+        out[name] = guarded(name, score)
+    return out
+
+
+def uses_threshold(metric: str, spec: dict) -> bool:
+    """Whether a score depends on where yes begins."""
+    if spec["task"] != "classification" or is_multiclass(spec):
+        return False
+    own = (spec.get("metrics") or {}).get(metric)
+    if own is None:
+        return metric in LABEL_SCORES
+    if own["kind"] == "formula":
+        return "predicted" in formula_columns(own["formula"])
+    return own["kind"] == "costs" or own["uses"] == "answers"
+
+
+def scores_by_threshold(
+    actual: np.ndarray,
+    predicted: np.ndarray,
+    metric: str,
+    spec: dict,
+    own: dict,
+    at: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """A score for many thresholds: those in `at`, or every one that could make a difference."""
+    mine = (spec.get("metrics") or {}).get(metric)
+    if mine and mine["kind"] != "costs":  # slow: each threshold goes through all rows
+        rows = np.arange(len(actual))
+        if len(rows) > 50_000:
+            rows = np.random.default_rng(0).choice(rows, 50_000, replace=False)
+        real, said = actual[rows], predicted[rows]
+        if at is None:
+            at = np.unique(np.quantile(said, np.linspace(0, 1, 100)))
+            at = np.append(at, (at[-1] + 1) / 2)
+        found = [own[metric](real, said, t) for t in at]
+        return at, np.array([np.nan if v is None else v for v in found])
+    order = np.argsort(-predicted, kind="stable")
+    chance, real = predicted[order], actual[order]
+    if at is None:
+        last = np.flatnonzero(np.append(chance[1:] != chance[:-1], True))  # equal chances get the same answer
+        at, said = np.append((chance[0] + 1) / 2, chance[last]), np.append(0, last + 1)
+    else:
+        said = np.searchsorted(-chance, -np.asarray(at), side="right")
+    found = np.append(0, np.cumsum(real))[said]
+    yes, rows = float(real.sum()), len(real)
+    tp, fp, fn, tn = found, said - found, yes - found, rows - said - yes + found
+    if mine:
+        prices = cost_matrix(mine["costs"], spec["classes"])
+        total = tn * prices[0, 0] + fp * prices[0, 1] + fn * prices[1, 0] + tp * prices[1, 1]
+        return at, total / rows
+    return at, label_scores(tp, fp, fn, tn)[metric]
+
+
+def best_threshold(actual: np.ndarray, predicted: np.ndarray, metric: str, spec: dict, own: dict) -> float:
+    """The chance from which the answer should be yes, to get the best score on these rows."""
+    at, scores = scores_by_threshold(actual, predicted, metric, spec, own)
+    losses = np.array([loss(metric, v, spec) for v in scores])
+    if np.isnan(losses).all():
+        raise PipelineError(f"{metric} has no value at any threshold.")
+    return float(np.clip(at[int(np.nanargmin(losses))], 1e-6, 1 - 1e-6))
 
 
 def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None = None) -> dict:
@@ -2945,15 +3498,23 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
 
 
 def cross_validate(
-    df: pl.DataFrame, spec: dict, on_fold=None, learned: dict | None = None, on_member=None, results=None
+    df: pl.DataFrame,
+    spec: dict,
+    on_fold=None,
+    learned: dict | None = None,
+    on_member=None,
+    results=None,
+    own: dict | None = None,
 ):
     """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit.
 
     `learned` collects the preparation of each fold. Pass it again to try other model settings faster.
     For a stack, `on_member(fold, number, rows, share, predictions)` also gets what each member said.
     `results` gives what `fit_fold` found for each fold, when the folds are computed elsewhere.
+    `own` holds the user's own scores, see `own_scores`. Without it they are read from the settings.
     """
     learned = {} if learned is None else learned
+    own = own_scores(spec) if own is None else own
     masks = fold_masks(df[FOLD].to_numpy(), spec["split"])
     raw_target = df[spec["target"]]
     actual = encode_target(raw_target, {**spec, "log_target": False})
@@ -2963,7 +3524,7 @@ def cross_validate(
         found = next(results) if results else fit_fold(df, spec, number, learned.get(number))
         learned[number] = found["prep"]
         oof[valid] = found["answers"]
-        scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"]))
+        scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"], own=own))
         if on_member:
             for i, (share, predicted) in enumerate(found["members"]):
                 on_member(number, i, valid, share, predicted)
@@ -3062,7 +3623,7 @@ def training_table(lf: pl.LazyFrame, types: dict, steps: list, target: str | Non
 def summarize(scores: list[dict[str, float]]) -> dict[str, dict[str, float]]:
     """Mean and standard deviation of each metric over the folds that have it."""
     out = {}
-    for name in scores[0]:
+    for name in dict.fromkeys(k for s in scores for k in s):
         values = [s[name] for s in scores if name in s and math.isfinite(s[name])]
         if len(values) == len(scores):
             out[name] = {
@@ -3326,14 +3887,29 @@ def _pattern_columns(values: np.ndarray, spec: dict, output: str) -> list[pl.Ser
     return list(found.values()) if output == "both" else [found[output]]
 
 
+def group_scores(x: np.ndarray, groups: np.ndarray) -> dict[str, float]:
+    """How clear groups are. `silhouette`: how much closer rows are to their own group than to the next one, from
+    -1 to 1. `davies_bouldin`: how wide groups are against the distance between them; lower is better.
+    `calinski_harabasz`: the spread between groups against the spread inside them."""
+    from sklearn.metrics import calinski_harabasz_score, davies_bouldin_score, silhouette_score
+
+    if not 1 < len(np.unique(groups)) < len(groups):  # one group, or a group for every row
+        return {"silhouette": 0.0}
+    return {
+        "silhouette": float(silhouette_score(x, groups)),
+        "davies_bouldin": float(davies_bouldin_score(x, groups)),
+        "calinski_harabasz": float(calinski_harabasz_score(x, groups)),
+    }
+
+
 def check_patterns(df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, repeats: int = 5) -> list[dict]:
     """How much the answer depends on which rows were seen: learn again from random halves of the rows.
 
     `stability` compares both answers for the same rows. For groups it is the adjusted Rand index: 1 is the
     same grouping, 0 is chance. For unusual rows it is the rows that both flag, out of all that either flags.
-    `silhouette` says how much closer rows are to their own group than to the next one, from -1 to 1.
+    `group_scores` says how clear the groups are.
     """
-    from sklearn.metrics import adjusted_rand_score, silhouette_score
+    from sklearn.metrics import adjusted_rand_score
 
     groups, seed, n = spec["task"] == "clustering", spec["seed"], df.height
     sample = df[some_rows(n, CHECK_ROWS if groups else CHECK_ROWS_ANOMALY, seed)]
@@ -3348,8 +3924,7 @@ def check_patterns(df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, re
         if groups:
             first, second = group_numbers(usual), group_numbers(again)
             scores = {"stability": float(adjusted_rand_score(first, second))}
-            several = 1 < len(np.unique(second)) < len(second)
-            scores["silhouette"] = float(silhouette_score(x, second)) if several else 0.0
+            scores |= group_scores(x, second)
         else:
             count = max(1, round(len(usual) * spec["share"]))
             first, second = (set(np.argsort(-v, kind="stable")[:count].tolist()) for v in (usual, again))

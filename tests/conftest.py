@@ -32,6 +32,14 @@ def people(rows: int = 400, seed: int = 0) -> pl.DataFrame:
     )
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path_factory, monkeypatch):
+    """Which code this user allowed to run is kept in their home folder, so tests get one of their own."""
+    folder = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("ITHAX_ML_HOME", str(folder))
+    return folder
+
+
 @pytest.fixture
 def csv(tmp_path):
     path = tmp_path / "people.csv"

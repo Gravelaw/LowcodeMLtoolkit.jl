@@ -392,7 +392,7 @@ def live_use(
         if task in core.PATTERN_TASKS
         else {"key": scorer.spec.get("id"), "actual": scorer.spec["target"]},
         "metric": metric,
-        "higher_is_better": metric in core.HIGHER_IS_BETTER,
+        "higher_is_better": metric is not None and core.higher_is_better(metric, scorer.spec),
         "expected": scorer.manifest["validation"].get(metric) if metric else None,
         "every": every,
         "limits": {"warning": warn, "alert": alert, "rows": min_rows, "known": MIN_KNOWN},
@@ -507,6 +507,13 @@ def _drift(baseline: dict, days: list[dict], rows: int, min_rows: int, warn: flo
     }
 
 
+# Scores for three or more classes that need nothing but the answers.
+LABELS_ONLY = {
+    *("accuracy", "balanced_accuracy", "f1_macro", "f1_weighted", "f1_micro"),
+    *("precision_macro", "recall_macro", "mcc", "kappa"),
+}
+
+
 def _metric(scorer: Scorer) -> str | None:
     """The score to follow: the one the model was chosen by, where single answers are enough to work it out."""
     spec, chosen = scorer.spec, scorer.manifest["metric"]
@@ -514,7 +521,14 @@ def _metric(scorer: Scorer) -> str | None:
         return None
     if scorer.forecasts:
         return "wape" if "wape" in scorer.manifest["validation"] else "mae"
-    if core.is_multiclass(spec) and chosen not in ("accuracy", "balanced_accuracy", "f1_macro"):
+    own = (spec.get("metrics") or {}).get(chosen)
+    many = core.is_multiclass(spec)
+    if own and own["kind"] == "python":  # a registered model never carries the user's own code
+        return "mae" if spec["task"] == "regression" else "accuracy"
+    if many and own and own["kind"] == "formula":
+        used = core.formula_columns(own["formula"])
+        return "accuracy" if used & {"chance", "certainty"} else chosen
+    if many and not own and chosen not in LABELS_ONLY:
         return "accuracy"  # only the chosen class is kept, not the probability of each
     return chosen
 
@@ -534,11 +548,14 @@ def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float 
         said = known["a"].cast(pl.Float64).to_numpy()
         out |= {"average_answer": float(said.mean()), "average_real": float(real.mean())}
 
+    mine = {n: m for n, m in (spec.get("metrics") or {}).items() if n == metric}
+    own = core.own_scores({**spec, "metrics": mine})
+
     def score(use: np.ndarray) -> float | None:
         if forecasts:
             gap, size = np.abs(said[use] - real[use]), float(np.abs(real[use]).sum())
             return float(gap.mean()) if metric == "mae" else float(gap.sum()) / size if size else None
-        return core.score_metrics(real[use], said[use], spec["task"], spec["threshold"]).get(metric)
+        return core.score_metrics(real[use], said[use], spec["task"], spec["threshold"], own=own).get(metric)
 
     out["score"] = score(np.arange(len(real)))
     if out["score"] is None or len(real) < MIN_KNOWN:
@@ -552,7 +569,7 @@ def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float 
     out |= {"low": out["score"] - spread, "high": out["score"] + spread}
     if expected is not None:
         out["worse"] = bool(
-            out["high"] < expected if metric in core.HIGHER_IS_BETTER else out["low"] > expected
+            out["high"] < expected if core.higher_is_better(metric, spec) else out["low"] > expected
         )
     return out
 

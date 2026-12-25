@@ -40,6 +40,7 @@ TRIAL_ROWS = 20_000
 MAP_ROWS = 1_500
 LISTED = 50  # unusual rows kept with their reasons
 SHUFFLES = 3
+CLEAR = ("silhouette", "davies_bouldin", "calinski_harabasz")  # scores for how clear groups are
 CLEARER = 0.03  # silhouette above that of one cloud; less than this is luck
 STABLE = {"clustering": 0.6, "anomaly": 0.5}  # below this, a warning and a failed promotion gate
 
@@ -50,6 +51,7 @@ def find_groups(
     groups: int | None = None,
     *,
     method: str = "kmeans",
+    metric: str | None = None,
     features: list[str] | None = None,
     prep: dict | None = None,
     seed: int = 42,
@@ -57,10 +59,17 @@ def find_groups(
     label: str = "",
     progress: Progress = silent,
 ) -> dict:
-    """Put similar rows together. Without `groups`, 2 to 10 are tried and the clearest number is used."""
+    """Put similar rows together. Without `groups`, 2 to 10 are tried and the clearest number is used.
+
+    `metric` says what clear means: silhouette, davies_bouldin, calinski_harabasz, or for a mixture bic."""
+    allowed = [*CLEAR, *(["bic"] if method == "mixture" else [])]
+    if metric is not None and metric not in allowed:
+        raise PipelineError(f"Unknown metric '{metric}' for {method}. Use one of: {', '.join(allowed)}.")
+    if metric is not None and groups is not None:
+        raise PipelineError("A metric chooses the number of groups. Leave one of the two out.", "usage")
     params = {} if groups is None else {"groups": groups}
     settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
-    return _find(store, table, "clustering", method, params, progress=progress, **settings)
+    return _find(store, table, "clustering", method, params, metric=metric, progress=progress, **settings)
 
 
 def find_unusual(
@@ -169,6 +178,7 @@ def _find(
     params: dict,
     *,
     share: float | None = None,
+    metric: str | None = None,
     features: list[str] | None,
     prep: dict | None,
     seed: int,
@@ -227,9 +237,10 @@ def _find(
     }
     code = (store.path / "steps.py").read_bytes() if source["code_sha256"] else None
     with PeakMemory() as memory:
-        trials, usual = [], None
+        trials, usual, chosen_by = [], None, None
         if task == "clustering" and params["groups"] is None:
-            trials = _try_numbers(df, spec, progress)
+            chosen_by = metric or ("bic" if method == "mixture" else "silhouette")
+            trials = _try_numbers(df, spec, chosen_by, progress)
             spec["params"] = {"groups": next(t["groups"] for t in trials if t["chosen"])}
         progress("Learning from all rows", None)
         fitted = core.fit_pipeline(df, spec)
@@ -289,6 +300,7 @@ def _find(
             "baseline": None,
             "trials": trials,
             "best_trial": None,
+            "chosen_by": chosen_by,
             "result": view,
             "rows": df.height,
             "rows_checksum": core.folds_checksum(df[ROW].to_numpy(), np.zeros(df.height)),
@@ -304,10 +316,8 @@ def _find(
     return get_run(store, store.last_folder)
 
 
-def _try_numbers(df: pl.DataFrame, spec: dict, progress: Progress) -> list[dict]:
-    """Fit 2 to 10 groups on a sample. k-means takes the best silhouette, a mixture the lowest BIC."""
-    from sklearn.metrics import silhouette_score
-
+def _try_numbers(df: pl.DataFrame, spec: dict, metric: str, progress: Progress) -> list[dict]:
+    """Fit 2 to 10 groups on a sample, and choose the number with the best score."""
     sample = df[core.some_rows(df.height, TRIAL_ROWS, spec["seed"])]
     few = core.some_rows(sample.height, core.CHECK_ROWS, spec["seed"])
     numbers = range(2, min(MOST_TRIED, sample.height // 10) + 1)
@@ -322,11 +332,11 @@ def _try_numbers(df: pl.DataFrame, spec: dict, progress: Progress) -> list[dict]
             raise
         x, _ = core.apply_prep(sample[few], fitted["prep"])
         found = core.group_numbers(core.predict_patterns(fitted["model"], x))
-        several = 1 < len(np.unique(found)) < len(found)
-        score = float(silhouette_score(x, found)) if several else 0.0
-        trials.append({"groups": k, "silhouette": score, "bic": fitted["model"].get("bic")})
-    by_bic = trials[0]["bic"] is not None
-    best = min(trials, key=lambda t: t["bic"] if by_bic else -t["silhouette"])
+        blank = dict.fromkeys(CLEAR)
+        scores = {**blank, **core.group_scores(x, found), "bic": fitted["model"].get("bic")}
+        trials.append({"groups": k, **scores})
+    known = [t for t in trials if t[metric] is not None] or trials[:1]
+    best = min(known, key=lambda t: 0 if t[metric] is None else core.loss(metric, t[metric]))
     return [{**t, "chosen": t is best} for t in trials]
 
 

@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import forecasting, insight, patterns
+from . import forecasting, insight, patterns, scores
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
@@ -406,7 +406,7 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         first = mine["number"] == 1
         check("final evaluation", first, "Scored once on untouched test rows." if first else mine["warning"])
     metric, run = manifest["metric"], get_run(store, manifest["run"])
-    better = _beats(run["summary"], run["baseline"], metric)
+    better = _beats(run["summary"], run["baseline"], metric, run["spec"])
     simple = "repeating the last season" if run["task"] == "forecasting" else "the average"
     check(f"better than {simple}", better, f"{metric} {manifest['validation'][metric]:.4g}")
     current = _pointer(folder.parent)["production"]
@@ -421,7 +421,13 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
             )
         else:
             old, new = live["validation"].get(metric), manifest["validation"][metric]
-            passed = old is not None and (new >= old if metric in core.HIGHER_IS_BETTER else new <= old)
+            if not scores.same_meaning(metric, run, get_run(store, live["run"])):
+                old = (
+                    None  # a score of the user's own with this name, but with other costs or another formula
+                )
+            passed = old is not None and core.loss(metric, new, run["spec"]) <= core.loss(
+                metric, old, run["spec"]
+            )
             check(
                 "not worse than production",
                 passed,
