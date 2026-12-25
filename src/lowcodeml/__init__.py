@@ -407,15 +407,15 @@ class Project:
 
         return list_models(self.store)
 
-    def promote(self, name: str, version: int, *, by: str, reason: str, waive: bool = False) -> dict:
+    def promote(self, name: str, version: int, *, by: str, reason: str, **options: Any) -> dict:
         from .registry import promote
 
-        return promote(self.store, name, version, by=by, reason=reason, waive=waive)
+        return promote(self.store, name, version, by=by, reason=reason, **options)
 
-    def rollback(self, name: str, *, by: str, reason: str, to: int | None = None) -> dict:
+    def rollback(self, name: str, *, by: str, reason: str, **options: Any) -> dict:
         from .registry import rollback
 
-        return rollback(self.store, name, by=by, reason=reason, to=to)
+        return rollback(self.store, name, by=by, reason=reason, **options)
 
     def drift(self, model: str, source: str | Path, **options: Any) -> dict:
         """Compare new rows with the rows a registered model was trained on."""

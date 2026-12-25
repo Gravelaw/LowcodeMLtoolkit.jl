@@ -12,6 +12,7 @@ Two kinds of step, never mixed:
 from __future__ import annotations
 
 import ast
+import difflib
 import hashlib
 import itertools
 import json
@@ -228,8 +229,16 @@ def _had_value(name: str, dtype: pl.DataType) -> pl.Expr:
 def require_columns(schema: pl.Schema, types: dict[str, str]) -> None:
     missing = [c for c in types if c not in schema]
     if missing:
+        text = f"Missing column{'s' if len(missing) > 1 else ''}: {', '.join(missing)}."
+        spare = [c for c in schema if c not in types and c != ROW]
+        close = [c for m in missing for c in difflib.get_close_matches(m, spare, 3, 0.5)]
+        close += [c for c in spare for m in missing if m.lower() in c.lower() or c.lower() in m.lower()]
+        if shown := list(dict.fromkeys([*close, *spare]))[:5]:
+            more = f" and {len(spare) - len(shown)} more" if len(spare) > len(shown) else ""
+            text += f" Not used by the model: {', '.join(shown)}{more}."
+            text += " If one of them is the same under another name, rename it." if close else ""
         raise PipelineError(
-            f"Missing column{'s' if len(missing) > 1 else ''}: {', '.join(missing)}.",
+            text,
             "column_missing",
             [{"column": c, "message": "column is missing"} for c in missing],
         )
@@ -1881,7 +1890,7 @@ MODELS: dict[str, dict] = {
         "params": {"layers": 2, "units": 64, "alpha": 0.001, "learning_rate": 0.001, "max_epochs": 200},
     },
     "lightgbm": {
-        "label": "Gradient-boosted trees (LightGBM)",
+        "label": "LightGBM (gradient-boosted trees)",
         "tasks": ["regression", "classification"],
         "params": {
             "n_estimators": 200,
@@ -1897,7 +1906,7 @@ MODELS: dict[str, dict] = {
         "choices": {"objective": OBJECTIVES, "class_weight": CLASS_WEIGHTS},
     },
     "xgboost": {
-        "label": "Gradient-boosted trees (XGBoost, can use an NVIDIA GPU)",
+        "label": "XGBoost (gradient-boosted trees, can use an NVIDIA GPU)",
         "tasks": ["regression", "classification"],
         "params": {
             "n_estimators": 200,

@@ -370,7 +370,15 @@ def list_models(store: Store) -> list[dict]:
                 }
             )
         if versions:
-            out.append({"name": home.name, "production": pointer["production"], "versions": versions})
+            out.append(
+                {
+                    "name": home.name,
+                    "production": pointer["production"],
+                    "back_to": next(reversed(pointer["previous"]), None),
+                    "live_since": pointer["history"][-1] if pointer["history"] else None,
+                    "versions": versions,
+                }
+            )
     return out
 
 
@@ -475,55 +483,88 @@ def _pattern_gates(store: Store, name: str, version: int, manifest: dict, check)
         check("same meaning as production", same, detail)
 
 
-def promote(store: Store, name: str, version: int, *, by: str, reason: str, waive: bool = False) -> dict:
-    """Make a version the production version. Failed gates stop it unless they are waived."""
+RESTART = "Services that are already running keep their version until they are restarted."
+
+
+def promote(
+    store: Store,
+    name: str,
+    version: int,
+    *,
+    by: str,
+    reason: str,
+    waive: bool = False,
+    expected: int | None = None,
+) -> dict:
+    """Make a version the production version. Failed gates stop it unless they are waived. `expected` is the version
+    that was in production when somebody decided this (0 for none): when that changed, nothing happens."""
     if not by.strip() or not reason.strip():
         raise PipelineError("Say who is promoting the model and why.")
     checks = gates(store, name, version)
     failed = [c for c in checks if not c["passed"]]
     if any(not c["waivable"] for c in failed) or (failed and not waive):
         raise PipelineError(
-            f"{len(failed)} gate(s) failed: " + "; ".join(f"{c['gate']} ({c['detail']})" for c in failed),
+            f"{len(failed)} {'check' if len(failed) == 1 else 'checks'} failed: "
+            + "; ".join(f"{c['gate']} ({c['detail']})" for c in failed),
             "gate",
             failed,
         )
     waived = [c["gate"] for c in failed]
-    return _point(store, name, version, by=by, reason=reason, event="model promoted", waived=waived)
+    home = version_folder(store, name, version).parent
+    with file_lock(home / ".lock"):
+        _as_seen(_pointer(home), expected, "promote")
+        return _point(store, home, version, by=by, reason=reason, event="model promoted", waived=waived)
 
 
-def rollback(store: Store, name: str, *, by: str, reason: str, to: int | None = None) -> dict:
-    """Return to the previous production version, or to `to`, after checking that its files are intact."""
+def rollback(
+    store: Store, name: str, *, by: str, reason: str, to: int | None = None, expected: int | None = None
+) -> dict:
+    """Return to the previous production version, or to `to`, after checking that its files are intact. `expected`
+    is the version that was in production when somebody decided this: when that changed, nothing happens."""
     if not by.strip() or not reason.strip():
         raise PipelineError("Say who is rolling back and why.")
-    pointer = _pointer(version_folder(store, name, 1).parent)
-    if to is not None and to not in {h["version"] for h in pointer["history"]}:
-        raise PipelineError(f"Version {to} was never in production. Promote it instead.", "gate")
-    target = to if to is not None else next(reversed(pointer["previous"]), None)
-    if target is None:
-        raise PipelineError(f"'{name}' has no earlier production version to return to.", "gate")
-    verify(version_folder(store, name, target))
-    return _point(store, name, target, by=by, reason=reason, event=ROLLED_BACK, waived=[])
+    home = version_folder(store, name, 1).parent
+    with file_lock(home / ".lock"):  # until the pointer has moved, so that nobody comes between
+        pointer = _pointer(home)
+        _as_seen(pointer, expected, "roll back")
+        if to is not None and to not in {h["version"] for h in pointer["history"]}:
+            raise PipelineError(f"Version {to} was never in production. Promote it instead.", "gate")
+        target = to if to is not None else next(reversed(pointer["previous"]), None)
+        if target is None:
+            raise PipelineError(f"'{name}' has no earlier production version to return to.", "gate")
+        verify(version_folder(store, name, target))
+        return _point(store, home, target, by=by, reason=reason, event=ROLLED_BACK, waived=[])
+
+
+def _as_seen(pointer: dict, expected: int | None, what: str) -> None:
+    """Refuse a decision that was made while another version was in production."""
+    if expected is None or (pointer["production"] or 0) == expected:
+        return
+    now_ = (
+        f"Production is now version {pointer['production']}" if pointer["production"] else "Nothing is live"
+    )
+    was = f"not {expected}" if expected else "and nothing was before"
+    raise PipelineError(f"{now_}, {was}. Look again before you {what}.", "changed")
 
 
 def _point(
-    store: Store, name: str, version: int, *, by: str, reason: str, event: str, waived: list[str]
+    store: Store, home: Path, version: int, *, by: str, reason: str, event: str, waived: list[str]
 ) -> dict:
-    home = version_folder(store, name, version).parent
-    with file_lock(home / ".lock"):
-        pointer = _pointer(home)
-        before, previous = pointer["production"], pointer["previous"]
-        # `previous` is a stack: promoting adds to it, rolling back removes from it. So a second rollback
-        # goes further back and never returns to the version that was just withdrawn.
-        if version in previous:
-            previous = previous[: previous.index(version)] if event == ROLLED_BACK else [*previous]
-        if event != ROLLED_BACK and before not in (None, version):
-            previous = [v for v in previous if v not in (before, version)] + [before]
-        pointer["production"], pointer["previous"] = version, previous
-        detail = {"version": version, "by": by, "reason": reason, "waived": waived}
-        pointer["history"].append({"event": event, "time": now(), **detail})
-        store.audit(event, model=name, before=before, **detail)
-        write_json(home / "production.json", pointer)
-    return {"model": name, "production": version, "before": before, "waived": waived}
+    """Move the pointer. The caller holds the lock."""
+    pointer = _pointer(home)
+    before, previous = pointer["production"], pointer["previous"]
+    # `previous` is a stack: promoting adds to it, rolling back removes from it. So a second rollback
+    # goes further back and never returns to the version that was just withdrawn.
+    if version in previous:
+        previous = previous[: previous.index(version)] if event == ROLLED_BACK else [*previous]
+    if event != ROLLED_BACK and before not in (None, version):
+        previous = [v for v in previous if v not in (before, version)] + [before]
+    pointer["production"], pointer["previous"] = version, previous
+    detail = {"version": version, "by": by, "reason": reason, "waived": waived}
+    pointer["history"].append({"event": event, "time": now(), **detail})
+    store.audit(event, model=home.name, before=before, **detail)
+    write_json(home / "production.json", pointer)
+    return {"model": home.name, "production": version, "before": before, "waived": waived, "note": RESTART}
 
 
 # ---- drift

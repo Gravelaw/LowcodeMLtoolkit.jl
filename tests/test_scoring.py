@@ -9,6 +9,7 @@ from conftest import people
 from fastapi.testclient import TestClient
 
 from lowcodeml import PipelineError
+from lowcodeml.actions import run_action
 from lowcodeml.scoring import Scorer
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
@@ -311,3 +312,25 @@ def test_reasons_beside_the_predictions(split, new_rows, tmp_path, kind):
     assert not plain["unchanged"] and plain["columns"] == ["id", "left"]
     with pytest.raises(PipelineError, match="fixed layout"):
         split.predict(run, new_rows[0], tmp_path / "o.csv", reasons=1, contract=out)
+
+
+def test_predictions_on_known_rows_say_so_and_name_their_rows(project, tmp_path):
+    """Without an id role, each prediction still stands beside the column that names its row."""
+    project.roles("people", id=None)
+    project.split("people")
+    project.train("logistic")
+    done = run_action(project.store, "score", {"source": "people", "run": "1", "name": "people-run-0001.csv"})
+    assert (done["columns"][0], done["replaced"], len(done["first"])) == ("id", False, 20)
+    assert done["first"][0]["id"] == "1"  # as it stands in the file
+    assert done["notes"][0].startswith("320 of these rows taught the model")
+    again = run_action(
+        project.store, "score", {"source": "people", "run": "1", "name": "people-run-0001.csv"}
+    )
+    assert again["replaced"]
+
+
+def test_the_service_says_which_version_answers(model, new_rows):
+    with TestClient(create_app(model)) as client:
+        assert client.get("/health").json()["version"] == 1
+        answer = client.post("/v1/predict", json={"rows": new_rows[1][:1]}).json()
+    assert (answer["model"]["version"], answer["model"]["run"]) == (1, "0001")
