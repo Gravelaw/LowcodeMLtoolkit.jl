@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+from collections.abc import Callable
 
 import numpy as np
 import polars as pl
@@ -16,7 +18,7 @@ import scipy  # its parts load when they are first used
 
 from . import data as tables
 from . import portable as core
-from .explore import filtered
+from .explore import doubts, filtered
 from .portable import PipelineError
 from .project import Store, file_lock, now
 
@@ -72,6 +74,8 @@ def _rows(
             checks.append(
                 _check("independence", False, f"Rows sharing a '{column}' may be alike. Consider clusters.")
             )
+    if text := doubts(lf, columns):
+        checks.append(_check("codes and spellings", False, text))
     df = lf.select(list(dict.fromkeys(columns))).collect()
     used = df.drop_nulls()
     missing = {c: int(df[c].null_count()) for c in df.columns if df[c].null_count()}
@@ -119,6 +123,30 @@ def _groups(df: pl.DataFrame, value: str, group: str, only: list[str] | None) ->
     return out
 
 
+def _repeated_check(store: Store, table: str, value: str, group: str, where: str | None) -> list[dict]:
+    """A number that belongs to an order is the same in every line of it. A test would count it once per line."""
+    lf, _ = filtered(store, table, where)
+    keys = [c for c in lf.collect_schema() if tables.names_rows(c) and c not in (value, group)][:4]
+    for key in keys:
+        found = (
+            lf.select(key, value, group)
+            .drop_nulls()
+            .group_by(key)
+            .agg(pl.len().alias("rows"), (pl.col(value).min() == pl.col(value).max()).alias("same"))
+            .select(pl.len().alias("keys"), pl.col("rows").sum(), pl.col("same").all())
+            .collect(engine="streaming")
+            .row(0, named=True)
+        )
+        if found["keys"] and found["same"] and found["keys"] < 0.95 * found["rows"]:
+            text = (
+                f"{value} is the same in all rows with one {key}, and {found['rows']:,} rows have only "
+                f"{found['keys']:,} different values of {key}. The test counts them as {found['rows']:,} separate "
+                f"answers, so its p-value is too small. Test a table with one row per {key} instead."
+            )
+            return [_check("repeated values", False, text)]
+    return []
+
+
 def _describe(values: np.ndarray) -> dict:
     return {
         "n": len(values),
@@ -144,12 +172,12 @@ def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[d
     skewed = [
         g for g, v in groups.items() if v.std() > 0 and abs(scipy.stats.skew(v)) > 2 and method != "rank"
     ]
-    advice = (
-        "The rank test compares ranks instead of averages."
-        if len(groups) <= 2
-        else "A few large values can decide the averages. Compare two groups at a time with the rank test, or "
-        "make a column with the logarithm."
-    )
+    advice = "The rank test compares ranks instead of averages."
+    if len(groups) > 2:
+        advice = "A few large values can decide the averages. Compare two groups at a time with the rank test"
+        # Only amounts above zero have a logarithm.
+        above = all(v.min() > 0 for v in groups.values())
+        advice += ", or make a column with the logarithm." if above else "."
     if skewed:
         out.append(
             _check(
@@ -212,9 +240,13 @@ def show(value: float) -> str:
     return f"{value:,.0f}" if abs(value) >= 1000 else f"{value:,.4g}"
 
 
-def _same_sign(low: float, high: float, estimate: float) -> tuple[float, float]:
-    """The range of 'how much less' when the sentence says less."""
-    return (-high, -low) if estimate < 0 else (low, high)
+def ranged(low: float, high: float, estimate: float, down: str, up: str, say: Callable = show) -> str:
+    """The 95% range of 'how much less' or 'how much more', turned to the direction of the sentence. A range on both
+    sides of zero says so in words, because a lone minus sign is easily read the wrong way round."""
+    if low < 0 < high:
+        return f"95% range: {say(-low)} {down} to {say(high)} {up}"
+    first, last = (-high, -low) if estimate < 0 else (low, high)
+    return f"95% range {say(first)} to {say(last)}"
 
 
 def _label(name: str, dtype: pl.DataType) -> pl.Expr:
@@ -266,7 +298,39 @@ def _p_text(p: float | None) -> str:
     return "p not defined" if p is None else "p < 0.0001" if p < 0.0001 else f"p = {p:.4f}"
 
 
-_LOAD = "import polars as pl\nfrom scipy import stats\n\ndf = pl.read_csv('data.csv')  # export the table to this file first\n"
+def _load(store: Store, table: str, columns: list[str], where: str | None) -> str:
+    """The first lines of the code that repeats a test. They read the rows that the answer used: with the fixes of
+    the table, and without locked test rows."""
+    lines = [
+        "import lowcodeml",
+        "import polars as pl",
+        "from scipy import stats",
+        "",
+        "# Run this in the folder that holds the project. Without the app: save the table as a Parquet file and read it",
+        "# with pl.read_parquet(). Such a file also holds the test rows, if some were set aside.",
+        f"df = lowcodeml.open({store.path.name!r}).frame({table!r})",
+    ]
+    if where:
+        lines += [
+            "from lowcodeml.portable import filter_rows",
+            "",
+            f"df = filter_rows(df.lazy(), {where!r}).collect()",
+        ]
+    lines.append(f"df = df.select({list(dict.fromkeys(columns))!r}).drop_nulls()")
+    return "\n".join(lines) + "\n"
+
+
+def _as_stored(names: list[str], dtype: pl.DataType) -> list[str]:
+    """The answers say yes and no where the table has true and false."""
+    return [{"yes": "true", "no": "false"}.get(n, n) for n in names] if dtype == pl.Boolean else names
+
+
+def _sides(value: str, group: str, names: list[str]) -> str:
+    """Code for the values of each group, in the order of the answer."""
+    return (
+        f"group, value = pl.col({group!r}).cast(pl.String), pl.col({value!r}).cast(pl.Float64)\n"
+        f"groups = [df.filter(group == name).select(value).to_series().to_numpy() for name in {names!r}]\n"
+    )
 
 
 # ---- tests
@@ -292,6 +356,7 @@ def compare_groups(
     chosen = [str(g) for g in groups] if groups else None
     only = (group, chosen) if chosen else None
     df, n, checks, scope = _rows(store, table, columns, where, independent=pair is None, only=only)
+    stored = df[group].dtype
     df = df.with_columns(words(df[group]))
     data = _groups(df, value, group, chosen)
     names = list(data)
@@ -320,7 +385,9 @@ def compare_groups(
                     )
                 )
         elif method == "rank":
-            raise PipelineError("The rank method compares two groups. Choose two with `groups`.")
+            raise PipelineError(
+                "This method compares two groups. Name the two under 'Only these groups', in the options."
+            )
         else:
             result = _many_groups(data)
     if smallest_effect is not None and method == "rank":
@@ -329,6 +396,21 @@ def compare_groups(
         verdict = _pair_verdicts(result["pairs"], smallest_effect)
     else:
         verdict = _verdict(result["interval"], smallest_effect)
+    if not pair:
+        checks += _repeated_check(store, table, value, group, where)
+    sides = _sides(value, group, _as_stored(names, stored))
+    if pair:
+        sides = (
+            f"group, value = pl.col({group!r}).cast(pl.String), pl.col({value!r}).cast(pl.Float64)\n"
+            f"names = {_as_stored(names, stored)!r}\n"
+            f"wide = df.group_by({pair!r}, maintain_order=True).agg(value.filter(group == n).alias(f'side {{i}}') "
+            "for i, n in enumerate(names))\n"
+            "wide = wide.filter((pl.col('side 0').list.len() == 1) & (pl.col('side 1').list.len() == 1))\n"
+            "a, b = (wide[f'side {i}'].list.first().to_numpy() for i in (0, 1))\n"
+        )
+    if any(c["detail"].startswith(f"{value} is ") for c in checks if c["check"] == "codes and spellings"):
+        shape = [c for c in shape if c["check"] != "skew"]  # the code is what makes the values look skewed
+    result["code"] = _load(store, table, columns, where) + "\n" + sides + result["code"]
     result |= {
         "question": f"Is {value} different between values of {group}?",
         "n": n,
@@ -366,11 +448,10 @@ def _two_groups(data: dict[str, np.ndarray], method: str) -> dict:
             "effect": {"name": "Probability of superiority", "value": chance, "interval": None},
             "sentence": f"A value from '{first}' is larger than one from '{second}' {chance:.0%} of the time ({_p_text(_finite(result.pvalue))})."
             + _doubt(None, _finite(result.pvalue)),
-            "code": _LOAD
-            + f"a, b = ...  # the values of {first!r} and {second!r}\nprint(stats.brunnermunzel(b, a))\n",
+            "code": "a, b = groups\nprint(stats.brunnermunzel(b, a))\n",
         }
     result = mean_difference(a, b)
-    low, high = _same_sign(*result["interval"], result["estimate"])
+    span = ranged(*result["interval"], result["estimate"], "less", "more")
     return {
         "method": "Welch's t-test (does not assume equal spread)",
         "estimand": f"Mean of '{first}' minus mean of '{second}'",
@@ -378,10 +459,9 @@ def _two_groups(data: dict[str, np.ndarray], method: str) -> dict:
         "null_value": 0.0,
         "effect": _hedges(a, b),
         "quantile_plot": _quantile_plot(values),
-        "sentence": f"'{first}' averages {show(abs(result['estimate']))} {'more' if result['estimate'] >= 0 else 'less'} than '{second}' (95% range {show(low)} to {show(high)}, {_p_text(result['p'])})."
+        "sentence": f"'{first}' averages {show(abs(result['estimate']))} {'more' if result['estimate'] >= 0 else 'less'} than '{second}' ({span}, {_p_text(result['p'])})."
         + _doubt(result["interval"], result["p"]),
-        "code": _LOAD
-        + "a, b = ...  # the two groups\nresult = stats.ttest_ind(a, b, equal_var=False)\nprint(result, result.confidence_interval())\n",
+        "code": "a, b = groups\nresult = stats.ttest_ind(a, b, equal_var=False)\nprint(result, result.confidence_interval())\n",
     }
 
 
@@ -438,13 +518,12 @@ def _paired(a: np.ndarray, b: np.ndarray, names: list[str], method: str) -> dict
                 f"Within pairs, '{names[0]}' is {show(abs(middle))} {'higher' if middle >= 0 else 'lower'} than "
                 f"'{names[1]}' for the middle pair ({_p_text(p)})." + _doubt(None, p)
             ),
-            "code": _LOAD
-            + "a, b = ...  # values of the two groups in the same pair order\nprint(stats.wilcoxon(a, b))\n",
+            "code": "print(stats.wilcoxon(a, b))\n",
         }
     result = scipy.stats.ttest_rel(a, b)
     interval = result.confidence_interval(LEVEL)
     mean = float(differences.mean())
-    low, high = _same_sign(interval.low, interval.high, mean)
+    span = ranged(float(interval.low), float(interval.high), mean, "lower", "higher")
     return {
         **base,
         "method": "Paired t-test",
@@ -455,10 +534,9 @@ def _paired(a: np.ndarray, b: np.ndarray, names: list[str], method: str) -> dict
         "df": float(result.df),
         "p": _finite(result.pvalue),
         "quantile_plot": _quantile_plot(differences),
-        "sentence": f"Within pairs, '{names[0]}' is {show(abs(mean))} {'higher' if mean >= 0 else 'lower'} than '{names[1]}' on average (95% range {show(low)} to {show(high)}, {_p_text(_finite(result.pvalue))})."
+        "sentence": f"Within pairs, '{names[0]}' is {show(abs(mean))} {'higher' if mean >= 0 else 'lower'} than '{names[1]}' on average ({span}, {_p_text(_finite(result.pvalue))})."
         + _doubt([float(interval.low), float(interval.high)], _finite(result.pvalue)),
-        "code": _LOAD
-        + "a, b = ...  # values of the two groups in the same pair order\nprint(stats.ttest_rel(a, b))\n",
+        "code": "result = stats.ttest_rel(a, b)\nprint(result, result.confidence_interval())\n",
     }
 
 
@@ -505,11 +583,23 @@ def _many_groups(data: dict[str, np.ndarray]) -> dict:
         },
         "pairs": table,
         "quantile_plot": _quantile_plot(np.concatenate([v - v.mean() for v in values])),
-        "sentence": f"The groups explain about {omega:.1%} of the variation ({_p_text(p)}). The pairwise table shows which groups differ; its p-values are already adjusted."
-        + _doubt(None, p),
-        "code": _LOAD
-        + "groups = [...]  # one array per group\nprint(stats.f_oneway(*groups, equal_var=False))\nprint(stats.tukey_hsd(*groups, equal_var=False))\n",
+        "sentence": _groups_sentence(table, p, omega),
+        "code": "print(stats.f_oneway(*groups, equal_var=False))\nprint(stats.tukey_hsd(*groups, equal_var=False))\n",
     }
+
+
+def _groups_sentence(pairs: list[dict], p: float, omega: float) -> str:
+    """The pair that differs most clearly comes first: that is what somebody looks for."""
+    top = min(pairs, key=lambda pair: pair["p"])
+    size, clear = top["difference"], p < 1 - LEVEL
+    span = ranged(*top["interval"], size, "less", "more")
+    text = (
+        f"{'The groups differ' if clear else 'No clear difference between the groups'} ({_p_text(p)}). The clearest "
+        f"{'difference' if clear else 'one'}: '{top['first']}' averages {show(abs(size))} "
+        f"{'more' if size >= 0 else 'less'} than '{top['second']}' ({span}, adjusted {_p_text(top['p'])}). "
+        f"The groups explain about {omega:.1%} of the variation."
+    )
+    return text
 
 
 def _games_howell(values: list[np.ndarray]) -> list[tuple[int, int, float, float, float]]:
@@ -617,16 +707,16 @@ def relate_categories(
             "standardized_residuals": np.round(residual, 2).tolist(),
         },
         "sentence": _category_sentence(result, rows, columns),
-        "code": _LOAD
-        + f"table = df.pivot({second!r}, index={first!r}, aggregate_function='len', values={second!r}).fill_null(0)\nprint(stats.{call})\n",
+        "code": _load(store, table, [first, second], where)
+        + f"\ntable = df.group_by({first!r}, {second!r}).len().pivot({second!r}, index={first!r}, values='len').fill_null(0)\nprint(stats.{call})\n",
     }
     return _record(store, table, result, {"first": first, "second": second, "where": where}, family)
 
 
 def _category_sentence(result: dict, rows: list[str], columns: list[str]) -> str:
     if result["estimate"] is not None:
-        low, high = (100 * v for v in _same_sign(*result["interval"], result["estimate"]))
-        text = f"'{columns[1]}' is {abs(100 * result['estimate']):.1f} points {'more' if result['estimate'] >= 0 else 'less'} common in '{rows[0]}' than in '{rows[1]}' (95% range {low:.1f} to {high:.1f}, {_p_text(result['p'])})."
+        span = ranged(*result["interval"], result["estimate"], "less", "more", lambda v: f"{100 * v:.1f}")
+        text = f"'{columns[1]}' is {abs(100 * result['estimate']):.1f} points {'more' if result['estimate'] >= 0 else 'less'} common in '{rows[0]}' than in '{rows[1]}' ({span}, {_p_text(result['p'])})."
         return text + _doubt(result["interval"], result["p"])
     value = result["effect"]["value"]
     if value is None:
@@ -708,8 +798,8 @@ def relate_numbers(
         "checks": checks,
         "scope": scope,
         "sentence": sentence,
-        "code": _LOAD
-        + f"both = df.select({first!r}, {second!r}).drop_nulls()\nprint(stats.{ {'pearson': 'pearsonr', 'spearman': 'spearmanr', 'kendall': 'kendalltau'}[method] }(both[{first!r}], both[{second!r}]))\n",
+        "code": _load(store, table, [first, second], where)
+        + f"\nprint(stats.{ {'pearson': 'pearsonr', 'spearman': 'spearmanr', 'kendall': 'kendalltau'}[method] }(df[{first!r}].cast(pl.Float64), df[{second!r}].cast(pl.Float64)))\n",
     }
     return _record(store, table, out, {"first": first, "second": second, "where": where}, family)
 
@@ -721,17 +811,29 @@ def regression(
     factors: list[str],
     *,
     cluster: str | None = None,
+    references: dict[str, str] | None = None,
     where: str | None = None,
     family: str = "",
 ) -> dict:
-    """Effect of each factor with the others held equal. Yes/no outcomes use logistic regression."""
+    """Effect of each factor with the others held equal. Yes/no outcomes use logistic regression.
+
+    Every label is compared with one label of its factor. `references` names it, {factor: label}. Otherwise it is
+    placebo, control, none or no, if there is one, and the most common label if not.
+    """
     import statsmodels.api as sm
 
     if not factors or outcome in factors:
         raise PipelineError("Choose at least one factor, different from the outcome.")
     names = [outcome, *factors, *([cluster] if cluster else [])]
     df, n, checks, scope = _rows(store, table, names, where, independent=cluster is None)
-    if df[outcome].dtype == pl.Boolean:
+    checks += _code_checks(df, factors)
+    given = dict(references or {})
+    if unknown := [f for f in given if f not in factors]:
+        raise PipelineError(
+            f"'{unknown[0]}' is not a factor here, so nothing can be compared with its labels."
+        )
+    stored = df.schema
+    if stored[outcome] == pl.Boolean:
         df = df.with_columns(words(df[outcome]))
     values = sorted(df[outcome].cast(pl.String).unique().to_list())
     yes_no = len(values) == 2
@@ -740,10 +842,12 @@ def regression(
         if yes_no
         else _numeric(df, outcome)
     )
-    terms, matrix, references = ["(intercept)"], [np.ones(df.height)], {}
+    terms, matrix, compared = ["(intercept)"], [np.ones(df.height)], {}
     for f in factors:
         column = df[f]
         if core._is_numeric(column.dtype):
+            if f in given:
+                raise PipelineError(f"'{f}' is a number, so it has no label to compare with.")
             terms.append(f)
             matrix.append(core._as_float(column))
             continue
@@ -755,8 +859,11 @@ def regression(
         )
         if len(levels) > 30:
             raise PipelineError(f"'{f}' has {len(levels)} labels; use at most 30.")
-        references[f] = levels[0]
-        for level in levels[1:]:
+        base = given.get(f) or _usual_reference(levels)
+        if base not in levels:
+            raise PipelineError(f"'{f}' has no label '{base}' in these rows.")
+        compared[f] = base
+        for level in [v for v in levels if v != base]:
             terms.append(f"{f} = {level}")
             matrix.append((column.cast(pl.String) == level).cast(pl.Float64).to_numpy())
     x = np.column_stack(matrix)
@@ -798,6 +905,7 @@ def regression(
         if yes_no:
             row |= {"odds_ratio": float(np.exp(fit.params[i])), "odds_interval": np.exp(bounds[i]).tolist()}
         table_rows.append(row)
+    answer = _as_stored(values[1:], stored[outcome])[0] if yes_no else None
     spread = "clustered" if cluster else "maximum likelihood" if yes_no else "robust (HC3)"
     result = {
         "question": f"How does each factor go with {outcome}, holding the others equal?",
@@ -809,12 +917,14 @@ def regression(
         "interval": None,
         "p": None,
         "terms": table_rows,
-        "references": references,
+        "references": compared,
         "n": n,
         "scope": scope,
         "checks": checks,
-        "sentence": "Each row shows one factor with the others held equal. These are associations, not proof of cause.",
-        "code": _regression_code(outcome, factors, cluster, yes_no, values),
+        "sentence": "Each row shows one factor with the others held equal."
+        + (f" Compared with: {', '.join(f'{f} = {v}' for f, v in compared.items())}." if compared else "")
+        + " These are associations, not proof of cause.",
+        "code": _regression_code(store, table, stored, outcome, factors, cluster, where, compared, answer),
         **extra,
     }
     return _record(
@@ -824,6 +934,32 @@ def regression(
         {"outcome": outcome, "factors": factors, "cluster": cluster, "where": where},
         family,
     )
+
+
+_REFERENCES = ("placebo", "control", "none", "no")
+
+
+def _usual_reference(levels: list[str]) -> str:
+    """What the others are compared with, when nobody chose. `levels` has the most common one first."""
+    plain = {level.strip().lower(): level for level in reversed(levels)}
+    return next((plain[name] for name in _REFERENCES if name in plain), levels[0])
+
+
+_CODES = re.compile(r"(cd|code|type|cat|group)$", re.IGNORECASE)
+
+
+def _code_checks(df: pl.DataFrame, factors: list[str]) -> list[dict]:
+    """A code such as RACE_CD, 1 to 6, is easily taken for an amount."""
+    out = []
+    for f in factors:
+        if df[f].dtype.is_integer() and _CODES.search(f) and 3 <= df[f].n_unique() <= 12:
+            low, high = df[f].min(), df[f].max()
+            text = (
+                f"{f} is used as an amount, so the step from {low} to {high} counts as {high - low} times the step of "
+                f"one. If its numbers are only labels, set its type to category on the Data page."
+            )
+            out.append(_check("a code used as a number", False, text))
+    return out
 
 
 def _linear_extras(fit, x: np.ndarray, terms: list[str], checks: list[dict]) -> dict:
@@ -889,22 +1025,51 @@ def _logistic(sm, y, x, terms, covariance, values, checks):
 
 
 def _regression_code(
-    outcome: str, factors: list[str], cluster: str | None, yes_no: bool, values: list[str]
+    store: Store,
+    table: str,
+    schema: pl.Schema,
+    outcome: str,
+    factors: list[str],
+    cluster: str | None,
+    where: str | None,
+    references: dict[str, str],
+    answer: str | None,
 ) -> str:
-    right = " + ".join(f'Q("{f}")' for f in factors)
-    left = f'Q("{outcome}")'
-    if yes_no and values == ["no", "yes"]:  # the file may spell it yes, Y, true or 1
-        left = f'I({left}.astype(str).str.lower().isin(["yes", "y", "true", "t", "1"]).astype(int))'
-    elif yes_no:
-        left = f'I(({left}.astype(str) == "{values[1]}").astype(int))'
+    """`answer` is the one whose chance is modelled, when the outcome has two."""
+
+    def quoted(name: str) -> str:
+        return f"Q({name!r})"
+
+    lines = []
+    for c in factors:
+        if schema[c].is_temporal():  # the app counts in days
+            lines.append(f"df = df.with_columns(pl.col({c!r}).cast(pl.Datetime('us')).dt.epoch('s') / 86400)")
+        elif schema[c] == pl.Boolean:
+            lines.append(f"df = df.with_columns(pl.col({c!r}).cast(pl.Float64))")
+        elif c in references:
+            lines.append(f"df = df.with_columns(pl.col({c!r}).cast(pl.String))")
+    terms = [
+        f"C({quoted(f)}, Treatment(reference={references[f]!r}))" if f in references else quoted(f)
+        for f in factors
+    ]
+    left = quoted(outcome)
+    if answer is not None:
+        word = f"pl.col({outcome!r}).cast(pl.String)"
+        lines.append(f"df = df.with_columns(({word} == {answer!r}).cast(pl.Int8).alias({outcome!r}))")
+    fit = "fit()" if answer is not None else 'fit(cov_type="HC3", use_t=True)'
     if cluster:
-        fit = f'fit(cov_type="cluster", cov_kwds={{"groups": df["{cluster}"]}}, use_t={not yes_no})'
-    else:
-        fit = "fit()" if yes_no else 'fit(cov_type="HC3", use_t=True)'
+        lines.append(f"clusters = df[{cluster!r}].cast(pl.String).rank('dense').to_numpy()")
+        fit = f'fit(cov_type="cluster", cov_kwds={{"groups": clusters}}, use_t={answer is None})'
+    names = list(dict.fromkeys([outcome, *factors]))
+    head = _load(store, table, [outcome, *factors, *([cluster] if cluster else [])], where)
+    head = head.replace(
+        "from scipy import stats\n", "import pandas as pd\nimport statsmodels.formula.api as smf\n"
+    )
     return (
-        "import pandas as pd\nimport statsmodels.formula.api as smf\n\n"
-        f"df = pd.read_csv('data.csv')[{[outcome, *factors, *([cluster] if cluster else [])]!r}].dropna()\n"
-        f"model = smf.{'logit' if yes_no else 'ols'}('{left} ~ {right}', df).{fit}\nprint(model.summary())\n"
+        head
+        + "\n".join([*lines, f"data = pd.DataFrame(df.select({names!r}).to_dict(as_series=False))", ""])
+        + f"formula = {f'{left} ~ ' + ' + '.join(terms)!r}\n"
+        + f"model = smf.{'ols' if answer is None else 'logit'}(formula, data).{fit}\nprint(model.summary())\n"
     )
 
 

@@ -99,6 +99,8 @@ export function builder(app, on) {
     };
     const shown = join.half ?? pairs;
     const repeats = fit?.most > 1;
+    // Seen from the added table: its rows are repeated beside several rows of the first one.
+    const adds = q.show === "groups" && fit?.most_back > 1 && q.measures.some((m) => ["average", "total", "median", "spread"].includes(m.how) && m.column?.[0] === join.table);
     return h("div", { class: "query-table" },
       h("div", { class: "row" }, h("b", null, join.table), button("Remove", () => {
         drop(join.table);
@@ -124,7 +126,7 @@ export function builder(app, on) {
         join.keep = e.target.checked ? "all" : "matching";
         change(false);
       } })),
-      fit && h("small", { class: fit.matched && !repeats ? "" : "warn", role: "status" }, !fit.matched ? `No row of ${join.to} finds a match. Choose other columns.` : `${num(fit.matched)} of ${plural(fit.rows, "row")} of ${join.to} find a match.${repeats ? ` One can have up to ${num(fit.most)} in ${join.table}, so its rows are repeated, and totals of ${join.to} count them more than once. To summarize ${join.table} first, use Combine tables.` : ""}`));
+      fit && h("small", { class: fit.matched && !repeats && !adds ? "" : "warn", role: "status" }, !fit.matched ? `No row of ${join.to} finds a match. Choose other columns.` : `${num(fit.matched)} of ${plural(fit.rows, "row")} of ${join.to} find a match.${repeats ? ` One can have up to ${num(fit.most)} in ${join.table}, so its rows are repeated, and totals of ${join.to} count them more than once. To summarize ${join.table} first, use Combine tables.` : ""}${adds ? ` One row of ${join.table} is there up to ${num(fit.most_back)} times, so its totals and averages count it more than once. Start from ${join.table} to count each row once.` : ""}`));
   }
 
   // ---- 2: columns, or summaries per group

@@ -633,6 +633,7 @@ def infer_types(
             value.str.contains(",", literal=True).any().alias(f"{i}|commas"),
             value.str.contains(r"^[+-]?[1-9]\d{0,2}(\.\d{3})+$").all().alias(f"{i}|dots"),
             value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short_years"),
+            value.str.ends_with("%").mean().alias(f"{i}|percent"),
             value.approx_n_unique().alias(f"{i}|unique"),
         ]
         expressions += [
@@ -668,6 +669,10 @@ def infer_types(
             if fitting[0] in ("date_dmy", "date_mdy") and full[f"{i}|short_years"]:
                 notes.append(
                     f"'{column}' has years of two digits: 00 to 69 are read as 20.., 70 to 99 as 19..."
+                )
+            if fitting[0] in ("amount", "amount_comma") and full[f"{i}|percent"] >= 0.95:
+                notes.append(  # the browser looks for "is in percent"
+                    f"'{column}' is in percent: 5 means 5%. In a formula, divide it by 100 first."
                 )
             if fitting[0] in ("amount", "amount_comma") and full[f"{i}|commas"]:
                 mark = "the decimal mark" if fitting[0] == "amount_comma" else "a thousands separator"
@@ -988,6 +993,8 @@ def save_copy(
         meta = new_meta(f"copy of {table}", core.sha256_file(file), file.stat().st_size, {}, [])
         meta["source"]["copied"] = {"table": table, "steps": entry["steps"]}
         meta["source"]["origins"] = origins(table_meta(store, table))
+        if "without" in source:
+            meta["source"]["without"] = source["without"]
         if found := {c: made for c, made in source.get("found", {}).items() if c in columns}:
             meta["source"]["found"] = found
         return file, meta
@@ -1197,7 +1204,10 @@ def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, li
         return split_file(store, active["id"], "dev"), [ROW, core.FOLD], found
     path = view_path(store, table)
     rows = pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
-    return path, [ROW], {"scope": "all rows", "total": rows, "note": f"all {rows:,} rows"}
+    note = f"all {rows:,} rows"
+    if without := table_meta(store, table)["source"].get("without"):
+        note += f", made without the {' and '.join(without)}"
+    return path, [ROW], {"scope": "all rows", "total": rows, "note": note}
 
 
 def learn_file(view: Path, split_id: str) -> Path:

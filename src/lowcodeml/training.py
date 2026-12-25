@@ -1196,6 +1196,27 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
     }
 
 
+def _fifths(values: pl.Series) -> tuple[pl.Series, dict[str, int]]:
+    """A number cut into five parts of about the same size, named in plain words, and the order of those names."""
+    from .stats import show
+
+    known = values.fill_nan(None)
+    ends = sorted({float(q) for q in (known.quantile(k / 5) for k in range(1, 5)) if q is not None})
+    ends = [e for e in ends if e < known.max()]
+    if not ends:
+        return known.cast(pl.String), {}
+    said = [show(e) for e in ends]
+    if len(set(said)) < len(said):
+        said = [repr(e) for e in ends]
+    names = [
+        f"up to {said[0]}",
+        *(f"over {a} to {b}" for a, b in itertools.pairwise(said)),
+        f"over {said[-1]}",
+    ]
+    cut = known.cut(ends, labels=names).cast(pl.String)
+    return cut, {name: i for i, name in enumerate(names)}
+
+
 def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dict:
     """Validation scores for each value of a column, for example per hospital or per region."""
     run = get_model_run(store, run_id)
@@ -1207,8 +1228,9 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
         raise PipelineError(f"No column named '{column}'.", "column_missing")
     asked = dev.select(ROW, pl.col(column).alias("__value")).collect()  # it may be called "predicted"
     values = oof.select(ROW).join(asked, on=ROW, how="left", maintain_order="left")["__value"]
+    order = None
     if values.dtype.is_float() or (values.dtype.is_numeric() and values.n_unique() > limit):
-        values = values.qcut(5, allow_duplicates=True).cast(pl.String)
+        values, order = _fifths(values)
     spec = run["spec"]
     if core.is_multiclass(spec):
         actual = core.encode_target(oof["actual"], spec)
@@ -1224,7 +1246,10 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     places = pl.DataFrame({"value": values, "at": range(len(values))})
     groups = places.group_by("value", maintain_order=True).agg("at", pl.len().alias("rows"))
     out = []
-    for value, at, rows in groups.sort("rows", descending=True).head(limit).iter_rows():
+    groups = groups.sort("rows", descending=True)
+    if order:  # five ranges of a number are read from low to high
+        groups = groups.sort(pl.col("value").replace_strict(order, default=len(order), return_dtype=pl.Int64))
+    for value, at, rows in groups.head(limit).iter_rows():
         found = core.score_metrics(actual[at], predicted[at], run["task"], spec["threshold"], own=own)
         out.append({"value": "(missing)" if value is None else str(value), "rows": rows, **found})
     return {"column": column, "metric": metric, "groups": out, "total_groups": groups.height}

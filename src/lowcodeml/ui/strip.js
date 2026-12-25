@@ -38,7 +38,9 @@ export function strip(app, table) {
   const by = [...new Set(looks.map((e) => e.run))].join(" and ");
   const locked = !test ? "no test rows set aside" : looks.length ? `${num(test)} test rows, opened ${looks.length === 1 ? "once" : `${looks.length} times`}, by run ${by}` : `${num(test)} test rows, locked`;
   const early = ["time", "horizon"].includes(split.settings.strategy), word = split.settings.strategy === "horizon" ? "window" : "fold"; // these never validate their earliest block
-  const parts = folds.map((n, i) => h("span", { class: "fold", style: { flex: String(n) } }, early && !i ? "history" : `${word} ${early ? i : i + 1}`));
+  // A narrow part shows its number only, a very narrow one nothing.
+  const part = (kind, size, words, brief, ...before) => h("span", { class: kind, title: words, style: { flex: String(size) } }, before, h("span", { class: "full" }, words), h("span", { class: "brief" }, brief));
+  const parts = folds.map((n, i) => part("fold", n, early && !i ? "history" : `${word} ${early ? i : i + 1}`, early && !i ? "" : String(early ? i : i + 1)));
   const left = split.stale ? h("span", { class: "warn" }, "This split is out of date: the table changed after it was made") : `${plural(dev, "row")} to learn from${split.excluded ? `, ${num(split.excluded)} without a target left out` : ""}`;
-  return bar(left, locked, parts, test > 0 && h("span", { class: `test ${looks.length ? "open" : ""}`, style: { flex: String(test) } }, icon("lock", 15), h("span", null, looks.length ? "Test rows, opened" : "Test rows, locked")));
+  return bar(left, locked, parts, test > 0 && part(`test ${looks.length ? "open" : ""}`, test, looks.length ? "Test rows, opened" : "Test rows, locked", "", icon("lock", 15)));
 }

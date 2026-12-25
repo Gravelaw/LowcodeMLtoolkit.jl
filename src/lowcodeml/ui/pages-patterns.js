@@ -57,10 +57,10 @@ function earlierRuns(app, runs, current) {
 const quality = ({ task, summary, result }) => (task === "clustering" ? `Silhouette ${num(summary.silhouette.mean, 2)}, shuffled data ${num(result.shuffled_silhouette, 2)}, stability ${num(summary.stability.mean, 2)}` : `Stability ${num(summary.stability.mean, 2)}`);
 const keeper = (app, run, title, words) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, text: words, scope: run.scope, method: `${run.label}. ${quality(run)}`, notes: run.notes, ...extra });
 const part = (title, ...body) => h("div", { class: "form" }, h("h3", null, title), body);
-const heading = (app, run, title, lead, words) => section(title, [
+const heading = (app, run, title, lead, words, ...more) => section(title, [
   button("Keep as a table…", () => keepTable(app, run)), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Answer for new rows"),
   button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run)),
-], rowsGone(run), h("p", { class: "lead" }, lead), h("p", null, words), run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)));
+], rowsGone(run), h("p", { class: "lead" }, lead), h("p", null, words), run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)), more);
 
 function keepTable(app, run) {
   const name = input(`${run.table} ${run.task === "clustering" ? "groups" : "scores"}`.slice(0, 64), { required: true });
@@ -103,7 +103,7 @@ function groupsShown(app, run) {
   const describe = (g) => {
     const name = `What sets group ${g} apart`, rows = columns.map((c) => ({ column: c.column, kind: c.kind, ...c.groups[g - 1], here: value(c, c.groups[g - 1].value), all: c.kind === "label" ? `${c.groups[g - 1].value.label} ${pct(c.groups[g - 1].value.usual, 0)}` : value(c, c.overall) })).sort((a, b) => Math.abs(b.difference) - Math.abs(a.difference));
     profile.replaceChildren(chart({
-      title: name, svg: bars(name, rows.slice(0, 15).map((r) => ({ label: r.kind === "label" ? `${r.column} = ${r.value.label}` : r.column, value: r.difference, tip: `in the group: ${r.here}\nall rows: ${r.all}` })), { format: (v) => `${v > 0 ? "+" : ""}${num(v, 2)}` }),
+      title: name, svg: bars(name, rows.slice(0, 15).map((r) => ({ label: r.kind === "label" ? `${r.column} = ${r.value.label}` : r.column, value: r.difference, tone: TONES[g - 1] ?? "--c-rest", tip: `in the group: ${r.here}\nall rows: ${r.all}` })), { format: (v) => `${v > 0 ? "+" : ""}${num(v, 2)}` }),
       data: { columns: [{ key: "column", label: "Column" }, { key: "here", label: `Group ${g}` }, { key: "all", label: "All rows" }, { key: "difference", label: "Difference (SD)", num: true }], rows: rows.map(({ column, here, all, difference }) => ({ column, here, all, difference })) },
       keep: keeper(app, run, name, groups[g - 1].traits.join(". ")), note: "Difference from all rows, in standard deviations, so columns can be compared. For labels: the most common label in the group.",
     }));
@@ -112,17 +112,16 @@ function groupsShown(app, run) {
   paint(0);
   describe(1);
   return [
-    heading(app, run, title, `${plural(groups.length, "group")} in ${num(run.rows)} rows`, words),
-    table([
+    heading(app, run, title, `${plural(groups.length, "group")} in ${num(run.rows)} rows`, words, table([
       { key: "group", label: "Group", render: (g) => h("b", null, String(g.group)) }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true, render: (g) => pct(g.share) },
       groups[0].sure != null && { key: "sure", label: "How sure", num: true, render: (g) => pct(g.sure) }, { key: "traits", label: "What stands out", wrap: true, render: (g) => (g.traits.length ? g.traits.join("; ") : "Close to the average row") },
-    ], groups, { label: "Groups" }),
+    ], groups, { label: "Groups" })),
     h("div", { class: "pair" },
       part("Map of the rows", many && h("label", null, "In colour ", pick([[0, "The three largest"], ...groups.map((g) => [g.group, `Group ${g.group}`])], paint, "Groups in colour")), map),
       part("What sets a group apart", h("label", null, "Group ", pick(groups.map((g) => [g.group, `Group ${g.group}`]), describe, "Group to describe")), profile),
-      part(sizes, chart({ title: sizes, svg: bars(sizes, groups.map((g) => ({ label: `Group ${g.group}`, value: g.rows, tip: `${num(g.rows)} rows\n${pct(g.share)}` }))), data: { columns: [{ key: "group", label: "Group" }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true }], rows: groups.map(({ group, rows, share }) => ({ group: String(group), rows, share })) }, keep: keeper(app, run, sizes, "") })),
+      part(sizes, chart({ title: sizes, svg: bars(sizes, groups.map((g) => ({ label: `Group ${g.group}`, value: g.rows, tone: TONES[g.group - 1] ?? "--c-rest", tip: `${num(g.rows)} rows\n${pct(g.share)}` }))), data: { columns: [{ key: "group", label: "Group" }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true }], rows: groups.map(({ group, rows, share }) => ({ group: String(group), rows, share })) }, keep: keeper(app, run, sizes, "") })),
       run.trials.length > 1 && part("How many groups?", numberChart(app, run))),
-    groups.length > 1 && part("All groups side by side", sideBySide(app, run, value)),
+    groups.length > 1 && section("All groups side by side", null, sideBySide(app, run, value)),
     fold("All columns in all groups", table([{ key: "column", label: "Column" }, { key: "all", label: "All rows", render: (c) => value(c, c.overall) }, ...groups.map((g, i) => ({ key: `g${i}`, label: `Group ${g.group}`, render: (c) => value(c, c.groups[i].value) }))], columns, { label: "All columns in all groups" })),
     about(run),
   ];
@@ -170,7 +169,7 @@ function unusualShown(app, run) {
   };
   return [
     heading(app, run, title, `${plural(r.flagged, "row")} flagged of ${num(run.rows)} (${pct(r.flagged_share, 2)})`, `Stability ${num(run.summary.stability.mean, 2)}: how much the flagged rows overlap when the method learns from other rows; 1 means the same rows, 0 none.`),
-    part(`The ${r.top.length === 1 ? "most unusual row" : `${r.top.length} most unusual rows`}`, table([
+    section(`The ${r.top.length === 1 ? "most unusual row" : `${r.top.length} most unusual rows`}`, null, table([
       { key: "row", label: id ?? "Row", render: (t) => button(String(t.id ?? t.row), () => explain(t.row), "text", { "aria-label": `Why is ${id ?? "row"} ${t.id ?? t.row} unusual?` }) }, { key: "score", label: "Score", num: true, render: (t) => num(t.score, 3) },
       { key: "reasons", label: "What stands out", wrap: true, render: (t) => t.reasons.map((c) => `${c.column} = ${text(c.value)} (usual: ${text(c.usual)})`).join("; ") || "Only the combination" },
     ], r.top, { label: "Most unusual rows" }), h("p", null, h("small", null, "Choose a row to see why.")), why),

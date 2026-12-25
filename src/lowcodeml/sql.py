@@ -201,6 +201,8 @@ def keep_result(
         meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = inputs
         meta["source"]["origins"] = _origins(store, names)
+        if without := _without(store, names):
+            meta["source"]["without"] = without
         kept = pl.scan_parquet(result, glob=False).collect_schema().names()
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
@@ -339,6 +341,19 @@ def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
             splits = set(left_out) | ({active["id"]} if active and active["table"] == name else set())
             found[sha] = found[sha] & splits if sha in found else splits
     return {sha: sorted(splits) for sha, splits in found.items()}
+
+
+def _without(store: Store, names: list[str]) -> list[str]:
+    """The test rows that a table made from these does not hold, in words. Its totals would otherwise pass for
+    totals of everything."""
+    from .training import get_split
+
+    active, found = store.manifest().get("active_split"), []
+    for name in names:
+        found += tables.table_meta(store, name)["source"].get("without", [])
+        if active and active["table"] == name and (test := get_split(store, active["id"])["rows"]["test"]):
+            found.append(f"{test:,} test rows of {name}")
+    return list(dict.fromkeys(found))
 
 
 def _test_row_notes(store: Store, names: list[str]) -> list[str]:

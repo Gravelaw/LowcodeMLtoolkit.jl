@@ -142,12 +142,14 @@ export function scatterPlot(title, points, labels, { diagonal, zero } = {}) {
     return {
       height, box, axes: { x, y }, targets, tones: [["Points", points[0]?.tone ?? "--c1"]], can: { size: true, tall: true },
       marks: [parts, inside(box, diagonal && straight && line(both[0], both[0], both[1], both[1]), zero && !y.log && s("path", { class: "ref", d: `M${box[0]},${y(0)}H${box[2]}` }),
-        drawn.map((p) => s("circle", { cx: x(p.x), cy: y(p.y), r: (few ? 5 : 3.5) * size, style: { ...color(p.tone ?? "--c1"), stroke: "var(--bg)" }, "stroke-width": few ? 2 : 0.7, "fill-opacity": few ? 1 : 0.75 }))), most],
+        // The grey of "all others" is close to some blues and purples for colour-blind readers, so those are rings.
+        drawn.map((p) => p.tone === "--c-rest" ? s("circle", { cx: x(p.x), cy: y(p.y), r: (few ? 4 : 2.7) * size, style: { fill: "none", stroke: ink(p.tone) }, "stroke-width": 1.2 }) : s("circle", { cx: x(p.x), cy: y(p.y), r: (few ? 5 : 3.5) * size, style: { ...color(p.tone ?? "--c1"), stroke: "var(--bg)" }, "stroke-width": few ? 2 : 0.7, "fill-opacity": few ? 1 : 0.75 }))), most],
     };
   });
 }
 
-/** One line through ordered labels, such as months. points: [{label, value, tip}]. `range` fixes the vertical axis. */
+const hollow = (cx, cy, r, tone) => s("circle", { cx, cy, r, style: { fill: "var(--bg)", stroke: ink(tone) }, "stroke-width": 2 });
+/** One line through ordered labels, such as months. points: [{label, value, tip, open}], `open` when a period is not complete. `range` fixes the vertical axis. */
 export const line = (title, points, labels, range) => plot(title, (view) => {
   const valuesIn = ([a, b]) => points.filter((p, i) => p.value != null && i >= a && i <= b).map((p) => p.value), values = valuesIn([0, points.length]);
   const standing = view.form === "bars", half = standing ? 0.5 : 0, xs = [-half, Math.max(points.length - 1, 1) + half];
@@ -163,13 +165,15 @@ export const line = (title, points, labels, range) => plot(title, (view) => {
   const known = points.map((p, i) => ({ ...p, i })).filter((p) => p.value != null), inView = known.filter((p) => p.i >= x.low - 0.001 && p.i <= x.high + 0.001);
   const wide = Math.max(1, Math.min(60, (x(1) - x(0)) * 0.8)), ground = y.log ? box[3] : Math.max(box[1], Math.min(box[3], y(0)));
   const dots = view.dots ?? inView.length <= 40, size = view.size ?? 1;
+  // A value between two gaps has no line, so it always gets its dot. A period that is not complete has a hollow one.
+  const alone = (p) => points[p.i - 1]?.value == null && points[p.i + 1]?.value == null;
   return {
     height, box, axes: { x, y }, pick: "x", tones: [["Line", "--c1"]], can: { size: true, form: true, dots: standing ? null : dots, tall: true }, cut: standing && (y.low > 0 || y.high < 0),
     targets: known.filter((p) => within(x(p.i), box[1])).map((p, col) => ({ x: x(p.i), y: Math.max(box[1], Math.min(box[3], y(p.value))), tip: `${p.label}\n${p.tip ?? num(p.value)}`, tone: "--c1", row: 0, col })),
     marks: [parts, inside([box[0] - 6, box[1] - 6, box[2] + 6, box[3] + (standing ? 0 : 6)], standing
       ? inView.map((p) => s("path", { d: barPath(x(p.i) - wide / 2, Math.min(y(p.value), ground), wide, Math.max(1, Math.abs(ground - y(p.value))), y(p.value) > ground ? "down" : "up"), style: color("--c1") }))
       : [s("path", { d: path, fill: "none", style: { stroke: ink("--c1") }, "stroke-width": 2 * size, "stroke-linejoin": "round" }),
-        dots && inView.map((p) => s("circle", { cx: x(p.i), cy: y(p.value), r: 4 * size, style: { ...color("--c1"), stroke: "var(--bg)" }, "stroke-width": 2 }))]), most],
+        inView.filter((p) => dots || p.open || alone(p)).map((p) => (p.open ? hollow(x(p.i), y(p.value), 4 * size, "--c1") : s("circle", { cx: x(p.i), cy: y(p.value), r: (dots ? 4 : 2.5) * size, style: { ...color("--c1"), stroke: "var(--bg)" }, "stroke-width": dots ? 2 : 0 })))]), most],
   };
 });
 
@@ -202,6 +206,11 @@ export const lines = (title, series, labels, at) => plot(title, (view) => {
   };
 });
 
+/** The ends of a bar in words. Bars of whole numbers reach from -0.5 to 1.5, which holds 0 and 1. */
+export function binEnds(edges) {
+  const whole = edges.every((v) => Math.abs(v % 1) === 0.5);
+  return edges.slice(1).map((to, i) => (whole ? [edges[i] + 0.5, to - 0.5] : [edges[i], to]));
+}
 /** Bars side by side make coarser ones. */
 function merged(edges, counts, by) {
   if (!(by > 1)) return { edges, counts };
@@ -221,6 +230,7 @@ export function histogram(title, given, name, small = false, from = Infinity) {
   }
   return plot(title, (view) => {
     const { edges, counts } = merged(given.edges, given.counts, view.join), n = counts.length, dated = typeof edges[0] === "string", toneOf = (i) => (edges[i] >= from ? "--c2" : "--c1"), known = given.known && merged(given.edges, given.known, view.join).counts;
+    const ends = dated ? [] : binEnds(edges);
     const place = (i) => (dated ? i : edges[i]), shown = (i) => counts[i] > 0 && seen(view, toneOf(i));
     const highest = ([a, b]) => Math.max(1, ...counts.filter((_, i) => shown(i) && place(i + 1) > a && place(i) < b));
     const { x, y, box, height, parts, most, t } = frame(view, dated ? [0, n] : [edges[0], edges[n]], [0, highest([-Infinity, Infinity])], 250, { x: name, y: "Rows" }, { names: dated ? edges : null, least: { y: 1 }, yOf: (part) => [0, highest(part)] });
@@ -228,7 +238,7 @@ export function histogram(title, given, name, small = false, from = Infinity) {
     const marks = counts.map((c, i) => {
       const a = x(place(i)), b = x(place(i + 1));
       if (!shown(i) || b < box[0] || a > box[2]) return null;
-      const span = dated ? `${edges[i]} to ${edges[i + 1]}` : `${num(edges[i])} to ${num(edges[i + 1])}`, high = y(c), width = Math.max(b - a - 2, 1);
+      const span = dated ? `${edges[i]} to ${edges[i + 1]}` : [...new Set(ends[i])].map((v) => num(v)).join(" to "), high = y(c), width = Math.max(b - a - 2, 1);
       const seenFrom = Math.max(a, box[0]), text = short(c);
       targets.push({ box: [seenFrom, box[1], Math.min(b, box[2]) - seenFrom, box[3] - box[1]], at: [(a + b) / 2, Math.max(high, box[1])], tip: `${span}\n${num(c)} rows${known ? `, ${num(c - known[i])} filled in` : ""}`, tone: toneOf(i), row: 0, col: targets.length });
       return [s("path", { d: barPath(a + 1, high, width, Math.max(floor - high, 1), "up"), style: color(known && known[i] < c ? "--gold" : toneOf(i)) }), known && known[i] > 0 && known[i] < c && s("rect", { x: a + 1, y: y(known[i]), width, height: Math.max(floor - y(known[i]), 0), style: color(toneOf(i)) }), view.values && width > text.length * 6 * t && s("text", { class: "value", x: (a + b) / 2, y: Math.max(high - 4, box[1] + 10), "text-anchor": "middle" }, text)];
@@ -295,7 +305,7 @@ function runs(points, low, high, share) {
 
 /**
  * Lines over ordered times, with shaded ranges. `times` are the labels of the horizontal axis.
- * lines: [{name, tone, points: [[place, value]], dashed}]; bands: [{points: [[place, low, high]]}]; marks: places of
+ * lines: [{name, tone, points: [[place, value]], dashed, open: places that are not complete}]; bands: [{points: [[place, low, high]]}]; marks: places of
  * dashed vertical lines, as [place, text]. A place is a position in `times`.
  */
 export const timeline = (title, { times, lines, bands = [], marks = [] }, labels, { zero = false } = {}) => plot(title, (view) => {
@@ -339,6 +349,7 @@ export const timeline = (title, { times, lines, bands = [], marks = [] }, labels
     inside([box[0] - 5, box[1] - 5, box[2] + 5, box[3] + 5], drawn.map((l) => [
       s("path", { d: path(l.runs), fill: "none", style: { stroke: ink(l.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round", ...(l.dashed ? { "stroke-dasharray": "5 4" } : {}) }),
       (view.dots ? l.runs.flat() : alone(l.runs)).map(([i, v]) => s("circle", { cx: x(i), cy: y(v), r: (share > 1 ? 1.5 : 3.5) * size, style: color(l.tone) })),
+      l.points.filter(([i, v]) => v != null && l.open?.includes(i)).map(([i, v]) => hollow(x(i), y(v), 4 * size, l.tone)),
     ])), most],
   };
 });

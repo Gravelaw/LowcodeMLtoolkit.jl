@@ -149,6 +149,16 @@ export function steady(root, draw) {
   const again = [...root.querySelectorAll(focused.tag)].find((n) => describe(n).name === focused.name) ?? root.querySelector("h1");
   again?.focus({ preventScroll: true });
 }
+/**
+ * An answer that belongs to earlier choices says so and fades, until `replaceChildren` puts the new one there.
+ * `words` tell what happens next. Without them it is current again.
+ */
+export function aged(holder, words) {
+  const said = holder.querySelector(":scope > .older");
+  holder.classList.toggle("stale", Boolean(words) && !holder.querySelector(":scope > .empty") && holder.childElementCount > (said ? 1 : 0));
+  if (!holder.classList.contains("stale")) return said?.remove();
+  said ? (said.textContent = words) : holder.prepend(h("p", { class: "older", role: "status" }, words));
+}
 const parts = new Map();
 /** A form with what was chosen in it and its answer. Coming back to `key` gives the same one, as it was left. */
 export function kept(key, make) {
@@ -504,9 +514,11 @@ export const copyText = (text) => navigator.clipboard.writeText(text).then(() =>
 
 // ---- tables
 
-/** One precision for a whole column, so digits line up. */
-function precision(values) {
+const YEARS = /(^|[^A-Za-z])(year|yr)$|[a-z]Year$/i;
+/** One precision for a whole column, so digits line up. A year or a number that names something has no comma. */
+function precision(values, name) {
   const numbers = values.filter((v) => typeof v === "number");
+  if ((namesRows(name) || YEARS.test(name)) && !name.includes(" ") && numbers.every(Number.isInteger)) return String;
   if (numbers.every(Number.isInteger)) return (v) => num(v, 6);
   let largest = 0;
   for (const v of numbers) largest = Math.max(largest, Math.abs(v));
@@ -529,7 +541,7 @@ const sizes = new ResizeObserver((seen) => {
  * listed(), the rows in the order they have now.
  */
 export function table(columns, rows, { picked, label, more, order = {} } = {}) {
-  const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : []) }));
+  const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : [], String(c.label ?? c.key)) }));
   const body = h("tbody"), lines = new Map();
   let listed = rows;
   const made = (row) => {

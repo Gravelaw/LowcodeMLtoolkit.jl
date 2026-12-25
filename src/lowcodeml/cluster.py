@@ -10,7 +10,7 @@ import scipy  # its parts load when they are first used
 
 from . import portable as core
 from .data import names_rows
-from .explore import filtered
+from .explore import doubts, filtered
 from .portable import ROW, PipelineError
 from .project import Store
 from .stats import cramers_v, words
@@ -61,6 +61,7 @@ def clustermap(
     ]
     usual = [c for c in usable if c in roles or not names_rows(c)]
     chosen, notes = [c for c in dict.fromkeys(columns or usual) if c != by], []
+    found = len(chosen)
     if not columns and len(usual) < len(usable):
         left = ", ".join(c for c in usable if c not in usual)
         notes.append(f"Left out, because they only name the rows: {left}. Choose them by name to see them.")
@@ -69,11 +70,15 @@ def clustermap(
             raise PipelineError(f"Choose at most {MAX_COLUMNS} columns.")
         notes.append(f"The first {MAX_COLUMNS} of {len(chosen)} columns. Choose others by name.")
         chosen = chosen[:MAX_COLUMNS]
+    if text := doubts(lf, [*([by] if by else []), *chosen]):
+        notes.append(text)
     result = _groups(lf, chosen, by) if by else _pairs(lf, chosen, method, scope["total"])
     return {
         "by": by,
         "method": None if by else method,
         **result,
+        "looked_at": len(chosen),
+        "of_columns": found,
         "notes": notes + result["notes"],
         "scope": scope,
     }

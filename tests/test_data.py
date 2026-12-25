@@ -558,9 +558,16 @@ def test_an_upload_is_not_written_a_second_time(tmp_path, monkeypatch, links):
 
 def test_facts_match_numpy_and_are_kept(tmp_path):
     rng = np.random.default_rng(3)
-    for values in (rng.normal(size=999), rng.integers(0, 5, 400), np.array([2.0]), np.full(9, 3)):
+    for values, bars in (
+        (rng.normal(size=999), 20),
+        (rng.integers(0, 5, 400), np.arange(-0.5, 5)),
+        (np.r_[rng.integers(0, 5, 400), -9.0], np.arange(-9.5, 5)),  # no bar holds two answers
+        (np.r_[0, 9999, rng.integers(0, 9999, 400)], np.arange(-0.5, 10_000, 500)),
+        (np.array([2.0]), 1),
+        (np.full(9, 3), 1),
+    ):
         found, x = profile.describe(pl.Series(values)), values.astype(float)
-        counts, edges = np.histogram(x, bins=min(20, len(np.unique(x))))
+        counts, edges = np.histogram(x, bins=bars)
         assert found["histogram"] == {"edges": edges.tolist(), "counts": counts.tolist()}
         assert found["unique"] == len(np.unique(x)) and found["mean"] == x.mean()
         assert list(found["quantiles"].values()) == np.quantile(x, profile.QUANTILES).tolist()

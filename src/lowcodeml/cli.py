@@ -1137,7 +1137,9 @@ def show_clustermap(result: dict) -> str:
             )
     else:
         lines.append(f"Columns, alike ones together: {', '.join(result['columns'])}")
-        lines.append(f"Strongest pairs ({result['method']}):")
+        part = f" among the first {result['looked_at']} of {result['of_columns']} columns"
+        part = part if result["of_columns"] > result["looked_at"] else ""
+        lines.append(f"Strongest pairs{part} ({result['method']}):")
         lines += [
             f"  {p['value']:+.2f}  {p['first']} and {p['second']}" for p in result["pairs"][:15] if p["value"]
         ]
