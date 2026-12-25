@@ -1,6 +1,8 @@
 // Scores: what each one means, choosing one to train by, and the user's own: costs, a formula or Python.
-import { button, checkbox, closer, copyText, dialog, field, fold, form, h, input, notice, num, pct, picks, problem, select, table, tick, toast } from "./core.js";
+import { ApiError, button, checkbox, closer, copyText, dialog, field, fold, form, h, input, notice, num, pct, picks, problem, select, table, tick, toast } from "./core.js";
 import { chart, legendOf, lines } from "./charts.js";
+
+const refuse = (text) => { throw new ApiError({ title: text }); };
 
 const METRIC = {
   log_loss: ["Log loss", "how far the predicted chances are from what happened"], roc_auc: ["ROC AUC", "how often a yes is ranked above a no"], pr_auc: ["PR AUC", "precision over all thresholds, useful when yes is rare"],
@@ -210,16 +212,16 @@ export async function makeScore(app, done) {
 
   const python = () => {
     const node = h("div", { class: "form" }, h("p", null, "Looking for metrics.py…"));
-    let read = () => { throw new Error("Write metrics.py first, then look again."); };
+    let read = () => { refuse("Write metrics.py first, then look again."); };
     const look = async () => {
       const code = await app.act("metric_code"), names = Object.keys(code.functions), again = button("Look again", look, "text");
       if (!code.exists) {
-        read = () => { throw new Error("Write metrics.py first, then look again."); };
+        read = () => { refuse("Write metrics.py first, then look again."); };
         node.replaceChildren(h("p", null, "Python is written in an editor, not in the browser. Save a file with this name, then look again:"), h("p", null, h("code", null, code.path)), h("p", null, "For example:"), h("pre", null, TEMPLATE[kind]), h("div", { class: "tools" }, button("Copy the example", () => copyText(TEMPLATE[kind]), "text"), again));
         return;
       }
       if (!names.length) {
-        read = () => { throw new Error("metrics.py has no function to use."); };
+        read = () => { refuse("metrics.py has no function to use."); };
         node.replaceChildren(notice("bad", code.problem ?? "metrics.py has no function yet. A function starts with def, such as def money_lost(actual, predicted):"), h("pre", null, code.text), again);
         return;
       }
@@ -227,7 +229,7 @@ export async function makeScore(app, done) {
       const uses = READS[kind] && select(READS[kind], "answers"), seen = checkbox(false);
       suggest(names[0].replaceAll("_", " "));
       read = () => {
-        if (!code.allowed && !seen.checked) throw new Error("Read the code and tick that it may run, or choose another kind of score.");
+        if (!code.allowed && !seen.checked) refuse("Read the code and tick that it may run, or choose another kind of score.");
         return { function: which.value, better: better.value, ...(uses ? { uses: uses.value } : {}), ...(code.allowed ? {} : { allow: code.sha256 }) };
       };
       node.replaceChildren(...[field("Function", which), field("What is better", better), uses && field("The function gets", uses),
@@ -284,7 +286,7 @@ function allowBox(app, done) {
     const seen = checkbox(false);
     node.replaceChildren(notice("warn", "metrics.py is new or changed since it was allowed. It can do anything you can do on this computer, so read it first.", h("pre", { style: { "max-height": "14em", overflow: "auto" } }, code.text), tick("I have read this code. Let it run on this computer.", seen),
       button("Allow", async () => {
-        if (!seen.checked) throw new Error("Read the code and tick the box first.");
+        if (!seen.checked) refuse("Read the code and tick the box first.");
         await app.act("allow_code", { sha256: code.sha256 });
         await app.run("score_runs", {}, "Work out your scores for earlier runs", { always: true });
         app.view.own = await app.act("metrics");

@@ -199,3 +199,18 @@ def test_sql_runs_as_a_job_and_cannot_leave_the_project(client, home):
     assert job["result"]["rows"] == 2
     table = client.get("/api/projects/demo").json()["tables"]["big"]
     assert (table["options"]["sql"], table["outdated"]) == ("SELECT x FROM t WHERE x > 1", [])
+
+
+def test_python_scores_need_the_code_the_user_saw(client, home):
+    """The browser can allow metrics.py only by naming the exact file it showed. It can never write one."""
+    ran, code = home / "ran", home / "work" / "demo" / "metrics.py"
+    code.write_text(f"open({str(ran)!r}, 'w').close()\ndef wrong(a, b):\n    return 1.0\n")
+    url = "/api/projects/demo/actions/"
+    shown = client.post(url + "metric_code", json={}).json()
+    assert "def wrong" in shown["text"] and not shown["allowed"] and not ran.exists()
+    refused = client.post(url + "allow_code", json={"sha256": "0" * 64})
+    assert refused.status_code >= 400
+    code.write_text(code.read_text() + "# changed after it was shown\n")
+    assert client.post(url + "allow_code", json={"sha256": shown["sha256"]}).status_code >= 400
+    assert client.get("/api/projects/demo").json()["own"]["code"]["allowed"] is False
+    assert not ran.exists()

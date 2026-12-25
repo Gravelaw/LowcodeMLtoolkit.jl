@@ -433,15 +433,15 @@ def test_costs_per_class(tmp_path):
 # ---- Python
 
 
-def test_python_runs_only_after_the_user_allowed_that_very_file(split, home):
+def test_python_runs_only_after_the_user_allowed_that_very_file(split, user_folder):
     code = split.store.path / "metrics.py"
-    code.write_text(LIFT + f"\nopen({str(home / 'ran')!r}, 'a').write('x')\n")
+    code.write_text(LIFT + f"\nopen({str(user_folder / 'ran')!r}, 'a').write('x')\n")
     with pytest.raises(PipelineError, match="not been allowed"):
         split.add_metric("Lift", function="lift", better="higher")
     assert scores.metric_code(split.store)["functions"] == {"lift": "Right answers of yes, per row."}
-    assert not (home / "ran").exists()  # looking at it runs nothing
+    assert not (user_folder / "ran").exists()  # looking at it runs nothing
     split.add_metric("Lift", function="lift", better="higher", allow_code=True)
-    assert (home / "ran").exists()
+    assert (user_folder / "ran").exists()
     run = split.train("logistic", metric="Lift")
     assert (split.store.path / "runs" / run["id"] / "metrics.py").read_text() == code.read_text()
     rows = (
@@ -450,13 +450,13 @@ def test_python_runs_only_after_the_user_allowed_that_very_file(split, home):
     expected = [float((f["actual"] * (f["predicted"] >= 0.5)).mean()) for f in rows]
     assert [f["Lift"] for f in run["folds"]] == pytest.approx(expected)
 
-    (home / "ran").unlink()
+    (user_folder / "ran").unlink()
     code.write_text(code.read_text() + "# changed\n")
     with pytest.raises(PipelineError, match="changed since"):
         split.train("logistic", metric="Lift")
     run = split.train("logistic")
     assert "Lift" not in run["summary"] and any("left out" in n for n in run["notes"])
-    assert not (home / "ran").exists()
+    assert not (user_folder / "ran").exists()
 
 
 def test_a_project_from_someone_else_brings_no_permission(split, tmp_path, monkeypatch):

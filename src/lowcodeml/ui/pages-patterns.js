@@ -91,7 +91,7 @@ const about = (run) => fold("Settings, time and memory", facts([["Table", run.ta
 
 function groupsShown(app, run) {
   const { groups, columns, shuffled_silhouette: mixed } = run.result, { silhouette, stability } = run.summary, title = `Groups in ${run.table}`;
-  const words = `Silhouette ${num(silhouette.mean, 2)}: how much closer rows are to their own group than to the next, from -1 to 1. Shuffled data reaches ${num(mixed, 2)}${run.result.one_cloud_silhouette == null ? "" : `, one cloud without any groups ${num(run.result.one_cloud_silhouette, 2)}`}. Stability ${num(stability.mean, 2)}: how alike the groups are when learned from other rows; 1 is identical, 0 is chance.${run.summary.davies_bouldin ? ` Davies-Bouldin ${num(run.summary.davies_bouldin.mean, 2)} (lower is clearer), Calinski-Harabasz ${num(run.summary.calinski_harabasz.mean, 0)} (higher is clearer).` : ""}`;
+  const words = `Silhouette ${num(silhouette.mean, 2)}: how much closer rows are to their own group than to the next, from -1 to 1. Shuffled data reaches ${num(mixed, 2)}${run.result.one_cloud_silhouette == null ? "" : `, one cloud without any groups ${num(run.result.one_cloud_silhouette, 2)}`}. Stability ${num(stability.mean, 2)}: how alike the groups are when learned from other rows; 1 is identical, 0 is chance.${run.summary.davies_bouldin ? ` Davies-Bouldin ${num(run.summary.davies_bouldin.mean, 2)} (lower is clearer), Calinski-Harabasz ${num(run.summary.calinski_harabasz.mean, 3)} (higher is clearer).` : ""}`;
   const sizes = "Rows per group", many = groups.length > TONES.length;
   const map = h("div"), profile = h("div");
   const paint = (only) => {

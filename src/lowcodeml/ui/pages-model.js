@@ -72,9 +72,9 @@ function trainForm(app, now, info, old) {
     if (typeof standard === "string" && text.trim() === standard) return standard;
     throw new Error(typeof standard === "string" ? `"${text}" is neither a number nor "${standard}".` : `"${text}" is not a number.`);
   };
-  /** The settings of one model. In a stack, the names get the model in front, such as "svm.C". */
+  /** The settings of one model. In a stack, the names get the model in front, such as "svm.C", and other goals than the average are left out: the shares would not add up. */
   const settings = (key, front = "") => {
-    const { choices } = app.info.models[key], all = paramsOf(app.info.models[key], task), old = spec?.model === (front ? "stack" : key) ? spec.params : {};
+    const { choices } = app.info.models[key], all = front ? app.info.models[key].params : paramsOf(app.info.models[key], task), old = spec?.model === (front ? "stack" : key) ? spec.params : {};
     const boxes = Object.entries(all).filter(([p]) => p !== "models").map(([p, standard]) => {
       const now = old[front + p] ?? standard;
       return [p, choices[p] ? select(choices[p].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
