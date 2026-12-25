@@ -473,6 +473,7 @@ progress {
 }
 details > summary {
   width: fit-content;
+  min-height: 24px;
   cursor: pointer;
 }
 summary::marker {
@@ -1504,6 +1505,13 @@ dialog.large {
 
 /* The menu becomes a bar at the top. Its tables show on the Data page only, as one line that moves sideways. */
 @media (width < 1000px) {
+  .jumps {
+    position: static;
+  }
+  .jumps ~ *,
+  .jumps ~ * > * {
+    scroll-margin-top: 160px; /* the bar at the top */
+  }
   body {
     display: block;
   }
@@ -1654,6 +1662,31 @@ dialog.large {
   select,
   button:not(.text) {
     min-height: 40px;
+  }
+}
+/* With the contrast themes of Windows all fills go, so what is chosen gets a line instead. */
+@media (forced-colors: active) {
+  .pick:has(:checked),
+  .side[aria-current],
+  .tabs a[aria-current],
+  .files [aria-current] {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+  .strip-bar > span,
+  .toast,
+  button.main,
+  progress,
+  .blank > span {
+    border: 1px solid CanvasText;
+  }
+  tr.on td {
+    border-block: 2px solid Highlight;
+  }
+  .mark i,
+  .blank > span > span {
+    background: CanvasText;
+    forced-color-adjust: none;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
