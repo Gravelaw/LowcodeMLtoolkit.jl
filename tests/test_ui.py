@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 import pytest
 from playwright.sync_api import Error, expect, sync_playwright
-from test_forecasting import shops
+from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
 from test_patterns import shoppers
@@ -265,6 +265,30 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     expect(page.locator(".lead")).to_contain_text("accurate", timeout=60_000)
     go("Report")
     expect(page.get_by_text("Forecast of sales, Rome").first).to_be_visible()
+
+
+def test_a_pattern_in_bursts_offers_a_longer_period(page, workbench, tmp_path):
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    start_forecast(tmp_path / "projects", bursts(), "games", x="target", at="time")
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_label("Is there a trend or a season?").check()
+    expect(page.get_by_text("each period is one week here")).to_be_visible()
+    period = page.locator('label.field:has(> span:text-is("One period is")) > select')
+    period.select_option("15 minutes")
+    expect(page.locator(".lead")).to_contain_text("too few for a trend or a season")
+    expect(page.locator(".chart-box")).to_have_count(1)
+    box = page.locator(".chart-box")
+    box.get_by_role("button", name="Table").click()
+    expect(box.get_by_role("row")).to_have_count(
+        985
+    )  # only periods with a value, and the names of the columns
+    page.get_by_role("button", name="Use periods of one week").click()
+    expect(page.get_by_role("figure", name="How x goes with its own past")).to_be_visible()
+    expect(period).to_have_value("week")
+    assert not problems
 
 
 def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):

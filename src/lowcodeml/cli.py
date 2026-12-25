@@ -270,7 +270,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--group", help="column that names the series")
     p.add_argument("--series", help="one series (default: all together)")
     p.add_argument("--every", choices=EVERY)
-    p.add_argument("--combine", choices=COMBINE, default="sum")
+    p.add_argument("--combine", choices=COMBINE, default="mean")
     p.add_argument("--gaps", choices=["missing", "zero"], default="missing")
     p.add_argument("--where")
     p = command("importance", "Show what a run relies on, measured in several ways")

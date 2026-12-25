@@ -1,9 +1,9 @@
 // What the charts look like. Each function here makes one kind of chart from its numbers and a `view`: the part
 // that is shown, colours, order and so on. chart-view.js changes the view on mouse, keys and forms and draws again.
 import { h, num, s } from "./core.js";
-import { axis, color, ink, padded, plot, short, ticks } from "./chart-plot.js";
+import { apart, axis, color, ink, moments, momentTicks, padded, placeTicks, plot, short, ticks } from "./chart-plot.js";
 
-export { padded } from "./chart-plot.js";
+export { moments, padded } from "./chart-plot.js";
 export { chart } from "./chart-view.js";
 export { picture } from "./chart-file.js";
 
@@ -44,11 +44,11 @@ const references = (view, { x, y }, [left, top, right, bottom]) => (view.refs ??
 /**
  * Axes, grid and scales for charts with two axes. `xs` and `ys` are the whole range of each axis. `names` are the words
  * along the horizontal axis when it counts places. `least` = {x, y}: the smallest value, when it is above zero, so that
- * the axis can be logarithmic.
+ * the axis can be logarithmic. With `labels.dates` the horizontal values are moments in milliseconds.
  */
 function frame(view, xs, ys, usual, labels, { names, least = {}, yOf } = {}) {
-  const t = view.text ?? 1, wide = view.wide ?? 640, height = view.tall ?? usual;
-  const box = [58 * t, 24 * t, wide - 16, height - 44 * t], [left, top, right, bottom] = box;
+  const t = view.text ?? 1, wide = view.wide ?? 640, second = labels.dates || moments(names) ? 14 * t : 0, height = view.tall ?? usual + second;
+  const box = [58 * t, 24 * t, wide - 16, height - 44 * t - second], [left, top, right, bottom] = box;
   const spread = (key, whole) => {
     if (!view[key === "x" ? "logX" : "logY"] || !(least[key] > 0)) return [whole, false];
     const most = whole[1], gap = (most / least[key]) ** 0.03;
@@ -59,15 +59,11 @@ function frame(view, xs, ys, usual, labels, { names, least = {}, yOf } = {}) {
   Object.assign(x, { whole: allX, kind: names ? "place" : "number", names, canLog: least.x > 0, words: view.xLabel ?? labels.x });
   Object.assign(y, { whole: allY, kind: "number", canLog: least.y > 0, words: view.yLabel ?? labels.y });
   const many = Math.max(3, Math.round((right - left) / (92 * t)));
-  let along;
-  if (names) {
-    const from = Math.max(0, Math.ceil(x.low - 1e-9)), to = Math.min(names.length - 1, Math.floor(x.high + 1e-9)), every = Math.max(1, Math.ceil((to - from + 1) / many));
-    along = Array.from({ length: Math.max(0, Math.floor((to - from) / every) + 1) }, (_, i) => [from + i * every, String(names[from + i * every])]);
-  } else along = (!view.x && labels.xTicks) || ticks(x, many).map((v) => [v, labels.xWords ? labels.xWords(v) : short(v)]);
+  const along = names ? placeTicks(names, x, t, wide - 2) : labels.dates ? momentTicks(x, t, wide - 2) : (!view.x && labels.xTicks) || ticks(x, many).map((v) => [v, short(v)]);
   const grid = view.grid !== false;
   const parts = [
     ticks(y, Math.max(3, Math.round((bottom - top) / 52))).map((v) => [grid && s("path", { class: "grid", d: `M${left},${y(v)}H${right}` }), s("text", { x: left - 7, y: y(v) + 4 * t, "text-anchor": "end" }, short(v))]),
-    along.map(([v, text]) => s("text", { x: x(v), y: bottom + 17 * t, "text-anchor": x(v) + text.length * 3.4 * t > wide ? "end" : "middle" }, text)),
+    apart(along, x, t, wide - 2).map((one) => [s("text", { x: one.x + (one.text.length * LETTER * t) / 2, y: bottom + 17 * t, "text-anchor": "middle" }, one.text), one.below && s("text", { class: "when", x: one.belowAt, y: bottom + 31 * t }, one.below)]),
     s("path", { class: "axis", d: `M${left},${bottom}H${right}` }),
     s("text", { class: "name", x: (left + right) / 2, y: height - 8, "text-anchor": "middle" }, x.words),
     s("text", { class: "name", x: 4, y: 11 * t }, y.words),
@@ -134,8 +130,7 @@ export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot(title
 export function scatterPlot(title, points, labels, { diagonal, zero } = {}) {
   const spread = (key) => padded(zero && key === "y" ? [...points.map((p) => p.y), 0] : points.map((p) => p[key]));
   const both = diagonal ? padded(points.flatMap((p) => [p.x, p.y])) : null, xs = both ?? spread("x"), ys = both ?? spread("y");
-  const least = { x: labels.xTicks ? 0 : smallest(points.map((p) => p.x)), y: smallest(points.map((p) => p.y)) };
-  if (labels.xTicks) labels = { ...labels, xWords: (v) => new Date(v).toISOString().slice(0, 10) };
+  const least = { x: labels.dates ? 0 : smallest(points.map((p) => p.x)), y: smallest(points.map((p) => p.y)) };
   return plot(title, (view) => {
     const { x, y, box, height, parts, within, most } = frame(view, xs, ys, 330, labels, { least }), size = view.size ?? 1;
     const drawn = (view.points ?? points).filter((p) => seen(view, p.tone ?? "--c1") && within(x(p.x), y(p.y))), few = drawn.length <= 60;
@@ -267,6 +262,34 @@ export function rangeMark(estimate, interval, ends) {
     s("circle", { cx: x(estimate), cy: 9, r: 4, style: color("--c1") }));
 }
 
+/** The unbroken parts of a line between two places. Of every `share` places only the first, lowest, highest and last stay. */
+function runs(points, low, high, share) {
+  const parts = [];
+  let last = null, part = null, few = [];
+  const close = () => {
+    if (few.length > 4) {
+      const values = few.map((p) => p[1]), keep = new Set([0, values.indexOf(Math.min(...values)), values.indexOf(Math.max(...values)), few.length - 1]);
+      few = few.filter((_, i) => keep.has(i));
+    }
+    part?.push(...few);
+    few = [];
+  };
+  for (const point of points) {
+    const [i, v] = point;
+    if (i < low || i > high) continue;
+    if (v == null || last !== i - 1) {
+      close();
+      part = null;
+    } else if (few.length && Math.floor((i - low) / share) !== Math.floor((few[0][0] - low) / share)) close();
+    last = v == null ? null : i;
+    if (v == null) continue;
+    if (!part) parts.push((part = []));
+    few.push(point);
+  }
+  close();
+  return parts;
+}
+
 /**
  * Lines over ordered times, with shaded ranges. `times` are the labels of the horizontal axis.
  * lines: [{name, tone, points: [[place, value]], dashed}]; bands: [{points: [[place, low, high]]}]; marks: places of
@@ -278,25 +301,31 @@ export const timeline = (title, { times, lines, bands = [], marks = [] }, labels
   const all = valuesIn([0, times.length]);
   const { x, y, box, height, parts, most, t } = frame(view, [0, Math.max(times.length - 1, 1)], airy(all, zero), 300, labels, { names: times, least: { y: smallest(all) }, yOf: (part) => (valuesIn(part).length ? airy(valuesIn(part), zero) : null) });
   const size = view.size ?? 1;
-  const path = (points) => {
-    let d = "", last = null;
-    for (const [i, v] of points) {
-      if (v != null) d += `${last === i - 1 ? "L" : "M"}${x(i)},${y(v)}`;
-      last = v == null ? null : i;
+  // More periods than the screen has places: neighbours share one, and their lowest and highest values are drawn.
+  const first = Math.max(0, Math.floor(x.low)), final = Math.min(times.length - 1, Math.ceil(x.high)), share = Math.max(1, Math.ceil((final - first + 1) / ((box[2] - box[0]) / 1.5)));
+  const drawn = shown.map((l) => ({ ...l, runs: runs(l.points, first - 1, final + 1, share) }));
+  const path = (parts) => parts.map((run) => run.map(([i, v], n) => `${n ? "L" : "M"}${x(i)},${y(v)}`).join("")).join("");
+  const alone = (parts) => parts.filter((run) => run.length === 1).map((run) => run[0]);
+  const tips = Array.from({ length: Math.max(0, Math.floor((final - first) / share) + 1) }, (_, k) => {
+    const from = first + k * share, to = Math.min(final, from + share - 1);
+    return { at: (from + to) / 2, words: [to > from ? `${times[from]} to ${times[to]}` : times[from]], dots: [] };
+  });
+  for (const l of shown) {
+    const found = new Map();
+    for (const [i, v] of l.points) if (v != null && i >= first && i <= final) {
+      const k = Math.floor((i - first) / share), old = found.get(k);
+      found.set(k, old ? [Math.min(old[0], v), Math.max(old[1], v)] : [v, v]);
     }
-    return d;
-  };
-  const alone = (points) => points.filter(([i, v], n) => v != null && !(points[n - 1]?.[0] === i - 1 && points[n - 1][1] != null) && !(points[n + 1]?.[0] === i + 1 && points[n + 1][1] != null));
-  const tips = times.map((time) => ({ words: [time], dots: [] }));
-  for (const l of shown) for (const [i, v] of l.points) if (v != null) {
-    tips[i].words.push(`${l.name} ${num(v)}`);
-    if (y(v) >= box[1] && y(v) <= box[3]) tips[i].dots.push({ y: y(v), tone: l.tone });
+    for (const [k, [low, high]] of found) {
+      tips[k].words.push(low < high ? `${l.name} ${num(low)} to ${num(high)}` : `${l.name} ${num(low)}`);
+      for (const v of low < high ? [low, high] : [low]) if (y(v) >= box[1] && y(v) <= box[3]) tips[k].dots.push({ y: y(v), tone: l.tone });
+    }
   }
-  for (const b of ranges) for (const [i, low, high] of b.points) if (low != null) tips[i].words.push(`range ${num(low)} to ${num(high)}`);
+  for (const b of ranges) for (const [i, low, high] of b.points) if (low != null && share === 1 && i >= first && i <= final) tips[i - first].words.push(`range ${num(low)} to ${num(high)}`);
   const middle = (box[1] + box[3]) / 2;
   return {
     height, box, axes: { x, y }, pick: "x", can: { size: true, dots: Boolean(view.dots), tall: true },
-    targets: tips.map(({ words, dots }, i) => ({ x: x(i), y: dots.length ? Math.min(...dots.map((d) => d.y)) : middle, dots, tip: words.join("\n"), row: 0, col: i, some: words.length > 1 })).filter((one) => one.some && one.x >= box[0] - 1 && one.x <= box[2] + 1).map((one, col) => ({ ...one, col })),
+    targets: tips.map(({ at, words, dots }) => ({ x: x(at), y: dots.length ? Math.min(...dots.map((d) => d.y)) : middle, dots, tip: words.join("\n"), row: 0, some: words.length > 1 })).filter((one) => one.some && one.x >= box[0] - 1 && one.x <= box[2] + 1).map((one, col) => ({ ...one, col })),
     marks: [parts, inside(box, ranges.map((b) => {
       const known = b.points.filter((p) => p[1] != null);
       if (!known.length) return null;
@@ -304,9 +333,9 @@ export const timeline = (title, { times, lines, bands = [], marks = [] }, labels
       return s("path", { d: `M${known.map(([i, , high]) => `${x(i) - edge},${y(high)}`).join("L")}${edge ? `h${2 * edge}` : ""}L${known.toReversed().map(([i, low]) => `${x(i) + edge},${y(low)}`).join("L")}${edge ? `h${-2 * edge}` : ""}z`, style: color(b.tone ?? "--c1"), "fill-opacity": 0.18 });
     })),
     marks.filter(([i]) => i >= x.low && i <= x.high).map(([i, text]) => [s("path", { class: "ref", d: `M${x(i)},${box[1]}V${box[3]}` }), text && s("text", { x: x(i) + 4, y: box[1] + 10 * t }, text)]),
-    inside([box[0] - 5, box[1] - 5, box[2] + 5, box[3] + 5], shown.map((l) => [
-      s("path", { d: path(l.points), fill: "none", style: { stroke: ink(l.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round", ...(l.dashed ? { "stroke-dasharray": "5 4" } : {}) }),
-      (view.dots ? l.points.filter((p) => p[1] != null) : alone(l.points)).map(([i, v]) => s("circle", { cx: x(i), cy: y(v), r: 3.5 * size, style: color(l.tone) })),
+    inside([box[0] - 5, box[1] - 5, box[2] + 5, box[3] + 5], drawn.map((l) => [
+      s("path", { d: path(l.runs), fill: "none", style: { stroke: ink(l.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round", ...(l.dashed ? { "stroke-dasharray": "5 4" } : {}) }),
+      (view.dots ? l.runs.flat() : alone(l.runs)).map(([i, v]) => s("circle", { cx: x(i), cy: y(v), r: (share > 1 ? 1.5 : 3.5) * size, style: color(l.tone) })),
     ])), most],
   };
 });

@@ -915,8 +915,8 @@ def _questions(app: Server) -> None:
         series: Annotated[str | None, Field(description="One series; all together if left out")] = None,
         every: Annotated[str | None, Field(description=f"Length of a period: {', '.join(EVERY)}")] = None,
         combine: Annotated[
-            Literal["sum", "mean", "last"], Field(description="How to join rows of a period")
-        ] = "sum",
+            Literal["sum", "mean", "last"], Field(description="How to join rows of a period: sum for amounts")
+        ] = "mean",
         gaps: Literal["missing", "zero"] = "missing",
         where: Where = None,
     ) -> dict:

@@ -32,7 +32,7 @@ export async function reportPage(app) {
         await del(`${app.home()}/findings/${url(f.id)}`);
         app.reload();
       }, "text", { "aria-label": `Remove ${f.title}` }), h("p", null, f.text), h("p", null, h("small", null, [f.table, f.scope].filter(Boolean).join(": "))), f.image && liveImage(f),
-      f.rows && fold("Numbers", table(f.columns, f.rows)), h("div", { style: { "max-width": "640px" } }, field("Your comment", comment, "Saved when you leave the box.")));
+      f.rows && fold(f.rows_total > f.rows.length ? `Numbers, the first ${num(f.rows.length)} of ${num(f.rows_total)} rows` : "Numbers", table(f.columns, f.rows)), h("div", { style: { "max-width": "640px" } }, field("Your comment", comment, "Saved when you leave the box.")));
     })),
   };
 }
@@ -48,7 +48,7 @@ export function buildReport(app, title, summary, findings, tests) {
   const sources = Object.entries(app.view.tables).map(([name, t]) => ({ name, file: t.source.name, rows: t.rows, steps: t.steps.map(describeStep).join("; ") || "none", sha256: t.source.sha256.slice(0, 16) }));
   const show = (v) => (v == null ? "" : typeof v === "number" ? num(v) : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
   const grid = (columns, rows) => h("table", null, h("tr", null, columns.map((c) => h("th", null, c.label ?? c.key))), rows.map((r) => h("tr", null, columns.map((c) => h("td", null, show(r[c.key]))))));
-  const numbers = (f) => (f.rows.length <= 15 ? grid(f.columns, f.rows) : h("details", null, h("summary", null, `Numbers (${plural(f.rows.length, "row")})`), grid(f.columns, f.rows.slice(0, 200))));
+  const numbers = (f) => (f.rows.length <= 15 ? grid(f.columns, f.rows) : h("details", null, h("summary", null, `Numbers (${f.rows.length > 200 ? `the first 200 of ${num(f.rows_total ?? f.rows.length)} rows` : plural(f.rows.length, "row")})`), grid(f.columns, f.rows.slice(0, 200))));
   const different = tests.filter((t) => t.repeat_of == null).length;
   page.body.append(h("h1", null, title), small(`Made ${new Date().toLocaleDateString([], { dateStyle: "long" })} with Ithax-ML ${app.info.version}.`), ...(summary.trim() ? [h("p", null, summary)] : []),
     ...findings.map((f) => h("section", null, h("h2", null, f.title), h("p", null, f.text), f.comment && h("p", null, f.comment), f.image && imageOf(f), f.rows && numbers(f),
