@@ -4,7 +4,7 @@ The calculations are in portable.py. A score of the user's own is kept in projec
 formula, or the name of a function in the project's metrics.py. A run keeps the definition it was scored with.
 
 metrics.py is code, and a project can come from someone else. So it only runs once this user has allowed
-exactly that file on this computer. The list of allowed files is in the user's home folder, not in the project.
+exactly that file on this computer (own_code.py).
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from __future__ import annotations
 import ast
 import contextlib
 import math
-import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -21,10 +20,11 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import own_code
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
-from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
+from .project import Progress, Store, digest, read_json, silent, write_json
 
 METRICS = {
     "classification": [
@@ -397,19 +397,6 @@ def advice(metric: str, spec: dict) -> list[str]:
 # ---- code from metrics.py
 
 
-def _allowed_file() -> Path:
-    home = os.environ.get("ITHAX_ML_HOME")
-    return (Path(home) if home else Path.home() / ".ithax-ml") / "allowed-code.json"
-
-
-def _allowed() -> dict[str, dict]:
-    path = _allowed_file()
-    try:
-        return read_json(path) if path.is_file() else {}
-    except ValueError:  # damaged: nothing is allowed
-        return {}
-
-
 def metric_code(store: Store, text: bool = False) -> dict:
     """The project's metrics.py: its functions, and whether it may run here. Reading it runs nothing."""
     path = store.path / _CODE
@@ -418,7 +405,7 @@ def metric_code(store: Store, text: bool = False) -> dict:
         return out
     source = path.read_bytes()
     out["sha256"] = core.hashlib.sha256(source).hexdigest()
-    out["allowed"] = out["sha256"] in _allowed()
+    out["allowed"] = out["sha256"] in own_code.allowed()
     try:
         for node in ast.parse(source).body:
             if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
@@ -435,11 +422,7 @@ def allow_code(store: Store, sha256: str) -> dict:
     code = metric_code(store)
     if not code["exists"] or code["sha256"] != sha256:
         raise PipelineError("metrics.py changed since you looked at it. Read it again first.", "stale")
-    path = _allowed_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with file_lock(path.with_name(".allowed-code.lock")):
-        write_json(path, {**_allowed(), sha256: {"file": code["path"], "time": now()}})
-    store.audit("code allowed", file=_CODE, sha256=sha256)
+    own_code.allow(store, Path(code["path"]), sha256)
     return metric_code(store)
 
 
@@ -457,7 +440,7 @@ def _refuse_code(code: dict) -> None:
 
 def _allowed_code(store: Store, sha256: str, folder: Path | None = None) -> Path:
     """The metrics.py with this checksum, from the project or the folder of a run. Refused until it is allowed."""
-    if sha256 not in _allowed():
+    if sha256 not in own_code.allowed():
         _refuse_code({**metric_code(store), "allowed": False})
     for path in (store.path / _CODE, folder and folder / _CODE):
         if path and path.is_file() and core.sha256_file(path) == sha256:

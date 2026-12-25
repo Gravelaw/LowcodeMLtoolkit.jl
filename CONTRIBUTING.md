@@ -47,6 +47,7 @@ The app is **Ithax-ML** and its command is `ithax-ml`. The Python package is sti
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `training.py` | splits, training, comparison, final evaluation |
 | `scores.py` | which scores exist, the user's own scores, and whether `metrics.py` may run |
+| `own_code.py` | which Python files of a project (`steps.py`, `metrics.py`) this user has allowed to run |
 | `folds.py` | folds and trials side by side in worker processes, and how many cores to use |
 | `answers.py` | what a model says when a few columns change, for importance |
 | `forecasting.py` | forecasting runs, their charts, trend and season, the accuracy check |

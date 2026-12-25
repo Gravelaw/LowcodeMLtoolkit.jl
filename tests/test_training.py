@@ -180,6 +180,7 @@ def test_a_step_that_reads_the_target_is_refused(project):
     project.store.path.joinpath("steps.py").write_text(
         "import polars as pl\ndef f(df):\n    return df.with_columns(hint=pl.col('left').cast(pl.Int64))\n"
     )
+    project.allow_code()
     with pytest.raises(PipelineError):  # refused when the step is saved, split or trained on
         project.steps("people", [PYTHON])
         project.split("people")
@@ -191,6 +192,7 @@ def test_a_step_that_mixes_rows_is_refused(project):
     project.store.path.joinpath("steps.py").write_text(
         "import polars as pl\ndef f(df):\n    return df.with_columns(pl.col('income') - pl.col('income').sum())\n"
     )
+    project.allow_code()
     project.steps("people", [PYTHON])
     project.split("people")
     with pytest.raises(PipelineError, match="could not score new rows") as refused:
@@ -202,6 +204,7 @@ def test_a_python_step_keeps_the_steps_before_it(project, csv, tmp_path):
     project.store.path.joinpath("steps.py").write_text(
         "import polars as pl\ndef f(df):\n    return df.with_columns(pl.col('income') + pl.col('extra'))\n"
     )
+    project.allow_code()
     project.steps("people", [{"op": "derive", "name": "extra", "formula": "branch * 2"}, PYTHON])
     project.split("people")
     run = project.train("logistic", features=["income", "city"])

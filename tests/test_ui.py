@@ -1329,3 +1329,31 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
     figure = page.get_by_role("figure", name="How many groups?")
     expect(figure).to_contain_text("Davies-Bouldin, lower is better", timeout=60_000)
     assert not problems
+
+
+def test_table_steps_in_python_ask_once(page, workbench, split, tmp_path):
+    """A project with its own steps.py, opened on a computer where nobody has allowed the file."""
+    (split.store.path / "steps.py").write_text(
+        "import polars as pl\ndef half(df):\n    return df.with_columns(half=pl.col('income') / 2)\n"
+    )
+    split.allow_code()
+    split.steps("people", [{"op": "python", "function": "half"}])
+    split.split("people")
+    permission = os.path.join(os.environ["ITHAX_ML_HOME"], "allowed-code.json")
+    os.remove(permission)
+    split.store.path.rename(tmp_path / "projects" / "demo")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    dialog = page.get_by_role("dialog", name="May this code run on your computer?")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(dialog).to_contain_text("def half(df)", timeout=60_000)
+    dialog.get_by_role("button", name="Let it run").click()
+    expect(dialog.get_by_role("alert")).to_contain_text("tick the box first")
+    dialog.get_by_label("I know this code").check()
+    dialog.get_by_role("button", name="Let it run").click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    assert os.path.exists(permission)
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(dialog).to_have_count(0)

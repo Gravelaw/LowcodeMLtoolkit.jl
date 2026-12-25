@@ -77,6 +77,7 @@ def test_author_code_in_a_bundle_only_runs_when_allowed(split, tmp_path):
     split.store.path.joinpath("steps.py").write_text(
         f"open({str(tmp_path / 'ran')!r}, 'w').close()\ndef same(df):\n    return df\n"
     )
+    split.allow_code()
     split.steps("people", [{"op": "python", "function": "same"}])
     split.split("people")
     split.register(split.train("logistic"), "churn")

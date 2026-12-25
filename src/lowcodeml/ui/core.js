@@ -38,9 +38,23 @@ export class ApiError extends Error {
   }
 }
 
+/** Asks to let a Python file of the project run; set by app.js. Resolves with true when it was allowed. */
+export const permission = { ask: async () => false };
+/** Do something, and when it needs code that was not allowed yet, ask and do it once more. */
+async function asking(project, work) {
+  try {
+    return await work();
+  } catch (error) {
+    const file = error instanceof ApiError && error.code === "code" && error.details[0];
+    if (!project || !file?.sha256 || !(await permission.ask(project, file))) throw error;
+    return work();
+  }
+}
+
 const OFFLINE = { title: "The app is not answering. Check that 'ithax-ml ui' is still running.", code: "offline" };
 const signedIn = () => ({ Authorization: `Bearer ${sessionStorage.getItem("token") ?? ""}` });
-async function send(method, path, body) {
+const send = (method, path, body) => asking(path.match(/^projects\/([^/]+)\//)?.slice(1).map(decodeURIComponent)[0], () => sendOnce(method, path, body));
+async function sendOnce(method, path, body) {
   const headers = signedIn();
   const raw = body instanceof Blob;
   if (body !== undefined && !raw) headers["Content-Type"] = "application/json";
@@ -382,5 +396,5 @@ export async function upload(project, file, say) {
 export async function start(project, kind, params, title, say) {
   // A profile only fills in numbers for reading, so it makes way for work the person asked for.
   if (kind !== "profile") for (const j of jobs.going.values()) if (j.quiet) j.cancel().catch(() => {});
-  return follow(project, await post(`projects/${url(project)}/jobs`, { kind, params }), title, say);
+  return asking(project, async () => follow(project, await post(`projects/${url(project)}/jobs`, { kind, params }), title, say));
 }

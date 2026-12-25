@@ -132,6 +132,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 129 | `threshold: best` chooses where yes begins by the chosen score, in every trial | With costs of 5 to 1, 50% is seldom the cheapest, and trials must be ranked by what they can do | Only the best F1 | Metrics |
 | 130 | The missing models are a linear model for counts and amounts and quantile regression. The other goals are settings of the boosted trees and class weights | They are what the new scores need, and use code that is already in the package | Huber (absolute errors do the same job); gamma (Tweedie covers it); both for forests, vector machines and neural networks, which would need engines of their own | Metrics |
 | 131 | Models in a stack keep their usual goal and weights | The shares of a stack assume averages and real chances. A level or weighted chances would make the mix wrong | Allowing it with a warning | Metrics |
+| 132 | `steps.py` needs the same permission as `metrics.py`, wherever it would run: opening a table, checking a new model, scoring, promoting | Both are programs that come with a project. A project that was in use before asks once, when the file next has to run | Trusting projects that exist already, which cannot be told apart from copied ones | Metrics |
 
 ## Dropped from the old project
 

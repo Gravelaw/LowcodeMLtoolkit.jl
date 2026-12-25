@@ -304,6 +304,10 @@ def build_parser() -> argparse.ArgumentParser:
     command("code", "Show metrics.py and whether it may run here", actions)
     command("allow", "Let metrics.py run on this computer, after you have read it", actions)
 
+    p = command("code", "Show or allow the project's own Python: steps.py and metrics.py")
+    p.add_argument("action", choices=["show", "allow"])
+    p.add_argument("file", nargs="?", default="steps.py", help="steps.py, metrics.py or the copy of a run")
+
     command("runs", "List training runs")
     p = command("compare", "Compare runs fold by fold")
     p.add_argument("runs", nargs="+")
@@ -632,6 +636,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.save:
             result["saved"] = project.save_result(result, args.save)
         return result, 0
+    if name == "code":
+        from .own_code import show_file
+
+        if args.action == "allow":
+            return f"{project.allow_code(args.file)['path']} may run on this computer until it changes.", 0
+        code = show_file(project.store, args.file)
+        return f"{code['text']}\n# {'allowed' if code['allowed'] else 'not allowed'} on this computer", 0
     if name == "metric":
         return _run_metric(project, args), 0
     if name == "runs":
@@ -790,7 +801,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         return DOCKERFILE, 0
     if action == "verify":
         bundle = registry.OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
-        return registry.verify(bundle.folder), 0
+        return registry.verify(bundle.folder, allow_code=args.allow_code), 0
     store = Store(args.project)
     if action == "register":
         return registry.register(store, args.run, args.name), 0

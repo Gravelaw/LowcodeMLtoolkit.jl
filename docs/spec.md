@@ -104,7 +104,7 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 - Heavy work from the browser runs in its own process, so it can be cancelled and limited.
 - SQL runs in DuckDB, inside the process. Only the parsed forms on a short list are run, with file access off except for the tables in the query.
 - `project.toml` is the only file that changes by editing. A change made on an old revision is refused.
-- The workbench listens on 127.0.0.1 only. Each call needs a random token, the exact host name and no foreign origin. The browser cannot add approved folders or write Python code. It can allow `metrics.py` only by naming the exact file that was shown.
+- The workbench listens on 127.0.0.1 only. Each call needs a random token, the exact host name and no foreign origin. The browser cannot add approved folders or write Python code. It can allow `steps.py` or `metrics.py` only by naming the exact file that was shown. Neither runs before that (`tests/test_own_code.py`).
 - The MCP server uses standard input and output, never a port. What needs the user's yes is asked by the server, not left to the assistant.
 - The CPU is always enough. A GPU is an option.
 

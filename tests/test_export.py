@@ -31,6 +31,7 @@ def exported(tmp_path, split, csv):
     split.store.path.joinpath("steps.py").write_text(
         "import polars as pl\ndef half(df):\n    return df.with_columns((pl.col('income') / 2).alias('half'))\n"
     )
+    split.allow_code()
     split.steps(
         "people",
         [

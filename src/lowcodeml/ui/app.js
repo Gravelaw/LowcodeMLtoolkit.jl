@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { button, closer, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, plural, post, problem, put, section, select, split, start, table, toast, url, when } from "./core.js";
+import { ApiError, button, checkbox, closer, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, section, select, split, start, table, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { addData } from "./pages-add.js";
@@ -53,6 +53,31 @@ app.run = async (kind, params, title, { say, at, always } = {}) => {
   }
   return undefined;
 };
+// Several parts of a page can need the same file at once: they share one question. A "not now" holds until the next page.
+const asked = new Map();
+window.addEventListener("hashchange", () => asked.clear());
+/** Show a Python file of the project and ask whether it may run on this computer. */
+permission.ask = (project, { file, sha256 }) => {
+  if (!asked.has(sha256)) asked.set(sha256, askToRun(project, file, sha256));
+  return asked.get(sha256);
+};
+async function askToRun(project, file, sha256) {
+  const act = (action, params) => post(`projects/${url(project)}/actions/${action}`, params);
+  const code = await act("show_file", { file }), seen = checkbox(false);
+  if (code.allowed) return true;
+  return new Promise((done) => {
+    let yes = false;
+    const { box, close } = dialog("May this code run on your computer?", form("Let it run", async () => {
+      if (!seen.checked) throw new ApiError({ title: "Read the code and tick the box first." });
+      await act("allow_file", { file, sha256 });
+      yes = true;
+      close();
+    }, h("p", null, "This project has table steps written in Python, and what you asked for needs them. A program like this can do anything you can do on this computer. If you wrote it, just allow it. If the project came from someone else, read it first."),
+    h("p", null, h("code", null, code.path)), h("pre", { style: { "max-height": "18em", overflow: "auto" } }, code.text),
+    tick("I know this code. Let it run on this computer.", seen), h("small", null, "You are asked once. Only a change to the file asks again.")), [closer("Not now")]);
+    box.addEventListener("close", () => done(yes));
+  });
+}
 /** Keep a result for the report. */
 app.keep = async (finding) => {
   const id = app.id;

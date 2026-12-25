@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, scores
+from . import cluster, folds, forecasting, own_code, scores
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -548,8 +548,8 @@ def train(
         )
     own = scores.scorers(store, spec)
     pick = chooser(rule, metric, spec, own)
-    code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
-    own_code = scores.code_bytes(store, spec)
+    code = own_code.require(store.path / "steps.py").read_bytes() if split["code_sha256"] else None
+    score_code = scores.code_bytes(store, spec)
     progress("Loading rows", None)
     # Models that split their training rows again also need the column that puts rows in order of time.
     moment = [split["settings"]["time"]] if "time" in split["settings"] and core.checks_itself(model) else []
@@ -678,8 +678,8 @@ def train(
         (work / "portable.py").write_bytes(engine)
         if code is not None:
             (work / "steps.py").write_bytes(code)
-        if own_code is not None:
-            (work / "metrics.py").write_bytes(own_code)
+        if score_code is not None:
+            (work / "metrics.py").write_bytes(score_code)
         write_json(work / "model.json", fitted)
         write_json(work / insight.CENTER, insight.background(store, split["id"], fitted))
         _oof_table(df, spec, best["actual"], best["oof"], used).write_parquet(work / "oof.parquet")

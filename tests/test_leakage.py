@@ -116,9 +116,11 @@ def test_two_looks_at_the_same_time_are_both_recorded(split):
 def test_changing_the_code_or_the_target_makes_the_split_stale(project):
     code = project.store.path / "steps.py"
     code.write_text("import polars as pl\ndef f(df):\n    return df.with_columns(pl.col('income') * 2)\n")
+    project.allow_code()
     project.steps("people", [{"op": "python", "function": "f"}])
     assert not project.split("people")["stale"]
     code.write_text(code.read_text().replace("* 2", "* -20"))
+    project.allow_code()
     with pytest.raises(core.PipelineError) as refused:
         project.train("logistic")
     assert refused.value.code == "stale_split"

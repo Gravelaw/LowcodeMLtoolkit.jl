@@ -18,6 +18,7 @@ from pathlib import Path
 
 import polars as pl
 
+from . import own_code
 from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
@@ -1026,6 +1027,8 @@ def _view(store: Store, table: str, steps: list[dict]) -> Path:
     typed, log = core.cast_table(source_scan(store, table), types), []
     try:
         if steps:
+            if any(s.get("op") == "python" for s in steps) and code.is_file():
+                own_code.require(code)
             df, log = core.apply_steps(typed.collect(), steps, code=code)
             df.write_parquet(temporary)
         else:

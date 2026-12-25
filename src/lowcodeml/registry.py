@@ -227,7 +227,7 @@ def _pattern_facts(run: dict) -> list[str]:
 # ---- checking and moving bundles
 
 
-def verify(folder: str | Path) -> dict:
+def verify(folder: str | Path, *, allow_code: bool = False) -> dict:
     """Check every file's checksum and that the known rows still get their known answers."""
     folder = Path(folder)
     manifest = _read_manifest(folder)
@@ -239,7 +239,7 @@ def verify(folder: str | Path) -> dict:
             raise PipelineError(
                 f"{name} is missing or was changed after the model was registered.", "integrity"
             )
-    scorer = Scorer(folder, manifest["name"])
+    scorer = Scorer(folder, manifest["name"], allow_code=allow_code)
     golden = read_json(folder / "golden.json")
     frame, _ = _records(scorer, golden["rows"])
     predicted = scorer.values(frame)
@@ -303,7 +303,7 @@ class OpenBundle:
             path = folder
         self.folder = path
         self.manifest = _read_manifest(path)
-        scorer = Scorer(path, self.manifest["name"])
+        scorer = Scorer(path, self.manifest["name"], allow_code=allow_code)
         # Judged by the files themselves: the manifest is written by the same author as the code.
         if (scorer.needs_code or (path / "steps.py").exists()) and not allow_code:
             raise PipelineError(
@@ -311,7 +311,7 @@ class OpenBundle:
                 "--allow-code.",
                 "code",
             )
-        verify(path)
+        verify(path, allow_code=allow_code)
         self.scorer = scorer
         self.baseline = read_json(path / "baseline.json")
 
@@ -394,6 +394,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         result = verify(folder)
         check("intact", True, f"{result['files']} files and {result['golden_rows']} known rows match", False)
     except PipelineError as error:
+        if error.code == "code":  # nothing is wrong with the model: its own Python has to be allowed first
+            raise
         check("intact", False, str(error), False)
     if manifest["task"] in core.PATTERN_TASKS:
         _pattern_gates(store, name, version, manifest, check)

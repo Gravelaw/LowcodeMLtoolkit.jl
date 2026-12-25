@@ -13,9 +13,9 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import own_code, scores
 from . import portable as core
 from . import portable_forecast as pf
-from . import scores
 from .portable import FOLD, ROW, PipelineError
 from .project import Store, now, read_json, write_json
 
@@ -197,10 +197,10 @@ def train(
         "seed": seed,
         "threads": threads,
     }
-    code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
+    code = own_code.require(store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     if code is not None and _code_sha(store, split["steps"]) != split["code_sha256"]:
         raise PipelineError("steps.py changed after this split was made. Create a new split.", "stale_split")
-    own, own_code = scores.scorers(store, spec), scores.code_bytes(store, spec)
+    own, score_code = scores.scorers(store, spec), scores.code_bytes(store, spec)
     progress("Loading rows", None)
     panel = _panel(store, split)
     k, total = settings["folds"], len(trials)
@@ -267,8 +267,8 @@ def train(
         (work / "portable_forecast.py").write_bytes(Path(pf.__file__).read_bytes())
         if code is not None:
             (work / "steps.py").write_bytes(code)
-        if own_code is not None:
-            (work / "metrics.py").write_bytes(own_code)
+        if score_code is not None:
+            (work / "metrics.py").write_bytes(score_code)
         write_json(work / "model.json", fitted)
         oof = _window_table(panel, spec, tested)
         oof.write_parquet(work / "oof.parquet")
