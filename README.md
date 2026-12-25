@@ -2,7 +2,7 @@
 
 A local workbench for tabular data. You go from a data file to an answer, a tested model or a prediction file, on your own machine.
 
-There is one Python package. The browser workbench, the command line and the Python API all use the same engine, so they give the same results. Nothing is sent anywhere.
+There is one Python package. The browser workbench, the command line, the Python API and the server for AI assistants all use the same engine, so they give the same results. Nothing is sent anywhere, unless you connect an [AI assistant](#ai-assistants) yourself.
 
 It is for:
 
@@ -125,6 +125,19 @@ lowcodeml ui my-projects
 ```
 
 There are five pages: Data, Explore, Model, Deploy and Report. `my-projects` is an existing folder that holds your projects. The command prints an address with a private token and opens it. The workbench only listens on your own computer. To open data files from another folder, add `--root path/to/folder`.
+
+## AI assistants
+
+Claude and other apps that speak [MCP](https://modelcontextprotocol.io) can do the work for you: "Import sales.csv, tell me why March was lower, then forecast eight weeks."
+
+```
+uv tool install "./LowcodeMLtoolkit.jl[mcp]"
+lowcodeml mcp my-projects --setup
+```
+
+The second command prints what to paste into Claude Code, Claude Desktop or another app. The assistant uses the same engine and the same project folders, so you can follow along in the workbench. You are asked before it opens or unlocks the test rows, changes the live model, or removes or replaces a table.
+
+**The results an assistant asks for, rows included, go to the company that runs it.** Connect it only to data that may leave your computer. The [guide](docs/guide.md#ai-assistants) has the details.
 
 ## Limits
 

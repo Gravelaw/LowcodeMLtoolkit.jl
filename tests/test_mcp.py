@@ -1,0 +1,408 @@
+"""An assistant can do the whole job through MCP, and cannot do alone what needs the user's yes."""
+
+import json
+import sys
+import time
+
+import anyio
+import pytest
+from conftest import people
+from mcp import Client, StdioServerParameters
+from mcp.types import ElicitResult
+
+import lowcodeml as lc
+from lowcodeml import mcp_server
+from lowcodeml.api import Workspace
+from lowcodeml.cli import main
+from lowcodeml.jobs import JobRunner, get_job
+from lowcodeml.mcp_server import LARGEST, Server, answer, brief, prune
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def home(tmp_path):
+    """A workspace, a second folder that may be read, and a file outside both."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    people().write_csv(tmp_path / "shared" / "people.csv")
+    people(50, seed=1).write_csv(tmp_path / "secret.csv")
+    return tmp_path
+
+
+class Assistant:
+    """A client that calls tools and answers the user's questions with a fixed reply."""
+
+    def __init__(self, client: Client, asked: list[str]):
+        self.client, self.asked = client, asked
+
+    async def __call__(self, tool: str, /, **arguments):
+        result = await self.client.call_tool(tool, arguments)
+        assert not result.is_error, result.content[0].text
+        return json.loads(result.content[0].text)
+
+    async def refused(self, tool: str, /, **arguments) -> str:
+        result = await self.client.call_tool(tool, arguments)
+        assert result.is_error, result.content[0].text
+        return result.content[0].text
+
+
+def connect(target, reply=None, mode="auto"):
+    """`reply` is what the user does with a form. None: this app cannot show forms."""
+    asked: list[str] = []
+
+    async def show(_, params) -> ElicitResult:
+        asked.append(params.message)
+        return reply
+
+    return Client(target, mode=mode, elicitation_callback=show if reply else None), asked
+
+
+YES = ElicitResult(action="accept", content={"approve": True, "name": "Ada"})
+NO = ElicitResult(action="accept", content={"approve": False, "name": "Ada"})
+LATER = ElicitResult(action="cancel")
+
+
+def server(home) -> Server:
+    return Server(Workspace(home / "work", [home / "shared"]))
+
+
+async def load(call: Assistant) -> None:
+    await call("create_project", name="demo", task="classification")
+    await call("import_file", project="demo", folder="shared", file="people.csv", table="people")
+    roles = {"left": "target", "id": "id", "branch": "ignore", "day": "ignore"}
+    await call("set_columns", project="demo", table="people", roles=roles)
+
+
+async def test_from_a_file_to_a_live_model_over_stdio(home):
+    """The real program, started the way an app starts it."""
+    args = ["-P", "-m", "lowcodeml.cli", "mcp", str(home / "work"), "--root", str(home / "shared")]
+    client, asked = connect(StdioServerParameters(command=sys.executable, args=args), YES)
+    async with client:
+        call = Assistant(client, asked)
+        assert (await call("list_projects"))["projects"] == []
+        assert (await call("list_files", folder="shared"))["entries"][0]["name"] == "people.csv"
+        await load(call)
+        assert (await call("profile_table", project="demo", table="people"))["target"] == "left"
+        split = await call("split_data", project="demo", table="people")
+        assert split["rows"]["test"] == 80
+        first = await call("train_model", project="demo", model="logistic")
+        assert first["summary"]["roc_auc"]["mean"] > 0.6
+        assert "curves" not in first
+        grid = {"max_depth": [2, 3]}
+        second = await call(
+            "train_model", project="demo", model="lightgbm", params={"n_estimators": 20}, grid=grid
+        )
+        compared = await call("compare_runs", project="demo", runs=[first["id"], second["id"]])
+        assert len(compared["runs"]) == 2
+        why = await call("explain_model", project="demo", run=first["id"])
+        assert {f["feature"] for f in why["pushes"]["features"]} == {"age", "income", "city"}
+        wrong = (await call("largest_errors", project="demo", run=first["id"]))[0]
+        row = await call("explain_prediction", project="demo", run=first["id"], row=wrong["row"])
+        pushed = row["start"] + sum(c["contribution"] for c in row["contributions"])
+        assert pushed == pytest.approx(row["total"], abs=1e-3)
+        assert (await call("column_effect", project="demo", run=first["id"], column="age"))["points"]
+        assert await call("score_by_group", project="demo", run=first["id"], column="city")
+        assert asked == []  # nothing so far needed the user
+
+        tested = await call("final_evaluation", project="demo", run=first["id"])
+        assert tested["by"] == "Ada (asked by an assistant)"
+        assert "locked test rows" in asked.pop()
+        await call("final_evaluation", project="demo", run=first["id"])  # only shows the stored scores
+        assert asked == []
+
+        await call("register_model", project="demo", run=first["id"], name="churn")
+        assert all(g["passed"] for g in await call("check_model", project="demo", name="churn", version=1))
+        await call("promote_model", project="demo", name="churn", version=1, reason="better than guessing")
+        assert "version 1 of the model 'churn'" in asked.pop()
+        scored = await call(
+            "score_table", project="demo", table="people", out="p.csv", model="churn@production"
+        )
+        assert scored["rows"] == 400
+        assert (home / "work" / "demo" / "exports" / "p.csv").is_file()
+        again = {"project": "demo", "table": "people", "out": "p.csv", "run": first["id"]}
+        assert "already exists" in await call.refused("score_table", **again)
+        drift = await call("check_drift", project="demo", model="churn@1", table="people")
+        assert drift["rows"] == 400
+        seen = await call("describe_project", project="demo")
+        assert seen["models"][0]["production"] == 1
+        assert len(seen["runs"]) == 2
+    log = lc.open(home / "work" / "demo").store.audit_log()
+    assert [e["by"] for e in log if "by" in e] == ["Ada (asked by an assistant)"] * 2
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize(
+    ("reply", "words"), [(NO, "said no"), (LATER, "did not answer"), (None, "cannot ask them")]
+)
+async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "people.csv", "people")
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    run = p.train("logistic")["id"]
+    p.final_evaluation(run)
+    p.register(run, "churn")
+    p.promote("churn", 1, by="Ada", reason="first")
+    p.register(run, "churn")
+    p.promote("churn", 2, by="Ada", reason="second")
+    other = p.train("baseline")["id"]
+    before = p.store.audit_log()
+    client, asked = connect(server(home).mcp, reply, mode)
+    async with client:
+        call = Assistant(client, asked)
+        risky = {
+            "final_evaluation": {"run": other},
+            "promote_model": {"name": "churn", "version": 1, "reason": "I like it"},
+            "rollback_model": {"name": "churn", "reason": "I like it"},
+            "remove_table": {"table": "people"},
+            "import_file": {"folder": "shared", "file": "people.csv", "table": "people", "replace": True},
+            "set_project_task": {"task": "analysis"},
+            "split_data": {"table": "people", "seed": 7},
+            "save_query": {"sql": "SELECT 1 AS x", "table": "people", "replace": True},
+        }
+        for tool, arguments in risky.items():
+            assert words in await call.refused(tool, project="demo", **arguments), tool
+        assert len(asked) == (len(risky) if reply else 0)
+    assert p.store.audit_log() == before
+    assert p.models()[0]["production"] == 2
+    assert p.frame("people").width == 8  # with the row number
+
+
+async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "people.csv", "people")
+    p.roles("people", left="target", id="id")
+    p.split("people")
+    run = p.train("logistic")["id"]
+    p.register(run, "churn")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        assert f"lowcodeml evaluate {run}" in await call.refused("final_evaluation", project="demo", run=run)
+        go = {"project": "demo", "name": "churn", "version": 1, "reason": "because"}
+        assert "Not ready to go live" in await call.refused("promote_model", **go)
+        text = await call.refused("promote_model", **go, waive=True)
+        assert "WARNING" in text
+        assert "--waive" in text
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        assert (await call("promote_model", **go, waive=True))["waived"] == ["final evaluation"]
+        assert "WARNING" in asked[0]
+
+
+async def test_the_model_cannot_answer_for_the_user(home):
+    """The answer is not an argument, so sending one along changes nothing."""
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "people.csv", "people")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        for tool in (await client.list_tools()).tools:
+            assert not {"answer", "ctx", "approve"} & set(tool.input_schema["properties"]), tool.name
+        call = Assistant(client, asked)
+        fake = {"action": "accept", "data": {"approve": True, "name": "Ada"}}
+        await call.refused("remove_table", project="demo", table="people", answer=fake)
+    assert "people" in p.store.manifest()["tables"]
+
+
+async def test_only_approved_folders_and_read_only_sql(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await call("create_project", name="demo")
+        take = {"project": "demo", "table": "x"}
+        for folder, file in (("shared", "../secret.csv"), ("shared", str(home / "secret.csv")), ("/", "x")):
+            text = await call.refused("import_file", **take, folder=folder, file=file)
+            assert "approved folder" in text
+        await call.refused("list_files", folder="shared", path="..")
+        await call.refused("create_project", name="../outside")
+        await call.refused("list_files", folder="shared", path="missing")
+        await call("import_file", project="demo", folder="shared", file="people.csv", table="people")
+        text = await call.refused(
+            "import_file", project="demo", folder="shared", file="people.csv", table="people"
+        )
+        assert "already a table" in text
+        for sql in (f"SELECT * FROM '{home / 'secret.csv'}'", "DROP TABLE people", "COPY people TO 'x.csv'"):
+            await call.refused("query", project="demo", sql=sql)
+        for out in ("../x.csv", str(home / "x.csv")):
+            await call.refused("score_table", project="demo", table="people", out=out, run="1")
+        await call.refused("describe_project", project="../shared")
+
+
+async def test_locked_test_rows_cannot_be_reached_by_a_detour(home, split):
+    """`split` made a project beside the workspace of `home`; its folder is the workspace here."""
+    app = Server(Workspace(split.store.path.parent))
+    root = next(iter(app.workspace.roots))
+    active = split.store.manifest()["active_split"]["id"]
+    client, asked = connect(app.mcp, NO)
+    async with client:
+        call = Assistant(client, asked)
+        take = {"project": "demo", "table": "again", "folder": root}
+        for inside in (f"demo/splits/{active}/test.parquet", "demo/data"):
+            await call.refused("import_file", **take, file=inside)
+        assert asked == []
+        assert "said no" in await call.refused("import_file", **take, file="people.csv")
+        assert "80 locked test rows" in asked[0]
+        await call("import_file", **take, file="secret.csv")  # another file needs no question
+        seen = await call("query", project="demo", sql="SELECT count(*) AS n FROM people")
+        assert seen["rows"] == [[320]]
+    assert split.store.manifest()["active_split"]["id"] == active
+
+
+async def test_questions_and_the_report(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        at = {"project": "demo", "table": "people"}
+        found = await call("query", project="demo", sql="SELECT city, count(*) AS n FROM people GROUP BY ALL")
+        assert sum(row[1] for row in found["rows"]) == 400
+        months = await call("month_filters", **at)
+        change = {
+            "value": "income",
+            "before": months["before"]["formula"],
+            "after": months["after"]["formula"],
+        }
+        assert (await call("explain_change", **at, **change, segments=["city"]))["sentence"]
+        test = {"value": "income", "group": "left"}
+        said = (await call("compare_groups", **at, **test))["sentence"]
+        assert (await call("relate_columns", **at, first="age", second="income"))["estimate"]
+        assert (await call("relate_columns", **at, first="city", second="left", method="pearson"))["p"]
+        assert (await call("regression", **at, outcome="income", factors=["age"]))["terms"]
+        assert (await call("clustermap", **at))["pairs"]
+        assert (await call("time_pattern", **at, value="income", time="day", every="week"))["sentence"]
+        assert len(await call("test_log", project="demo")) == 5
+        groups = await call("find_groups", **at, groups=3)
+        assert len(groups["result"]["groups"]) == 3
+        assert "map" not in groups["result"]
+        await call("save_result", project="demo", run=groups["id"], table="grouped")
+        odd = await call("find_unusual", **at, share=0.02)
+        assert odd["result"]["top"][0]["reasons"]
+        assert await call("get_run", project="demo", run=odd["id"]) == odd
+
+        report = {"project": "demo", "title": "Income", "comment": "People who left earn more."}
+        arguments = {"table": "people", **test}
+        await call("add_to_report", **report, tool="compare_groups", arguments=arguments)
+        await call("add_to_report", **report, tool="summarize", arguments={"table": "people", "by": ["city"]})
+        await call("add_to_report", **report, tool="query", arguments={"sql": "SELECT 1 AS one"})
+        both = {"table": "people", "first": "city", "second": "left"}
+        assert (await call("add_to_report", **report, tool="relate_columns", arguments=both))["count"] == 4
+        for wrong in ({"tabel": "people"}, {**both, "x": 1}, {**both, "project": "demo"}):
+            await call.refused("add_to_report", **report, tool="relate_columns", arguments=wrong)
+    kept = json.loads((home / "work" / "demo" / "findings.json").read_text(encoding="utf-8"))
+    assert kept[0]["text"] == said
+    assert kept[0]["comment"].endswith("(Comment by an assistant.)")
+    assert [c["num"] for c in kept[1]["columns"]] == [False, True]
+
+
+async def test_forecasting(home):
+    import datetime
+
+    import polars as pl
+
+    start = datetime.date(2024, 1, 1)
+    rows = [{"day": start + datetime.timedelta(i), "units": 50 + i % 7 + i * 0.1} for i in range(140)]
+    pl.DataFrame(rows).write_csv(home / "shared" / "sales.csv")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await call("create_project", name="demand")
+        assert "set_project_task" in await call.refused("model_options", project="demand")
+        await call("set_project_task", project="demand", task="forecasting")
+        await call("import_file", project="demand", folder="shared", file="sales.csv", table="sales")
+        await call("set_columns", project="demand", table="sales", roles={"units": "target", "day": "time"})
+        await call("split_data", project="demand", table="sales", horizon=7)
+        assert "ets" in (await call("model_options", project="demand"))["models"]
+        run = await call("train_model", project="demand", model="ets")
+        assert (await call("backtest", project="demand", run=run["id"]))["windows"]
+        ahead = await call("forecast", project="demand", table="sales", run=run["id"])
+        assert ahead["forecast"][0]["time"] == "2024-05-20"
+        assert len(ahead["forecast"]) == 7
+
+
+async def test_slow_work_is_handed_over_and_can_be_stopped(home, split, monkeypatch):
+    monkeypatch.setattr(mcp_server, "WAIT", 0)
+    app = Server(Workspace(split.store.path.parent))
+    slow = {"project": "demo", "model": "lightgbm", "grid": {"n_estimators": [3000 + i for i in range(100)]}}
+    client, asked = connect(app.mcp)
+    async with client:
+        call = Assistant(client, asked)
+        job = await call("train_model", **slow)
+        assert "wait_for_job" in job["next"]
+        assert (await call("wait_for_job", project="demo", job=job["job"]))["job"] == job["job"]
+        assert (await call("cancel_job", project="demo", job=job["job"]))["state"] == "cancelled"
+        assert "cancelled" in await call.refused("wait_for_job", project="demo", job=job["job"])
+
+        quick = await call("train_model", project="demo", model="baseline")
+        monkeypatch.setattr(mcp_server, "WAIT", 45)
+        assert (await call("wait_for_job", project="demo", job=quick["job"]))["model"] == "baseline"
+
+        # A call that the user stops takes its work along.
+        with anyio.move_on_after(2):
+            await call("train_model", **slow)
+        await stopped(split.store, app.started[-1][1])
+        monkeypatch.setattr(mcp_server, "WAIT", 0)
+        last = await call("train_model", **slow)
+    await stopped(split.store, last["job"])  # and so does closing the app
+    assert len(split.runs()) == 1
+
+
+async def stopped(store, job: str) -> None:
+    deadline = time.monotonic() + 20
+    while get_job(store, job)["state"] != "cancelled":
+        assert time.monotonic() < deadline, get_job(store, job)
+        await anyio.sleep(0.05)
+
+
+async def test_a_second_app_leaves_waiting_jobs_alone(split):
+    """The workbench and an assistant may be open together."""
+    first, second = JobRunner(), JobRunner()
+    grid = {"n_estimators": [3000 + i for i in range(100)]}
+    busy = first.submit(split.store, "train", {"model": "lightgbm", "grid": grid})
+    waiting = first.submit(split.store, "train", {"model": "baseline"})
+    second.recover(split.store)
+    assert get_job(split.store, waiting["id"])["state"] == "queued"
+    second.cancel(split.store, waiting["id"])
+    first.cancel(split.store, busy["id"])
+    last = first.submit(split.store, "train", {"model": "logistic"})
+    while get_job(split.store, last["id"])["state"] != "succeeded":
+        await anyio.sleep(0.05)
+    assert get_job(split.store, waiting["id"])["state"] == "cancelled"
+    assert len(split.runs()) == 1
+
+
+async def test_what_the_assistant_reads_is_short(home):
+    client, _ = connect(server(home).mcp)
+    async with client:
+        tools = (await client.list_tools()).tools
+        assert len(client.instructions) < 2000  # Claude Code cuts longer ones
+    for tool in tools:
+        assert tool.description, tool.name
+        assert len(tool.description) < 500, tool.name
+        assert tool.annotations.title or tool.title
+    risky = {t.name for t in tools if t.annotations.destructive_hint}
+    assert risky >= {"promote_model", "rollback_model", "final_evaluation", "remove_table", "import_file"}
+
+    long = answer({"rows": [{"text": "x" * 900, "n": i} for i in range(5000)]})
+    assert len(long) <= LARGEST
+    assert "more" in long
+    assert brief([1 / 3, 123456.789, True, None], 10) == [0.33333, 123456.8, True, None]
+    assert brief([1, 2, 3], 2) == [1, 2, "… 1 more"]
+    assert prune({"a": [{"b": 1, "c": 2}], "d": 3}, "a.*.b", "d", "x.y") == {"a": [{"c": 2}]}
+
+
+async def test_setup_shows_full_paths(home, capsys):
+    folder = home / "work"
+    assert main(["mcp", str(folder), "--root", str(home / "shared"), "--setup"]) == 0
+    text = capsys.readouterr().out
+    config = json.loads(text[text.index("{\n") : text.rindex("}") + 1])["mcpServers"]["lowcodeml"]
+    assert config["command"] == sys.executable
+    assert config["args"][-3:] == [str(folder), "--root", str(home / "shared")]
+    assert "claude mcp add" in text
+    assert "sent to the company" in text

@@ -22,6 +22,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 - **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
 - **Preparation learns from training rows only.** Table steps learn nothing from the data.
 - **SQL only reads.** Every query goes through `sql._check`. Add to its lists only what cannot write a file, open one or run hidden SQL.
+- **An assistant never says yes for the user.** An MCP tool that cannot be undone asks through `ask`, and gets no argument that skips it. A new action for the workbench usually needs a tool too.
 - **No pickle.** Models are JSON or booster text.
 - **Numbers come from a computation.** Never write a placeholder score. Never show example data in a real project.
 - **Statistics come from SciPy or statsmodels.** Test new ones against published reference values.
@@ -46,6 +47,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 | `scoring.py`, `stream.py`, `serve.py` | batch, stream and HTTP scoring, one code path |
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
+| `mcp_server.py` | the tools for AI assistants; the only file that imports the `mcp` package |
 | `cli.py` | the command line |
 
 ## Errors
