@@ -19,12 +19,12 @@ Left out on purpose: lists that ask for surprise and delight (Android, Mapbox). 
 | Protect users' work | What somebody typed or chose stays until they save it or throw it away | `kept` in `core.js` for a form with its answer; `unsaved` in `pages-data.js`; Escape asks once in a filled dialog |
 | Track state | A page that is drawn again keeps the scroll place, the order of a table and the keyboard focus. Back returns to the same place | Draw through `steady`; give a table an `order` |
 | Latency reduction | A click shows within a tenth of a second. Change only the line that changed | `again(row)` of a table |
-| Visible state | When the app is gone, say so and say what to do. Work in another tab can be followed in the title of the tab | `connection` in `core.js` |
+| Keep users in control | When the app is gone, say so and say what to do. Work in another tab can be followed in the title of the tab | `connection` in `core.js` |
 | Provide a natural next step | The next step is good advice. It never sends somebody to the test rows with a model that is no use | `nextStep` in `strip.js`, `beatsSimple` |
 | One primary action | One filled button per part. It is not used for a step that should wait | `class: "main"` |
 | Progressive disclosure | Settings with good usual values are folded. They open by themselves when they were changed | `fold` |
 | Require no prior knowledge | Plain words lead, the technical name is below for those who look it up. An empty value is a "blank" everywhere | `SETTINGS` in `pages-model.js` |
-| Highlight with colour | Gold is for the target, blanks and test rows. Better and worse are words too | `style.css` |
+| Highlight, don't determine, with colour | Gold is for the target, blanks and test rows. Better and worse are words too | `style.css` |
 | Conserve attention | Buttons of a chart are quiet until the reader turns to it | `charts.css` |
-| Human limits | Nobody scrolls through 295 names. A long list has a search, many columns have the column picker | `select` in `core.js`, `columnPicker` in `columns.js` |
-| Transitions explain | Movement is short, only shows where something came from, and is off for people who ask their computer for less movement | the end of `style.css` |
+| Smart organization reduces cognitive load | Nobody scrolls through 295 names. A long list has a search, many columns have the column picker | `select` in `core.js`, `columnPicker` in `columns.js` |
+| Great design is invisible | Movement is short, only shows where something came from, and is off for people who ask their computer for less movement | the end of `style.css` |
