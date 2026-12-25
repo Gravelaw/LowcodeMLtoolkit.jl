@@ -40,15 +40,25 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, check, combine, data, registry, space, training
+from . import __version__, check, combine, data, registry, scores, space, training
 from .actions import run_action, set_task
 from .api import Workspace, _change_findings, _import_source, _table
 from .jobs import FINISHED, JobRunner, get_job
-from .portable import AUTO_PREP, COLUMN_PREP, DEFAULT_PREP, MODELS, PREP_CHOICES, PREP_LIMITS, PipelineError
+from .portable import (
+    AUTO_PREP,
+    COLUMN_PREP,
+    DEFAULT_PREP,
+    MODELS,
+    PREP_CHOICES,
+    PREP_LIMITS,
+    SCORE_FUNCTIONS,
+    PipelineError,
+)
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import Store, check_name, now, size_words
 
 WAIT = 45  # seconds one call may take. Some apps give up on a call after a minute.
+MOST_CODE = 6_000  # characters of a metrics.py that a question can show
 LARGEST = 24_000  # characters in one answer, about 8,000 tokens
 
 INSTRUCTIONS = """\
@@ -134,6 +144,7 @@ _RUN_PARTS = [
     "trials",
     "best_trial",
     "suggested_threshold",
+    "threshold_rule",
     "explanation",
     "members",
     "result",
@@ -143,7 +154,7 @@ _RUN_PARTS = [
     "notes",
 ]
 _RUN_CUT = ("result.map", "result.scores", "explanation.rows")
-_CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series")
+_CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level")
 
 
 def run_view(run: dict) -> dict:
@@ -154,6 +165,10 @@ def run_view(run: dict) -> dict:
     done = [f"{c['column']}: {c['did']}" for c in (run.get("preparation") or {}).get("columns", [])]
     out = {k: run[k] for k in _RUN_PARTS if run.get(k) not in (None, [], "")}
     out |= {"settings": settings | ({"prep": changed} if changed else {})}
+    if own := spec.get("metrics"):
+        out["own_scores"] = {k: {n: v for n, v in m.items() if n != "sha256"} for k, m in own.items()}
+    if line := curves.get("thresholds"):  # every tenth is enough to see where it turns
+        out["score_by_threshold"] = dict(zip(line["threshold"][4::10], line["score"][4::10], strict=True))
     out |= {k: curves[k] for k in _CURVES if curves.get(k)} | ({"preparation": done} if done else {})
     return prune(out, *_RUN_CUT)
 
@@ -372,6 +387,7 @@ class Server:
 
     def __init__(self, workspace: Workspace, runner: JobRunner | None = None):
         self.workspace, self.runner = workspace, runner or JobRunner()
+        self.shown: dict[str, str] = {}  # checksum of the metrics.py that a user was asked about, by project
         self.started: list[tuple[Store, str]] = []
         for path in workspace.stores().values():
             with contextlib.suppress(PipelineError):  # list_projects shows a project that cannot be read
@@ -998,10 +1014,14 @@ def _questions(app: Server) -> None:
         method: Literal["kmeans", "gaussian_mixture"] = "kmeans",
         features: list[str] | None = None,
         prep: Prep = None,
+        metric: Annotated[
+            Literal["silhouette", "davies_bouldin", "calinski_harabasz", "bic"] | None,
+            Field(description="Which score chooses how many groups; bic is for gaussian_mixture"),
+        ] = None,
     ) -> dict:
         """Put similar rows together. Groups come out of noise too: compare the silhouette with
         shuffled_silhouette and read the stability and the notes. The result is a run."""
-        options = {"groups": groups, "method": method, "features": features, "prep": prep}
+        options = {"groups": groups, "method": method, "features": features, "prep": prep, "metric": metric}
         return await app.job(ctx, project, "find_groups", table=table, **options)
 
     @app.tool("Find unusual rows")
@@ -1091,6 +1111,14 @@ def _finding(app: Server, project: str, tool: str, arguments: dict) -> dict:
     return {k: v for k, v in out.items() if v not in (None, [])}
 
 
+def _model(entry: dict, task: str) -> dict:
+    """A model with the settings it has for this task."""
+    also = entry.get("also", {}).get(task, {})
+    choices = {k: v for k, v in entry.get("choices", {}).items() if k in entry["params"] or k in also}
+    out = {"label": entry["label"], "params": {**entry["params"], **also}}
+    return out | ({"choices": choices} if choices else {})
+
+
 def _models(app: Server) -> None:
     def may_split(project: str, table: str, ctx: Context) -> Approval | Elicit[Approval]:
         split = app.locked(project)
@@ -1155,11 +1183,11 @@ def _models(app: Server) -> None:
                 "This project only explores. Use set_project_task first, or find_groups and find_unusual."
             )
         if task == "forecasting":
-            models = {k: {"label": m["label"], "params": m["params"]} for k, m in FORECASTERS.items()}
+            keep = ("label", "params", "choices")
+            models = {k: {x: m[x] for x in keep if x in m} for k, m in FORECASTERS.items()}
             extra: dict = {"periods": [*EVERY], "combine": COMBINE}
         else:
-            keep = ("label", "params", "choices")
-            models = {k: {x: m[x] for x in keep if x in m} for k, m in MODELS.items() if task in m["tasks"]}
+            models = {k: _model(m, task) for k, m in MODELS.items() if task in m["tasks"]}
             extra = {
                 "prep": {
                     "standard": DEFAULT_PREP,
@@ -1169,10 +1197,73 @@ def _models(app: Server) -> None:
                 },
                 "prep_per_column": f'"columns": {{"income": {{"bins": 5}}}} works for {", ".join(COLUMN_PREP)}',
             }
-        metrics = {k: v for k, v in training.METRICS.items() if k == task}
+        metrics = {k: v for k, v in scores.METRICS.items() if k == task}
         if task == "classification":
-            metrics["three or more classes"] = training.METRICS["multiclass"]
-        return {"task": task, "models": models, "metrics": metrics, **extra}
+            metrics["three or more classes"] = scores.METRICS["multiclass"]
+        known = {m for names in metrics.values() for m in names}
+        suits = {m: s for m, s in scores.SUITS.items() if m in known}
+        own = scores.list_metrics(app.store(project))["metrics"]
+        return {
+            **{"task": task, "models": models, "metrics": metrics, "own_scores": own},
+            "settings_that_learn_for_a_metric": suits,
+            **extra,
+        }
+
+    def may_add_code(project: str, function: str | None, ctx: Context) -> Approval | Elicit[Approval]:
+        if function is None:
+            return ALREADY
+        code = scores.metric_code(app.store(project), text=True)
+        if not code["exists"]:
+            raise ToolError(
+                f"There is no {code['path']}. The user writes that file; give them the text for it."
+            )
+        if code["allowed"]:
+            return ALREADY
+        instead = f'read the file and then run: ithax-ml metric allow -p "{app.store(project).path}"'
+        if len(code["text"]) > MOST_CODE:
+            raise ToolError(f"{code['path']} is too long to show in a question. The user can {instead}")
+        app.shown[project] = code["sha256"]
+        question = f"Let this Python code run on your computer? It is {code['path']}:\n\n{code['text']}"
+        return ask(ctx, question, instead)
+
+    @app.tool("Make a score of the user's own", risky=True)
+    async def add_metric(
+        project: Project,
+        name: Annotated[str, Field(description="A new name, such as Cost 5:1")],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_add_code)],
+        costs: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description="What mistakes cost, on average per row. Two classes: missed, false_alarm, found, "
+                'cleared. More classes: {"classes": {real: cost}, "pairs": {real: {said: cost}}}. Numbers and '
+                "forecasts: too_low, too_high per unit"
+            ),
+        ] = None,
+        formula: Annotated[
+            str | None,
+            Field(
+                description="Or a formula with actual and predicted, such as mean(abs(actual - predicted)). Two "
+                "classes: both are 0 or 1, and chance is the chance of yes. More: labels, chance of the real "
+                f"class, certainty. Functions: {', '.join(sorted(SCORE_FUNCTIONS))}"
+            ),
+        ] = None,
+        function: Annotated[
+            str | None, Field(description="Or a function(actual, predicted) in metrics.py of the project")
+        ] = None,
+        better: Literal["lower", "higher"] = "lower",
+        uses: Annotated[
+            Literal["answers", "chances"], Field(description="What a function gets for classes")
+        ] = "answers",
+    ) -> dict:
+        """Keep a score to choose and compare models by, and work it out for the runs there are. Ask the user for
+        the costs: never invent them. Python code only runs after the user has seen and allowed it."""
+        options = {"costs": costs, "formula": formula, "better": better}
+        if function is not None:
+            approved(answer)
+            # What the user saw is what gets allowed. A file that changed since is refused.
+            options |= {"function": function, "uses": uses, "allow": app.shown.pop(project, None)}
+        return await app.job(ctx, project, "add_metric", name=name, **options)
 
     @app.tool("Preview the preparation", reads=True)
     async def preview_preparation(
@@ -1211,7 +1302,11 @@ def _models(app: Server) -> None:
             bool | None, Field(description="For skewed positive numbers: learn the logarithm")
         ] = None,
         threshold: Annotated[
-            float | None, Field(gt=0, lt=1, description="Two classes: chance from which the answer is yes")
+            float | Literal["best", "best_f1"] | None,
+            Field(
+                description="Two classes: chance from which the answer is yes. best: the one with the best score "
+                "on validation rows, for scores of yes and no such as f1, mcc or costs"
+            ),
         ] = None,
         seed: int | None = None,
         label: str | None = None,

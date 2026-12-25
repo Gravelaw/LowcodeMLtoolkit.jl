@@ -72,6 +72,20 @@ def test_reported_scores_follow_from_the_predictions(games, model):
         found["accuracy"].append(m.accuracy_score(real, said))
         found["balanced_accuracy"].append(m.recall_score(real, said, average="macro"))
         found["f1_macro"].append(m.f1_score(real, said, average="macro"))
+        for how in ("weighted", "micro"):
+            found[f"f1_{how}"].append(m.f1_score(real, said, average=how))
+        found["precision_macro"].append(m.precision_score(real, said, average="macro", zero_division=0))
+        found["recall_macro"].append(m.recall_score(real, said, average="macro"))
+        found["mcc"].append(m.matthews_corrcoef(real, said))
+        found["kappa"].append(m.cohen_kappa_score(real, said))
+        found["top_2_accuracy"].append(
+            np.mean(
+                [
+                    r in np.array(NAMES)[o[:2]]
+                    for r, o in zip(real, np.argsort(-p, axis=1, kind="stable"), strict=True)
+                ]
+            )
+        )
         found["roc_auc_macro"].append(m.roc_auc_score(real, p, multi_class="ovr", labels=NAMES))
     for name, values in found.items():
         assert run["summary"][name]["mean"] == pytest.approx(np.mean(values)), name

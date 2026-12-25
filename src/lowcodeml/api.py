@@ -27,12 +27,33 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, registry, training
+from . import __version__, data, patterns, registry, scores, training
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
-from .portable import AUTO_PREP, DEFAULT_PREP, FUNCTIONS, MODELS, PATTERNS, TYPES, PipelineError
+from .portable import (
+    AUTO_PREP,
+    DEFAULT_PREP,
+    FUNCTIONS,
+    LABEL_SCORES,
+    MODELS,
+    PATTERNS,
+    SCORE_FUNCTIONS,
+    TYPES,
+    PipelineError,
+)
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import ROLES, TASKS, Store, check_name, file_lock, now, read_json, slow_drive, write_json
+from .project import (
+    ROLES,
+    TASKS,
+    Store,
+    check_name,
+    digest,
+    file_lock,
+    now,
+    read_json,
+    slow_drive,
+    write_json,
+)
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = data.TEXT_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
@@ -170,9 +191,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "types": TYPES,
             "roles": ROLES,
             "functions": sorted(FUNCTIONS),
-            "metrics": training.METRICS,
+            "metrics": scores.METRICS,
+            "group_metrics": patterns.CLEAR,
+            "suits": scores.SUITS,
+            "label_scores": sorted(LABEL_SCORES),
+            "score_functions": sorted(SCORE_FUNCTIONS),
             "models": {
-                name: {"choices": {}} | {k: m[k] for k in ("label", "tasks", "params", "choices") if k in m}
+                name: {"choices": {}}
+                | {k: m[k] for k in ("label", "tasks", "params", "choices", "also") if k in m}
                 for name, m in MODELS.items()
             },
             "forecasters": FORECASTERS,
@@ -216,6 +242,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "tables": {name: _table(store, name) for name in manifest["tables"]},
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
+            "own": scores.list_metrics(store),
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")
@@ -242,6 +269,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             out.append(
                 {k: run[k] for k in keep}
                 | {"trials": len(run["trials"]), "features": len(run["spec"]["features"])}
+                | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
         return out
 

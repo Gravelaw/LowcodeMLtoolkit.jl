@@ -505,41 +505,6 @@ def test_a_large_import_writes_the_typed_rows_at_once(tmp_path, monkeypatch):
     assert pl.read_parquet(data.view_path(project.store, "a")).equals(at_import)
 
 
-def test_facts_match_numpy_and_are_kept(tmp_path):
-    rng = np.random.default_rng(3)
-    for values in (rng.normal(size=999), rng.integers(0, 5, 400), np.array([2.0]), np.full(9, 3)):
-        found, x = profile.describe(pl.Series(values)), values.astype(float)
-        counts, edges = np.histogram(x, bins=min(20, len(np.unique(x))))
-        assert found["histogram"] == {"edges": edges.tolist(), "counts": counts.tolist()}
-        assert found["unique"] == len(np.unique(x)) and found["mean"] == x.mean()
-        assert list(found["quantiles"].values()) == np.quantile(x, profile.QUANTILES).tolist()
-    labels = pl.Series([f"v{i % 40}" for i in range(4000)] + ["v7", None])
-    found = profile.describe(labels)
-    assert (found["unique"], found["longest"], found["top"][0]) == (40, 3, {"value": "v7", "count": 101})
-    assert [t["value"] for t in found["top"][1:4]] == ["v0", "v1", "v10"]
-
-    (tmp_path / "a.csv").write_text("x,y\n1,a\n2,b\n")
-    project = lc.create(tmp_path / "p")
-    project.add(tmp_path / "a.csv", "a")
-    first = project.profile("a")
-    calls = []
-    original, profile.describe = profile.describe, lambda c: calls.append(c.name) or original(c)
-    try:
-        assert project.profile("a") == first and not calls
-        project.types("a", x="category")  # other rows, so other facts
-        assert project.profile("a")["columns"][0]["kind"] == "category" and set(calls) == {"x", "y"}
-    finally:
-        profile.describe = original
-
-
-def test_damaged_facts_are_measured_again(project):
-    first = project.profile("people")
-    (kept,) = project.store.path.glob("data/*/*.facts")
-    for damaged in ("{", "[]", '{"version": 1}'):
-        kept.write_text(damaged)
-        assert project.profile("people") == first
-
-
 def test_a_type_or_a_step_changed_later_gives_the_rows_of_a_fresh_import(tmp_path, monkeypatch):
     """Kept typed rows are used again where they fit, and only the changed columns are read from the file."""
     monkeypatch.setattr(data, "LARGE", 0)
@@ -587,3 +552,38 @@ def test_an_upload_is_not_written_a_second_time(tmp_path, monkeypatch, links):
     made = data.import_table(store, file)
     assert file.read_bytes() == before and made["source"]["sha256"] == core.sha256_file(file)
     assert made["columns"] == ["Grüße", "b"] and made["rows"] == 2
+
+
+def test_facts_match_numpy_and_are_kept(tmp_path):
+    rng = np.random.default_rng(3)
+    for values in (rng.normal(size=999), rng.integers(0, 5, 400), np.array([2.0]), np.full(9, 3)):
+        found, x = profile.describe(pl.Series(values)), values.astype(float)
+        counts, edges = np.histogram(x, bins=min(20, len(np.unique(x))))
+        assert found["histogram"] == {"edges": edges.tolist(), "counts": counts.tolist()}
+        assert found["unique"] == len(np.unique(x)) and found["mean"] == x.mean()
+        assert list(found["quantiles"].values()) == np.quantile(x, profile.QUANTILES).tolist()
+    labels = pl.Series([f"v{i % 40}" for i in range(4000)] + ["v7", None])
+    found = profile.describe(labels)
+    assert (found["unique"], found["longest"], found["top"][0]) == (40, 3, {"value": "v7", "count": 101})
+    assert [t["value"] for t in found["top"][1:4]] == ["v0", "v1", "v10"]
+
+    (tmp_path / "a.csv").write_text("x,y\n1,a\n2,b\n")
+    project = lc.create(tmp_path / "p")
+    project.add(tmp_path / "a.csv", "a")
+    first = project.profile("a")
+    calls = []
+    original, profile.describe = profile.describe, lambda c: calls.append(c.name) or original(c)
+    try:
+        assert project.profile("a") == first and not calls
+        project.types("a", x="category")  # other rows, so other facts
+        assert project.profile("a")["columns"][0]["kind"] == "category" and set(calls) == {"x", "y"}
+    finally:
+        profile.describe = original
+
+
+def test_damaged_facts_are_measured_again(project):
+    first = project.profile("people")
+    (kept,) = project.store.path.glob("data/*/*.facts")
+    for damaged in ("{", "[]", '{"version": 1}'):
+        kept.write_text(damaged)
+        assert project.profile("people") == first

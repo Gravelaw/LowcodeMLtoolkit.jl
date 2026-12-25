@@ -43,6 +43,8 @@ EVERY: dict[str, tuple[int, str, int | None]] = {
 MONTHS = {"month": 1, "quarter": 3, "year": 12}
 COMBINE = {"sum": "added up", "mean": "averaged", "last": "the last one is used"}
 
+# Past values are measured from a recent level, so they can be below 0: counts and percentages do not apply.
+_TREES = {"objective": ["squared", "absolute", "quantile"]}
 FORECASTERS: dict[str, dict] = {
     "baseline": {"label": "Repeat the last season", "params": {}},
     "last_value": {"label": "Repeat the last value", "params": {}},
@@ -50,11 +52,13 @@ FORECASTERS: dict[str, dict] = {
     "ridge": {"label": "Ridge regression on past values", "params": {"lags": 0, "alpha": 1.0}},
     "lightgbm": {
         "label": "Boosted trees on past values (LightGBM)",
-        "params": {"lags": 0, **core.MODELS["lightgbm"]["params"]},
+        "params": {"lags": 0, **core.model_settings("lightgbm", "regression")},
+        "choices": _TREES,
     },
     "xgboost": {
         "label": "Boosted trees on past values (XGBoost, can use an NVIDIA GPU)",
-        "params": {"lags": 0, **core.MODELS["xgboost"]["params"]},
+        "params": {"lags": 0, **core.model_settings("xgboost", "regression")},
+        "choices": {**_TREES, "device": core.MODELS["xgboost"]["choices"]["device"]},
     },
 }
 LEARNERS = {"ridge", "lightgbm", "xgboost"}  # one model for all series; the others treat each on its own
@@ -75,6 +79,9 @@ def check_forecaster(name: str, params: dict) -> dict:
     for key in {"trend", "season"} & set(params):
         if params[key] not in ("auto", "yes", "no"):
             raise PipelineError(f"{key} must be auto, yes or no.")
+    for key, allowed in entry.get("choices", {}).items():
+        if params[key] not in allowed:
+            raise PipelineError(f"{key} must be one of: {', '.join(allowed)}.")
     lags = params.get("lags", 0)
     if not isinstance(lags, int | float) or not float(lags).is_integer() or not 0 <= lags <= 400:
         raise PipelineError("lags must be a whole number from 0 (automatic) to 400.")
@@ -625,8 +632,10 @@ def with_range(fitted: dict, panel: dict, values: np.ndarray) -> tuple[np.ndarra
     return low, high
 
 
-def forecast_metrics(actual: np.ndarray, predicted: np.ndarray, unit: np.ndarray) -> dict[str, float]:
-    """`unit` is the usual change of each series, known before the window."""
+def forecast_metrics(
+    actual: np.ndarray, predicted: np.ndarray, unit: np.ndarray, own: dict | None = None
+) -> dict[str, float]:
+    """`unit` is the usual change of each series, known before the window. `own`: see `portable.own_scores`."""
     gap = predicted - actual
     use = np.isfinite(gap)
     if not use.any():
@@ -639,15 +648,22 @@ def forecast_metrics(actual: np.ndarray, predicted: np.ndarray, unit: np.ndarray
     }
     if size > 0:
         out["wape"] = float(np.abs(gap[use]).sum() / size)
-    return out
+    real, said = actual[use], predicted[use]
+    both = np.abs(real) + np.abs(said)
+    # Where both are 0 the forecast is right, so the error is 0.
+    out["smape"] = float(np.mean(np.divide(2 * np.abs(said - real), both, out=0 * both, where=both > 0)))
+    out["bias"] = float(gap[use].mean())
+    out |= {f"quantile_{q}": core.quantile_error(real, said, q / 100) for q in (10, 90)}
+    found = {name: score(real, said, None) for name, score in (own or {}).items()}
+    return out | {name: value for name, value in found.items() if value is not None}
 
 
-def backtest(panel: dict, spec: dict, on_fold=None) -> dict:
+def backtest(panel: dict, spec: dict, on_fold=None, own: dict | None = None) -> dict:
     """Forecast every validation window from the periods before it, as it would have been done then.
 
     Returns the scores per window, and arrays of (window, series, step): actual, predicted and unit errors.
     """
-    settings = spec["split"]
+    settings, own = spec["split"], core.own_scores(spec) if own is None else own
     horizon, scores, parts, fitted = int(settings["horizon"]), [], [], None
     origins = window_origins(settings)
     for number, origin in enumerate(origins, 1):
@@ -659,7 +675,7 @@ def backtest(panel: dict, spec: dict, on_fold=None) -> dict:
         seen = panel["y"][:, start : start + horizon]
         actual[:, : seen.shape[1]] = seen
         unit = usual_change(history["y"], settings["season"])
-        scores.append(forecast_metrics(actual, predicted, unit))
+        scores.append(forecast_metrics(actual, predicted, unit, own))
         parts.append(
             (actual, predicted, (predicted - actual) / unit[:, None], np.repeat(unit[:, None], horizon, 1))
         )
