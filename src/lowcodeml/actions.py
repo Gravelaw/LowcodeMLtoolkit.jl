@@ -135,7 +135,15 @@ def score(
         recorder = watch.recorder_for(folder)
     try:
         return export.score_table_file(
-            store, scorer, source, out, output=output, contract=example, reasons=reasons, recorder=recorder
+            store,
+            scorer,
+            source,
+            out,
+            output=output,
+            contract=example,
+            reasons=reasons,
+            recorder=recorder,
+            with_ids=True,
         )
     finally:
         if recorder:
@@ -198,6 +206,7 @@ IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
+    "known_before": data.set_known_before,
     "steps": set_steps,
     "prep": set_prep,
     "query_words": queries.query_words,

@@ -217,8 +217,9 @@ def _name_table(
             if column in present and kind != meta["types"][column]:
                 entry["types"].setdefault(column, kind)
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
-        if old.get("prep"):
-            entry["prep"] = old["prep"]
+        for kept in ("prep", "known_before"):
+            if old.get(kept):
+                entry[kept] = old[kept]
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
@@ -814,12 +815,45 @@ def found_columns(meta: dict) -> dict[str, list[str]]:
     return meta["source"].get("found", {})
 
 
-_NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$")
+_NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$")  # the last ones: clinical data
 
 
 def names_rows(column: str) -> bool:
     """Whether a column called this, such as customer_id, only tells rows apart. The browser asks the same."""
     return bool(_NAMES_ROWS.search(column))
+
+
+def left_out(store: Store, table: str, target: str | None = None) -> dict[str, str]:
+    """Columns that are no input of a model unless somebody chooses them (role "feature"), and why: "names rows",
+    or "same rows" when they were summarised from the rows that the target was summarised from."""
+    roles = store.table_entry(table)["roles"]
+    target = target or next((c for c, r in roles.items() if r == "target"), None)
+    columns = [*table_types(store, table), *derived_columns(store, table)]
+    out = {c: "names rows" for c in columns if names_rows(c)}
+    if recipe := table_meta(store, table)["options"].get("combine"):
+        from .combine import summarised_together
+
+        out |= dict.fromkeys(summarised_together(recipe, target, columns), "same rows")
+    return {c: why for c, why in out.items() if c != target and c not in roles}
+
+
+def known_before(store: Store, table: str, target: str) -> list[str]:
+    """Columns of which somebody said that they are known before the outcome."""
+    said = store.table_entry(table).get("known_before", {})
+    return said.get("columns", []) if said.get("target") == target else []
+
+
+def set_known_before(store: Store, table: str, columns: list[str], revision: int | None = None) -> dict:
+    """Remember that these columns are known before the outcome, so that nobody is asked again."""
+    target = next((c for c, r in store.table_entry(table)["roles"].items() if r == "target"), None)
+    if target is None:
+        raise PipelineError("Choose the target column first: the column you want to predict.", "no_target")
+    _check_columns(columns, {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")})
+    known = list(dict.fromkeys([*known_before(store, table, target), *columns]))
+    store.update(
+        lambda m: m["tables"][table].update(known_before={"target": target, "columns": known}), revision
+    )
+    return {"known_before": known}
 
 
 def outdated(store: Store, table: str, seen: frozenset[str] = frozenset()) -> list[str]:

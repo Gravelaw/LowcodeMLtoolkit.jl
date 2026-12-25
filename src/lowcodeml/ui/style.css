@@ -875,6 +875,15 @@ section,
   gap: 12px;
   padding-block: 14px 16px;
 }
+.strip.alone {
+  display: block;
+  padding-block: 8px;
+}
+/* What one run did otherwise than another, below its name. */
+.differs {
+  display: block;
+  min-width: 22ch;
+}
 .strip-words {
   display: flex;
   flex-wrap: wrap;
@@ -892,6 +901,9 @@ section,
 }
 .next a {
   font-weight: 600;
+}
+.alone .next {
+  margin: 0;
 }
 .strip-bar {
   display: flex;

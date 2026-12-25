@@ -265,10 +265,13 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         )
         keep += ("task", "test_exposed", "table", "strategy", "device", "notes", "best_trial")
         out = []
-        for run in training.list_runs(workspace.store(project)):
+        store = workspace.store(project)
+        for run in training.list_runs(store):
             out.append(
                 {k: run[k] for k in keep}
                 | {"trials": len(run["trials"]), "features": len(run["spec"]["features"])}
+                | {"settings": _settings(run), "left_out": run.get("left_out", [])}
+                | {"suspects": _suspects(store, run), "inputs": list(run["spec"].get("inputs", {}))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
         return out
@@ -282,6 +285,10 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "folder": str(store.path / "runs" / found["id"]),
             "split_info": training.get_split(store, found["split"]) if found["split"] else None,
             "rows_deleted": data.rows_deleted(store, found),
+            "suspects": _suspects(store, found),
+            "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
+            if found["table"] in store.manifest()["tables"]
+            else [],
         }
 
     @app.get("/api/projects/{project}/models")
@@ -325,7 +332,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {"upload": key, "name": name, "bytes": size}
 
     @app.post("/api/projects/{project}/jobs", status_code=202)
-    def start(project: str, kind: str = Body(), params: dict = Body(default={})) -> dict:
+    def start(
+        project: str, kind: str = Body(), params: dict = Body(default={}), title: str | None = Body(None)
+    ) -> dict:
         store = workspace.store(project)
         if kind not in BACKGROUND:
             raise PipelineError(f"Unknown job '{kind}'.", "not_found")
@@ -336,7 +345,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError("Choose a table of this project.")
         if kind == "import":
             params = _import_source(workspace, store, dict(params))
-        return runner.submit(store, kind, params)
+        return runner.submit(store, kind, params, title)
 
     @app.get("/api/projects/{project}/jobs")
     def jobs(project: str) -> list[dict]:
@@ -408,8 +417,27 @@ def _table(store: Store, name: str) -> dict:
         "steps": entry["steps"],
         "prep": entry.get("prep", {}),
         "derived": data.derived_columns(store, name),
+        "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
     }
+
+
+def _settings(run: dict) -> dict:
+    """What can differ between two runs on the same rows."""
+    spec = run["spec"]
+    names = ("features", "params", "prep", "threshold", "log_target", "seed")
+    return {k: spec.get(k) for k in names}
+
+
+def _suspects(store: Store, run: dict) -> list[dict]:
+    """Inputs of a run that may give the answer away and that nobody has vouched for. `out`: the table leaves the
+    column out now, so only this run still has it."""
+    found, tables = run.get("suspects") or [], store.manifest()["tables"]
+    if not found or run["table"] not in tables:
+        return [{**s, "out": False} for s in found]
+    known = data.known_before(store, run["table"], run["spec"]["target"])
+    roles = tables[run["table"]]["roles"]
+    return [{**s, "out": roles.get(s["column"]) == "ignore"} for s in found if s["column"] not in known]
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:

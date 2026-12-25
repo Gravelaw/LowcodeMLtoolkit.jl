@@ -9,7 +9,7 @@ const PURPOSE = { classification: "an outcome or a category", regression: "a num
 const OTHER_JOBS = { id: "tells rows apart", group: "keeps rows together", time: "gives the order in time" };
 /** Findings that make a column a bad input, worst first: [what is wrong, what to think about]. */
 const DOUBTS = {
-  answer: ["may give away the answer", "Would you know this before the outcome? If not, leave it out: scores look great now and the model fails later."],
+  answer: ["may give away the answer", ""],
   id: ["tells rows apart, yet goes with the answer", "The order of the rows may give the answer away."],
   identifier: ["different in almost every row", "There is nothing to learn that also holds for new rows."],
   constant: ["the same in every row", "There is nothing to learn from it."],
@@ -18,7 +18,20 @@ const DOUBTS = {
 
 export const targetOf = (info) => Object.keys(info.roles).find((c) => info.roles[c] === "target");
 /** The columns a model learns from when nobody says otherwise. `feature_choice` in training.py does the same. */
-export const inputsOf = (info) => [...Object.keys(info.types), ...info.derived].filter((c) => info.roles[c] === "feature" || (!info.roles[c] && info.types[c] !== "text"));
+export const inputsOf = (info) => [...Object.keys(info.types), ...info.derived].filter((c) => info.roles[c] === "feature" || (!info.roles[c] && info.types[c] !== "text" && !info.left_out[c]));
+/** Why a column is no input by itself. The reasons come from `left_out` in data.py. */
+const LEFT_OUT = { "names rows": "names the rows", "same rows": "worked out from the same rows as the answer" };
+
+/**
+ * Columns that may give the answer away, each as a question with two answers. found: [{column, evidence}];
+ * yes and no: what to do with a list of columns.
+ */
+export function leakQuestions(goal, found, yes, no) {
+  const ask = (columns, why) => h("li", null, h("div", null, h("b", null, `Do you know ${brief(columns)} before ${goal}?`), h("small", null, `${why} If you only learn it afterwards, scores look great now and the model fails later.`)),
+    h("div", { class: "tools" }, button("Yes, I know it before", () => yes(columns), "", { "data-does": "answer", "aria-label": `Yes, I know ${brief(columns)} before` }), button("No, leave it out", () => no(columns), "", { "aria-label": `No, leave ${brief(columns)} out` })));
+  if (found.length <= 4) return found.map((f) => ask([f.column], f.evidence));
+  return [ask(found.map((f) => f.column), `Such as ${found[0].column}: ${found[0].evidence}`)];
+}
 
 /** `at`: "target", "inputs" or "rows", the step to begin with. */
 export function targetDialog(app, name, at = "target") {
@@ -132,19 +145,20 @@ export function targetDialog(app, name, at = "target") {
     const usable = all.filter((c) => c !== goal && !OTHER_JOBS[info.roles[c]]), jobs = all.filter((c) => OTHER_JOBS[info.roles[c]]);
     const { node: stage, say } = progress();
     body.replaceChildren(stage);
-    let facts = new Map(), doubts = [], codes = [];
+    let facts = new Map(), doubts = [], codes = [], leaks = [];
     const seen = await factsOf(app, name, say);
     if (!here()) return;
     say("");
     if (seen) {
       facts = new Map(seen.columns.map((f) => [f.name, f]));
       codes = seen.maybe_codes.filter((c) => info.types[c]);
+      leaks = [...new Map(seen.warnings.filter((w) => w.kind === "answer" && usable.includes(w.column)).map((w) => [w.column, w])).values()];
       doubts = Object.keys(DOUBTS).map((kind) => [kind, [...new Set(seen.warnings.filter((w) => w.kind === kind && usable.includes(w.column)).map((w) => w.column))]]).filter(([, columns]) => columns.length);
     }
     const doubt = new Map(doubts.toReversed().flatMap(([kind, columns]) => columns.map((c) => [c, DOUBTS[kind][0]])));
     const note = (c) => {
       const f = facts.get(c);
-      return [doubt.get(c), info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
+      return [doubt.get(c), LEFT_OUT[info.left_out[c]], info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
     };
     const now = new Set(inputsOf(info)), count = h("b", null), found = h("ul", { class: "found" });
     const picker = picking("Columns to learn from", usable, usable.filter((c) => now.has(c)), note, () => show());
@@ -161,15 +175,22 @@ export function targetDialog(app, name, at = "target") {
     /** Only what differs, so that columns nobody touched stay automatic. */
     const change = () => {
       const chosen = new Set(picker.chosen);
-      return Object.fromEntries(usable.filter((c) => chosen.has(c) !== now.has(c)).map((c) => [c, !chosen.has(c) ? "ignore" : info.types[c] === "text" ? "feature" : null]));
+      return Object.fromEntries(usable.filter((c) => chosen.has(c) !== now.has(c)).map((c) => [c, !chosen.has(c) ? "ignore" : info.types[c] === "text" || info.left_out[c] ? "feature" : null]));
     };
     const line = (text, why, tool) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tool));
     function show() {
       const chosen = new Set(picker.chosen);
       count.textContent = `Learn from ${num(chosen.size)} of ${plural(usable.length, "column")}`;
       next.disabled = !chosen.size;
-      const left = doubts.map(([kind, columns]) => [kind, columns.filter((c) => chosen.has(c))]).filter(([, columns]) => columns.length);
-      found.replaceChildren(...left.map(([kind, columns]) => line(`${brief(columns)}: ${DOUBTS[kind][0]}`, DOUBTS[kind][1], button(columns.length > 1 ? `Leave these ${columns.length} out` : "Leave it out", () => picker.set(picker.chosen.filter((c) => !columns.includes(c))), "", { "aria-label": `Leave out ${brief(columns)}` }))),
+      const apart = usable.filter((c) => info.left_out[c] === "same rows" && !chosen.has(c)), asked = leaks.filter((w) => chosen.has(w.column));
+      const without = (columns) => picker.set(picker.chosen.filter((c) => !columns.includes(c)));
+      const left = doubts.filter(([kind]) => kind !== "answer").map(([kind, columns]) => [kind, columns.filter((c) => chosen.has(c))]).filter(([, columns]) => columns.length);
+      found.replaceChildren(...leakQuestions(goal, asked, async (columns) => {
+        await save("known_before", { columns });
+        leaks = leaks.filter((w) => !columns.includes(w.column));
+        for (const c of columns) doubt.delete(c);
+        picker.set(picker.chosen);
+      }, without), ...(apart.length ? [line(`${brief(apart)}: not ticked`, `Worked out from the same rows as ${goal}. For a new row you will have neither.`)] : []), ...left.map(([kind, columns]) => line(`${brief(columns)}: ${DOUBTS[kind][0]}`, DOUBTS[kind][1], button(columns.length > 1 ? `Leave these ${columns.length} out` : "Leave it out", () => without(columns), "", { "aria-label": `Leave out ${brief(columns)}` }))),
         ...(codes.length ? [line(`${plural(codes.length, "column")} may hold codes: ${brief(codes)}`, "Whole numbers with few different values. A model reads them as amounts, so 3 is more than 2. That is wrong when 1, 2 and 3 stand for names.", button("Choose which are codes…", () => labels(body, codes, facts, async () => roles(change()))))] : []));
       found.hidden = !found.children.length;
     }

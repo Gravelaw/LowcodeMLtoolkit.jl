@@ -1,5 +1,5 @@
 // Deploy: use a model on new rows, watch for drift, and move versions in and out of production.
-import { blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
+import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
 import { liveSection } from "./pages-live.js";
 import { metricName, person, remember } from "./pages-model.js";
@@ -21,21 +21,30 @@ export async function deployPage(app) {
 // ---- left: predict or check
 
 function useForm(app, options, model, result, ahead) {
-  const names = Object.keys(app.view.tables), isRun = model.startsWith("run:"), learned = app.view.split?.table;
-  const rows = select(names, (ahead && learned) || (names.findLast((n) => n !== learned) ?? names[0]));
+  const { tables } = app.view, names = Object.keys(tables), isRun = model.startsWith("run:"), { run, inputs } = sourceOf(app, model), learned = run?.table ?? app.view.split?.table;
+  const lacks = (n) => inputs.filter((c) => !(c in tables[n].types)), fits = names.filter((n) => !lacks(n).length);
+  // Rows that the model has not learned from come first. A table that lacks its columns cannot be used at all.
+  const first = (ahead && fits.includes(learned) ? learned : null) ?? fits.findLast((n) => n !== learned) ?? "", about = (n) => (lacks(n).length ? `${n} (misses ${plural(lacks(n).length, "column")})` : n === learned && !ahead ? `${n} (it learned from this one)` : n);
+  const rows = select([...(first ? [] : [["", fits.length || !names.length ? "Choose a table" : "No table has its columns"]]), ...names.map((n) => [n, about(n)])], first);
+  rows.required = true;
+  for (const option of rows.options) option.disabled = option.value !== "" && lacks(option.value).length > 0;
   const jobs = { predict: predictForm, drift: driftForm };
   const holder = h("div");
   const show = (job) => holder.replaceChildren(jobs[job](app, model, rows, result, ahead));
   const job = (key, text, off) => tick(text, h("input", { type: "radio", name: "job", checked: key === "predict", disabled: off, onchange: () => show(key) }));
   show("predict");
-  return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m }))), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : names.length < 2 && "Add the file with new rows on the Data page."),
+  return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m }))), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : !first && ["Add the file with new rows on the ", h("a", { href: app.address("data") }, "Data page"), "."]),
     h("fieldset", { "aria-label": "What to do" }, job("predict", ahead ? "Forecast" : "Predict"), job("drift", `${ahead ? "Check the accuracy on newer rows" : "Compare with the training rows"}${isRun ? " (register the run first)" : ahead ? "" : " (drift)"}`, isRun)), holder];
 }
 
+const runOf = (app, id) => [...app.view.runs, ...app.view.patterns].find((r) => r.id === id);
 /** What a run or a registered version does. */
-function taskOf(app, model) {
-  if (model.startsWith("run:")) return [...app.view.runs, ...app.view.patterns].find((r) => r.id === model.slice(4)).task;
-  return versionOf(app, model).task;
+const taskOf = (app, model) => (model.startsWith("run:") ? runOf(app, model.slice(4)) : versionOf(app, model)).task;
+/** The run behind a model, and the columns it needs. */
+function sourceOf(app, model) {
+  if (model.startsWith("run:")) return { run: runOf(app, model.slice(4)), inputs: runOf(app, model.slice(4)).inputs ?? [] };
+  const version = versionOf(app, model);
+  return { run: runOf(app, version.run), inputs: Object.keys(version.inputs) };
 }
 function versionOf(app, model) {
   const [name, version] = model.split("@"), { production, versions } = app.view.models.find((m) => m.name === name);
@@ -43,23 +52,34 @@ function versionOf(app, model) {
 }
 
 function predictForm(app, model, rows, result, ahead) {
-  const names = Object.keys(app.view.tables), contract = select([["", "Standard columns"], ...names.map((n) => [n, `Same as "${n}"`])], ""), file = input("predictions.csv", { required: true });
+  const names = Object.keys(app.view.tables), contract = select([["", "Standard columns"], ...names.map((n) => [n, `Same as "${n}"`])], ""), file = input("", { required: true });
+  // The name says what is in the file, so that the next one does not take its place. It follows the choice of rows until somebody types one.
+  let typed = false;
+  const [title, version] = model.split("@"), about = model.startsWith("run:") ? `run-${model.slice(4)}` : `${title}-${version ?? app.view.models.find((m) => m.name === title).production}`;
+  const suggest = () => { if (!typed) file.value = `${rows.value || "rows"}-${about}.csv`.replace(/[^\p{L}\p{N}._-]+/gu, "_").replace(/^\.+/, ""); };
+  file.addEventListener("input", () => (typed = file.value !== ""));
+  rows.onchange = suggest;
+  suggest();
   const task = taskOf(app, model), found = { clustering: "How well it fits", anomaly: "The score" }[task], choice = found ?? (task === "classification" && "The chance");
   const output = select([["label", "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), live = !model.startsWith("run:") && checkbox(false), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
   return form(ahead ? "Forecast" : "Predict", async (say) => {
+    if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
     const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
     if (!r) return;
     if (live && live.checked) app.liveChanged?.();
-    const name = file.value, chart = ahead ? await futureChart(app, source, rows.value) : null;
+    const name = r.path.split(/[\\/]/).at(-1), chart = ahead ? await futureChart(app, source, rows.value) : null;
     result.replaceChildren(section(ahead ? `${num(r.rows)} forecast values from ${rows.value}` : `${num(r.rows)} predictions for ${rows.value}`, button("Download", async () => save(await blob(`${app.home()}/exports/${url(name)}`), name), "main"),
-      h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it."), chart, r.warnings?.length > 0 && notice("warn", "Read before you use them:", list(r.warnings))));
+      !chart && r.notes.length > 0 && notice("warn", "Read before you use them:", list(r.notes)),
+      h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name."), chart,
+      !chart && r.first && table(r.columns.map((key) => ({ key, num: typeof r.first[0]?.[key] === "number", sort: true, ...(r.first.every((x) => Number.isInteger(x[key])) ? { render: (x) => String(x[key]) } : {}) })), r.first, { label: r.rows > r.first.length ? `The first ${r.first.length} rows` : "All rows" })));
   }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ."), task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
 }
 
 function driftForm(app, model, rows, result, ahead) {
   const minimum = input(1000, { type: "number", min: 50 });
   return form(ahead ? "Check" : "Compare", async (say) => {
+    if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
     const r = await app.run("drift", { model, source: rows.value, min_rows: Number(minimum.value) }, "Compare with the training rows", { say });
     if (!r) return;
     if (r.status === "too few rows") return result.replaceChildren(notice("warn", r.message));
@@ -79,26 +99,40 @@ function driftForm(app, model, rows, result, ahead) {
 
 function versionTable(app, m) {
   const score = (scores, v) => (scores ? `${metricName(v.metric)} ${num(scores[v.metric])}` : "not done");
-  return section(`Versions of ${m.name}`, m.versions.length > 1 && m.production ? button("Roll back…", () => rollBack(app, m)) : null, table([
+  const last = m.live_since, waived = last?.waived ?? [];
+  return section(`Versions of ${m.name}`, m.back_to ? button("Roll back…", () => rollBack(app, m)) : null, table([
     { key: "version", label: "Version", render: (v) => (v.production ? h("b", null, `${v.version}, in production`) : String(v.version)) },
-    { key: "do", label: "", render: (v) => (v.production ? "" : button("Promote…", () => promote(app, m.name, v.version), "text", { "aria-label": `Promote ${m.name} version ${v.version}` })) },
+    { key: "do", label: "", render: (v) => (v.production ? "" : button("Promote…", () => promote(app, m, v.version), "text", { "aria-label": `Promote ${m.name} version ${v.version}` })) },
     { key: "label", label: "Model", wrap: true }, { key: "run", label: "Run", render: (v) => h("a", { href: app.runAddress(app.view.patterns.find((r) => r.id === v.run) ?? { id: v.run }) }, v.run) },
     { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => (["clustering", "anomaly"].includes(v.task) ? "no target" : score(v.test, v)) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
-  ], m.versions.toReversed()));
+  ], m.versions.toReversed()),
+  h("p", null, last ? `Version ${last.version} ${last.event === "model rolled back" ? "was put back" : "went live"} on ${when(last.time)} by ${last.by}: “${last.reason.replace(/\.$/, "")}”.` : "No version is in production yet.",
+    waived.length > 0 && h("span", { class: "warn" }, ` ${plural(waived.length, "check")} failed and ${waived.length === 1 ? "was" : "were"} set aside: ${waived.join(", ")}.`), last && [" ", h("a", { href: app.address("project") }, "Log")]));
 }
 
-async function promote(app, name, version) {
-  const gates = await app.act("gates", { name, version }), failed = gates.filter((g) => !g.passed), blocked = failed.some((g) => !g.waivable);
+/** Do what was decided in a dialog. When production changed since the page was drawn, the page shows it behind the message. */
+async function decide(app, action, params) {
+  try {
+    return await app.act(action, params);
+  } catch (error) {
+    if (error.code === "changed") app.reload();
+    throw error;
+  }
+}
+const RESTART = "Services that are already running keep their version until they are restarted.";
+
+async function promote(app, m, version) {
+  const { name } = m, gates = await app.act("gates", { name, version }), failed = gates.filter((g) => !g.passed), blocked = failed.some((g) => !g.waivable);
   const by = person(), reason = h("textarea", { rows: 2, required: true }), waive = checkbox(false, { required: true });
   const { close } = dialog(`Promote ${name} version ${version}`, [
     table([{ key: "gate", label: "Check" }, { key: "passed", label: "Result", render: (g) => h("span", { class: g.passed ? "" : "bad" }, g.passed ? "passed" : "failed") }, { key: "detail", label: "Evidence", wrap: true }], gates),
     blocked ? notice("bad", "This version cannot be promoted. A failed check here cannot be set aside.") : form("Promote", async () => {
       remember(by);
-      await app.act("promote", { name, version, by: by.value, reason: reason.value, waive: failed.length > 0 });
+      await decide(app, "promote", { name, version, by: by.value, reason: reason.value, waive: failed.length > 0, expected: m.production ?? 0 });
       close();
       toast(`${name} version ${version} is in production.`);
       app.reload();
-    }, field("Your name", by), field("Reason", reason, "Written to the audit log."), failed.length > 0 && tick(`Promote although ${plural(failed.length, "check")} failed. This is recorded.`, waive)),
+    }, h("p", null, `${m.production ? `Production goes from ${m.production} to ${version}. ${RESTART}` : `Version ${version} is the first one in production.`}`), field("Your name", by), field("Reason", reason, "Written to the audit log."), failed.length > 0 && tick(`Promote although ${plural(failed.length, "check")} failed. This is recorded.`, waive)),
   ], [closer("Cancel")]);
 }
 
@@ -106,17 +140,17 @@ function rollBack(app, model) {
   const by = person(), reason = h("textarea", { rows: 2, required: true });
   const { close } = dialog(`Roll back ${model.name}`, form("Roll back", async () => {
     remember(by);
-    const r = await app.act("rollback", { name: model.name, by: by.value, reason: reason.value });
+    const r = await decide(app, "rollback", { name: model.name, by: by.value, reason: reason.value, expected: model.production });
     close();
     toast(`Version ${r.production} is in production again.`);
     app.reload();
-  }, h("p", null, "Puts the version back that was in production before this one, after checking its files."), field("Your name", by), field("Reason", reason)), [closer("Cancel")]);
+  }, h("p", null, `Production goes from ${model.production} back to ${model.back_to}, after a check of its files. ${RESTART}`), field("Your name", by), field("Reason", reason)), [closer("Cancel")]);
 }
 
 // ---- right: commands for other places
 
 function elsewhere(app, model, ahead) {
-  const inside = `-p "${app.view.folder}"`, isRun = model.startsWith("run:"), which = isRun ? `--run ${model.slice(4)}` : `--model "${model}"`, own = !isRun && versionOf(app, model).runs_project_code ? " --allow-code" : "", today = new Date().toISOString().slice(0, 10), watched = isRun ? "" : " With --watch, its use shows up under “In use” above.";
+  const inside = `-p "${app.view.folder}"`, isRun = model.startsWith("run:"), which = isRun ? `--run ${model.slice(4)}` : `--model "${model}"`, own = !isRun && versionOf(app, model).runs_project_code ? " --allow-code" : "", today = new Date().toISOString().slice(0, 10), watched = isRun ? "" : " With --watch, its use shows up under “Record of use” above.";
   const ways = {
     schedule: ["On a schedule", `ithax-ml score ${inside} ${which} --in new.csv --out predictions.csv --run-key ${today}${isRun ? "" : " --watch"}`, `Scores a file once per key, checks the model first and writes a manifest beside the output.${watched}`],
     ...(isRun ? {} : {
@@ -133,5 +167,5 @@ function elsewhere(app, model, ahead) {
   };
   const way = select(Object.entries(ways).map(([k, [words]]) => [k, words]), "schedule", show, { "aria-label": "Where to run it", style: { width: "auto" } });
   show("schedule");
-  return section("Run it elsewhere", way, about, text, h("p", null, button("Copy command", () => copyText(text.textContent), "text")));
+  return fold("Run it elsewhere", h("p", null, way), about, text, h("p", null, button("Copy command", () => copyText(text.textContent), "text")));
 }

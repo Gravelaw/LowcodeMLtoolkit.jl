@@ -182,3 +182,20 @@ def test_lineage_uses_the_recorded_run(split, csv, tmp_path):
     sidecar.write_text(json.dumps({**json.loads(sidecar.read_text()), "run_id": "0002", "model_version": 1}))
     found = reg.lineage(split.store, tmp_path / "out.csv")
     assert (found["run"]["id"], found["model_version"]) == ("0002", 1)
+
+
+def test_a_decision_about_another_version_changes_nothing(model):
+    """Two people look at version 3. The second one must not roll back what the first one just put there."""
+    with pytest.raises(PipelineError, match="Nothing is live, not 1"):
+        model.promote("churn", 1, waive=True, expected=1, **WHO)
+    model.promote("churn", 1, waive=True, expected=0, **WHO)
+    assert model.models()[0]["back_to"] is None  # so the workbench offers no way back
+    model.register(1, "churn")
+    model.promote("churn", 2, waive=True, expected=1, **WHO)
+    shown = model.models()[0]
+    assert (shown["back_to"], shown["live_since"]["version"], shown["live_since"]["by"]) == (1, 2, "dana")
+    assert "restarted" in model.rollback("churn", expected=2, **WHO)["note"]
+    with pytest.raises(PipelineError, match="Production is now version 1, not 2") as refused:
+        model.rollback("churn", expected=2, **WHO)
+    assert refused.value.code == "changed"
+    assert model.models()[0]["production"] == 1

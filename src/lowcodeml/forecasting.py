@@ -168,7 +168,7 @@ def train(
     progress,
 ) -> dict:
     """Test one setting or each in `trials` on every window, then learn from all development periods."""
-    from .training import PeakMemory, _beats, _code_sha, environment, get_run
+    from .training import PeakMemory, _beats, _code_sha, environment, get_run, score_words
 
     started, clock = now(), time.perf_counter()
     metric = metric or "mae"
@@ -248,7 +248,8 @@ def train(
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
-        notes.append("This model is not better than repeating the last season.")
+        said = score_words(metric, spec)
+        notes.append(f"By {said}, this model is not better than repeating the last season.")
     if (growth := _growth(panel)) and not log_target and model not in ("baseline", "last_value"):
         notes.append(
             f"The level became {growth:.1f} times as high over this history. If it grows by a percentage, swings "

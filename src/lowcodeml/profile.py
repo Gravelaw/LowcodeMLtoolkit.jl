@@ -46,7 +46,9 @@ def profile(
     out = {"table": table, **scope, "columns": facts, "target": target, "warnings": []}
     if target and target in schema:
         progress(f"Comparing the columns with {target}")
-        out["warnings"] = leakage_warnings(store, lf, schema, target, roles, scope["total"], scoring_table)
+        out["warnings"] = leakage_warnings(
+            store, lf, schema, target, roles, scope["total"], scoring_table, table
+        )
         out["target_relation"] = _relations(lf, schema, target, scope["total"])
     out["warnings"] += _shape_warnings(facts, roles, scope["total"])
     task = store.manifest()["task"]
@@ -270,19 +272,52 @@ def _relations(lf: pl.LazyFrame, schema: pl.Schema, target: str, total: int) -> 
     return sorted(out, key=lambda r: -r["strength"])
 
 
-def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None) -> list[dict]:
+def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None, table=None) -> list[dict]:
     """Columns that may contain the answer, with the evidence. Nothing is removed automatically."""
     names = [c for c in schema if c not in (ROW, target) and roles.get(c) != "ignore"]
-    df = _sampled(lf, [ROW, target, *names], total).drop_nulls(target)
+    df = _sampled(lf, [target, *names], total).drop_nulls(target)
     if df.height < 30:
         return []
+    known = tables.known_before(store, table, target) if table else []
+    found = [
+        w
+        for w in answer_warnings(df, target, names, roles)
+        if w["kind"] != "answer" or w["column"] not in known
+    ]
+    if scoring_table:
+        found += _scoring_differences(store, lf, schema, names, scoring_table)
+    return found
+
+
+def suspects(df: pl.DataFrame, target: str, names: list[str]) -> list[dict]:
+    """The inputs of a model that may give the answer away, with the evidence, from the rows it learns from."""
+    if df.height > SAMPLE:
+        df = df.gather_every(df.height // SAMPLE)
+    df = df.drop_nulls(target)
+    if df.height < 30:
+        return []
+    found = {
+        w["column"]: w["evidence"] for w in answer_warnings(df, target, names, {}) if w["kind"] == "answer"
+    }
+    return [{"column": c, "evidence": e} for c, e in found.items()]
+
+
+def answer_warnings(df: pl.DataFrame, target: str, names: list[str], roles: dict) -> list[dict]:
     goal, found = _target_numbers(df[target]), []
     if np.ptp(goal, axis=0).max() == 0:
         return []
     two = df[target].n_unique() == 2
 
+    numeric_goal = core._is_numeric(df[target].dtype) and df[target].n_unique() > 20
+    outcome = None if numeric_goal else df[target].cast(pl.String).replace(_YES_NO)
+
     def warn(column: str, kind: str, evidence: str) -> None:
         found.append({"column": column, "kind": kind, "evidence": evidence})
+
+    def single(name: str) -> None:
+        said = found and found[-1]["column"] == name
+        if outcome is not None and not said and (text := _single_values(df[name], outcome, len(names))):
+            warn(name, "answer", text)
 
     for name in names:
         column = df[name]
@@ -296,6 +331,7 @@ def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None
             )
             continue
         if present.sum() < 30:
+            single(name)
             continue
         if core._is_numeric(column.dtype):
             link = _strength(core._as_float(column.filter(present)), goal[present])
@@ -327,12 +363,58 @@ def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None
                     / pairs.height
                 )
                 usual = pairs["y"].value_counts()["count"].max() / pairs.height
-                numeric_goal = core._is_numeric(df[target].dtype) and df[target].n_unique() > 20
                 if not numeric_goal and best > 0.98 and best - usual > 0.02:
                     warn(name, "answer", f"Its value alone predicts the target for {best:.1%} of rows.")
-    if scoring_table:
-        found += _scoring_differences(store, lf, schema, names, scoring_table)
+        single(name)
     return found
+
+
+_YES_NO = {"true": "yes", "false": "no"}
+
+
+def _single_values(column: pl.Series, outcome: pl.Series, columns: int) -> str | None:
+    """Values that always go with one outcome, in words, or None. A value counts when it covers at least 20 rows and
+    1% of them, and when chance would hardly ever do this in any of the columns.
+
+    A column can give the answer away in a few of its values only, such as "Death" as the reason why a study ended,
+    while the others say nothing. "Blank" and "filled in" are looked at as values too."""
+    values = column.cast(pl.String).replace(_YES_NO) if column.dtype == pl.Boolean else column.cast(pl.String)
+    filled = values.is_not_null()
+    pairs = pl.DataFrame({"value": values, "outcome": outcome})
+    share = dict(outcome.value_counts(normalize=True).iter_rows())
+    enough = max(20, 0.01 * len(outcome))
+    kept = pairs.with_columns(pl.when(pl.len().over("value") >= enough).then("value").alias("value"))
+    groups = [((f'the {n:,} rows with "{v}"'), n, o) for v, n, o in _pure(kept.drop_nulls("value"), "value")]
+    if filled.any() and not filled.all():
+        words = {True: "rows where it is filled in", False: "rows where it is blank"}
+        halves = pairs.with_columns(filled.alias("value"))
+        # A value that says it already needs no second sentence about the same rows.
+        groups = [
+            *((f"the {n:,} {words[v]}", n, o) for v, n, o in _pure(halves, "value") if n >= enough),
+            *groups,
+        ]
+    found = [g for g in groups if share[g[2]] ** g[1] * columns < 1e-6]
+    if not found:
+        return None
+    first = found[0]
+    text = f"All {first[0].removeprefix('the ')} are {first[2]}"
+    same = [g for g in found[1:] if g[2] == first[2] and "where it is" not in first[0]]
+    if same:
+        text += f", and so are {same[0][0]}"
+    return text + "."
+
+
+def _pure(pairs: pl.DataFrame, by: str) -> list[tuple]:
+    """The values that only occur with one outcome: (value, rows, outcome), the most rows first."""
+    each = pairs.group_by(by).agg(
+        pl.len().alias("n"), pl.col("outcome").n_unique().alias("k"), pl.first("outcome")
+    )
+    return (
+        each.filter(pl.col("k") == 1)
+        .sort(["n", by], descending=[True, False])
+        .select(by, "n", "outcome")
+        .rows()
+    )
 
 
 def _scoring_differences(store, lf, schema, names, scoring_table) -> list[dict]:
@@ -372,7 +454,11 @@ def _shape_warnings(facts: list[dict], roles: dict, total: int) -> list[dict]:
         elif role == "id" and f["unique"] < f["count"]:
             text = f"{f['count'] - f['unique']:,} rows repeat an id. Rows about the same thing should stay together."
             found.append({"column": f["name"], "kind": "repeated id", "evidence": text})
-        elif role == "feature" and f["kind"] == "category" and f["unique"] > 0.9 * total:
+        elif (
+            role == "feature"
+            and f["unique"] > 0.9 * total
+            and (f["kind"] == "category" or (f["type"] == "integer" and tables.names_rows(f["name"])))
+        ):
             found.append(
                 {"column": f["name"], "kind": "identifier", "evidence": "Almost every row has its own value."}
             )

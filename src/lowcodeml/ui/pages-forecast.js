@@ -1,7 +1,8 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, plural, rowsGone, section, select, table, tick, when } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { exportRun, register, scoreTest, trained } from "./pages-model.js";
+import { countFits, exportRun, inPlainWords, register, scoreTest, trained } from "./pages-model.js";
+import { testRowsNext } from "./strip.js";
 import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
 
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
@@ -73,12 +74,14 @@ export function forecastTrainForm(app, now, old) {
   };
   const first = all[spec?.model] ? spec.model : "ets", model = choice("Model", Object.entries(all).map((m) => modelPick(m, WHY)), first, show), { settings } = now;
   show(first);
-  return [h("h2", null, "New forecast"), old && h("small", null, `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
+  const parts = [h("h2", null, "New forecast"), old && h("small", null, `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
-      const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, `Train ${all[model.value].label}`, { say, at: app.address("model"), words: trained });
+      const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
       if (run) app.go("model", { run: run.id, reuse: 1 }, trained(run));
     }, model.node, holder, metric.node, tick("Work with the logarithm (when swings grow with the level)", log), fold("More", field("Name of this run", name), field("Seed", seed)))];
+  countFits(parts.at(-1), settings.folds, () => read().grid ?? {});
+  return parts;
 }
 
 // ---- one run
@@ -118,13 +121,14 @@ export function forecastDetail(app, run, metric) {
     const title = "Which series are hard", hard = curves.series.toSorted((a, b) => b.mase - a.mase);
     parts.push([title, chart({ title, tableFirst: hard.length > 25, keep: keep(title, "Average error per series, in units of its usual change."), svg: bars(title, hard.slice(0, 25).map((r) => ({ label: r.series, value: r.mase })), { format: (v) => num(v, 3) }), data: { columns: [{ key: "series", label: "Series", sort: true }, T("mase", metricName("mase"), { sort: true }), T("wape", metricName("wape"), { sort: true, render: (r) => pct(r.wape) }), T("mae", metricName("mae"), { sort: true }), T("rows", "Values")], rows: hard }, note: `Error divided by how much each series usually changes, so sizes can be compared. Below 1 means smaller than that.${curves.series_total > hard.length ? ` The ${hard.length} largest of ${num(curves.series_total)} series.` : ""}` })]);
   }
-  return h("section", null,
+  return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
-      !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), rows.evaluations.length ? "" : "main"), button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run)),
+      !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), button("Export…", () => exportRun(app, run)),
       h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Forecast"), h("a", { href: app.address("model", { run: run.id, reuse: 1 }) }, "Reuse settings"))),
+    h("p", { class: "lead" }, inPlainWords(run)),
     rowsGone(run),
     run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)),
-    mine && h("div", { class: "form" }, h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}. This is what to expect on new data.${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),
+    mine && h("div", { class: "form" }, h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), T("validation", "Validation", { render: (r) => num(r.validation) })], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })))),
     h("div", { class: "form" }, h("h3", null, "Forecast against what happened"), windows,
       h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. `, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}. ` : "",

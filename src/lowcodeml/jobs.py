@@ -38,7 +38,16 @@ def get_job(store: Store, job_id: str) -> dict:
 def list_jobs(store: Store, limit: int = 50) -> list[dict]:
     jobs = [get_job(store, p.name) for p in (store.path / "jobs").iterdir() if (p / "status.json").is_file()]
     jobs.sort(key=lambda j: j["created"], reverse=True)
-    return [{k: v for k, v in j.items() if k != "result"} for j in jobs[:limit]]
+    return [_brief(j) for j in jobs[:limit]]
+
+
+def _brief(job: dict) -> dict:
+    """A job without its result, but with the run it made, for a link."""
+    out = {k: v for k, v in job.items() if k != "result"}
+    result = job.get("result")
+    if job["kind"] in ("train", "final_evaluation") and isinstance(result, dict):
+        out["run"] = result.get("id") or result.get("run")
+    return out
 
 
 def busy_elsewhere(store: Store) -> dict | None:
@@ -61,11 +70,14 @@ class JobRunner:
         self._running: dict[str, subprocess.Popen] = {}
         threading.Thread(target=self._loop, daemon=True).start()
 
-    def submit(self, store: Store, kind: str, params: dict) -> dict:
+    def submit(self, store: Store, kind: str, params: dict, title: str | None = None) -> dict:
         job_id = uuid.uuid4().hex[:12]
         folder = store.path / "jobs" / job_id
         folder.mkdir(parents=True)
-        write_json(folder / "request.json", {"kind": kind, "params": params, "created": _precise_now()})
+        named = {"title": title[:200]} if title else {}  # what the person who started it calls it
+        write_json(
+            folder / "request.json", {"kind": kind, "params": params, "created": _precise_now(), **named}
+        )
         # The workbench and an assistant can work on one project at once. Each must know whose job is waiting.
         owner = {"owner": os.getpid(), "owner_started": psutil.Process().create_time()}
         write_json(folder / "status.json", {"state": "queued", "stage": "Waiting", "share": None, **owner})

@@ -152,6 +152,8 @@ _RUN_PARTS = [
     "device",
     "seconds",
     "notes",
+    "left_out",
+    "suspects",
 ]
 _RUN_CUT = ("result.map", "result.scores", "explanation.rows")
 _CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level")
@@ -690,6 +692,13 @@ def _projects_and_data(app: Server) -> None:
         accept_blanks: Annotated[
             bool, Field(description="Turn values that do not fit the new type into blanks. Ask the user")
         ] = False,
+        known_before: Annotated[
+            list[str] | None,
+            Field(
+                description="Columns under 'suspects' of a run that the user says are known before the outcome. "
+                "Ask the user. For one that is not, set the role ignore"
+            ),
+        ] = None,
     ) -> dict:
         """Say what columns hold and what they are for. The result lists all types and roles."""
         store = app.store(project)
@@ -698,6 +707,8 @@ def _projects_and_data(app: Server) -> None:
             out |= app.act(project, "types", table=table, types=types, accept_blanks=accept_blanks)
         if roles:
             run_action(store, "roles", {"table": table, "roles": roles})
+        if known_before:
+            out |= app.act(project, "known_before", table=table, columns=known_before)
         return out | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
 
     @app.tool("Suggest cleaning", reads=True)
@@ -1465,11 +1476,15 @@ def _operations(app: Server) -> None:
             raise ToolError(f"No model named '{name}'.")
         return found
 
+    # What was in production when the user was asked. If that changes before they answer, they agreed to something else.
+    seen: dict[tuple[str, str], int] = {}
+
     def may_promote(
         project: str, name: str, version: int, reason: str, waive: bool, ctx: Context
     ) -> Elicit[Approval]:
         store = app.store(project)
         current = live(store, name)["production"]
+        seen[project, name] = current or 0
         failed = [g for g in registry.gates(store, name, version) if not g["passed"]]
         if failed and (not waive or any(not g["waivable"] for g in failed)):
             raise ToolError(
@@ -1502,14 +1517,19 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """Make a version the production version. The user is asked first. Run check_model before."""
         by = approved(answer)
-        return app.act(
-            project, "promote", name=name, version=version, by=by, reason=one_line(reason), waive=waive
-        )
+        options = {
+            "by": by,
+            "reason": one_line(reason),
+            "waive": waive,
+            "expected": seen.get((project, name)),
+        }
+        return app.act(project, "promote", name=name, version=version, **options)
 
     def may_roll_back(project: str, name: str, reason: str, to: int | None, ctx: Context) -> Elicit[Approval]:
         store = app.store(project)
         current = live(store, name)["production"]
-        target = f"version {to}" if to else "the version that was live before"
+        seen[project, name] = current or 0
+        target = f"version {to or live(store, name)['back_to'] or 'before'}"
         question = (
             f"Return the model '{name}' in '{project}' to {target}? Version {current} is live now. "
             f"The assistant's reason: {one_line(reason)}"
@@ -1527,7 +1547,8 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """Take the live version back to an earlier one. The user is asked first."""
         by = approved(answer)
-        return app.act(project, "rollback", name=name, by=by, reason=one_line(reason), to=to)
+        options = {"by": by, "reason": one_line(reason), "to": to, "expected": seen.get((project, name))}
+        return app.act(project, "rollback", name=name, **options)
 
     @app.tool("Check for drift", reads=True)
     async def check_drift(

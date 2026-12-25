@@ -7,7 +7,7 @@ export async function spacePage(app) {
   const about = h("p", null, `This project takes up ${size(found.project)}. The disk has ${size(found.disk_free)} free.`);
   if (!found.items.length) return h("section", null, lead, about, h("p", null, "Every file is in use by a table. When you remove a table, or change its types or steps, the files left behind are listed here."));
 
-  const safe = found.items.filter((i) => i.safe), kept = found.items.filter((i) => !i.safe);
+  const safe = found.items.filter((i) => i.safe), gone = found.items.filter((i) => i.kind === "live"), kept = found.items.filter((i) => !i.safe && i.kind !== "live");
   const picked = new Set(safe.map((i) => i.id)), bar = h("div", { class: "row" });
   const draw = () => {
     const chosen = found.items.filter((i) => picked.has(i.id));
@@ -24,6 +24,7 @@ export async function spacePage(app) {
   return h("div", { class: "says" }, h("section", null, lead, about),
     safe.length > 0 && section("Safe to delete", null, h("p", null, "Copies the app made from your data. They can be made again."), items(safe, "Safe to delete")),
     kept.length > 0 && section("Think before you delete", null, h("p", null, "Imported data of tables you removed or replaced, and rows that runs still use. To get them back you would have to import the file again. Your own original file is never touched."), items(kept, "Think before you delete")),
+    gone.length > 0 && section("Cannot be made again", null, h("p", null, "What a model was asked and answered while it was watched, and the outcomes you added. No file holds this a second time."), items(gone, "Cannot be made again")),
     bar);
 }
 
