@@ -62,7 +62,7 @@ def find_groups(
     """Put similar rows together. Without `groups`, 2 to 10 are tried and the clearest number is used.
 
     `metric` says what clear means: silhouette, davies_bouldin, calinski_harabasz, or for a mixture bic."""
-    allowed = [*CLEAR, *(["bic"] if method == "mixture" else [])]
+    allowed = [*CLEAR, *(["bic"] if method == "gaussian_mixture" else [])]
     if metric is not None and metric not in allowed:
         raise PipelineError(f"Unknown metric '{metric}' for {method}. Use one of: {', '.join(allowed)}.")
     if metric is not None and groups is not None:
@@ -239,7 +239,7 @@ def _find(
     with PeakMemory() as memory:
         trials, usual, chosen_by = [], None, None
         if task == "clustering" and params["groups"] is None:
-            chosen_by = metric or ("bic" if method == "mixture" else "silhouette")
+            chosen_by = metric or ("bic" if method == "gaussian_mixture" else "silhouette")
             trials = _try_numbers(df, spec, chosen_by, progress)
             spec["params"] = {"groups": next(t["groups"] for t in trials if t["chosen"])}
         progress("Learning from all rows", None)

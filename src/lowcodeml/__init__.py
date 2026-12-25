@@ -189,7 +189,7 @@ class Project:
         return time_pattern(self.store, table, value, time, **options)
 
     def find_groups(self, table: str, groups: int | None = None, **options: Any) -> dict:
-        """Put similar rows together. Options: method, features, prep, seed. The result scores like a run."""
+        """Put similar rows together. Options: method, metric, features, prep, seed. The result scores like a run."""
         from .patterns import find_groups
 
         return find_groups(self.store, table, groups, **options)
@@ -234,6 +234,30 @@ class Project:
         from .training import train
 
         return train(self.store, model, grid=grid, **options)
+
+    def metrics(self) -> dict:
+        """Your own scores, by name."""
+        from .scores import own_metrics
+
+        return own_metrics(self.store)
+
+    def add_metric(self, name: str, *, allow_code: bool = False, **definition: Any) -> dict:
+        """Make a score to choose and compare models by, and work it out for the runs there are.
+
+        Give one of: `costs`, such as {"missed": 5, "false_alarm": 1}; `formula`, such as
+        "mean(abs(actual - predicted))"; `function`, the name of a function in the project's metrics.py. With
+        the last two, `better` is "lower" or "higher". `uses="chances"` gives a function chances instead of
+        answers. `allow_code` says that you have read metrics.py and let it run on this computer.
+        """
+        from .scores import add_metric, metric_code
+
+        allow = metric_code(self.store)["sha256"] if allow_code else None
+        return add_metric(self.store, name, allow=allow, **definition)
+
+    def remove_metric(self, name: str) -> dict:
+        from .scores import remove_metric
+
+        return remove_metric(self.store, name)
 
     def runs(self) -> list[dict]:
         from .training import list_runs

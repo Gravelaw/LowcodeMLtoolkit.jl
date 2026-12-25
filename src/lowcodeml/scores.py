@@ -112,6 +112,10 @@ def list_metrics(store: Store) -> dict:
     out = {}
     for name, one in own.items():
         entry = {**one, "id": digest(one), "fits": kind is not None and _fits(one, kind, classes)}
+        # What the workbench needs to suggest a setting and to offer the best threshold.
+        entry["aims"] = aims(name, one)
+        asked = {"task": "classification", "classes": ["no", "yes"], "metrics": {name: one}}
+        entry["by_threshold"] = one["for"] == "yes_no" and core.uses_threshold(name, asked)
         if one["kind"] == "python":
             entry["ready"] = code["allowed"] and one["function"] in code["functions"]
             entry["id"] = digest({**one, "sha256": code["sha256"]})

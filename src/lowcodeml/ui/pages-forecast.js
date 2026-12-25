@@ -1,7 +1,8 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { button, checkbox, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, picks, plural, rowsGone, section, select, table, tick, when } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { exportRun, metricName, register, scoreTest } from "./pages-model.js";
+import { exportRun, register, scoreTest } from "./pages-model.js";
+import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
 
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
 const GAPS = [["missing", "Unknown"], ["zero", "Zero: nothing happened"]];
@@ -28,6 +29,7 @@ export function forecastSplitForm(app, name, info, done) {
 
 // ---- training
 
+const WORDS = { cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", ...GOAL };
 const WHY = {
   baseline: "The simplest forecast. Always scored next to the others.", last_value: "Tomorrow is like today.", ets: "Follows level, trend and season. A good first model.",
   ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.",
@@ -35,17 +37,23 @@ const WHY = {
 
 export function forecastTrainForm(app, now, old) {
   const all = app.info.forecasters, spec = old?.spec, holder = h("div", { class: "form" });
-  const metric = select(app.info.metrics.forecasting.map((m) => [m, metricName(m)]), old?.metric ?? "mae"), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" }), log = checkbox(spec?.log_target);
-  const words = { trend: "Trend", season: "Season", lags: "Past values to use (0: automatic)" };
+  let boxes = {};
+  const metric = chooseBy(app, app.info.metrics.forecasting, app.query.choose ?? old?.metric ?? "mae", { model: () => ({
+    can: (aim) => Boolean(boxes.objective) && ["absolute", "quantile"].includes(aim.objective), has: (aim) => Object.entries(aim).every(([p, v]) => boxes[p]?.value === String(v)),
+    use: (aim) => { for (const [p, v] of Object.entries(aim)) { boxes[p].value = v; boxes[p].dispatchEvent(new Event("change", { bubbles: true })); } },
+  }) });
+  const name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" }), log = checkbox(spec?.log_target);
+  const words = { trend: "Trend", season: "Season", lags: "Past values to use (0: automatic)", objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)" };
   let read = () => ({});
   const show = (key) => {
-    const boxes = Object.entries(all[key].params).map(([p, standard]) => {
+    const list = Object.entries(all[key].params), choices = all[key].choices ?? {};
+    const rows = list.map(([p, standard]) => {
       const value = key === spec?.model ? spec.params[p] ?? standard : standard;
-      return [p, p === "device" ? select([["cpu", "CPU"], ["auto", "GPU for large tables, else CPU"], ["cuda", "GPU"]], value) : typeof standard === "string" ? select(AUTO, value) : input(value), typeof standard === "string"];
+      return [p, choices[p] ? select(choices[p].map((c) => [c, WORDS[c] ?? c]), value) : typeof standard === "string" ? select(AUTO, value) : input(value), typeof standard === "string"];
     });
     read = () => {
       const params = {}, grid = {};
-      for (const [p, box, words_] of boxes) {
+      for (const [p, box, words_] of rows) {
         const values = box.value.split(",").map((v) => (words_ ? v : v.trim() === "" ? NaN : Number(v)));
         if (values.some((v) => Number.isNaN(v))) throw new Error(`"${box.value}" is not a number.`);
         if (values.length > 1) grid[p] = values;
@@ -53,7 +61,13 @@ export function forecastTrainForm(app, now, old) {
       }
       return { params, grid: Object.keys(grid).length ? grid : null };
     };
-    holder.replaceChildren(...(boxes.length ? [h("div", { class: "two" }, boxes.map(([p, box]) => field(words[p] ?? p, box))), LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination.")].filter(Boolean) : []));
+    boxes = Object.fromEntries(rows);
+    const fields = Object.fromEntries(rows.map(([p, box]) => [p, field(words[p] ?? p, box)])), aim = boxes.objective;
+    const level = () => { if (aim) fields.quantile.hidden = aim.value !== "quantile"; };
+    aim?.addEventListener("change", level);
+    level();
+    metric.say();
+    holder.replaceChildren(...(rows.length ? [h("div", { class: "two" }, rows.map(([p, box]) => fields[p])), LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination.")].filter(Boolean) : []));
   };
   const first = all[spec?.model] ? spec.model : "ets", model = picks("Model", "model", Object.entries(all).map((m) => modelPick(m, WHY)), first, show), { settings } = now;
   show(first);
@@ -62,7 +76,7 @@ export function forecastTrainForm(app, now, old) {
     form("Train", async (say) => {
       const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, `Train ${all[model.value].label}`, { say, at: app.address("model") });
       if (run) app.go("model", { run: run.id, reuse: 1 });
-    }, model.node, holder, field("Choose by", metric), tick("Work with the logarithm (when swings grow with the level)", log), fold("More", field("Name of this run", name), field("Seed", seed)))];
+    }, model.node, holder, metric.node, tick("Work with the logarithm (when swings grow with the level)", log), fold("More", field("Name of this run", name), field("Seed", seed)))];
 }
 
 // ---- one run
@@ -111,8 +125,10 @@ export function forecastDetail(app, run, metric) {
     mine && h("div", { class: "form" }, h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}. This is what to expect on new data.${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), T("validation", "Validation", { render: (r) => num(r.validation) })], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })))),
     h("div", { class: "form" }, h("h3", null, "Forecast against what happened"), windows,
-      h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. `, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}.` : "")),
+      h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. `, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}. ` : "",
+        curves.level?.share != null && run.spec.params.objective === "quantile" && `The forecast aims for the value that ${pct(run.spec.params.quantile, 0)} of the real ones stay below. In validation it was ${pct(curves.level.share, 0)}.`)),
     h("div", { class: "pair" }, parts.map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), what))),
+    allScores(run, "Repeating the last season"),
     why.gain && fold("Every past value and calendar column", table([{ key: "feature", label: "Column" }, T("share", "Share of the gain", { sort: true, render: (g) => pct(g.share) })], why.gain)),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, T("coefficient", "Coefficient", { sort: true })], why.coefficients)),
     run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([T("trial", "#"), ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), T("mean", metricName(run.metric), { sort: true }), T("sd", "±")], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),

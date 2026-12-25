@@ -34,6 +34,7 @@ from .portable import (
     AUTO_PREP,
     DEFAULT_PREP,
     FUNCTIONS,
+    LABEL_SCORES,
     MODELS,
     PATTERNS,
     SCORE_FUNCTIONS,
@@ -181,6 +182,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "metrics": scores.METRICS,
             "group_metrics": patterns.CLEAR,
             "suits": scores.SUITS,
+            "label_scores": sorted(LABEL_SCORES),
             "score_functions": sorted(SCORE_FUNCTIONS),
             "models": {
                 name: {"choices": {}}
@@ -255,7 +257,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             out.append(
                 {k: run[k] for k in keep}
                 | {"trials": len(run["trials"]), "features": len(run["spec"]["features"])}
-                | {"own": {n: digest(m) for n, m in (run["spec"].get("metrics") or {}).items()}}
+                | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
         return out
 

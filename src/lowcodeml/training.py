@@ -1143,13 +1143,13 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
         raise PipelineError(
             f"'{metric}' was worked out with different definitions for these runs. Score them again first: open the "
             "score on the Model page, or use: ithax-ml metric score",
-            "stale",
+            "not_scored",
         )
     if any(metric not in r["summary"] for r in runs) and metric in scores.own_metrics(store):
         lacking = ", ".join(r["id"] for r in runs if metric not in r["summary"])
         raise PipelineError(
             f"Not every run has the score '{metric}' yet: {lacking}. Work it out with: ithax-ml metric score",
-            "stale",
+            "not_scored",
         )
     comparable = len({r["split_checksum"] for r in runs}) == 1 and len({r["split"] for r in runs}) == 1
     split = get_split(store, first["split"])
