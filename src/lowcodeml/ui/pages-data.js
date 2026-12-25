@@ -72,7 +72,7 @@ function made(app, name, info, blanks) {
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${made ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, made && button("Update this table", update)),
       info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => fileDetails(app, name, info), "text")),
     h("div", { class: "part" }, step(2, "Clean"), blanks,
-      info.steps.length ? h("ol", null, info.steps.map((step, i) => h("li", null, h("span", { class: "mono" }, describeStep(step)), h("div", { class: "tools" },
+      info.steps.length ? h("ol", null, info.steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), h("div", { class: "tools" },
         i > 0 && button("Up", () => move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
         i < info.steps.length - 1 && button("Down", () => move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
         button("Remove", () => attempt(info.steps.filter((_, n) => n !== i)), "text", { "aria-label": `Remove step ${i + 1}` })))))
