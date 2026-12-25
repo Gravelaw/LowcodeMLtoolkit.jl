@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
+from . import data as tables
 from . import portable as core
 from .portable import FOLD, ROW, PipelineError
 from .project import Store
@@ -48,7 +49,7 @@ def preview(
         "prep": core.check_prep(training.prep_settings(prep), chosen),
     }
     df = pl.read_parquet(
-        store.path / "splits" / split["id"] / "dev.parquet",
+        tables.split_file(store, split["id"], "dev"),
         columns=[ROW, FOLD, split["target"], *chosen],
         glob=False,
     )

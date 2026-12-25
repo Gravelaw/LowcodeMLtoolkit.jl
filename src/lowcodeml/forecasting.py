@@ -134,7 +134,7 @@ def _panel(store: Store, split: dict) -> dict:
     """The development periods. Periods without any row at their end still count as time that passed."""
     settings = split["settings"]
     columns = [settings["time"], split["target"], *filter(None, [settings["group"]])]
-    df = pl.read_parquet(store.path / "splits" / split["id"] / "dev.parquet", columns=columns, glob=False)
+    df = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=columns, glob=False)
     end = settings["last"] - (settings["horizon"] if settings["test_size"] else 0)
     return pf.reach(pf.build_panel(df, settings, split["target"]), end, settings)
 
@@ -288,7 +288,7 @@ def _check_history(store: Store, split: dict, spec: dict, panel: dict, code: byt
     """Prove that raw rows lead to the history the model learned from, as they must when it is used."""
     from .training import raw_inputs
 
-    rows = pl.read_parquet(store.path / "splits" / split["id"] / "dev.parquet", columns=[ROW], glob=False)
+    rows = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=[ROW], glob=False)
     problem = "they give another history"
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
         steps = Path(folder) / "steps.py"
@@ -462,9 +462,11 @@ def test_forecast(store: Store, split: dict, fitted: dict) -> dict:
     """Forecast the locked periods from the development periods, then compare. Opens the test rows."""
     settings = split["settings"]
     history = _panel(store, split)
-    folder = store.path / "splits" / split["id"]
     columns = [settings["time"], split["target"], *filter(None, [settings["group"]])]
-    parts = [pl.read_parquet(folder / f"{p}.parquet", columns=columns, glob=False) for p in ("dev", "test")]
+    parts = [
+        pl.read_parquet(tables.split_file(store, split["id"], p), columns=columns, glob=False)
+        for p in ("dev", "test")
+    ]
     whole = pf.reach(pf.build_panel(pl.concat(parts), settings, split["target"]), settings["last"], settings)
     places = [whole["names"].index(n) for n in history["names"]]
     actual = whole["y"][places][:, -settings["horizon"] :]

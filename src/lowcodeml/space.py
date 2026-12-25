@@ -1,0 +1,258 @@
+"""What can be deleted to free disk space, what would be lost, and deleting it.
+
+Removing a table only takes it off the list of the project. Its files stay until someone deletes them here.
+The small records (`meta.json`, `split.json`) are never deleted: the origin of a model and the looks at its
+test rows can be shown for good. Importing the same file again brings its rows back.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import shutil
+import time
+import uuid
+from pathlib import Path
+
+from . import data, registry, training
+from . import portable as core
+from .jobs import busy_elsewhere
+from .portable import PipelineError
+from .project import Store, file_lock, read_json, replace
+
+ABANDONED = 24 * 3600  # seconds after which an unfinished file in .tmp belongs to nobody
+RECORDS = {"meta.json", "split.json"}
+
+
+def disk_space(store: Store) -> dict:
+    """What the project takes up, and which parts of it no table uses any more, largest first.
+
+    `safe` items can be made again. The others hold the only copy in the project of an imported file, or rows
+    that a run still needs; `loses` says what would stop working."""
+    found = [{k: v for k, v in item.items() if k != "paths"} for item in _unused(store)]
+    return {
+        "items": found,
+        "can_be_freed": sum(i["bytes"] for i in found),
+        "project": _size(store.path),
+        "disk_free": shutil.disk_usage(store.path).free,
+    }
+
+
+def free_space(store: Store, items: list[str], accept_losses: bool = False) -> dict:
+    """Delete items of `disk_space` for good. Items that runs still need are refused unless `accept_losses`."""
+    if not items:
+        raise PipelineError("Choose what to delete.", "usage")
+    if job := busy_elsewhere(store):
+        raise PipelineError(
+            f"Something is still running in this project ({job['kind'].replace('_', ' ')}). "
+            "Wait until it is done, then try again.",
+            "locked",
+        )
+    trash = store.path / ".tmp" / f"trash-{uuid.uuid4().hex}"
+    trash.mkdir(parents=True)
+    # Imports put their files in place under the same lock, so what is unused here stays unused until it is gone.
+    with file_lock(store.path / ".lock"):
+        known = {i["id"]: i for i in _unused(store)}
+        chosen = [known[i] for i in dict.fromkeys(items) if i in known]
+        if len(chosen) < len(set(items)):
+            _drop(trash)
+            raise PipelineError("The list has changed since you opened it. Look at it again.", "stale")
+        needed = [i for i in chosen if i["loses"]]
+        if needed and not accept_losses:
+            _drop(trash)
+            raise PipelineError(
+                "Runs still need some of this. " + " ".join(f"{i['title']}: {i['loses']}" for i in needed),
+                "needed",
+            )
+        moved, blocked = 0, []
+        for item in chosen:
+            for path in item["paths"]:
+                size = _size(path)
+                try:
+                    replace(path, trash / uuid.uuid4().hex)
+                    moved += size
+                except FileNotFoundError:
+                    continue
+                except OSError:  # Windows does not let go of a file that another program reads
+                    blocked.append(item["title"])
+                    break
+    _drop(trash)
+    freed = moved - (_size(trash) if trash.exists() else 0)
+    if moved:
+        store.audit(
+            "disk space freed",
+            deleted=[i["title"] for i in chosen if i["title"] not in blocked],
+            bytes=freed,
+            runs=sorted({r for i in chosen for r in i["runs"]}),
+        )
+    elif blocked:
+        raise PipelineError(
+            f"Nothing was deleted, because another program has these files open: {', '.join(blocked)}. "
+            "Close it and try again.",
+            "file_open",
+        )
+    return {"freed": freed, "deleted": [i["id"] for i in chosen], "still_open": blocked}
+
+
+# ---- finding what is unused
+
+
+def _unused(store: Store) -> list[dict]:
+    manifest = store.manifest()
+    live = {entry["snapshot"] for entry in manifest["tables"].values()}
+    active = manifest.get("active_split", {}).get("id")
+    runs = training.list_runs(store)
+    splits = [read_json(p) for p in sorted((store.path / "splits").glob("*/split.json"))]
+    names = _names(store)
+    found = []
+    for record in sorted((store.path / "data").glob("*/meta.json")):
+        folder = record.parent
+        if folder.name in live:
+            continue
+        meta = read_json(record)
+        mine = [s for s in splits if s["snapshot"] == folder.name]
+        paths = [*_files(folder), *(f for s in mine for f in _files(store.path / "splits" / s["id"]))]
+        name = names.get((meta["source"]["sha256"], meta["rows"]))
+        old = name in manifest["tables"]
+        found.append(
+            {
+                "id": f"data:{folder.name}",
+                "kind": "table",
+                "title": f"{'Earlier rows of ' if old else ''}{name or meta['source']['name']}",
+                "about": f"{'Replaced' if old else 'Removed'} table, {meta['rows']:,} rows from "
+                f"{meta['source']['name']}" + (", with its test rows" if mine else ""),
+                "paths": paths,
+                "runs": [r["id"] for r in runs if r["snapshot"] == folder.name],
+                "exports": False,
+            }
+        )
+    for split in splits:
+        if split["snapshot"] in live and split["id"] != active:
+            found.append(
+                {
+                    "id": f"split:{split['id']}",
+                    "kind": "split",
+                    "title": f"Old split of {split['table']} ({split['id'][:8]})",
+                    "about": f"{split['rows']['dev']:,} rows to learn from and {split['rows']['test']:,} test rows, "
+                    "copied for a split that is no longer in use",
+                    "paths": _files(store.path / "splits" / split["id"]),
+                    # Groups and unusual rows are read from the imported file, not from the split.
+                    "runs": [
+                        r["id"]
+                        for r in runs
+                        if r["split"] == split["id"] and r["task"] not in core.PATTERN_TASKS
+                    ],
+                    "exports": True,
+                }
+            )
+    found.append(
+        {
+            "id": "copies",
+            "kind": "copies",
+            "title": "Old working copies",
+            "about": "Copies of your tables from before you changed their types or steps",
+            "paths": _old_copies(store, manifest),
+            "runs": [],
+        }
+    )
+    found.append(
+        {
+            "id": "unfinished",
+            "kind": "unfinished",
+            "title": "Unfinished files",
+            "about": "Left behind by an import or a job that was stopped",
+            "paths": _abandoned(store),
+            "runs": [],
+        }
+    )
+    for item in found:
+        item["bytes"] = sum(map(_size, item["paths"]))
+        item["models"] = _models(store, item["runs"]) if item["runs"] else []
+        item["loses"] = _losses(item, item.pop("exports", True))
+        # Everything but an import can be made again from the import and the settings.
+        item["safe"] = item["kind"] != "table" and not item["runs"]
+    return sorted((i for i in found if i["paths"]), key=lambda i: -i["bytes"])
+
+
+def _losses(item: dict, exports: bool) -> str | None:
+    """What will no longer work, in one or two sentences."""
+    if not item["runs"]:
+        return None
+    many = len(item["runs"]) > 1
+    lost = ["explained from its own rows", "scored on the test rows", "registered as a model"]
+    if not exports:
+        lost.append("exported")
+    text = (
+        f"{'Runs' if many else 'Run'} {', '.join(item['runs'])} {'keep their' if many else 'keeps its'} scores and "
+        f"can still predict, but can no longer be {', '.join(lost[:-1])} or {lost[-1]}."
+    )
+    if item["models"]:
+        text += f" Registered models keep working: {', '.join(item['models'])}."
+    return text
+
+
+def _models(store: Store, runs: list[str]) -> list[str]:
+    return [
+        f"{m['name']}@{v['version']}"
+        for m in registry.list_models(store)
+        for v in m["versions"]
+        if v["run"] in runs
+    ]
+
+
+def _names(store: Store) -> dict[tuple, str]:
+    """The last name each imported file had as a table, from the log."""
+    return {
+        (e["sha256"], e.get("rows")): e["table"]
+        for e in store.audit_log()
+        if e["event"] in ("table imported", "table made with SQL")
+    }
+
+
+def _files(folder: Path) -> list[Path]:
+    return sorted(p for p in folder.iterdir() if p.is_file() and p.name not in RECORDS)
+
+
+def _old_copies(store: Store, manifest: dict) -> list[Path]:
+    """Typed copies that no table uses. The list of steps next to a copy goes first: without it, a copy
+    counts as not made yet."""
+    current: dict[str, set[str]] = {}
+    for table, entry in manifest["tables"].items():
+        current.setdefault(entry["snapshot"], set()).add(data.view_file(store, table, entry["steps"]).stem)
+    old = [
+        path
+        for snapshot, stems in current.items()
+        for path in (store.path / "data" / snapshot).glob("view-*")
+        if path.stem not in stems
+    ]
+    return sorted(old, key=lambda p: (p.suffix != ".json", p.name))
+
+
+def _abandoned(store: Store) -> list[Path]:
+    folder, limit = store.path / ".tmp", time.time() - ABANDONED
+    if not folder.is_dir():
+        return []
+    return [
+        p
+        for p in sorted(folder.iterdir())
+        if max((_touched(f) for f in [p, *p.rglob("*")]), default=0) < limit
+    ]
+
+
+def _touched(path: Path) -> float:
+    try:
+        return path.lstat().st_mtime
+    except OSError:  # gone in the meantime, so someone is working there
+        return time.time()
+
+
+def _size(path: Path) -> int:
+    total = 0
+    for file in [path] if path.is_file() else path.rglob("*"):
+        with contextlib.suppress(OSError):  # a file may vanish while we look
+            total += file.lstat().st_size if file.is_file() else 0
+    return total
+
+
+def _drop(folder: Path) -> None:
+    """What cannot be deleted now is offered again later, as an unfinished file."""
+    shutil.rmtree(folder, ignore_errors=True)

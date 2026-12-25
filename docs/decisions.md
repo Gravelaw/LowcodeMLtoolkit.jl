@@ -67,6 +67,9 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 61 | Opening or unlocking test rows, changing the live model, and removing or replacing a table need the user's yes in a form. Without a form the tool refuses and names the command. | An assistant can be misled by text inside a data file. A "confirm" argument would let it say yes for the user. | A confirm argument; trusting that every app asks first | MCP work |
 | 62 | MCP is an extra, not part of the normal install | It brings 16 packages that nobody else needs | A standard dependency; our own code for the protocol | MCP work |
 | 63 | An assistant adds to the report by naming a question. The numbers are computed again. | Invented numbers must not reach a report | Letting it write findings as text | Follows from the rule that numbers come from a computation |
+| 64 | Removing a table and deleting its files are two steps. Deleting lists the size and what each run would lose, and asks. | Runs need the rows behind them, and a 700 MB file is not gone by accident | Deleting with the table; cleaning up on its own after some days | Owner asked to free disk space |
+| 65 | Copies that can be made again are listed apart from imports, and only the first are ticked | Nothing is lost with the first. The second may be the only copy the user still has. | One list | Owner asked how old and changed data is stored |
+| 66 | The small records of an import and a split are never deleted | The origin of a model and the count of looks at its test rows must survive. The same file and split bring the rows back. | Deleting whole folders | Disk space work |
 
 ## Dropped from the old project
 

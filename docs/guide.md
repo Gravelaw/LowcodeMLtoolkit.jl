@@ -122,6 +122,18 @@ p.steps(
 
 Write a column name with spaces as `[Total due]`.
 
+**Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. Removing a table keeps its files, because runs may need them. On the Data page, *Disk space* lists what no table uses any more.
+
+```python
+p.disk_space()["items"]  # size, and what would be lost
+p.free_space(["copies"])  # by id
+```
+
+- *Safe to delete* are copies that can be made again. *Think before you delete* are imports, and rows that runs still need. Your own original file is never touched.
+- A run whose rows are deleted keeps its scores and can still predict. Registered models keep working.
+- To bring the rows back, import the same file and set the same test rows aside.
+- On the command line: `lowcodeml space`, then `lowcodeml space --safe` or `--delete ID`.
+
 ## Statistician
 
 Each result holds the question, the method, the estimate with a 95% interval, an effect size, the exact p-value, the row counts, the checks, one plain sentence and code to repeat it with SciPy or statsmodels.

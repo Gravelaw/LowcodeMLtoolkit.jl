@@ -251,6 +251,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             **found,
             "folder": str(store.path / "runs" / found["id"]),
             "split_info": training.get_split(store, found["split"]) if found["split"] else None,
+            "rows_deleted": data.rows_deleted(store, found),
         }
 
     @app.get("/api/projects/{project}/models")
