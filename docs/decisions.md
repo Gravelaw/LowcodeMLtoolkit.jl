@@ -97,6 +97,10 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 91 | Groups and unusual rows as inputs are a preparation step, learned in every fold | A saved table of groups was learned from all rows, so validation rows had a say in it | Adding the columns to the table once | Council, chosen by the owner |
 | 92 | They have a preparation of their own in which every column counts alike, and leave out sentences | The groups are the same for every kind of model, and thousands of word columns would drown the rest | Using the columns as the model sees them | Council |
 | 93 | Preparation settings go in the same grid as model settings, with `prep.` before the name | One list of trials on the same folds, one limit and one chart | A second search with a budget of its own | Council, chosen by the owner |
+| 94 | The look "Studio": a dark menu at the side with the pages and tables, results on light panels, an icon beside the main actions | The owner found the screens too plain, and picked this from three clickable mockups on 2026-12-25 | "Journey", a colour per page; "Calm workbench", three panes | Owner |
+| 95 | Gold is kept for what is predicted, blanks and the test rows | A colour that always means the same is read faster than a label | Gold as a second accent | Design |
+| 96 | The font (Hanken Grotesk, Open Font License) and the icons are files in the package | The workbench works offline, and its content policy allows no other address | A font service; an icon library | Design |
+| 97 | The kind of model and the question on Explore are cards with a line of explanation, not a list that opens | A beginner sees all choices, and why to take one, without opening anything | A select box | Design |
 
 ## Dropped from the old project
 

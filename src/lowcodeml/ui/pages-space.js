@@ -3,10 +3,9 @@ import { button, checkbox, closer, dialog, form, h, list, notice, plural, sectio
 
 export async function spacePage(app) {
   const found = await app.act("disk_space");
-  const back = h("p", null, h("a", { href: app.address("data") }, "Back to the tables"));
   const lead = h("p", { class: "lead" }, found.items.length ? `${size(found.can_be_freed)} can be freed` : "Nothing to clean up");
   const about = h("p", null, `This project takes up ${size(found.project)}. The disk has ${size(found.disk_free)} free.`);
-  if (!found.items.length) return h("div", { class: "says" }, back, lead, about, h("p", null, "Every file is in use by a table. When you remove a table, or change its types or steps, the files left behind are listed here."));
+  if (!found.items.length) return h("section", null, lead, about, h("p", null, "Every file is in use by a table. When you remove a table, or change its types or steps, the files left behind are listed here."));
 
   const safe = found.items.filter((i) => i.safe), kept = found.items.filter((i) => !i.safe);
   const picked = new Set(safe.map((i) => i.id)), bar = h("div", { class: "row" });
@@ -22,7 +21,7 @@ export async function spacePage(app) {
     { key: "bytes", label: "Size", num: true, render: (i) => size(i.bytes) },
   ], rows, { label });
   draw();
-  return h("div", { class: "form" }, back, lead, about,
+  return h("div", { class: "says" }, h("section", null, lead, about),
     safe.length > 0 && section("Safe to delete", null, h("p", null, "Copies the app made from your data. They can be made again."), items(safe, "Safe to delete")),
     kept.length > 0 && section("Think before you delete", null, h("p", null, "Imported data of tables you removed or replaced, and rows that runs still use. To get them back you would have to import the file again. Your own original file is never touched."), items(kept, "Think before you delete")),
     bar);

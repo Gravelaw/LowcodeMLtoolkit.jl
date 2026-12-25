@@ -1,16 +1,16 @@
 // Report: the results someone chose to keep, a comment on each, and one HTML file to send.
-import { button, del, field, fold, form, get, h, input, num, plural, put, save, section, split, table, toast, url } from "./core.js";
+import { button, del, empty, field, fold, form, get, h, input, num, plural, put, save, section, split, table, toast, url } from "./core.js";
 import { describeStep } from "./pages-clean.js";
 
 const imageOf = (f) => h("img", { alt: `Chart: ${f.title}`, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(f.image)}`, style: { width: "100%", "max-width": "640px" } });
 
 export async function reportPage(app) {
   const findings = await get(`${app.home()}/findings`);
-  if (!findings.length) return { title: "Report", quiet: true, body: h("p", null, "Press “Add to report” on a chart or a test in ", h("a", { href: app.address("explore") }, "Explore"), " to keep it here.") };
+  if (!findings.length) return { title: "Report", body: empty("Your report is empty", h("p", null, "Press “Add to report” on a chart or a test in ", h("a", { href: app.address("explore") }, "Explore"), " to keep it here.")) };
   const title = input(`${app.id}: findings`), summary = h("textarea", { rows: 5 });
   return {
     title: "Report",
-    quiet: true,
+    about: "The results you kept, with your comments, as one file to send.",
     body: split(form("Save as HTML", async () => {
       const tests = await app.act("test_log", {});
       save(new Blob([buildReport(app, title.value, summary.value, await get(`${app.home()}/findings`), tests)], { type: "text/html" }), `${title.value.replace(/[^\w -]+/g, "").trim() || "report"}.html`);

@@ -187,14 +187,14 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="demo").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    field("Model").select_option("neural_network")
+    page.get_by_role("radio", name="Neural network").check()
     field("units").fill("8")
     field("max_epochs").fill("20")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
     expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
 
-    field("Model").select_option("stack")
+    page.get_by_role("radio", name="Stack of several models").check()
     page.get_by_label("Gradient-boosted trees (LightGBM)", exact=True).uncheck()
     page.get_by_label("Support vector machine", exact=True).check()
     page.get_by_text("Settings: Random forest", exact=True).click()
@@ -323,7 +323,7 @@ def test_preparations_are_tried_and_groups_become_inputs(page, workbench, tmp_pa
     page.goto(workbench)
     page.get_by_role("link", name="shop").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    page.locator('label.field:has(> span:text-is("Model")) > select').select_option("logistic")
+    page.get_by_role("radio", name="Logistic regression").check()
     page.get_by_text("Preparation", exact=True).click()
     page.get_by_label("Tell the model how unusual").check()
     page.get_by_text("Try other preparations too").click()
@@ -651,13 +651,13 @@ def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
     expect(page.get_by_role("link", name="keep").first).to_be_visible()
     page.goto(f"{base}#/keep/model")
 
-    field("Model").select_option("random_forest")
+    page.get_by_role("radio", name="Random forest").check()
     field("n_estimators").fill("37")
     page.get_by_text("Preparation", exact=True).click()
     field("Extreme numbers").select_option("iqr")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
-    expect(field("Model")).to_have_value("random_forest")
+    expect(page.get_by_role("radio", name="Random forest")).to_be_checked()
     expect(field("n_estimators")).to_have_value("37")
     page.get_by_text("Preparation", exact=True).click()
     expect(field("Extreme numbers")).to_have_value("iqr")
@@ -732,3 +732,42 @@ def test_a_model_in_use(page, tmp_path, workbench, csv):
     expect(page.get_by_text("400 outcomes added.")).to_be_visible()
     expect(page.get_by_text("Where outcomes are known")).to_be_visible()
     expect(page.get_by_role("figure", name="Expected and real share")).to_be_visible()
+
+
+def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv):
+    """The font comes from the app itself, the colours stay as chosen, and no page is wider than the screen."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "fit", task="classification")
+    p.add(csv)
+    p.add(csv, name="people_again")
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    p.train("logistic")
+    page.goto(workbench)
+    page.get_by_role("link", name="fit").first.click()
+    tables = page.get_by_role("navigation", name="Tables")
+    tables.get_by_role("link", name="people_again").click()
+    expect(page.get_by_role("heading", name="people_again", level=1)).to_be_visible()
+    expect(tables.get_by_role("link", name="people_again")).to_have_attribute("aria-current", "page")
+    assert page.evaluate("[...document.fonts].some((f) => f.status === 'loaded')")
+
+    page.get_by_role("button", name="Dark colours").click()
+    page.reload()
+    expect(page.get_by_role("button", name="Light colours")).to_be_visible()
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+
+    base = workbench.split("#")[0]
+    page.set_viewport_size({"width": 390, "height": 800})
+    for view in ["", "fit/data", "fit/data?view=rows", "fit/data?view=combine", "fit/data?view=sql",
+                 "fit/data?view=space", "fit/explore", "fit/model", "fit/deploy", "fit/report", "fit/project"]:  # fmt: skip
+        page.goto(f"{base}#/{view}")
+        expect(page.locator("#main h1")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
+    page.goto(f"{base}#/fit/data")
+    tables.get_by_role("link", name="people_again").click()
+    expect(page.get_by_role("heading", name="people_again", level=1)).to_be_visible()
+    page.get_by_role("button", name="Search").click()
+    expect(page.get_by_role("dialog")).to_be_visible()
+    assert not problems

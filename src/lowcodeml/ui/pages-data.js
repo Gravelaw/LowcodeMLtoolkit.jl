@@ -1,6 +1,7 @@
-// Data: how a table is made (file, steps, test rows) on the left, its columns or rows on the right.
-import { button, checkbox, closer, dialog, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, split, table, tick, toast, upload, url, when } from "./core.js";
+// Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
+import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, step, table, tick, toast, upload, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
+import { icon } from "./icons.js";
 import { cleanDialog, describeStep, prepDialog, prepWords } from "./pages-clean.js";
 import { splitForm } from "./pages-model.js";
 import { combinePage } from "./pages-combine.js";
@@ -8,34 +9,37 @@ import { spacePage } from "./pages-space.js";
 import { sqlPage } from "./pages-sql.js";
 
 export async function dataPage(app) {
-  const names = Object.keys(app.view.tables);
-  if (app.query.view === "space") return { title: "Disk space", body: await spacePage(app) };
-  if (!names.length) return { title: "Data", body: h("div", { class: "says" }, h("p", null, "Add a CSV, Excel, Parquet, SQLite or DuckDB file. It is copied into the project, so the original is never changed."), h("p", null, button("Add data…", () => addData(app), "main")), h("p", null, h("a", { href: app.address("data", { view: "space" }) }, "Disk space"))) };
+  const names = Object.keys(app.view.tables), add = (kind) => button([icon("plus"), "Add data…"], () => addData(app), kind);
+  if (app.query.view === "space") return { title: "Disk space", about: "Files that no table uses any more, and what would be lost without them.", actions: h("a", { href: app.address("data") }, "Back to the tables"), body: await spacePage(app) };
+  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "A CSV, Excel, Parquet, SQLite or DuckDB file. It is copied into the project, so the original is never changed."), add("main")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
-  const asking = ["sql", "combine"].includes(app.query.view);
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
-  const places = h("nav", { class: "places", "aria-label": "Tables" }, names.map((n) => to({ table: n, view: view === "rows" ? "rows" : null }, n, !asking && n === name)),
-    button("+ Add data…", () => addData(app), "text"), to({ view: "combine", table: asking ? null : name }, "Combine tables", app.query.view === "combine"), to({ view: "sql" }, "Query with SQL", app.query.view === "sql"), to({ view: "space" }, "Disk space"));
-  if (app.query.view === "combine") return { title: "Combine tables", quiet: true, body: [places, combinePage(app)] };
-  if (asking) return { title: "Query with SQL", quiet: true, body: [places, sqlPage(app)] };
+  const combine = to({ view: "combine", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("join"), "Combine tables"]), sql = to({ view: "sql" }, [icon("sql"), "Query with SQL"]);
+  if (app.query.view === "combine") return { title: "Combine tables", about: "Put columns or rows of several tables together. Nothing is saved until you say so.", actions: sql, body: combinePage(app) };
+  if (app.query.view === "sql") return { title: "Query with SQL", about: "Ask your tables anything. A query only reads, so it cannot change them.", actions: combine, body: sqlPage(app) };
+  const count = plural(Object.keys(info.types).length + info.derived.length, "column"), blanks = h("p", { hidden: true });
+  const tabs = h("nav", { class: "tabs", "aria-label": "Show" }, to({ table: name }, count, view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows"));
+  const cards = made(app, name, info, blanks);
+  /** Say on the Clean card how many columns have blanks, once they are counted. */
+  const measured = (profile) => {
+    const holes = profile.columns.filter((c) => c.missing > 0 && info.roles[c.name] !== "ignore").sort((a, b) => b.missing - a.missing);
+    blanks.hidden = !holes.length;
+    blanks.textContent = `${holes.length === 1 ? "1 column has" : `${holes.length} columns have`} blanks, most in ${holes[0]?.name}.`;
+    blanks.parentElement.classList.toggle("gold", holes.length > 0 && !info.steps.length);
+  };
   return {
     title: name,
-    quiet: true,
+    about: `${plural(info.rows, "row")} and ${count}`,
+    actions: [combine, sql, button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "main")],
     table: name,
-    body: [
-      places,
-      split(made(app, name, info), [
-        h("nav", { class: "places", "aria-label": "Show" }, to({ table: name }, plural(Object.keys(info.types).length + info.derived.length, "column"), view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows")),
-        view === "rows" ? await rowsView(app, name) : columnsView(app, name, info),
-      ]),
-    ],
+    body: [h("div", { class: "steps" }, cards), h("section", null, ...(view === "rows" ? [h("header", null, tabs), await rowsView(app, name)] : columnsView(app, name, info, measured, tabs)))],
   };
 }
 
-// ---- left: how the table is made
+// ---- how the table is made
 
-function made(app, name, info) {
+function made(app, name, info, blanks) {
   const mine = app.view.split?.table === name ? app.view.split : null;
   const said = h("div"), made = info.options.combine;
   const update = async () => {
@@ -63,24 +67,23 @@ function made(app, name, info) {
     }), [closer("Cancel")]);
   };
   return [
-    h("div", { class: "part" }, h("h2", null, made ? "1 Combined tables" : info.source.inputs ? "1 SQL query" : "1 File"), h("p", null, info.source.name),
+    h("div", { class: "part" }, step(1, made ? "Combined tables" : info.source.inputs ? "SQL query" : "File"), h("p", null, info.source.name),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${made ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, made && button("Update this table", update)),
       info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => fileDetails(app, name, info), "text")),
-    h("div", { class: "part" }, h("h2", null, "2 Clean"),
+    h("div", { class: "part" }, step(2, "Clean"), blanks,
       info.steps.length ? h("ol", null, info.steps.map((step, i) => h("li", null, h("span", { class: "mono" }, describeStep(step)), h("div", { class: "tools" },
         i > 0 && button("Up", () => move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
         i < info.steps.length - 1 && button("Down", () => move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
         button("Remove", () => attempt(info.steps.filter((_, n) => n !== i)), "text", { "aria-label": `Remove step ${i + 1}` })))))
-        : h("small", null, "Fill blanks, fix spellings, remove rows, add columns."),
-      button("Clean this table…", () => cleanDialog(app, name), info.steps.length ? "" : "main"), said),
-    app.view.task !== "analysis" && h("div", { class: "part" }, h("h2", null, "3 Test rows"),
+        : h("small", null, "Fill blanks, fix spellings, remove rows, add columns."), said),
+    app.view.task !== "analysis" && h("div", { class: "part" }, step(3, "Test rows"),
       mine ? [
         h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`),
         mine.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
         mine.warnings.length > 0 && notice("warn", mine.warnings.join(" ")),
       ] : h("small", null, target ? "None yet. They keep the final score honest." : "First choose the column to predict: set it to Target in the list."),
-      target && button(mine ? "Change split…" : "Set test rows aside…", change, mine ? "text" : "main")),
-    ["classification", "regression"].includes(app.view.task) && h("div", { class: "part" }, h("h2", null, "4 Prepare for models"), h("p", null, prepWords(app, info)[0]), h("small", null, prepWords(app, info)[1]),
+      target && button(mine ? "Change split…" : "Set test rows aside…", change, mine ? "text" : "")),
+    ["classification", "regression"].includes(app.view.task) && h("div", { class: "part" }, step(4, "Prepare for models"), h("p", null, prepWords(app, info)[0]), h("small", null, prepWords(app, info)[1]),
       button("Scale, fill, encode…", () => prepDialog(app, name), "text")),
   ];
 }
@@ -101,21 +104,21 @@ async function fileDetails(app, name, info) {
   ]);
 }
 
-// ---- right: rows
+// ---- its rows
 
 async function rowsView(app, name) {
-  const holder = h("div", { class: "says" }), step = 100;
+  const holder = h("div"), many = 100;
   async function open(offset) {
-    const page = await get(`${app.home()}/tables/${url(name)}/rows?offset=${offset}&limit=${step}`);
+    const page = await get(`${app.home()}/tables/${url(name)}/rows?offset=${offset}&limit=${many}`);
     holder.replaceChildren(section(`Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}`, [
-      button("Previous", () => open(Math.max(0, offset - step)), "", { disabled: offset === 0 }), button("Next", () => open(offset + step), "", { disabled: offset + step >= page.total }),
+      button("Previous", () => open(Math.max(0, offset - many)), "", { disabled: offset === 0 }), button("Next", () => open(offset + many), "", { disabled: offset + many >= page.total }),
     ], page.note && h("p", null, h("small", null, page.note)), table(page.columns.map((key) => ({ key, num: page.rows.some((r) => typeof r[key] === "number") })), page.rows, { label: `Rows of ${name}` })));
   }
   await open(0);
   return holder;
 }
 
-// ---- right: columns
+// ---- its columns
 
 const ROLE_WORDS = { feature: "Input", target: "Target: predict this", id: "Identifier", ignore: "Not used", group: "Group: keep together", time: "Time: earlier predicts later" };
 const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date" };
@@ -126,13 +129,17 @@ const SHOWN = 300, QUICK = 2_000_000;
 // Profiles take time on large tables, so one is kept per table state while the page is open.
 const profiles = new Map(), measuring = new Map();
 
-function columnsView(app, name, info) {
+/** What a column holds, at a glance. The words are in the Type column. */
+const KINDS = { category: "Ab", text: "T", boolean: "?" };
+const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith("date") ? "31" : "12"));
+
+function columnsView(app, name, info, measured, tabs) {
   const model = app.view.task !== "analysis";
   const all = [...Object.entries(info.types).map(([column, type]) => ({ column, type })), ...info.derived.map((column) => ({ column, type: null }))];
   const key = JSON.stringify([app.id, name, info, app.view.split?.id]);
   const edits = new Map(), ticked = new Set(), open = new Set(app.query.find ? [app.query.find] : []);
   const grid = h("div", { class: "wide" }), bar = h("div"), top = h("div", { class: "tools" });
-  const find = input(app.query.find ?? "", { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => draw(), style: { width: "180px" } });
+  const find = input(app.query.find ?? "", { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => draw(), style: { width: "200px" } });
   const only = checkbox(false, { onchange: () => draw() }), blanks = checkbox();
   let profile = profiles.get(key), last = null;
 
@@ -150,6 +157,7 @@ function columnsView(app, name, info) {
   const typeOptions = Object.keys(app.info.types).map((k) => [k, k.replaceAll("_", " ")]);
 
   function draw() {
+    if (profile) measured(profile);
     const facts = new Map((profile?.columns ?? []).map((c) => [c.name, c]));
     const link = new Map((profile?.target_relation ?? []).map((r) => [r.column, r.strength]));
     const found = new Map();
@@ -165,14 +173,14 @@ function columnsView(app, name, info) {
         last = c;
         between.length > 1 ? draw() : drawTop(rows, found);
       } }) },
-      { key: "column", label: "Column", sort: true, render: (c) => [button(c.column, () => {
+      { key: "column", label: "Column", sort: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         draw();
-      }, "text", { "aria-expanded": String(open.has(c.column)) }), (found.get(c.column) ?? []).map((w) => h("small", { class: "warn", title: w.evidence }, FINDINGS[w.kind] ?? w.kind))] },
+      }, "text", { "aria-expanded": String(open.has(c.column)) })), (found.get(c.column) ?? []).map((w) => h("small", { class: "warn", title: w.evidence }, FINDINGS[w.kind] ?? w.kind))] },
       { key: "type", label: "Type", render: (c) => c.type ? select(typeOptions, now(c).type, (type) => { edit(c, { type }); draw(); }, { "aria-label": `Type of ${c.column}`, class: edits.get(c.column)?.type ? "changed" : "" }) : h("i", null, "calculated") },
-      { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); draw(); }, { "aria-label": `${c.column} is used as`, class: edits.get(c.column)?.role != null ? "changed" : "" }) },
+      { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); draw(); }, { "aria-label": `${c.column} is used as`, class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (f.histogram ? histogram("", f.histogram, "", true) : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
-      { key: "missing", label: "Missing", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? `${f.missing_pct.toFixed(1)}%` : "0")) },
+      { key: "missing", label: "Missing", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
       { key: "unique", label: "Different", num: true, sort: value((f) => f.unique), render: (c) => fact(c, (f) => num(f.unique)) },
       { key: "average", label: "Average", num: true, render: (c) => fact(c, (f) => num(f.mean)) },
       profile?.target && { key: "link", label: `Goes with ${profile.target}`, num: true, sort: (c) => link.get(c.column) ?? null, render: (c) => (link.has(c.column) ? link.get(c.column).toFixed(2) : "–") },
@@ -248,7 +256,7 @@ function columnsView(app, name, info) {
     if (!profile) offer(`${plural(info.rows, "row")}: measuring every column takes a while.`);
     draw();
   }
-  return h("div", { class: "form" }, info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), status, top, grid, bar);
+  return [h("header", null, tabs, top), info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), status, grid, bar];
 }
 
 function detail(app, p, f, warnings = [], c, edit, draw, info) {
