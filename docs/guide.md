@@ -60,6 +60,16 @@ print(r["sentence"])
 
 This shows where a change happened. It does not prove the cause.
 
+**See everything at once.** A clustermap colours a table of numbers and puts alike rows and columns side by side. On the Explore page, choose it under "Show".
+
+```python
+p.clustermap("passengers")  # which numbers move together
+p.clustermap("passengers", method="strength")  # labels too, from 0 to 1
+p.clustermap("passengers", by="Pclass")  # how groups differ, in standard deviations
+```
+
+It describes the rows and tests nothing. Test a pair that matters with `p.relate`. On the command line: `lowcodeml clustermap passengers --by Pclass`.
+
 **Ask in SQL.** Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes.
 
 ```python
@@ -149,6 +159,16 @@ p.partial_dependence(a, "Age")  # the average prediction as one column changes
 
 For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Tree models use the values that LightGBM or XGBoost compute. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `lowcodeml explain 1 --id 12` and `lowcodeml effect 1 Age`.
 
+**Explain the whole model.**
+
+```python
+p.importance(a)  # three measures side by side: shuffled, average push, gain
+p.explain_rows(a)  # how far each column pushes predictions, and which way
+p.shap_values(a)  # one line per row and one column per input, as a polars table
+```
+
+The measures answer different questions. *Shuffled* is what the validation score loses without the column. *Push* is how far the column moves predictions, right or wrong. *Gain* is what the trees used while learning, and it favours columns with many different values. Two columns that say much the same hide each other when one is shuffled alone, so they are also shuffled together (`groups`). On the Model page, "Rows with the same reasons" is a clustermap of SHAP values. On the command line: `lowcodeml importance 1`, `lowcodeml explain 1`, and `lowcodeml explain 1 --out shap.csv` for all rows. In all of these, `churn@2` instead of a run number explains a registered model.
+
 **Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second look at rows from the same file gets a warning, also after a new split.
 
 **More than two classes.** Nothing extra to set: a target with 3 to 100 labels trains the same models, and each class gets its own probability. The most likely class is the answer, so there is no threshold.
@@ -187,7 +207,7 @@ lowcodeml model promote survival@1 --by you --reason "first release"
 lowcodeml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
 ```
 
-A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. Repeating the same `--run-key` does no work twice. A `.manifest.json` file next to the output records the model and the checksums.
+A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`. A `.manifest.json` file next to the output records the model and the checksums.
 
 **Serve over HTTP.**
 
@@ -196,6 +216,8 @@ lowcodeml serve --model survival.lcml --port 8080
 curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
   -d '{"rows": [{"Pclass": "1", "Sex": "female", "Age": 30, "SibSp": 0, "Parch": 0, "Fare": 80, "Embarked": "C", "PassengerId": 1}]}'
 ```
+
+`/v1/explain` takes the same rows and returns the push of every column, up to 1,000 rows at a time. Add `"outcome": "gold"` to choose a class. A linear model registered before explanations existed must be registered again.
 
 There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `LOWCODEML_API_KEY`. `lowcodeml model dockerfile` prints a Dockerfile.
 

@@ -11,6 +11,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import insight
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
@@ -40,6 +41,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         scorer = Scorer(work, name)
         dev = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
         raw = raw_inputs(store, split, scorer.spec["inputs"], dev[ROW])
+        write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
         write_json(work / "golden.json", _golden(scorer, raw))
         oof = pl.read_parquet(source / "oof.parquet", glob=False)["predicted"]
         write_json(work / "baseline.json", make_baseline(raw.drop(ROW), oof))
@@ -109,6 +111,7 @@ def _card(manifest: dict, run: dict, split: dict) -> str:
         )
 
     top = ", ".join(r["feature"] for r in run["explanation"]["permutation"][:5])
+    linked = "; ".join(" + ".join(g["features"]) for g in run["explanation"].get("groups") or [])
     lineage = manifest["lineage"]
     warnings = split["warnings"] + manifest["notes"]
     return "\n".join(
@@ -125,6 +128,7 @@ def _card(manifest: dict, run: dict, split: dict) -> str:
             f"- Trained on `{lineage['source']['name']}` (SHA-256 `{lineage['source']['sha256'][:16]}…`), {run['rows']:,} rows",
             f"- Split: {split['settings']}",
             f"- Relies most on: {top}",
+            *([f"- Columns that say much the same, so they share importance: {linked}"] if linked else []),
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
             "",
             "## Known limits",
