@@ -42,7 +42,18 @@ from .portable import (
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import ROLES, TASKS, Store, check_name, digest, file_lock, now, read_json, write_json
+from .project import (
+    ROLES,
+    TASKS,
+    Store,
+    check_name,
+    digest,
+    file_lock,
+    now,
+    read_json,
+    slow_drive,
+    write_json,
+)
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = data.TEXT_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
@@ -168,6 +179,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {
             "version": __version__,
             "workspace": str(workspace.folder),
+            "slow_drive": slow_drive(workspace.folder),
             "roots": {name: str(path) for name, path in workspace.roots.items()},
             "projects": [_card(name, path) for name, path in workspace.stores().items()],
             "machine": {
@@ -456,6 +468,12 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
             await super().startup(sockets)
             # Only now can a browser connect.
             print(f"Workbench: {address}\nProjects in: {workspace.folder}\nStop with Ctrl+C.", flush=True)
+            if slow_drive(workspace.folder):
+                print(
+                    "This folder is on a Windows drive, which is slow to read from Linux. Projects in a folder of "
+                    "Linux itself, such as ~/projects, open and calculate faster.",
+                    flush=True,
+                )
             if open_browser:
                 threading.Thread(target=webbrowser.open, args=[address], daemon=True).start()
 

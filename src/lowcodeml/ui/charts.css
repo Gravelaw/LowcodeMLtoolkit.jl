@@ -156,6 +156,10 @@
   font-weight: 600;
   text-decoration: none;
 }
+/* Quiet until the reader turns to this chart, so that the page is about the charts and not about their buttons. */
+.chart-box:not(:hover, :focus-within) .chart-tools button.text {
+  color: var(--soft);
+}
 .chart-tools button.text:hover:not(:disabled) {
   background: var(--tint);
 }

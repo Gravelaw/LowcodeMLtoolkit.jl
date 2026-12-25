@@ -1,19 +1,23 @@
 // SQL on the Data page: the tables on the left, the query and its answer on the right.
-import { button, copyTable, field, fold, form, h, input, notice, num, plural, section, split, table } from "./core.js";
+import { button, copyTable, field, fold, form, h, input, kept, notice, num, plural, section, split, table } from "./core.js";
 
 const SHOWN = 200, KEPT = 50;
 // What was typed stays while the app is open, also when the page is drawn anew.
 const drafts = new Map();
+let opened = 0; // queries that came from another page
 
 const quoted = (name) => (/^[a-z_][a-z0-9_]*$/i.test(name) ? name : `"${name.replaceAll('"', '""')}"`);
 
 /** Open a query that another page wrote. */
 export function sqlFrom(app, sql) {
   drafts.set(JSON.stringify([app.id, null]), sql);
+  opened += 1;
   app.go("data", { view: "sql" });
 }
 
-export function sqlPage(app) {
+export const sqlPage = (app) => kept(["sql", app.id, app.query.from, app.view.tables, app.view.split?.id, opened], () => draw(app));
+
+function draw(app) {
   const { tables } = app.view, names = Object.keys(tables);
   const from = tables[app.query.from]?.source.inputs ? app.query.from : null;
   const key = JSON.stringify([app.id, from]);
@@ -32,7 +36,7 @@ export function sqlPage(app) {
   const run = form("Run", async (say) => {
     const sql = text.value;
     answer.replaceChildren();
-    const result = await app.run("query", { sql, limit: SHOWN }, "SQL query", { say });
+    const result = await app.run("query", { sql, limit: SHOWN }, "SQL query", { say, stays: true });
     if (result) answer.replaceChildren(shown(app, sql, result), save(app, sql, from));
   }, field("Query", text, "Ctrl+Enter runs it. It only reads: your tables cannot be changed from here."));
   return split([
