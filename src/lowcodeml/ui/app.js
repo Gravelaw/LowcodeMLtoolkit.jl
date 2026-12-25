@@ -161,7 +161,7 @@ const FEATURES = [
 function jump() {
   if (!app.id || document.querySelector("dialog")) return;
   const places = [
-    ...(Object.keys(app.view.tables).length ? [["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
+    ...(Object.keys(app.view.tables).length ? [["page", "Combine tables", app.address("data", { view: "combine" })], ["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
     ["page", "Disk space", app.address("data", { view: "space" })],
     ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.address(page, query)]) : []),
     ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.address(key)]),

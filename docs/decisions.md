@@ -21,7 +21,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 15 | Leakage warnings show evidence and remove nothing | Some strong columns are honest | Dropping suspicious columns | Council |
 | 16 | A small model registry in the project folder | Promote, gates and rollback must work offline | MLflow as a requirement. An MLflow export may come later. | MLOps engineer. The comparison thread preferred MLflow export only. |
 | 17 | Stream scoring is a thin loop over batch scoring, with "at least once" delivery | One scoring path. "Exactly once" could not be promised honestly. | A Kafka broker, a stream engine | Council and comparison thread |
-| 18 | No join editor. Joins are written in SQL (see 30). | People know SQL | A join editor | Council |
+| 18 | No join editor. Joins are written in SQL (see 30). Replaced by 71. | People know SQL | A join editor | Council |
 | 19 | Approved folders apply to the workbench's HTTP API only | A web page could reach a local port. A command line user already has a shell. | The same check on every door | Council |
 | 20 | Token, exact host name and origin check for the workbench | Any page in the same browser can call a local port | Trusting 127.0.0.1 | Council |
 | 21 | Plain JavaScript files, no build step | The package installs and runs without Node | React, bundlers | Council |
@@ -74,13 +74,17 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 68 | Removing a table and deleting its files are two steps. Deleting lists the size and what each run would lose, and asks. | Runs need the rows behind them, and a 700 MB file is not gone by accident | Deleting with the table; cleaning up on its own after some days | Owner asked to free disk space |
 | 69 | Copies that can be made again are listed apart from imports, and only the first are ticked | Nothing is lost with the first. The second may be the only copy the user still has. | One list | Owner asked how old and changed data is stored |
 | 70 | The small records of an import and a split are never deleted | The origin of a model and the count of looks at its test rows must survive. The same file and split bring the rows back. | Deleting whole folders | Disk space work |
-| 71 | A random forest learns the difference from the average | LightGBM drops the average from trees that cannot split, so small tables and rare columns were predicted far too low | Forbidding such trees, which changes the forest | Council review |
-| 72 | Drift compares predictions with two baselines, from the folds and from the final model, and reports the smaller shift | Each alone gave alerts for rows of the same kind. A real shift shows in both. | One baseline with a higher limit, which misses real shifts | Council review |
-| 73 | A season is claimed only when a test at 1% finds it, and says so when the strength alone would suggest one | Three years of pure noise look strongly seasonal when averaged per month | The strength of the season alone | Council review |
-| 74 | Groups are also compared with one stretched cloud without groups | Columns that move together beat shuffled data without having any groups | Shuffled data alone | Council review |
-| 75 | Estimated SHAP values use the same fixed orders for every row | A row now gets the same reasons alone, in a file and over HTTP | Orders drawn per batch | Council review |
-| 76 | A registered name keeps its task, target and classes | Whoever calls the name would not notice that it answers another question | A warning | Council review |
-| 77 | On a phone a wide chart moves sideways | Squeezed to the screen its words were 7 pixels high | A second layout for every chart | Council review |
+| 71 | Tables can be combined without SQL, on a page of its own with a live preview. This replaces 18. | The owner, working with five tables, could not tell how to join them. A beginner does not know SQL. | SQL only; a canvas with boxes and lines | Owner |
+| 72 | The page says "add columns" and "put under each other", never join, left, inner or key | The words describe the result, not the method | A list of join types | Owner asked for an interface that confuses nobody |
+| 73 | If several rows belong to one match, they are summarized unless the user says otherwise | Repeated rows are the mistake that nobody notices: every later total is too high | Repeating rows, as SQL does, with only a warning | Combine work |
+| 74 | A combination is stored as a recipe and turned into one query, which goes through the same checks as typed SQL | One path for locked test rows, lineage and updates. People can read the query and learn from it. | A second engine for joins | Follows from 3 and 31 |
+| 75 | A random forest learns the difference from the average | LightGBM drops the average from trees that cannot split, so small tables and rare columns were predicted far too low | Forbidding such trees, which changes the forest | Council review |
+| 76 | Drift compares predictions with two baselines, from the folds and from the final model, and reports the smaller shift | Each alone gave alerts for rows of the same kind. A real shift shows in both. | One baseline with a higher limit, which misses real shifts | Council review |
+| 77 | A season is claimed only when a test at 1% finds it, and says so when the strength alone would suggest one | Three years of pure noise look strongly seasonal when averaged per month | The strength of the season alone | Council review |
+| 78 | Groups are also compared with one stretched cloud without groups | Columns that move together beat shuffled data without having any groups | Shuffled data alone | Council review |
+| 79 | Estimated SHAP values use the same fixed orders for every row | A row now gets the same reasons alone, in a file and over HTTP | Orders drawn per batch | Council review |
+| 80 | A registered name keeps its task, target and classes | Whoever calls the name would not notice that it answers another question | A warning | Council review |
+| 81 | On a phone a wide chart moves sideways | Squeezed to the screen its words were 7 pixels high | A second layout for every chart | Council review |
 
 ## Dropped from the old project
 

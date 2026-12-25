@@ -344,6 +344,58 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     assert not problems
 
 
+def test_tables_are_combined_without_sql(page, workbench, tmp_path):
+    """Tick tables, read what matches, change the summary, save, and update after a source changed."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "league")
+    for name, text in {
+        "players": "nfl_id,name\n9,Ann\n7,Bo\n6,Di\n",
+        "track_2023": "nfl_id,s\n7,1\n7,3\n",
+        "track_2024": "nfl_id,s\n7,8\n9,2\n",
+    }.items():
+        (tmp_path / f"{name}.csv").write_text(text)
+        p.add(tmp_path / f"{name}.csv")
+
+    page.goto(workbench)
+    page.get_by_role("link", name="league").first.click()
+    page.get_by_role("link", name="Combine tables").click()
+    page.get_by_role("checkbox", name=re.compile("^track_2023")).check()
+    expect(page.locator(".lead")).to_contain_text("1 of the 3 rows of players finds a match in track_2023")
+    page.get_by_role("button", name="Use it too").click()
+    expect(page.locator(".lead")).to_contain_text("2 of the 3 rows of players find a match in track.")
+    expect(page.get_by_role("figure", name="How many rows find a match")).to_be_visible()
+    expect(page.get_by_label("Column of players, match 1")).to_have_value("nfl_id")
+    page.get_by_label("highest of s", exact=True).check()
+    preview = page.get_by_role("region", name="Preview of the result")
+    expect(preview.get_by_role("columnheader", name="highest_s")).to_be_visible()
+    page.get_by_role("radio", name="Keep them all").check()
+    expect(page.get_by_text("Rows of players are repeated: one nfl_id")).to_be_visible()
+    page.get_by_role("radio", name="Summarize them").check()
+    page.get_by_role("radio", name="Leave them out").check()
+    expect(page.locator(".lead")).to_contain_text("The result has 2 rows")
+    page.get_by_role("button", name="Save as table").click()
+    expect(page.get_by_role("link", name="Change the combination")).to_be_visible()
+    assert p.frame("players_track").height == 2
+
+    p.steps("track_2024", [{"op": "filter", "formula": "nfl_id == 9"}])
+    page.reload()
+    page.get_by_role("button", name="Update this table").click()
+    expect(page.get_by_text("Updated players_track. 2 rows now.")).to_be_visible()
+    assert p.frame("players_track")["number_of_track"].to_list() == [1, 2]
+
+    page.get_by_role("link", name="Combine tables").click()
+    page.get_by_role("radio", name="Put tables under each other").check()
+    page.get_by_role("checkbox", name=re.compile("^track_2023")).check()
+    page.get_by_role("button", name="Use it too").click()
+    expect(page.locator(".lead")).to_contain_text("The result has 3 rows and 3 columns. Every row is kept.")
+    page.get_by_text("For experts: the SQL behind this").click()
+    page.get_by_role("button", name="Change it as SQL").click()
+    expect(page.locator("textarea")).to_have_value(re.compile("UNION ALL BY NAME"))
+    assert not problems
+
+
 def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     """Remove a table that a run needs, read the warning, delete the files, and still open the run."""
     problems = []

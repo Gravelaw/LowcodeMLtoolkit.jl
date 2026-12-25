@@ -220,7 +220,7 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 
 **Check for leakage.** `lowcodeml profile passengers --scoring-table new` warns about columns that nearly equal the target, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
-**Join before you split.** Make the training table with `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same query, so import them and run it on those tables.
+**Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same query, so import them and run it on those tables.
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 
@@ -393,6 +393,31 @@ There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To list
 | 7 | out of memory |
 | 8 | project busy or changed, try again |
 
+## Combine tables
+
+For anyone with more than one file. Open Data and then "Combine tables".
+
+| You want | Choose | Example |
+| --- | --- | --- |
+| more facts about the same people or things | Add columns from another table | results next to players |
+| more rows of the same kind | Put tables under each other | a file per year |
+
+1. Choose the table to start from. Its rows are the rows of the result.
+2. Tick the table to add. Tick several only if they are of one kind, such as a table per year. They are put under each other first.
+3. Check the suggested match. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
+4. Read the sentence and the picture on the right: how many rows match, and examples of those that do not.
+5. Save. The new table remembers its sources. When one of them changes, it shows "Update this table".
+
+**Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
+
+**Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added.
+
+**Values written differently.** A number and a text are compared as numbers, so 7 and 007 are the same. For names, tick "Ignore capitals and spaces".
+
+On the command line, `--on nfl_id` or `--on nfl_id=player` sets the match, `--measure s=average,highest` the summaries, `--every-row` keeps all rows, and `--matching` leaves out rows without a match. Without `--save` you only see the result.
+
+The query behind it is under "For experts: the SQL behind this". Use it as a start for your own.
+
 ## Data engineer
 
 **Read more than CSV.** Excel, Parquet, partitioned Parquet folders, SQLite and DuckDB files work. For a database with more than one table, give the query. SQLite files use SQLite's SQL.
@@ -402,7 +427,7 @@ lowcodeml add shop.db --name orders --sql "SELECT o.id, c.region, o.total FROM o
 lowcodeml add "sales/year=*/*.parquet" --name sales
 ```
 
-**Join tables from different files.** Import each one, then query them together. `-` reads the query from standard input.
+**Combine tables from different files.** Import each one, then see [Combine tables](#combine-tables), or query them together. `-` reads the query from standard input.
 
 ```
 lowcodeml query - --save sales_by_region < sales_by_region.sql

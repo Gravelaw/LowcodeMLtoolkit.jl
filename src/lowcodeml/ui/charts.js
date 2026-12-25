@@ -110,6 +110,22 @@ function barPath(x, y, width, height, side) {
   return `M${x},${y + height}v${r - height}a${r},${r} 0 0 1 ${r},${-r}h${width - 2 * r}a${r},${r} 0 0 1 ${r},${r}v${height - r}z`;
 }
 
+/** Whole bars cut into shares, one per row. rows: [{label, total, parts: [{label, value, tone}]}]. */
+export function shares(title, rows) {
+  const left = Math.min(200, 16 + Math.max(...rows.map((r) => Math.min(r.label.length, 26))) * 6.8), step = 46;
+  return drawing(rows.length * step, title, rows.map((r, i) => {
+    let at = left;
+    const y = i * step + 4;
+    return [s("text", { x: left - 8, y: y + 17, "text-anchor": "end" }, clip(r.label, 26)), r.parts.filter((p) => p.value > 0).map((p) => {
+      const width = (p.value / r.total) * (W - left - 8), x = at;
+      at += width;
+      const words = `${short(p.value)} (${p.value < r.total && p.value / r.total > 0.995 ? "over 99" : p.value / r.total < 0.005 ? "under 1" : Math.round((100 * p.value) / r.total)}%)`;
+      return s("g", mark(`${r.label}: ${p.label}\n${num(p.value)} of ${num(r.total)} rows`), s("rect", { x, y, width: Math.max(1.5, width - 1.5), height: 24, style: color(p.tone) }),
+        width > words.length * 6.6 && s("text", { class: "value", x, y: y + 38 }, words));
+    })];
+  }));
+}
+
 /** Horizontal bars. rows: [{label, value, tip, tone}]. Negative values go left of zero. */
 export function bars(title, rows, { format = (v) => num(v) } = {}) {
   const longest = Math.max(...rows.map((r) => Math.min(String(r.label).length, 26)));

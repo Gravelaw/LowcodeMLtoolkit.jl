@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
@@ -58,7 +60,7 @@ MAX_ROWS = 1000
 def query(store: Store, sql: str, limit: int = 200) -> dict:
     """The first rows of a query over the tables of the project. Nothing is stored."""
     limit = min(max(limit, 1), MAX_ROWS)
-    with _workspace(store) as folder:
+    with workspace(store) as folder:
         result, notes, scope, _ = _run(store, sql, Path(folder), limit + 1)
         df = pl.read_parquet(result, glob=False)
     return {
@@ -72,7 +74,7 @@ def query(store: Store, sql: str, limit: int = 200) -> dict:
 
 def frame(store: Store, sql: str) -> pl.DataFrame:
     """The whole result as a polars DataFrame."""
-    with _workspace(store) as folder:
+    with workspace(store) as folder:
         return pl.read_parquet(_run(store, sql, Path(folder))[0], glob=False, memory_map=False)
 
 
@@ -80,6 +82,34 @@ def save_query(store: Store, sql: str, name: str, like: str | None = None) -> di
     """Keep the result as a table of the project. It remembers the query and the exact tables it read.
 
     Saving again under the same name runs the query on today's tables and keeps types, roles and steps.
+    """
+    return keep_result(store, sql, name, like=like, warnings=[TOTALS])
+
+
+# Added when the project makes models.
+TOTALS = (
+    "If the query calculates totals, averages or ranks over several rows, a later split cannot undo that: rows to "
+    "learn from would then carry information from the test rows."
+)
+
+
+def keep_result(
+    store: Store,
+    sql: str,
+    name: str,
+    *,
+    like: str | None = None,
+    label: str = "",
+    options: dict | None = None,
+    warnings: list[str] | None = None,
+    defaults: dict | None = None,
+    came_from: dict[str, tuple[str, str]] | None = None,
+) -> dict:
+    """What `save_query` does, for any part of the tool that writes its own SQL.
+
+    `options` are remembered beside the query, `warnings` only matter to projects that make models, and
+    `defaults` are the types and roles of a table that is new. `came_from` names the table and column behind
+    each column, where it may have a new name.
     """
     name = check_name(name, "table name")
     known = store.manifest()["tables"]
@@ -91,24 +121,37 @@ def save_query(store: Store, sql: str, name: str, like: str | None = None) -> di
         if name in names:
             raise PipelineError(f"The query reads '{name}' itself. Choose another name.", "exists")
         sha, size = core.sha256_file(result), result.stat().st_size
-        meta = tables.new_meta(f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
+        meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = {n: tables.fingerprint(store, n) for n in names}
         meta["source"]["origins"] = _origins(store, names)
-        kept = set(pl.scan_parquet(result, glob=False).collect_schema())
-        found = [tables.found_columns(tables.table_meta(store, n)) for n in names]
-        if mine := {c: made for f in found for c, made in f.items() if c in kept}:
+        kept = pl.scan_parquet(result, glob=False).collect_schema().names()
+        if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if store.manifest()["task"] != "analysis" and names:
-            meta["notes"].append(
-                "If the query calculates totals, averages or ranks over several rows, a later split cannot undo "
-                "that: rows to learn from would then carry information from the test rows."
-            )
+            meta["notes"] += warnings or []
         return result, meta
 
-    return tables.add_table(store, name, fetch, like=like, options={"sql": sql.strip()})
+    return tables.add_table(
+        store, name, fetch, like=like, options={"sql": sql.strip(), **(options or {})}, defaults=defaults
+    )
 
 
-def _workspace(store: Store) -> tempfile.TemporaryDirectory:
+def _still_found(
+    store: Store, names: list[str], kept: list[str], came_from: dict[str, tuple[str, str]]
+) -> dict[str, list[str]]:
+    """Groups and scores among the kept columns, with the columns that each was worked out from."""
+    out = {}
+    for table in names:
+        found = tables.found_columns(tables.table_meta(store, table))
+        for column in kept:
+            source, name = came_from.get(column, (table, column))
+            if source == table and name in found:
+                made = found[name]
+                out[column] = sorted({*made, *(c for c, (_, old) in came_from.items() if old in made)})
+    return out
+
+
+def workspace(store: Store) -> tempfile.TemporaryDirectory:
     (store.path / ".tmp").mkdir(exist_ok=True)
     return tempfile.TemporaryDirectory(dir=store.path / ".tmp", ignore_cleanup_errors=True)
 
@@ -121,6 +164,24 @@ def _run(
     wanted = _check(sql)
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
+    with session(store, names, folder) as (connection, notes, scope):
+        try:
+            result = write(connection, sql, folder / "source.parquet", limit, notes)
+        except duckdb.CatalogException as error:
+            if "Table with name" in str(error):
+                missing = str(error).split("Table with name ")[1].split(" does not exist")[0]
+                raise PipelineError(
+                    f"No table named '{missing}'. Tables: {', '.join(known) or 'none yet'}.", "not_found"
+                ) from error
+            raise
+    return result, notes, scope, names
+
+
+@contextmanager
+def session(
+    store: Store, names: list[str], folder: Path
+) -> Iterator[tuple[duckdb.DuckDBPyConnection, list[str], str]]:
+    """A locked connection that sees only these tables, with notes about them and the rows in scope."""
     if len({n.lower() for n in names}) < len(names):
         raise PipelineError(
             f"SQL cannot tell these tables apart: {', '.join(names)}. Import one under another name."
@@ -138,20 +199,13 @@ def _run(
     notes += _test_row_notes(store, names)
     with _connect(folder, [path for path, _ in views.values()]) as connection:
         for name, (path, hidden) in views.items():
-            columns = ", ".join(map(_quoted, hidden))
+            columns = ", ".join(map(quoted, hidden))
             connection.execute(
-                f"CREATE VIEW {_quoted(name)} AS SELECT * EXCLUDE ({columns}) FROM read_parquet({_text(path)})"
+                f"CREATE VIEW {quoted(name)} AS SELECT * EXCLUDE ({columns}) FROM read_parquet({_text(path)})"
             )
         _lock(connection)
         try:
-            result = _write(connection, sql, folder / "source.parquet", limit, notes)
-        except duckdb.CatalogException as error:
-            if "Table with name" in str(error):
-                missing = str(error).split("Table with name ")[1].split(" does not exist")[0]
-                raise PipelineError(
-                    f"No table named '{missing}'. Tables: {', '.join(known) or 'none yet'}.", "not_found"
-                ) from error
-            raise _explained(error) from error
+            yield connection, notes, "; ".join(scopes)
         except duckdb.PermissionException as error:
             raise PipelineError(
                 "SQL can only read the tables of this project. Import the file first, then query it.",
@@ -159,7 +213,6 @@ def _run(
             ) from error
         except duckdb.Error as error:
             raise _explained(error) from error
-    return result, notes, "; ".join(scopes), names
 
 
 def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
@@ -211,8 +264,8 @@ def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[s
                     raise PipelineError(
                         f"Choose what to read with an SQL query. Tables: {', '.join(names) or 'none'}."
                     )
-                sql = f"SELECT * FROM {'.'.join(map(_quoted, found[0]))}"
-            return _write(connection, sql, work / "source.parquet", None, notes), notes
+                sql = f"SELECT * FROM {'.'.join(map(quoted, found[0]))}"
+            return write(connection, sql, work / "source.parquet", None, notes), notes
     except duckdb.Error as error:
         raise _explained(error) from error
 
@@ -285,7 +338,7 @@ def _check(sql: str) -> set[str]:
     return names
 
 
-def _write(
+def write(
     connection: duckdb.DuckDBPyConnection, sql: str, target: Path, limit: int | None, notes: list[str]
 ) -> Path:
     """Write the result as Parquet, in types that the rest of the tool can hold."""
@@ -298,7 +351,7 @@ def _write(
             value = f"CAST({value} AS BIGINT)"
         elif kind.id not in _KEPT_TYPES:
             value = f"CAST({value} AS VARCHAR)"
-        columns.append(f"{value} AS {_quoted(name)}")
+        columns.append(f"{value} AS {quoted(name)}")
     result = result.project(", ".join(columns))
     if limit is not None:
         result = result.limit(limit)
@@ -315,7 +368,7 @@ def _bare(sql: str) -> str:
     return text[: next(ends, len(text))].decode() + "\n"
 
 
-def _quoted(name: str) -> str:
+def quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 

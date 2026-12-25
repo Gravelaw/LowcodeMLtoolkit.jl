@@ -109,6 +109,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--like", help="with --save: reuse types, roles and steps of this table")
     p.add_argument("--limit", type=int, default=20, help="rows to show, up to 1000 (default: 20)")
 
+    p = command("combine", "Put tables together: add columns from another table, or stack rows")
+    p.add_argument("tables", nargs="+", metavar="table", help="the table to start from, then what to add")
+    p.add_argument("--stack", action="store_true", help="put the tables under each other instead")
+    p.add_argument(
+        "--on",
+        action="append",
+        metavar="COLUMN",
+        help="match on this column, or column=other (default: suggested)",
+    )
+    p.add_argument("--matching", action="store_true", help="leave out rows without a match")
+    p.add_argument("--every-row", action="store_true", help="repeat rows for every match, do not summarize")
+    p.add_argument(
+        "--measure",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="column=average,highest",
+        help="how to summarize a column when several rows match",
+    )
+    p.add_argument("--ignore-case", action="store_true", help="ignore capitals and spaces when matching")
+    p.add_argument("--save", metavar="NAME", help="keep the result as a table")
+
     p = command("types", "Show or change column types")
     p.add_argument("table")
     p.add_argument("types", nargs="*", type=_pair, metavar="column=type")
@@ -425,6 +447,25 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.like:
             raise PipelineError("--like only works together with --save.", "usage")
         return sql.query(store, text, args.limit), 0
+    if name == "combine":
+        from . import combine
+
+        recipe = {"how": "rows", "tables": args.tables}
+        if not args.stack:
+            recipe = {
+                "base": args.tables[0],
+                "tables": args.tables[1:],
+                "on": [list(c.split("=", 1)) if "=" in c else [c, c] for c in args.on or []] or None,
+                "keep": "matching" if args.matching else "all",
+                "repeats": "each" if args.every_row else None,
+                "measures": {c: m.split(",") for c, m in args.measure} or None,
+                "loose": args.ignore_case,
+            }
+        elif args.on or args.matching or args.every_row or args.measure or args.ignore_case:
+            raise PipelineError("--stack only takes tables and --save.", "usage")
+        if args.save:
+            return combine.save(store, args.save, **recipe), 0
+        return combine.check(store, **recipe), 0
     if name == "types":
         if args.types:
             data.set_types(store, args.table, dict(args.types), accept_blanks=args.accept_blanks)
@@ -658,6 +699,8 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "recipe" in result and "sentence" in result:
+        return show_combined(result)
     if "can_be_freed" in result:
         return show_space(result)
     if "still_open" in result:
@@ -856,6 +899,26 @@ def show_clustermap(result: dict) -> str:
             f"  {p['value']:+.2f}  {p['first']} and {p['second']}" for p in result["pairs"][:15] if p["value"]
         ]
     return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["scope"]["note"]])
+
+
+def show_combined(result: dict) -> str:
+    """What a combination would give: how rows match, what to watch and the first rows."""
+    recipe, lines = result["recipe"], [result["sentence"]]
+    if recipe["on"]:
+        lines.append(f"Matched on: {', '.join(a if a == b else f'{a} = {b}' for a, b in recipe['on'])}")
+    for side in filter(None, (result.get("left"), result.get("right"))):
+        if side["examples"]:
+            lines.append(f"Only in {side['table']}, for example: {', '.join(side['examples'])}")
+    lines += [f"note: {w}" for w in result["warnings"]]
+    if result["ready"]:
+        shown = {
+            **result["preview"],
+            "more": False,
+            "note": "Add --save NAME to keep the table.",
+            "notes": [],
+        }
+        lines += ["", show_rows(shown)]
+    return "\n".join(lines)
 
 
 def show_rows(result: dict) -> str:

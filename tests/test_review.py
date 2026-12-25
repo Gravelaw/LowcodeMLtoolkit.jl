@@ -87,6 +87,14 @@ def test_groups_that_saw_the_target_are_no_input(tmp_path):
     with pytest.raises(PipelineError, match="group"):
         p.train("logistic", features=["x", "group"])
 
+    # Combining tables gives the column a new name, but not a new origin.
+    pl.DataFrame({"id": range(300), "group": rng.choice(2, 300)}).write_csv(tmp_path / "other.csv")
+    p.add(tmp_path / "other.csv")
+    p.combine("other", "with groups", on="id", save="both")
+    found = data.found_columns(data.table_meta(p.store, "both"))
+    assert found and "group" not in found
+    assert all("y" in made for made in found.values())
+
 
 # ---- reasons
 
