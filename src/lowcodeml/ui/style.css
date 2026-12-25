@@ -1343,6 +1343,33 @@ dialog.large {
 .found .tools {
   flex-wrap: nowrap;
 }
+.blank-line {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 4px 14px;
+  align-items: center;
+}
+.found .blank-line {
+  display: grid;
+}
+.blank-line small {
+  display: block;
+}
+.blanks,
+.blanks section {
+  display: grid;
+  gap: 8px;
+}
+.blanks header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.blanks section {
+  margin-top: 10px;
+}
 .condition {
   display: grid;
   grid-template-columns: 2fr 1.4fr 2fr auto;
