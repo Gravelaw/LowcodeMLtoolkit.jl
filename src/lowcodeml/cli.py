@@ -102,9 +102,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--task", choices=TASKS, default="analysis")
 
-    p = command("add", "Import a CSV, Excel, Parquet, SQLite or DuckDB file")
-    p.add_argument("file")
-    p.add_argument("--name")
+    p = command("add", "Import CSV, Excel, Parquet, SQLite or DuckDB files, each as a table")
+    p.add_argument("files", nargs="+", metavar="file")
+    p.add_argument("--name", help="name of the table, for one file (default: the name of the file)")
     p.add_argument("--like", help="reuse types, roles and steps of this table")
     file_options(p)
 
@@ -477,7 +477,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     project = Project(args.project)
     store = project.store
     if name == "add":
-        return project.add(args.file, args.name, like=args.like, **_file_options(args)), 0
+        return _add_files(project, args), 0
     if name == "query":
         from . import sql
 
@@ -769,6 +769,28 @@ def _run_stream(args: argparse.Namespace) -> dict:
         return totals
     except KeyboardInterrupt:
         return {"stopped": True}
+
+
+def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
+    """One table per file. A file that cannot be read stops the rest, and the message says how far it came."""
+    options = {"like": args.like, **_file_options(args)}
+    if len(args.files) == 1:
+        return project.add(args.files[0], args.name, **options)
+    if args.name:
+        raise PipelineError("--name is for one file. Several files are named after their files.")
+    stems = [Path(f).stem.lower() for f in args.files]
+    if twice := next((s for s in stems if stems.count(s) > 1), None):
+        raise PipelineError(f"Two files would both become the table '{twice}'. Add one of them with --name.")
+    added = []
+    for file in args.files:
+        try:
+            added.append(project.add(file, **options))
+        except PipelineError as error:
+            tables = ", ".join(a["table"] for a in added) or "none"
+            raise PipelineError(
+                f"{file}: {error} Added before it: {tables}.", error.code, error.details
+            ) from error
+    return added
 
 
 def show(result: Any) -> str:
@@ -1089,6 +1111,9 @@ def show_line(item: Any) -> str:
     if "summary" in item:
         score = item["summary"][item["metric"]]
         return f"{item['id']}  {item['label']:36} {item['metric']} {score['mean']:.4g} ± {score['sd']:.2g}"
+    if "imported" in item and "types" in item:
+        head = f"{item['table']}: {item['rows']:,} rows, {len(item['columns'])} columns"
+        return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
     if "gate" in item:
         return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
     if "versions" in item:

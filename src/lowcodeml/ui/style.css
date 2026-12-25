@@ -435,6 +435,31 @@ summary::marker {
   overflow: auto;
   list-style: none;
 }
+.files .check {
+  padding: 5px 10px;
+}
+.adding {
+  display: grid;
+  gap: 10px;
+  max-height: 46vh;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.adding li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 72px;
+  gap: 2px 12px;
+  align-items: center;
+  max-width: none;
+}
+.adding li > :first-child {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.adding li > .wide {
+  grid-column: 1 / -1;
+}
 .files button {
   justify-content: flex-start;
   gap: 4px;

@@ -35,13 +35,14 @@ function picture(how) {
 
 export function combinePage(app) {
   const { tables } = app.view, names = Object.keys(tables);
-  if (names.length < 2) return empty("One more table is needed", h("p", null, "This needs two tables. Press “Add data…” in the menu and add the second file, then come back."));
+  if (names.length < 2) return empty("One more table is needed", h("p", null, "This needs two tables. Press “Add data…” in the menu, where you can add several files at once, then come back."));
   const from = tables[app.query.from]?.options.combine ? app.query.from : null;
-  const key = JSON.stringify([app.id, from]);
+  const under = (app.query.under ?? "").split(",").filter((n) => tables[n]); // files that were just added together
+  const key = JSON.stringify([app.id, from, under]);
   let state = drafts.get(key);
   if (!state || [state.base, ...state.tables].some((n) => n && !tables[n])) {
     const base = names.includes(app.query.table) ? app.query.table : names[0];
-    state = { how: "columns", keep: "all", base, tables: names.length === 2 ? names.filter((n) => n !== base) : [], sample: SAMPLE, ...LATER, ...(from ? tables[from].options.combine : {}) };
+    state = { how: "columns", keep: "all", base, tables: names.length === 2 ? names.filter((n) => n !== base) : [], sample: SAMPLE, ...LATER, ...(under.length > 1 ? { how: "rows", tables: under } : {}), ...(from ? tables[from].options.combine : {}) };
     if (from && [state.base, ...state.tables].some((n) => n && !tables[n])) state = { ...state, base: names[0], tables: [], ...LATER };
     drafts.set(key, state);
   } else if (!from && app.query.table && tables[app.query.table] && state.base !== app.query.table && !state.tables.length) state.base = app.query.table;
