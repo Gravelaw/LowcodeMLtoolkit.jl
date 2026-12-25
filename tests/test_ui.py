@@ -18,6 +18,7 @@ from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
 from test_patterns import shoppers
 from test_prep import shop
+from test_scores import amounts
 from test_whole_rows import islands
 
 import lowcodeml as lc
@@ -1181,4 +1182,150 @@ def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv)
     expect(tables.get_by_role("link", name="all_people_of_all_years")).to_be_in_viewport(ratio=0.9)
     page.get_by_role("button", name="Search").click()
     expect(page.get_by_role("dialog")).to_be_visible()
+    assert not problems
+
+
+CODE = '''def money_lost(actual, predicted):
+    """What a row costs on average."""
+    return (500 * ((actual == 1) & (predicted == 0)) + 20 * ((actual == 0) & (predicted == 1))).mean()
+'''
+
+
+def test_a_score_of_your_own(page, workbench, split, tmp_path):
+    """Costs, a formula or Python: each can be tried, kept, trained by and used to rank earlier runs."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    split.train("logistic")
+    folder = split.store.path.rename(tmp_path / "projects" / "demo")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    train = page.locator("aside form").filter(has=page.get_by_text("Choose by"))
+    chosen = page.locator('label.field:has(> span:text-is("Choose by")) > select')
+
+    def make():
+        train.get_by_role("button", name="Make your own score…").click()
+        return page.get_by_role("dialog")
+
+    # Without code comes first, with what the score says about the run there is.
+    dialog = make()
+    expect(dialog.get_by_label("What mistakes cost")).to_be_checked()
+    dialog.get_by_label('A missed "yes" costs').fill("8")
+    expect(dialog.get_by_label("Name", exact=True)).to_have_value("Cost 8:1")
+    expect(dialog.get_by_text("would get")).to_contain_text("Run 0001")
+    dialog.get_by_role("button", name="Keep this score").click()
+    expect(dialog).to_have_count(0)
+    expect(chosen).to_have_value("Cost 8:1")
+    expect(
+        page.get_by_text("The model will say yes from the chance where this score is best")
+    ).to_be_visible()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    runs = page.get_by_role("region", name="Runs", exact=True)
+    expect(runs.get_by_role("row").nth(1)).to_contain_text("0002")
+    expect(runs).to_contain_text("0001")  # the earlier run was scored too
+    expect(page.get_by_role("figure", name="Cost 8:1 by where yes begins")).to_contain_text("in use")
+    page.get_by_text(re.compile(r"^All \d+ scores$")).click()
+    scores = page.get_by_role("region", name="All scores")
+    expect(scores).to_contain_text("a missed yes 8, a false alarm 1")
+    expect(scores).to_contain_text("Balanced accuracy")
+
+    # A mistake in a formula is explained before anything is kept.
+    dialog = make()
+    dialog.get_by_label("A formula").check()
+    dialog.get_by_label("Formula", exact=True).fill("abs(actual - price)")
+    expect(dialog.locator("p.bad")).to_contain_text("price")
+    dialog.get_by_role("button", name="Average error of the chance").click()
+    expect(dialog.get_by_text("would get")).to_be_visible()
+
+    # Python is shown, and runs only after the tick.
+    dialog.get_by_label("A Python function").check()
+    expect(dialog).to_contain_text("Python is written in an editor")
+    (folder / "metrics.py").write_text(CODE)
+    dialog.get_by_role("button", name="Look again").click()
+    expect(dialog.get_by_text("500 * ((actual == 1)")).to_be_visible()
+    dialog.get_by_role("button", name="Keep this score").click()
+    expect(dialog.get_by_role("alert")).to_contain_text("Read the code and tick")
+    dialog.get_by_label("I have read this code").check()
+    dialog.get_by_role("button", name="Keep this score").click()
+    expect(dialog).to_have_count(0)
+    expect(chosen).to_have_value("money lost")
+
+    # Taken off the list, it can no longer be chosen.
+    page.get_by_role("button", name="Your scores…").first.click()
+    page.get_by_role("button", name="Remove money lost").click()
+    expect(page.get_by_role("dialog").get_by_text("your function money_lost")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(chosen.locator("option", has_text="money lost")).to_have_count(0)
+    assert all("422" in p for p in problems), problems  # the browser logs the refused formula itself
+
+
+def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
+    """The form offers the setting that suits a score, for numbers, forecasts and groups."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    folder = tmp_path / "projects"
+    amounts(400).write_csv(tmp_path / "shop.csv")
+    p = lc.create(folder / "numbers", task="regression")
+    p.add(tmp_path / "shop.csv")
+    p.roles("shop", claims="target", cost="ignore")
+    p.split("shop", folds=3)
+    (folder / "ahead").mkdir()
+    start_forecast(folder / "ahead", shops()).split("sales", horizon=4, folds=3)
+    (folder / "ahead" / "p").rename(folder / "forecasts")
+    shoppers()[0].write_csv(tmp_path / "shoppers.csv")
+    q = lc.create(folder / "alike")
+    q.add(tmp_path / "shoppers.csv")
+    q.roles("shoppers", id="id")
+    (folder / "classes").mkdir()
+    start(folder / "classes", medals()).split("medals")
+    (folder / "classes" / "games").rename(folder / "games")
+
+    def choose(label, value):
+        page.locator(f'label.field:has(> span:text-is("{label}")) > select').select_option(value)
+
+    def goto(project, name):
+        page.goto("about:blank")
+        page.goto(workbench)
+        page.locator(f'main a[href*="{project}"]').first.click()
+        page.get_by_role("navigation").get_by_role("link", name=name).click()
+
+    goto("numbers", "Model")
+    page.get_by_role("radio", name=re.compile("LightGBM")).check()
+    expect(page.get_by_label("Level (0.9: 9 in 10 stay below)")).to_be_hidden()
+    choose("Choose by", "quantile_90")
+    page.get_by_role("button", name="Use it").click()
+    expect(page.get_by_label("Level (0.9: 9 in 10 stay below)")).to_have_value("0.9")
+    page.get_by_role("button", name="Train", exact=True).click()
+    level = page.get_by_role("figure", name="Does it keep its level?")
+    expect(level).to_contain_text("Aim: 90%", timeout=60_000)
+
+    goto("forecasts", "Model")
+    page.get_by_role("radio", name=re.compile("LightGBM")).check()
+    choose("Choose by", "quantile_90")
+    page.get_by_role("button", name="Use it").click()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_text("The forecast aims for the value that 90%")).to_be_visible(timeout=60_000)
+
+    goto("games", "Model")
+    page.locator("aside").get_by_role("button", name="Make your own score…").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("Cost of missing gold").fill("9")
+    dialog.get_by_text("Prices for single mix-ups").click()
+    dialog.get_by_label("Really gold, said silver").fill("2")
+    dialog.get_by_role("button", name="Keep this score").click()
+    expect(dialog).to_have_count(0)
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    made = lc.open(folder / "games").metrics()["Cost of mix-ups"]["costs"]
+    assert made["classes"]["gold"] == 9 and made["pairs"] == {"gold": {"silver": 2}}
+
+    goto("alike", "Explore")
+    page.get_by_label("Which rows are alike?").check()
+    choose("Clearest by", "davies_bouldin")
+    page.get_by_role("button", name="Find groups").click()
+    figure = page.get_by_role("figure", name="How many groups?")
+    expect(figure).to_contain_text("Davies-Bouldin, lower is better", timeout=60_000)
     assert not problems

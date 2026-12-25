@@ -161,3 +161,34 @@ def test_the_names_from_before_the_app_was_renamed_still_work(monkeypatch, tmp_p
     monkeypatch.setenv("ITHAX_ML_API_KEY", "new")
     assert main(["serve", "--model", str(model)]) == 0
     assert keys == ["old", "new"]
+
+
+def test_scores_of_your_own(cli, split, capsys):
+    code, listed = cli("metric", "list")
+    assert code == 0 and "mcc" in listed["metrics"] and listed["own"] == {}
+    assert cli("train", "logistic")[0] == 0
+    code, made = cli("metric", "add", "Cost 5:1", "--missed", "5", "--false-alarm", "1")
+    assert code == 0, made
+    assert "Cost 5:1" in split.runs()[0]["summary"]  # the run from before has it too
+    code, run = cli("train", "logistic", "--metric", "Cost 5:1", "--threshold", "best")
+    assert code == 0 and run["threshold_rule"] == "best" and run["spec"]["threshold"] < 0.5
+    code, compared = cli("compare", "1", "2", "--metric", "Cost 5:1")
+    assert code == 0 and compared["runs"][1]["difference"] < 0  # the chosen threshold costs less
+    assert cli("metric", "add", "Off", "--formula", "mean(abs(actual - chance))")[0] == 0
+    assert main(["metric", "list"]) == 0
+    assert "Cost 5:1" in capsys.readouterr().out
+    assert cli("metric", "remove", "Off")[0] == 0
+    assert list(cli("metric", "list")[1]["own"]) == ["Cost 5:1"]
+
+
+def test_python_scores_ask_first(cli, split, capsys):
+    (split.store.path / "metrics.py").write_text("def wrong(a, b):\n    return (a != b).mean()\n")
+    words = ["metric", "add", "Wrong", "--function", "wrong"]
+    assert main(words) != 0
+    assert "Read the file" in capsys.readouterr().err
+    assert split.metrics() == {}
+    assert main(["metric", "code"]) == 0
+    assert "def wrong" in capsys.readouterr().out
+    assert main([*words, "--allow-code"]) == 0
+    assert main(["train", "logistic", "--metric", "Wrong"]) == 0
+    assert "Wrong" in split.runs()[0]["summary"]

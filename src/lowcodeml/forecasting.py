@@ -15,10 +15,10 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from . import portable_forecast as pf
+from . import scores
 from .portable import FOLD, ROW, PipelineError
 from .project import Store, now, read_json, write_json
 
-METRICS = ["mae", "rmse", "wape", "mase"]
 MAX_WINDOWS = 5
 USUAL_HORIZON = {
     **{"15 minutes": 96, "30 minutes": 48, "hour": 24, "day": 14, "weekday": 10},
@@ -172,8 +172,8 @@ def train(
 
     started, clock = now(), time.perf_counter()
     metric = metric or "mae"
-    if metric not in METRICS:
-        raise PipelineError(f"Unknown metric '{metric}' for forecasting. Use one of: {', '.join(METRICS)}.")
+    mine, notes = scores.for_training(store, metric, "forecasting", None)
+    scores.check_metric(metric, "forecasting", None, mine)
     settings, target = split["settings"], split["target"]
     needed = {target, settings["time"], *filter(None, [settings["group"]])}
     inputs, steps = history_plan(split["steps"], needed, split["types"])
@@ -191,6 +191,8 @@ def train(
         "model": model,
         "log_target": log_target,
         "threshold": None,
+        "metric": metric,
+        "metrics": mine,
         "split": settings,
         "seed": seed,
         "threads": threads,
@@ -198,6 +200,7 @@ def train(
     code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     if code is not None and _code_sha(store, split["steps"]) != split["code_sha256"]:
         raise PipelineError("steps.py changed after this split was made. Create a new split.", "stale_split")
+    own, own_code = scores.scorers(store, spec), scores.code_bytes(store, spec)
     progress("Loading rows", None)
     panel = _panel(store, split)
     k, total = settings["folds"], len(trials)
@@ -215,23 +218,24 @@ def train(
                     ((number - 1) * k + done) / (total * k + 1),
                 )
 
-            tested = pf.backtest(panel, trial, on_fold)
+            tested = pf.backtest(panel, trial, on_fold, own)
             summary = core.summarize(tested["scores"])
             if metric not in summary:
-                raise PipelineError(f"{metric} cannot be computed on every window. Use another metric.")
+                raise PipelineError(scores.missing_words(metric, spec).replace("fold", "window"))
             mean, sd = summary[metric]["mean"], summary[metric]["sd"]
             seconds = round(time.perf_counter() - begun, 3)
             log.append(
                 {"trial": number, "params": trial["params"], "mean": mean, "sd": sd, "seconds": seconds}
             )
-            if best is None or mean < best["summary"][metric]["mean"]:
+            rank = core.loss(metric, mean, spec)
+            if best is None or rank < core.loss(metric, best["summary"][metric]["mean"], spec):
                 best = {"number": number, "spec": trial, "tested": tested, "summary": summary}
         spec, tested, summary = best["spec"], best["tested"], best["summary"]
         progress("Explaining on the last window", None)
         explanation = _explain(panel, tested["last"])
         progress("Learning from all development periods", None)
         fitted = pf.fit_final(panel, spec, tested)
-        base = pf.backtest(panel, {**spec, "model": "baseline", "params": {}, "log_target": False})
+        base = pf.backtest(panel, {**spec, "model": "baseline", "params": {}, "log_target": False}, own=own)
         if spec["steps"]:
             progress("Checking that raw rows give the same history", None)
             _check_history(store, split, spec, panel, code)
@@ -239,10 +243,10 @@ def train(
             explanation["forms"] = pf.forecast(fitted, panel)[1][:500]
 
     baseline = core.summarize(base["scores"])
-    notes = list(fitted["model"]["notes"])
+    notes += fitted["model"]["notes"] + scores.advice(metric, spec)
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
-    if model != "baseline" and not _beats(summary, baseline, metric):
+    if model != "baseline" and not _beats(summary, baseline, metric, spec):
         notes.append("This model is not better than repeating the last season.")
     if (growth := _growth(panel)) and not log_target and model not in ("baseline", "last_value"):
         notes.append(
@@ -263,6 +267,8 @@ def train(
         (work / "portable_forecast.py").write_bytes(Path(pf.__file__).read_bytes())
         if code is not None:
             (work / "steps.py").write_bytes(code)
+        if own_code is not None:
+            (work / "metrics.py").write_bytes(own_code)
         write_json(work / "model.json", fitted)
         oof = _window_table(panel, spec, tested)
         oof.write_parquet(work / "oof.parquet")
@@ -405,7 +411,18 @@ def _curves(oof: pl.DataFrame, tested: dict, base: dict, panel: dict) -> dict:
             if known[i]
         ],
         "series_total": len(panel["names"]),
+        "level": _level(tested),
     }
+
+
+def _level(tested: dict) -> dict:
+    """How many real values stayed below the forecast, by step. About half when it aims for the middle."""
+    real, said = tested["actual"], tested["predicted"]
+    known = np.isfinite(real) & np.isfinite(said)
+    below = (real <= said) & known
+    rows = known.sum(axis=(0, 1))
+    shares = np.divide(below.sum(axis=(0, 1)), rows, out=np.full(len(rows), np.nan), where=rows > 0)
+    return {"share": _number(below.sum() / max(known.sum(), 1)), "below": [_number(v) for v in shares]}
 
 
 def _number(value) -> float | None:
@@ -478,7 +495,7 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
 # ---- the final test
 
 
-def test_forecast(store: Store, split: dict, fitted: dict) -> dict:
+def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = None) -> dict:
     """Forecast the locked periods from the development periods, then compare. Opens the test rows."""
     settings = split["settings"]
     history = _panel(store, split)
@@ -499,7 +516,9 @@ def test_forecast(store: Store, split: dict, fitted: dict) -> dict:
         "predicted": predicted,
         "low": low,
         "high": high,
-        "scores": pf.forecast_metrics(actual, predicted, pf.usual_change(history["y"], settings["season"])),
+        "scores": pf.forecast_metrics(
+            actual, predicted, pf.usual_change(history["y"], settings["season"]), own
+        ),
         "in_range": float(((actual >= low) & (actual <= high))[known].mean()) if known.any() else None,
         "new_series": len(whole["names"]) - len(history["names"]),
     }
