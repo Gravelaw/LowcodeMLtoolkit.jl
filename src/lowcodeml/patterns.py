@@ -40,6 +40,7 @@ TRIAL_ROWS = 20_000
 MAP_ROWS = 1_500
 LISTED = 50  # unusual rows kept with their reasons
 SHUFFLES = 3
+CLEARER = 0.03  # silhouette above that of one cloud; less than this is luck
 STABLE = {"clustering": 0.6, "anomaly": 0.5}  # below this, a warning and a failed promotion gate
 
 
@@ -105,6 +106,10 @@ def _columns(
             )
         elif role in ("id", "ignore", "group", "time"):
             continue
+        elif role is None and tables.names_rows(name):
+            notes.append(
+                f"'{name}' only names the rows and was left out. Give it the role 'feature' to use it."
+            )
         elif role is None and types.get(name) == "text":
             notes.append(f"'{name}' is free text and was left out. Give it the role 'feature' to use it.")
         else:
@@ -182,7 +187,9 @@ def _find(
         )
     source = _source(store, table)
     lf, scope = tables.scoped_scan(store, table)
+    made_from = {table: tables.fingerprint(store, table)}
     chosen, notes = _columns(store, table, lf.collect_schema(), features)
+    notes += tables.outdated_note(store, table)
     core.check_prep(prep, chosen)
     id_column = next((c for c, r in store.table_entry(table)["roles"].items() if r == "id"), None)
     inputs, steps = scoring_plan(
@@ -195,7 +202,8 @@ def _find(
     if (params.get("groups") or 2) * 5 > df.height:
         raise PipelineError(f"{df.height} rows are too few for {params['groups']} groups. Use fewer groups.")
     if threads is None:
-        threads = 1 if df.height < SMALL_TABLE else min(8, os.cpu_count() or 1)
+        # Many short fits: with more threads they wait for each other, above all on a busy computer.
+        threads = 1 if df.height < SMALL_TABLE else min(2, os.cpu_count() or 1)
     name = "group" if task == "clustering" else "unusual"
     spec = {
         "task": task,
@@ -243,6 +251,7 @@ def _find(
             answers = core.group_numbers(values)
             view |= _describe_groups(df, chosen, answers, values, fitted)
             view["shuffled_silhouette"] = _shuffled(df, spec)
+            view["one_cloud_silhouette"] = _one_cloud(df, fitted)
             notes += _group_notes(view, summary, trials)
         else:
             answers = values
@@ -271,6 +280,7 @@ def _find(
             **{k: source[k] for k in ("snapshot", "source_sha256", "split", "split_checksum", "types")},
             "steps": source["steps"],
             "origins": sql._origins(store, [table]),
+            "made_from": made_from,
             "target": source["target"],
             "strategy": None,
             "spec": fitted["spec"],
@@ -335,6 +345,27 @@ def _shuffled(df: pl.DataFrame, spec: dict) -> float:
         found = core.group_numbers(core.predict_patterns(fitted["model"], x))
         several = 1 < len(np.unique(found)) < len(found)
         scores.append(float(silhouette_score(x, found)) if several else 0.0)
+    return float(np.mean(scores))
+
+
+def _one_cloud(df: pl.DataFrame, fitted: dict) -> float:
+    """The silhouette in one cloud without groups, whose columns go together as strongly as the real ones.
+
+    Shuffling breaks those links, so related columns alone already look clearer than shuffled data."""
+    from sklearn.metrics import silhouette_score
+
+    spec = fitted["spec"]
+    x, _ = core.apply_prep(df[core.some_rows(df.height, core.CHECK_ROWS, spec["seed"])], fitted["prep"])
+    x, scores = x.astype(np.float64), []
+    _, sizes, ways = np.linalg.svd(x - x.mean(axis=0), full_matrices=False)
+    shape = sizes[:, None] * ways / math.sqrt(max(len(x) - 1, 1))
+    for number in range(SHUFFLES):
+        rng = np.random.default_rng([spec["seed"], 2000 + number])
+        cloud = x.mean(axis=0) + rng.standard_normal((len(x), len(shape))) @ shape
+        model = core._fit_pattern(spec["model"], spec["params"], cloud, spec["seed"], spec["threads"])
+        found = core.group_numbers(core.predict_patterns(model, cloud))
+        several = 1 < len(np.unique(found)) < len(found)
+        scores.append(float(silhouette_score(cloud, found)) if several else 0.0)
     return float(np.mean(scores))
 
 
@@ -403,12 +434,22 @@ def _describe_groups(
             entry["groups"] = []
             for rows in inside:
                 mine = dict(text.filter(rows).value_counts(normalize=True).iter_rows()) or {top: 0.0}
-
                 common = max(mine, key=lambda v: (mine[v], v))
                 usual = shares[common]
                 shift = (mine[common] - usual) / max((usual * (1 - usual)) ** 0.5, 1e-9)
                 telling = {"label": common, "share": mine[common], "usual": usual}
                 entry["groups"].append({"value": telling, "difference": shift})
+            # Every group has its own most common label. To compare groups, they must be asked about the same one.
+            telling = max(entry["groups"], key=lambda g: abs(g["difference"]))["value"]["label"]
+            usual = shares[telling]
+            mine = [float((text.filter(rows) == telling).mean() or 0.0) for rows in inside]
+            spread = max((usual * (1 - usual)) ** 0.5, 1e-9)
+            entry["compared"] = {
+                "label": telling,
+                "shares": mine,
+                "usual": usual,
+                "differences": [(share - usual) / spread for share in mine],
+            }
         columns.append(entry)
     groups = []
     for g in range(k):
@@ -455,6 +496,12 @@ def _group_notes(view: dict, summary: dict, trials: list[dict]) -> list[str]:
         notes.append(
             f"These groups are no clearer than in shuffled data (silhouette {clear:.2f} against {mixed:.2f}), where "
             "every link between the columns is broken. They may not be real kinds of rows."
+        )
+    elif clear < view["one_cloud_silhouette"] + CLEARER:
+        notes.append(
+            f"The columns are related, but the rows may be one continuous cloud: one without any groups looks as "
+            f"clear (silhouette {clear:.2f} against {view['one_cloud_silhouette']:.2f}). Read the groups as a "
+            "way to cut it into parts, not as separate kinds of rows."
         )
     if summary["stability"]["mean"] < STABLE["clustering"]:
         notes.append(
@@ -656,6 +703,9 @@ def save_result(store: Store, run_id: str | int, name: str) -> dict:
         title = f"run {run['id']} on {run['table']}"
         meta = tables.new_meta(title, core.sha256_file(file), file.stat().st_size, {}, [])
         meta["source"]["origins"] = run["origins"]
+        meta["source"]["found"] = {c.name: run["spec"]["features"] for c in added}
+        if "made_from" in run:
+            meta["source"]["made_from"] = run["made_from"]
         return file, meta
 
     roles = store.manifest()["tables"].get(run["table"], {}).get("roles", {})

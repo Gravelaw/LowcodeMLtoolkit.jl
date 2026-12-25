@@ -1,5 +1,5 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
-import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
+import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { prepForm, prepResult } from "./prep.js";
@@ -62,7 +62,7 @@ function trainForm(app, now, info, old) {
   const holder = h("div", { class: "form" }), metrics = app.info.metrics[several ? "multiclass" : task];
   const metric = select(metrics.map((m) => [m, metricName(m)]), old?.metric ?? metrics[0]);
   const features = checks("Inputs", usable, spec?.features.filter((f) => usable.includes(f)) ?? usual), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" });
-  const threshold = select([["0.5", "Say yes from 50%"], ["best_f1", "Choose the best F1 on validation rows"]], "0.5"), logTarget = checkbox(spec?.log_target);
+  const threshold = select([["0.5", "Say yes from 50%"], ["best_f1", "Choose the best F1 on validation rows"]], spec && task === "classification" && spec.threshold !== 0.5 ? "best_f1" : "0.5"), logTarget = checkbox(spec?.log_target);
   const count = h("span"), counted = () => (count.textContent = `Inputs: ${features.chosen.length} of ${usable.length}`);
   features.addEventListener("change", counted);
   features.addEventListener("click", () => queueMicrotask(counted));
@@ -141,7 +141,7 @@ function trainForm(app, now, info, old) {
       prep: prep.read(),
       ...(several ? {} : task === "classification" ? { threshold: threshold.value === "best_f1" ? "best_f1" : 0.5 } : { log_target: logTarget.checked }),
     }, `Train ${app.info.models[model.value].label}`, { say, at: app.address("model") });
-    if (run) app.go("model", { run: run.id });
+    if (run) app.go("model", { run: run.id, reuse: 1 }); // the form keeps these settings, so one can be changed at a time
   }, field("Model", model), holder, field("Choose by", metric), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   prep.node,
   fold("More", field("Name of this run", name), several ? null : task === "classification" ? field("Yes or no", threshold) : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)))];
@@ -200,7 +200,7 @@ async function ranking(app, runs, now, chosen) {
 
 function detail(app, run) {
   const { split_info: rows, explanation: why, curves } = run, mine = rows.evaluations.find((e) => e.run === run.id && e.scores);
-  const keep = (title, text, scope = `Validation rows of split ${run.split.slice(0, 8)}`) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, text, scope, method: `${run.label}, ${plural(run.folds.length, "fold")}`, ...extra });
+  const keep = (title, text, scope = `Validation rows of split ${run.split.slice(0, 8)}`, notes = []) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, text, scope, notes, method: `${run.label}, ${plural(run.folds.length, "fold")}`, ...extra });
   const parts = [["What it relies on", {
     keep: keep("What the model relies on", "How much the score worsens when a column is shuffled."), svg: bars("What the model relies on", why.permutation.slice(0, 15).map((p) => ({ label: p.feature, value: p.importance, tip: `${num(p.importance, 3)} ± ${num(p.sd, 2)}` })), { format: (v) => num(v, 3) }),
     data: { columns: [{ key: "feature" }, { key: "importance", num: true }, { key: "sd", num: true }], rows: why.permutation }, note: `How much worse ${metricName(why.metric)} gets when a column is shuffled. Columns that say the same thing share their importance.`,
@@ -222,7 +222,7 @@ function detail(app, run) {
     const r = curves.residuals;
     parts.push(["Where it is wrong", { keep: keep("Errors against predictions", "Actual minus predicted."), svg: scatterPlot("Errors against predictions", r.predicted.map((x, i) => ({ x, y: r.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.predicted.map((predicted, i) => ({ predicted, residual: r.residual[i] })) }, note: "A curve or a funnel shape means the model misses something." }]);
   }
-  const names = [...Object.keys(app.view.tables[run.table]?.types ?? {}), ...(app.view.tables[run.table]?.derived ?? [])].filter((c) => c !== run.spec.target), groups = h("div", null);
+  const names = [...Object.keys(app.view.tables[run.table]?.types ?? {}), ...(app.view.tables[run.table]?.derived ?? [])].filter((c) => c !== run.spec.target && !tellsApart(app.view.tables[run.table], c)), groups = h("div", null);
   const by = select([["-", "Choose a column"], ...names], "-", async (column) => {
     if (column === "-") return groups.replaceChildren();
     const r = await app.act("slices", { run_id: run.id, column });
@@ -246,6 +246,9 @@ function detail(app, run) {
     run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([{ key: "trial", label: "#", num: true }, ...triedKeys(run.trials).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), { key: "mean", label: metricName(run.metric), num: true, sort: true }, { key: "sd", label: "±", num: true }], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
     fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
 }
+
+/** Columns with a value of their own in almost every row. Scores by such a column would be scores of single rows. */
+const tellsApart = ({ roles, types }, c) => roles[c] === "id" || (!roles[c] && (namesRows(c) || types[c] === "text"));
 
 /** The settings worth a column: all of them when there are few, otherwise those that differ. */
 function triedKeys(trials) {
@@ -302,7 +305,7 @@ function manyRows(app, run, keep) {
       const tone = (level) => (level == null ? "--c-rest" : level < 1 / 3 ? "--c1" : level > 2 / 3 ? "--c2" : "--c-rest");
       const lanes = shown.map((f) => ({ label: f.feature, points: f.pushes.map((push, i) => ({ x: push, tone: tone(f.levels?.[i]), tip: `${f.feature} = ${wordOf(f.values[i])}\npush ${num(push, 3)}\n${name(r, i)}` })) }));
       const text = `Every dot is a row. Right of the line, the column raises ${about}; left of it, the column lowers it.`;
-      return [chart({ title, keep: keep(title, text, scope(r)), svg: swarm(title, lanes, `Push (${unit})`), legend: legendOf([["Low value", "--c1"], ["Middle, label or missing", "--c-rest"], ["High value", "--c2"]]),
+      return [chart({ title, keep: keep(title, text, scope(r), r.notes), svg: swarm(title, lanes, `Push (${unit})`), legend: legendOf([["Low value", "--c1"], ["Middle, label or missing", "--c-rest"], ["High value", "--c2"]]),
         data: { columns: [{ key: "feature", label: "Column" }, { key: "average_push", label: `Average size (${unit})`, num: true, sort: true }, { key: "direction", label: "Value against push (−1 to 1)", num: true }], rows: r.features }, note: `${text} ${from(r)}` })];
     },
     map(r, unit, about) {
@@ -310,7 +313,7 @@ function manyRows(app, run, keep) {
       const title = "Rows with the same reasons", m = r.map, sizes = m.values.flat().map(Math.abs).sort((a, b) => a - b), limit = sizes[Math.floor(0.98 * (sizes.length - 1))] || sizes.at(-1);
       const text = `Every line is a row. Blue raises ${about}, orange lowers it. Rows that get their prediction for the same reasons sit together, and so do columns that push the same rows the same way.`;
       const data = { columns: [{ key: "row", label: run.spec.id ?? "Row" }, { key: "prediction", label: answerName(run, r.outcome ?? undefined), num: true }, ...m.columns.map((c, j) => ({ key: `c${j}`, label: c, num: true }))], rows: m.rows.map((at, i) => ({ row: r.ids[at] ?? r.rows[at], prediction: r.predictions[at], ...Object.fromEntries(m.columns.map((_, j) => [`c${j}`, m.values[i][j]])) })) };
-      return [chart({ title, keep: keep(title, text, scope(r)), data, svg: heatmap(title, m, { limit, rowLabels: false, scaleLabel: `push (${unit})`, tip: (i, j) => `${name(r, m.rows[i])}: ${said(run, r.predictions[m.rows[i]])}\n${m.columns[j]} = ${wordOf(r.features.find((f) => f.feature === m.columns[j]).values[m.rows[i]])}\npush ${num(m.values[i][j], 3)}` }), note: `${text} ${plural(m.rows.length, "row")} shown. ${from(r)}` })];
+      return [chart({ title, keep: keep(title, text, scope(r), r.notes), data, svg: heatmap(title, m, { limit, rowLabels: false, scaleLabel: `push (${unit})`, tip: (i, j) => `${name(r, m.rows[i])}: ${said(run, r.predictions[m.rows[i]])}\n${m.columns[j]} = ${wordOf(r.features.find((f) => f.feature === m.columns[j]).values[m.rows[i]])}\npush ${num(m.values[i][j], 3)}` }), note: `${text} ${plural(m.rows.length, "row")} shown. ${from(r)}` })];
     },
     column(r, unit, about) {
       const f = r.features.find((c) => c.feature === column.value && c.pushes) ?? r.features[0], title = `${f.feature} and its push`;
@@ -326,7 +329,7 @@ function manyRows(app, run, keep) {
         const ends = points.map((p) => p.x).sort((a, b) => a - b), xTicks = f.kind === "date" ? [0.05, 0.5, 0.95].map((q) => ends[Math.floor(q * (ends.length - 1))]).map((t) => [t, new Date(t).toISOString().slice(0, 10)]) : undefined;
         svg = scatterPlot(title, points, { x: f.feature, y, xTicks }, { zero: true });
       }
-      return [chart({ title, svg, data, keep: keep(title, text, scope(r)), note: `${text}${f.values.some((v) => v == null) && !grouped ? " Missing values are only in the table." : ""} ${from(r)}` })];
+      return [chart({ title, svg, data, keep: keep(title, text, scope(r), r.notes), note: `${text}${f.values.some((v) => v == null) && !grouped ? " Missing values are only in the table." : ""} ${from(r)}` })];
     },
   };
   const name = (r, i) => (r.ids[i] == null ? `row ${r.rows[i]}` : `${run.spec.id} ${r.ids[i]}`);
@@ -390,7 +393,7 @@ function oneRow(app, run, keep) {
       h("p", null, `Every row starts at ${said(run, r.start_prediction)}. ${several(run) ? `The columns push "${r.outcome}" up or down against the other classes.` : "The columns push it up or down from there."}`,
         r.actual != null && ` What really happened: ${wordOf(r.actual)}.`, r.held_out != null && ` While this row was held out from training, the model said ${said(run, r.held_out)}.`),
       ...(r.notes.length ? [notice("warn", r.notes.join(" "))] : []),
-      chart({ title: `Why ${name} got this prediction`, keep: keep(`Why ${name} got its prediction`, lead, `${name} of ${r.table}`), svg: bars(`Why ${name} got this prediction`, rows.map((b) => ({ ...b, tip: signed(b.value) })), { format: signed }),
+      chart({ title: `Why ${name} got this prediction`, keep: keep(`Why ${name} got its prediction`, lead, `${name} of ${r.table}`, r.notes), svg: bars(`Why ${name} got this prediction`, rows.map((b) => ({ ...b, tip: signed(b.value) })), { format: signed }),
         data: { columns: [{ key: "feature", label: "Column" }, { key: "value", label: "Value" }, { key: "contribution", label: `Push (${unit})`, num: true }], rows: r.contributions },
         note: `SHAP values, in ${{ "log-odds": "log-odds", chance: "chance from 0 to 1", score: "scores against the average of all classes", log: "units of the logarithm", target: `units of ${run.spec.target}` }[r.scale]}. ${several(run) ? "The chance can still fall when they add up to a gain, if another class gains more." : "They add up to the prediction."} They explain the model, not the cause of the outcome.` }));
   };

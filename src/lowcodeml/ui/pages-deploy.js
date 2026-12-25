@@ -33,10 +33,12 @@ function useForm(app, options, model, result, ahead) {
 
 /** What a run or a registered version does. */
 function taskOf(app, model) {
-  const [name, version] = model.split("@");
   if (model.startsWith("run:")) return [...app.view.runs, ...app.view.patterns].find((r) => r.id === model.slice(4)).task;
-  const { production, versions } = app.view.models.find((m) => m.name === name);
-  return versions.find((v) => v.version === Number(version ?? production)).task;
+  return versionOf(app, model).task;
+}
+function versionOf(app, model) {
+  const [name, version] = model.split("@"), { production, versions } = app.view.models.find((m) => m.name === name);
+  return versions.find((v) => v.version === Number(version ?? production));
 }
 
 function predictForm(app, model, rows, result, ahead) {
@@ -111,13 +113,13 @@ function rollBack(app, model) {
 // ---- right: commands for other places
 
 function elsewhere(app, model, ahead) {
-  const inside = `-p "${app.view.folder}"`, isRun = model.startsWith("run:"), which = isRun ? `--run ${model.slice(4)}` : `--model "${model}"`, today = new Date().toISOString().slice(0, 10);
+  const inside = `-p "${app.view.folder}"`, isRun = model.startsWith("run:"), which = isRun ? `--run ${model.slice(4)}` : `--model "${model}"`, own = !isRun && versionOf(app, model).runs_project_code ? " --allow-code" : "", today = new Date().toISOString().slice(0, 10);
   const ways = {
     schedule: ["On a schedule", `lowcodeml score ${inside} ${which} --in new.csv --out predictions.csv --run-key ${today}`, "Scores a file once per key, checks the model first and writes a manifest beside the output."],
     ...(isRun ? {} : {
-      service: ["As a web service", `lowcodeml serve ${inside} --model "${model}" --port 8080`, "Other computers can only reach it with an API key."],
-      ...(ahead ? {} : { stream: ["On a stream", `lowcodeml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl`, "Reads JSON lines as they arrive. After a restart, a row can be scored twice but never skipped."] }),
-      package: ["On another computer", `lowcodeml model package ${inside} "${model}" --out model.lcml\nlowcodeml model verify model.lcml`, "One file with the model, checksums and known answers. The other side checks that it predicts the same."],
+      service: ["As a web service", `lowcodeml serve ${inside} --model "${model}" --port 8080${own}`, "Other computers can only reach it with an API key."],
+      ...(ahead ? {} : { stream: ["On a stream", `lowcodeml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl${own}`, "Reads JSON lines as they arrive. After a restart, a row can be scored twice but never skipped."] }),
+      package: ["On another computer", `lowcodeml model package ${inside} "${model}" --out model.lcml\nlowcodeml model verify model.lcml${own}`, "One file with the model, checksums and known answers. The other side checks that it predicts the same."],
       drift: [ahead ? "As a regular accuracy check" : "As a nightly drift check", `lowcodeml drift ${inside} --model "${model}" --in new.csv`, ahead ? "Ends with code 5 when the forecast became much less accurate." : "Ends with code 5 when the rows clearly changed."],
     }),
   };

@@ -75,8 +75,10 @@ def check_forecaster(name: str, params: dict) -> dict:
     for key in {"trend", "season"} & set(params):
         if params[key] not in ("auto", "yes", "no"):
             raise PipelineError(f"{key} must be auto, yes or no.")
-    if "lags" in params and not (float(params["lags"]).is_integer() and 0 <= params["lags"] <= 400):
+    lags = params.get("lags", 0)
+    if not isinstance(lags, int | float) or not float(lags).is_integer() or not 0 <= lags <= 400:
         raise PipelineError("lags must be a whole number from 0 (automatic) to 400.")
+    core.check_limits(name, entry["label"], params)
     return params
 
 
@@ -698,6 +700,7 @@ def forecast_rows(fitted: dict, df: pl.DataFrame) -> tuple[pl.DataFrame, dict, l
             + (" and others." if len(names) > 5 else ".")
         )
         panel = {**panel, "names": [n for n in panel["names"] if n not in set(names)], "y": y[~ended]}
+    notes += _history_notes(panel, settings)
     values, _ = forecast(fitted, panel)
     low, high = with_range(fitted, panel, values)
     count = len(panel["names"])
@@ -711,6 +714,33 @@ def forecast_rows(fitted: dict, df: pl.DataFrame) -> tuple[pl.DataFrame, dict, l
     if fitted.get("range") is not None:
         columns += [pl.Series(f"{target}_low", low.ravel()), pl.Series(f"{target}_high", high.ravel())]
     return pl.DataFrame(columns), panel, notes
+
+
+def _history_notes(panel: dict, settings: dict) -> list[str]:
+    """What makes a forecast less certain than its range says: a short history, or one that stopped early."""
+
+    def some(chosen: np.ndarray) -> str:
+        names = [n for n, c in zip(panel["names"], chosen, strict=True) if c]
+        return ", ".join(names[:5]) + (f" and {len(names) - 5:,} others" if len(names) > 5 else "")
+
+    known, notes, season = np.isfinite(panel["y"]), [], settings["season"]
+    if not known.size:
+        return []
+    ends = known.shape[1] - 1 - known[:, ::-1].argmax(axis=1)
+    length, late = ends - known.argmax(axis=1) + 1, known.shape[1] - 1 - ends
+    need = 2 * season if season > 1 else 8
+    if (short := length < need).any():
+        why = f"two full seasons ({need} periods)" if season > 1 else f"{need} periods"
+        notes.append(
+            f"The history is shorter than {why}, so the forecast and its range are less reliable: "
+            f"{some(short)}. Send the whole history, not only recent rows."
+        )
+    if (stopped := late > 0).any():
+        notes.append(
+            f"The history stops up to {int(late.max())} periods before that of other series: {some(stopped)}. "
+            "The range does not allow for that gap."
+        )
+    return notes
 
 
 def partial_period(df: pl.DataFrame, settings: dict) -> list[str]:

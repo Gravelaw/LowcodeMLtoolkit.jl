@@ -579,3 +579,85 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     long_tails = page.locator('label.field:has(> span:text-is("Pull in long tails")) > select')
     expect(long_tails).to_have_value("auto")
     assert not problems
+
+
+def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
+    """The form keeps what was trained, a chart can be read on a phone, warnings reach the report, and going
+    back closes a dialog."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+
+    def field(label):
+        return page.locator(f'label.field:has(> span:text-is("{label}")) > :nth-child(2)').first
+
+    shoppers()[0].rename({"id": "customer_id"}).write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "keep", task="classification")
+    project.add(tmp_path / "shoppers.csv")
+    project.roles("shoppers", member="target", customer_id="id")
+    project.split("shoppers")
+    base = workbench.split("#")[0]
+    page.goto(workbench)
+    expect(page.get_by_role("link", name="keep").first).to_be_visible()
+    page.goto(f"{base}#/keep/model")
+
+    field("Model").select_option("random_forest")
+    field("n_estimators").fill("37")
+    page.get_by_text("Preparation", exact=True).click()
+    field("Extreme numbers").select_option("iqr")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(field("Model")).to_have_value("random_forest")
+    expect(field("n_estimators")).to_have_value("37")
+    page.get_by_text("Preparation", exact=True).click()
+    expect(field("Extreme numbers")).to_have_value("iqr")
+    scores_by = page.get_by_label("Column", exact=True).first
+    expect(scores_by.locator("option", has_text="city")).to_have_count(1)
+    expect(scores_by.locator("option", has_text="customer_id")).to_have_count(0)
+
+    page.get_by_role("button", name="Register…").click()
+    expect(page.get_by_role("dialog")).to_be_visible()
+    page.evaluate("history.back()")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    project.register(1, "members")
+    page.goto(f"{base}#/keep/data")
+    expect(page.get_by_role("link", name="Score the test rows with run 0001")).to_be_visible()
+
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(f"{base}#/keep/model?run=0001")
+    drawing = page.get_by_role("figure", name="What it relies on").locator("svg")
+    expect(drawing).to_be_visible()
+    assert drawing.bounding_box()["width"] >= 590
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.set_viewport_size({"width": 1360, "height": 860})
+
+    project.find_groups("shoppers", 4)
+    page.goto(f"{base}#/keep/explore?table=shoppers&q=alike")
+    compared = page.get_by_role("figure", name="All groups side by side")
+    expect(compared).to_contain_text("city = ")
+    compared.locator("xpath=..").get_by_role("button", name="Add to report").click()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+    (kept,) = page.evaluate(
+        """async () => (await fetch("/api/projects/keep/findings",
+        {headers: {Authorization: `Bearer ${sessionStorage.getItem("token")}`}})).json()"""
+    )
+    assert "stability" in kept["method"] and kept["notes"]
+    page.get_by_role("button", name="Search").click()
+    page.get_by_label("Page, table, column or run").fill("cluster")
+    expect(page.get_by_role("dialog")).to_contain_text("Groups of similar rows")
+    assert not problems
+
+
+def test_a_project_without_a_target_says_what_to_leave_out(page, workbench, tmp_path):
+    frame = shoppers()[0].rename({"id": "customer_id"})
+    frame.write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "ask")
+    project.add(tmp_path / "shoppers.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="ask").first.click()
+    role = page.get_by_label("customer_id is used as", exact=True)
+    expect(role).to_contain_text("Not used (names the rows)")
+    role.select_option("id")
+    page.locator(".savebar").get_by_role("button", name="Save").click()
+    expect(page.locator(".savebar")).to_have_count(0)
+    assert project.store.table_entry("shoppers")["roles"] == {"customer_id": "id"}

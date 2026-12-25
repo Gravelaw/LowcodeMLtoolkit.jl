@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, registry, sql, training
+from . import __version__, data, registry, training
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import AUTO_PREP, DEFAULT_PREP, FUNCTIONS, MODELS, PATTERNS, TYPES, PipelineError
@@ -373,7 +373,7 @@ def _table(store: Store, name: str) -> dict:
         "steps": entry["steps"],
         "prep": entry.get("prep", {}),
         "derived": data.derived_columns(store, name),
-        "outdated": sql.outdated(store, name),
+        "outdated": data.outdated(store, name),
     }
 
 

@@ -106,8 +106,14 @@ def _plain_number(value: pl.Expr, comma: bool) -> pl.Expr:
     return pl.when(fits).then(plain)
 
 
+SHORT_YEARS = ("%d/%m/%y", "%d-%m-%y", "%d.%m.%y")  # day first
+
+
 def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
-    return pl.coalesce([value.str.to_date(f, strict=False) for f in formats])
+    """Dates in one of these forms. `%Y` alone would also read the year 24 as the year 0024, so years need four
+    digits, or `%y`: 00 to 69 are this century, 70 to 99 the last one."""
+    long = pl.when(value.str.contains(r"(^|\D)\d{4}(\D|$)")).then(value)
+    return pl.coalesce([(value if "%y" in f else long).str.to_date(f, strict=False) for f in formats])
 
 
 def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
@@ -155,9 +161,9 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
     elif kind == "date":
         out = _parse_dates(value, ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"])
     elif kind == "date_dmy":
-        out = _parse_dates(value, ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d"])
+        out = _parse_dates(value, ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", *SHORT_YEARS])
     elif kind == "date_mdy":
-        out = _parse_dates(value, ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d"])
+        out = _parse_dates(value, ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d", "%m/%d/%y", "%m-%d-%y"])
     elif kind == "datetime":
         plain = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
         zoned = value.str.replace(r"Z$", "+0000")
@@ -1503,9 +1509,30 @@ MODELS: dict[str, dict] = {
         "choices": {"combine": ["weighted", "average"]},
     },
 }
-_LIMITS = {  # lowest and highest value for each setting of the forest, the SVM and the network
+_TREE_LIMITS = {
+    "n_estimators": (1, 100_000),
+    "learning_rate": (1e-6, 1),
+    "subsample": (0.01, 1),
+    "colsample_bytree": (0.001, 1),
+    "reg_lambda": (0, 1e9),
+}
+_WHOLE = {  # settings that count something
+    *("n_estimators", "max_iter", "num_leaves", "max_depth", "min_child_samples", "layers", "units"),
+    "max_epochs",
+}
+_LIMITS = {  # lowest and highest value for each setting
+    "ridge": {"alpha": (0, 1e12)},
+    "logistic": {"C": (1e-9, 1e9), "max_iter": (1, 1_000_000)},
+    "lightgbm": {
+        **_TREE_LIMITS,
+        "num_leaves": (2, 131_072),
+        "max_depth": (-1, 1000),
+        "min_child_samples": (1, 1_000_000),
+    },
+    "xgboost": {**_TREE_LIMITS, "max_depth": (1, 100)},
     "random_forest": {
         "n_estimators": (1, 10_000),
+        "max_depth": (-1, 1000),
         "min_child_samples": (1, 1_000_000),
         "colsample_bynode": (0.001, 1),
         "subsample": (0.01, 0.999),
@@ -1542,15 +1569,22 @@ def check_model(name: str, task: str, params: dict) -> dict:
     for key, allowed in entry.get("choices", {}).items():
         if params[key] not in allowed:
             raise PipelineError(f"{key} must be one of: {', '.join(allowed)}.")
-    for key, (low, high) in _LIMITS.get(name, {}).items():
-        value = params[key]
-        if not isinstance(value, int | float) or isinstance(value, bool) or not low <= value <= high:
-            raise PipelineError(f"{entry['label']}: {key} must be a number from {low:g} to {high:g}.")
+    check_limits(name, entry["label"], params)
     if name == "svm" and params["gamma"] != "scale":
         gamma = params["gamma"]
         if not isinstance(gamma, int | float) or isinstance(gamma, bool) or not 0 < gamma < math.inf:
             raise PipelineError('gamma must be a number above 0, or "scale" to follow the data.')
     return params
+
+
+def check_limits(name: str, label: str, params: dict) -> None:
+    """Refuse settings that the library behind a model would refuse, or misread."""
+    for key, (low, high) in _LIMITS.get(name, {}).items():
+        value, whole = params[key], key in _WHOLE
+        number = isinstance(value, int | float) and not isinstance(value, bool)
+        if not number or not low <= value <= high or (whole and value != int(value)):
+            kind = "whole number" if whole else "number"
+            raise PipelineError(f"{label}: {key} must be a {kind} from {low:,g} to {high:,g}.")
 
 
 def _check_stack(task: str, params: dict) -> dict:
@@ -1741,6 +1775,8 @@ def _fit_random_forest(params, classify, x, y, categorical, seed, threads, class
     }
     trees, texts, gain = int(params["n_estimators"]), [], np.zeros(x.shape[1])
     targets = [(y == c).astype(np.float64) for c in range(classes)] if classes > 1 else [y]
+    # LightGBM gives a tree without a split the value 0. The target is centred, so that 0 is the average.
+    centers = [float(t.mean()) for t in targets]
     data = lgb.Dataset(
         x,
         targets[0],
@@ -1748,17 +1784,17 @@ def _fit_random_forest(params, classify, x, y, categorical, seed, threads, class
         params={"verbosity": -1, "min_data_in_leaf": leaf},
         free_raw_data=False,
     )
-    for target in targets:
-        data.set_label(target)
+    for target, center in zip(targets, centers, strict=True):
+        data.set_label(target - center)
         booster = lgb.train(settings, data, num_boost_round=trees)
         texts.append(booster.model_to_string())
         gain += booster.feature_importance("gain")
-    prior = [float(t.mean()) for t in targets] if classify else None
     return {
         "kind": "random_forest",
         "texts": texts,
         "trees": trees,
-        "prior": prior,
+        "center": centers,
+        "prior": centers if classify else None,
         "gain": gain.tolist(),
         "notes": [],
     }
@@ -1828,7 +1864,8 @@ def _fit_svm(params, classify, x, y, seed, classes, inner):
         if not truth or len(np.unique(np.concatenate(truth))) < 2:
             raise PipelineError(
                 "There are too few rows of some class to turn the scores of the SVM into chances. "
-                "Use another model, or fewer folds."
+                "Use another model, or fewer folds.",
+                "too_few_rows",
             )
         curve = LogisticRegression(max_iter=1000).fit(np.vstack(scores), np.concatenate(truth))
         if classes == 1:
@@ -1975,8 +2012,19 @@ def _fit_xgboost(params, objective, x, y, categorical, seed, threads):
     data = xgb.DMatrix(
         x, y, feature_names=names, feature_types=kinds, enable_categorical=True, nthread=threads
     )
-    booster = xgb.train(settings, data, int(params["n_estimators"]))
+    rounds = int(params["n_estimators"])
+    try:
+        booster = xgb.train(settings, data, rounds)
+    except xgb.core.XGBoostError as error:
+        if device == "cpu" or requested == "cuda":
+            raise PipelineError(f"XGBoost: {str(error).splitlines()[0][:200]}", "training") from error
+        reason = f"The GPU stopped: {str(error).splitlines()[0][:200]}"  # often too little memory
+        booster = xgb.train({**settings, "device": "cpu"}, data, rounds)
     actual = _xgb_device(booster)
+    if device == "cuda" and reason is None and not actual.startswith("cuda"):
+        reason = "XGBoost did not use it for this fit."
+        if requested == "cuda":
+            raise PipelineError(f"GPU training was required but did not happen. {reason}", "gpu_unavailable")
     score = booster.get_score(importance_type="total_gain")
     return {
         "kind": "xgboost",
@@ -2119,7 +2167,10 @@ def load_boosters(model: dict, features: int) -> list[Any]:
         if model["kind"] == "xgboost":
             import xgboost as xgb
 
-            loaded = [xgb.Booster(model_file=bytearray(model["text"].encode()))]
+            try:
+                loaded = [xgb.Booster(model_file=bytearray(model["text"].encode()))]
+            except xgb.core.XGBoostError as error:
+                raise PipelineError("The XGBoost model is damaged.", "integrity") from error
             loaded[0].set_param({"device": "cpu"})
         else:
             import lightgbm as lgb
@@ -2197,7 +2248,9 @@ def _predict_network(model: dict, x: np.ndarray) -> np.ndarray:
 
 
 def _predict_forest(model: dict, x: np.ndarray) -> np.ndarray:
-    raw = [np.asarray(b.predict(x), dtype=np.float64) for b in load_boosters(model, x.shape[1])]
+    boosters = load_boosters(model, x.shape[1])
+    centers = model.get("center", [0.0] * len(boosters))  # older forests have the average inside the trees
+    raw = [np.asarray(b.predict(x), dtype=np.float64) + c for b, c in zip(boosters, centers, strict=True)]
     if model["prior"] is None:
         return raw[0]
     # The average counts as one more tree. Without it a forest can call something impossible that is only
@@ -2275,7 +2328,8 @@ def inner_folds(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int) -
                 continue
     raise PipelineError(
         f"{MODELS[spec['model']]['label']}: this model splits its training rows again to check itself, and "
-        "there are too few rows, groups or moments for that. Use a simpler model, or fewer folds."
+        "there are too few rows, groups or moments for that. Use a simpler model, or fewer folds.",
+        "too_few_rows",
     )
 
 
@@ -2330,7 +2384,12 @@ def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndar
             if spec["task"] == "classification" and len(np.unique(y[learn])) < 2:
                 continue
             here, there = (np.isin(np.arange(df.height), places[rows]) for rows in (learn, check))
-            parts = [_answer(_fit_part(df, sub, here), sub, df, there)[0] for sub in subs]
+            try:
+                parts = [_answer(_fit_part(df, sub, here), sub, df, there)[0] for sub in subs]
+            except PipelineError as error:
+                if error.code != "too_few_rows":
+                    raise
+                continue  # with a time split the first parts are small, too small for a careful member
             answers.append(np.stack(parts, axis=1))  # rows by members, and by classes when there are many
             used.append(y[check])
         if used:
@@ -2714,6 +2773,7 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
 
 
 def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int) -> dict:
+    import sklearn.cluster  # noqa: F401  a library loaded later would not follow the limit on threads
     from threadpoolctl import threadpool_limits
 
     with threadpool_limits(threads), warnings.catch_warnings(record=True) as caught:
@@ -2877,7 +2937,7 @@ def check_patterns(df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, re
     """How much the answer depends on which rows were seen: learn again from random halves of the rows.
 
     `stability` compares both answers for the same rows. For groups it is the adjusted Rand index: 1 is the
-    same grouping, 0 is chance. For unusual rows it is the share of flagged rows that both flag.
+    same grouping, 0 is chance. For unusual rows it is the rows that both flag, out of all that either flags.
     `silhouette` says how much closer rows are to their own group than to the next one, from -1 to 1.
     """
     from sklearn.metrics import adjusted_rand_score, silhouette_score

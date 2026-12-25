@@ -139,7 +139,13 @@ def test_stream_resumes_and_rejects(model, new_rows, tmp_path):
         return run_stream(scorer, reader, JsonlSink(out), JsonlSink(bad), follow=False)
 
     source.write_text(f"{lines[0]}\nnot json\n{{}}\n{lines[1]}\n{lines[2][:20]}")
-    assert go() == {"scored": 2, "rejected": 2, "batches": 1, "unfinished_bytes": 20}  # the half line waits
+    assert go() == {
+        "scored": 2,
+        "rejected": 2,
+        "batches": 1,
+        "unfinished_bytes": 20,
+        "unseen_values": {},
+    }  # the half line waits
     with open(source, "a") as handle:
         handle.write(f"{lines[2][20:]}\n")
     out.write_text(out.read_text() + '{"torn": ')  # as after a power cut

@@ -4,7 +4,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, combine, data, sql
+from lowcodeml import PipelineError, combine, data
 from lowcodeml.cli import main
 
 
@@ -164,12 +164,12 @@ def test_names_that_get_in_the_way(tmp_path):
 
 def test_the_result_remembers_where_it_came_from(league, tmp_path):
     league.combine("players", "results", save="both", keep="matching")
-    assert sql.outdated(league.store, "both") == []
+    assert data.outdated(league.store, "both") == []
     league.steps("results", [{"op": "filter", "formula": "jump > 2"}])
-    assert sql.outdated(league.store, "both") == ["results"]
+    assert data.outdated(league.store, "both") == ["results"]
     recipe = data.table_meta(league.store, "both")["options"]["combine"]
     combine.save(league.store, "both", **recipe)
-    assert sql.outdated(league.store, "both") == []
+    assert data.outdated(league.store, "both") == []
     assert league.frame("both").height == 2
 
 

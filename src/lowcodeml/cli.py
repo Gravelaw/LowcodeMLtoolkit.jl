@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -309,6 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--warn", type=float, default=0.1)
     p.add_argument("--alert", type=float, default=0.25)
     p.add_argument("--min-rows", type=int, default=1000)
+    p.add_argument("--allow-code", action="store_true", help="for a packaged model with its own steps.py")
     file_options(p)
     p = command("lineage", "Trace a prediction file back to its training data")
     p.add_argument("file")
@@ -424,6 +426,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return None, 0
     if name == "stream":
         return _run_stream(args), 0
+    if name == "drift":
+        path = Path(args.model)
+        if path.is_file() or (path / "manifest.json").is_file():  # a packaged model needs no project
+            result = _drift_of_bundle(path, args)
+            return result, 5 if result["status"] == "alert" else 0
     if name == "score":
         return _run_score(args)
 
@@ -558,10 +565,24 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return draft_contract(store, args.table), 0
     if name == "drift":
         options = _file_options(args)
-        limits = {"warn": args.warn, "alert": args.alert, "min_rows": args.min_rows}
-        result = project.drift(args.model, args.source, **limits, **({"options": options} if options else {}))
+        more = {"options": options} if options else {}
+        result = project.drift(args.model, args.source, **_drift_limits(args), **more)
         return result, 5 if result["status"] == "alert" else 0
     return registry.lineage(store, args.file), 0
+
+
+def _drift_limits(args: argparse.Namespace) -> dict:
+    return {"warn": args.warn, "alert": args.alert, "min_rows": args.min_rows}
+
+
+def _drift_of_bundle(path: Path, args: argparse.Namespace) -> dict:
+    from .registry import OpenBundle, drift
+    from .scoring import open_source
+
+    bundle = OpenBundle(path, allow_code=args.allow_code)
+    with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
+        lf, _ = open_source(Path(args.source), Path(work), _file_options(args))
+        return drift(bundle.scorer, bundle.baseline, lf, **_drift_limits(args))
 
 
 def _run_mcp(args: argparse.Namespace) -> str | None:

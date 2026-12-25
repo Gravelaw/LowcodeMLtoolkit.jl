@@ -10,9 +10,11 @@ from __future__ import annotations
 import base64
 import json
 import os
+import queue
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple, Protocol
@@ -56,6 +58,8 @@ class FileSource:
             self.position = saved["position"]
 
     def _fingerprint(self) -> str:
+        if not self.path.is_file():
+            raise PipelineError(f"File not found: {self.path}", "not_found")
         with open(self.path, "rb") as handle:
             line = handle.readline(1 << 20)
         return core.hashlib.sha256(line).hexdigest() if line.endswith(b"\n") else ""
@@ -93,14 +97,35 @@ class StdinSource:
 
     def __init__(self) -> None:
         self.ended, self._count = False, 0
+        self._lines: queue.Queue[bytes] = queue.Queue(maxsize=10_000)
+        self._reader: threading.Thread | None = None
+
+    def _read(self) -> None:
+        for line in iter(sys.stdin.buffer.readline, b""):
+            self._lines.put(line)
+        self._lines.put(b"")
 
     def poll(self, max_rows: int, max_wait: float) -> list[Record]:
-        line = sys.stdin.buffer.readline()
-        if not line:
-            self.ended = True
+        """Everything that is waiting, up to `max_rows`. A lone line is answered at once."""
+        if self.ended:
             return []
-        self._count += 1
-        return [Record(self._count - 1, self._count, line.rstrip(b"\r\n"))]
+        if self._reader is None:  # a thread, because Windows cannot ask if a pipe has more to read
+            self._reader = threading.Thread(target=self._read, daemon=True)
+            self._reader.start()
+        records: list[Record] = []
+        while len(records) < max_rows:
+            try:
+                line = self._lines.get(timeout=0.02 if records else 0.5)
+            except queue.Empty:
+                if records:
+                    break
+                continue
+            if not line:
+                self.ended = True
+                break
+            self._count += 1
+            records.append(Record(self._count - 1, self._count, line.rstrip(b"\r\n")))
+        return records
 
     def commit(self, position: int) -> None:
         """Nothing to remember."""
@@ -137,8 +162,12 @@ class JsonlSink:
             os.fsync(handle.fileno())
 
 
-def score_batch(scorer: Scorer, source: str, batch: list[Record]) -> tuple[list[dict], list[dict]]:
-    """Predictions for the good records, and rejected records with the reason and the original bytes."""
+def score_batch(
+    scorer: Scorer, source: str, batch: list[Record], unseen: Counter | None = None
+) -> tuple[list[dict], list[dict]]:
+    """Predictions for the good records, and rejected records with the reason and the original bytes.
+
+    `unseen` adds up the values that were never seen in training, by column."""
     good: list[tuple[Record, dict]] = []
     rejected: list[dict] = []
 
@@ -158,7 +187,10 @@ def score_batch(scorer: Scorer, source: str, batch: list[Record]) -> tuple[list[
             reject(record, f"not valid JSON: {error}")
 
     def answer(part: list[tuple[Record, dict]]) -> Iterator[dict]:
-        rows, _ = scorer.records([row for _, row in part])
+        new: Counter = Counter()
+        rows, _ = scorer.records([row for _, row in part], unseen_total=new)
+        if unseen is not None:
+            unseen.update(new)
         for (record, _), row in zip(part, rows, strict=True):
             yield {"source": source, "offset": record.offset, "model": scorer.sha256[:16], **row}
 
@@ -206,14 +238,14 @@ def run_stream(
             "usage",
         )
     stop = stop or threading.Event()
-    totals = {"scored": 0, "rejected": 0, "batches": 0}
+    totals, unseen = {"scored": 0, "rejected": 0, "batches": 0}, Counter()
     while not stop.is_set():
         batch = source.poll(max_rows, max_wait if follow else 0)
         if not batch:
             if not follow or getattr(source, "ended", False):
                 break
             continue
-        good, bad = score_batch(scorer, source.name, batch)
+        good, bad = score_batch(scorer, source.name, batch, unseen)
         out.write(good)
         rejects.write(bad)
         source.commit(batch[-1].next)
@@ -225,4 +257,8 @@ def run_stream(
             raise PipelineError(
                 f"More than half of the records are rejected ({totals['rejected']:,} of {seen:,})."
             )
-    return {**totals, "unfinished_bytes": getattr(source, "unfinished", 0)}
+    return {
+        **totals,
+        "unseen_values": dict(unseen),  # labels the model never saw in training, by column
+        "unfinished_bytes": getattr(source, "unfinished", 0),
+    }

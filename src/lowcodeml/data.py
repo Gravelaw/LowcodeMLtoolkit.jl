@@ -7,6 +7,7 @@ import csv
 import glob
 import hashlib
 import io
+import re
 import sqlite3
 import tempfile
 import uuid
@@ -123,7 +124,7 @@ def add_table(
             message = f"The file could not be read: {_first_line(error)}."
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"]
-        meta["notes"] += notes
+        meta["notes"] += notes + _layout_notes(store, like or name, set(columns))
         made_from = [meta["source"][k] for k in ("inputs", "origins") if k in meta["source"]]
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
         meta["id"], meta["file"] = snapshot, source.name
@@ -139,6 +140,31 @@ def add_table(
         rows=meta["rows"],
     )
     return {"table": name, **meta}
+
+
+def _layout_notes(store: Store, model: str, present: set[str]) -> list[str]:
+    """Columns that the table with the same layout has and this file has not. Refuses when a step needs one."""
+    old = store.manifest()["tables"].get(model)
+    if old is None:
+        return []
+    before = set(read_json(store.path / "data" / old["snapshot"] / "meta.json")["columns"])
+    missing, made = before - present, set()
+    target = {c for c, r in old["roles"].items() if r == "target"}  # new rows to score have none
+    for number, step in enumerate(old["steps"], 1):
+        if lost := ((core.step_columns(step) or set()) & missing) - made - target:
+            raise PipelineError(
+                f"This file has no column {', '.join(sorted(lost))}, which step {number} of '{model}' uses. Add "
+                "the column to the file, or import it as a table of its own, without the layout of another.",
+                "column_missing",
+            )
+        if step["op"] == "derive":
+            made.add(step["name"])
+    notes = []
+    if missing:
+        notes.append(f"Columns of '{model}' that this file does not have: {', '.join(sorted(missing))}.")
+    if fresh := present - before:
+        notes.append(f"Columns that '{model}' did not have: {', '.join(sorted(fresh))}.")
+    return notes
 
 
 def _name_table(
@@ -266,6 +292,7 @@ def _copy_text(
         _transcode(target, encoding)
         if not options["encoding"]:
             notes.append(f"Read as {encoding}. Set the encoding if letters look wrong.")
+    _fix_line_ends(target)
     with open(target, encoding="utf-8", newline="") as handle:
         head = handle.read(256 << 10)
     separator = options["separator"] or _detect_separator(head, options["header_row"])
@@ -307,6 +334,19 @@ def column_names(header: list, notes: list[str]) -> list[str]:
     return names
 
 
+def _fix_line_ends(path: Path) -> None:
+    """Files from very old Mac programs end their lines with a carriage return alone."""
+    with open(path, "rb") as handle:
+        head = handle.read(256 << 10)
+    if b"\r" not in head or b"\n" in head:
+        return
+    converted = path.with_suffix(".lines")
+    with open(path, "rb") as reader, open(converted, "wb") as writer:
+        while chunk := reader.read(CHUNK):
+            writer.write(chunk.replace(b"\r", b"\n"))
+    converted.replace(path)
+
+
 def _detect_encoding(path: Path) -> str:
     with open(path, "rb") as handle:
         start = handle.read(4)
@@ -314,6 +354,11 @@ def _detect_encoding(path: Path) -> str:
         return "utf-8-sig"
     if start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return "utf-16"
+    if len(start) == 4 and 0 in start:  # plain letters in UTF-16 have a zero in every second byte
+        if start[1] == start[3] == 0 and start[0] and start[2]:
+            return "utf-16-le"
+        if start[0] == start[2] == 0 and start[1] and start[3]:
+            return "utf-16-be"
     decoder = codecs.getincrementaldecoder("utf-8")()
     try:
         with open(path, "rb") as handle:
@@ -399,9 +444,18 @@ def _copy_excel(
     return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
 
 
+_SQLITE_READS = {
+    *(sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE),
+}
+
+
 def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
     sha, size = core.sha256_file(source), source.stat().st_size
     connection = sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)
+    # Read-only covers this file alone: VACUUM INTO and ATTACH would still write or open others.
+    connection.set_authorizer(
+        lambda action, *_: sqlite3.SQLITE_OK if action in _SQLITE_READS else sqlite3.SQLITE_DENY
+    )
     try:
         query = options["sql"]
         if not query:
@@ -425,6 +479,8 @@ def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tup
             while rows := cursor.fetchmany(10_000):
                 writer.writerows(rows)
     except sqlite3.Error as error:
+        if "not authorized" in str(error) or "prohibited" in str(error):
+            raise PipelineError("Only a query that reads rows can run here.", "forbidden") from error
         raise PipelineError(f"SQLite: {error}", "unreadable") from error
     finally:
         connection.close()
@@ -517,6 +573,8 @@ def infer_types(
             value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
             value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
             value.str.contains(",", literal=True).any().alias(f"{i}|commas"),
+            value.str.contains(r"^[+-]?[1-9]\d{0,2}(\.\d{3})+$").all().alias(f"{i}|dots"),
+            value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short_years"),
             value.approx_n_unique().alias(f"{i}|unique"),
         ]
         expressions += [
@@ -544,6 +602,15 @@ def infer_types(
             fitting = []
         if fitting:
             types[column] = fitting[0]
+            if prefer_comma and fitting[0] == "number" and full[f"{i}|dots"]:
+                notes.append(
+                    f"'{column}': the dot is read as the decimal mark, so 1.500 is one and a half. If it separates "
+                    "thousands, choose amount_comma."
+                )
+            if fitting[0] in ("date_dmy", "date_mdy") and full[f"{i}|short_years"]:
+                notes.append(
+                    f"'{column}' has years of two digits: 00 to 69 are read as 20.., 70 to 99 as 19..."
+                )
             if fitting[0] in ("amount", "amount_comma") and full[f"{i}|commas"]:
                 mark = "the decimal mark" if fitting[0] == "amount_comma" else "a thousands separator"
                 other = [k for k in fitting[1:] if k in ("amount", "amount_comma")]
@@ -598,6 +665,42 @@ def origins(meta: dict) -> dict[str, list[str]]:
     splits whose test rows it never saw."""
     source = meta["source"]
     return source["origins"] if "origins" in source else {source["sha256"]: []}
+
+
+def found_columns(meta: dict) -> dict[str, list[str]]:
+    """Columns that a search for groups or unusual rows added, each with the columns it was worked out from."""
+    return meta["source"].get("found", {})
+
+
+_NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$")
+
+
+def names_rows(column: str) -> bool:
+    """Whether a column called this, such as customer_id, only tells rows apart. The browser asks the same."""
+    return bool(_NAMES_ROWS.search(column))
+
+
+def outdated(store: Store, table: str, seen: frozenset[str] = frozenset()) -> list[str]:
+    """Tables this one was made from that changed or went away since, also further back."""
+    source, known = table_meta(store, table)["source"], store.manifest()["tables"]
+    made_from = {**source.get("inputs", {}), **source.get("made_from", {})}
+    seen = seen | {table}
+    return [
+        n
+        for n, was in made_from.items()
+        if n not in known
+        or fingerprint(store, n) != was
+        or (n not in seen and bool(outdated(store, n, seen)))
+    ]
+
+
+def outdated_note(store: Store, table: str) -> list[str]:
+    changed = outdated(store, table)
+    if not changed:
+        return []
+    return [
+        f"'{table}' is out of date: {', '.join(changed)} changed after it was made. Make it again to use the new rows."
+    ]
 
 
 def fingerprint(store: Store, table: str) -> str:

@@ -78,6 +78,13 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 72 | The page says "add columns" and "put under each other", never join, left, inner or key | The words describe the result, not the method | A list of join types | Owner asked for an interface that confuses nobody |
 | 73 | If several rows belong to one match, they are summarized unless the user says otherwise | Repeated rows are the mistake that nobody notices: every later total is too high | Repeating rows, as SQL does, with only a warning | Combine work |
 | 74 | A combination is stored as a recipe and turned into one query, which goes through the same checks as typed SQL | One path for locked test rows, lineage and updates. People can read the query and learn from it. | A second engine for joins | Follows from 3 and 31 |
+| 75 | A random forest learns the difference from the average | LightGBM drops the average from trees that cannot split, so small tables and rare columns were predicted far too low | Forbidding such trees, which changes the forest | Council review |
+| 76 | Drift compares predictions with two baselines, from the folds and from the final model, and reports the smaller shift | Each alone gave alerts for rows of the same kind. A real shift shows in both. | One baseline with a higher limit, which misses real shifts | Council review |
+| 77 | A season is claimed only when a test at 1% finds it, and says so when the strength alone would suggest one | Three years of pure noise look strongly seasonal when averaged per month | The strength of the season alone | Council review |
+| 78 | Groups are also compared with one stretched cloud without groups | Columns that move together beat shuffled data without having any groups | Shuffled data alone | Council review |
+| 79 | Estimated SHAP values use the same fixed orders for every row | A row now gets the same reasons alone, in a file and over HTTP | Orders drawn per batch | Council review |
+| 80 | A registered name keeps its task, target and classes | Whoever calls the name would not notice that it answers another question | A warning | Council review |
+| 81 | On a phone a wide chart moves sideways | Squeezed to the screen its words were 7 pixels high | A second layout for every chart | Council review |
 
 ## Dropped from the old project
 

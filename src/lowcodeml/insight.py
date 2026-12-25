@@ -6,6 +6,7 @@ named by its run (`3`) or as a registered version (`churn@2`). Locked test rows 
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,7 +19,7 @@ from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, read_json
-from .scoring import Scorer, records_to_frame
+from .scoring import Scorer
 from .training import get_model_run, get_run, raw_inputs
 
 BACKGROUND_ROWS = 20_000  # rows behind the average that linear models are compared with
@@ -29,6 +30,7 @@ CENTER = "explain.json"  # beside a model: the average row, or some typical rows
 TYPICAL_ROWS = 24  # rows that stand in for "column unknown" where SHAP values are estimated
 MAX_ESTIMATED = 5000  # rows whose SHAP values can be estimated in one go
 QUICK_ROWS = 150  # estimated rows behind a chart
+TREE_WORK = 20_000_000  # leaves times rows that exact SHAP values of trees may visit for a chart: seconds
 
 
 # ---- one row
@@ -83,7 +85,7 @@ def explain_records(
     usual = _usual(scorer) if pattern else _check_explainable(scorer)
     if pattern and outcome is not None:
         raise PipelineError("There are no classes to choose from when looking for unusual rows.", "usage")
-    frame, notes = records_to_frame(rows, scorer.spec["inputs"])
+    frame, notes = scorer.read_records(rows)
     frame = scorer.frame(frame.lazy())
     if pattern:
         return patterns.explain_unusual(scorer.fitted, frame, usual), notes
@@ -146,9 +148,7 @@ def explain_rows(
     if core.is_multiclass(spec) and outcome is None:
         raise PipelineError(f"Choose the class to follow: {', '.join(spec['classes'])}.", "usage")
     at = _class_at(scorer.fitted, outcome)
-    if _estimated(scorer.fitted):
-        rows = min(rows, QUICK_ROWS)
-    frame, total = _many(store, run, scorer, table, rows)
+    frame, total = _many(store, run, scorer, table, _affordable(scorer.fitted, rows))
     if frame.height < 2:
         raise PipelineError("At least two rows are needed.", "empty")
     why = _explain(scorer, frame, _center(store, run, scorer))
@@ -244,7 +244,8 @@ def shap_values(
 ) -> pl.DataFrame:
     """A table with the SHAP value of every column for many rows, for your own analysis. `rows=None`: all.
 
-    `shap_start` plus the values of a row add up to its prediction, on the scale the model adds up on.
+    `shap_start` plus the values of a row add up to its prediction, on the scale the model adds up on. It is
+    called `shap_start_` when an input is named `start`.
     Some models only allow estimates (see `_estimate`). Those are slow, so a sample then stops at 5,000 rows.
     """
     if rows is not None and rows < 1:
@@ -258,12 +259,15 @@ def shap_values(
         rows = min(rows, MAX_ESTIMATED)
     frame, _ = _many(store, run, scorer, table, rows)
     why = _explain(scorer, frame, _center(store, run, scorer))
+    start = "start"
+    while start in spec["features"]:
+        start += "_"
     return pl.DataFrame(
         {
             "row": frame[ROW] + 1,
             **({"id": frame[spec["id"]]} if spec["id"] else {}),
             "prediction": _chances(scorer.fitted, why, at),
-            "shap_start": np.full(frame.height, why.start[at]),
+            f"shap_{start}": np.full(frame.height, why.start[at]),
             **{f"shap_{name}": why.pushes[:, at, j] for j, name in enumerate(spec["features"])},
         }
     )
@@ -281,7 +285,7 @@ def importance(store: Store, run_id: str | int, rows: int = 2000) -> dict:
         raise PipelineError("Use at least one row.")
     run, scorer = _open(store, run_id)
     fitted, spec, found = scorer.fitted, scorer.spec, run["explanation"]
-    frame = _sample(store, run, min(rows, QUICK_ROWS) if _estimated(fitted) else rows)
+    frame = _sample(store, run, _affordable(fitted, rows))
     why = _explain(scorer, frame, _center(store, run, scorer))
     push = np.abs(why.pushes).mean(axis=(0, 1))
     shuffled = {p["feature"]: p for p in found["permutation"]}
@@ -351,18 +355,20 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
         gap = 1 - chance
     else:
         gap = (pl.col("actual") - pl.col("predicted")).abs()
-    worst = oof.with_columns(gap.alias("gap")).sort(["gap", ROW], descending=[True, False]).head(limit)
+    # The names start with two underscores, because the target or the id can be called "gap" or "predicted".
+    worst = oof.select(ROW, gap.alias("__gap"), pl.col("predicted").alias("__predicted"))
+    worst = worst.sort(["__gap", ROW], descending=[True, False]).head(limit)
     columns = [ROW, spec["target"], *([spec["id"]] if spec["id"] else [])]
     joined = worst.collect().join(_dev(store, run).select(columns).collect(), on=ROW, how="left")
-    joined = joined.sort(["gap", ROW], descending=[True, False])
+    joined = joined.sort(["__gap", ROW], descending=[True, False])
     ids = tables.json_rows(joined.select(spec["id"])) if spec["id"] else [{}] * joined.height
     return [
         {
             "row": joined[ROW][i] + 1,
             "id": ids[i].get(spec["id"]),
             "actual": _actual(joined[i], spec),
-            "predicted": joined["predicted"][i],
-            **({"chance": 1 - joined["gap"][i]} if many else {}),
+            "predicted": joined["__predicted"][i],
+            **({"chance": 1 - joined["__gap"][i]} if many else {}),
         }
         for i in range(joined.height)
     ]
@@ -409,8 +415,8 @@ def partial_dependence(
     dtype = present.dtype
     kind = "date" if dtype.is_temporal() else "number" if dtype.is_numeric() else "label"
     if kind == "label":
-        counts = present.value_counts(name="rows").sort(["rows", column], descending=[True, False])
-        chosen, counted = counts[column].head(MAX_LABELS), counts["rows"].to_list()
+        counts = present.value_counts(name="__rows").sort(["__rows", column], descending=[True, False])
+        chosen, counted = counts[column].head(MAX_LABELS), counts["__rows"].to_list()
     else:
         chosen, counted = _grid(present, points), None
 
@@ -624,6 +630,19 @@ def _estimated(fitted: dict) -> bool:
     )
 
 
+def _affordable(fitted: dict, rows: int) -> int:
+    """How many rows a chart can explain in a few seconds. Large forests visit every leaf for every row."""
+    model = fitted["model"]
+    if _estimated(fitted):
+        return min(rows, QUICK_ROWS)
+    if model["kind"] == "xgboost":
+        leaves = sum((int(n) + 1) // 2 for n in re.findall(r'"num_nodes":"(\d+)"', model["text"]))
+    else:
+        texts = model.get("texts") or [model.get("text", "")]
+        leaves = sum(int(n) for t in texts for n in re.findall(r"^num_leaves=(\d+)$", t, re.MULTILINE))
+    return min(rows, max(50, TREE_WORK // max(leaves, 1)))
+
+
 def _totals(fitted: dict, predicted: np.ndarray) -> np.ndarray:
     """From predictions to the scale on which the parts add up: rows by classes. The reverse of `_answers`."""
     spec = fitted["spec"]
@@ -654,10 +673,10 @@ def _estimate(fitted: dict, frame: pl.DataFrame, center: dict) -> Explained:
     m, d = typical.height, len(names)
     pool = pl.concat([frame.select(names), typical.select(names)])
     rng = np.random.default_rng(0)
-    repeats = max(1, min(8, 100_000 // (max(n, 1) * 2 * m * d)))
-    ranks = np.array([np.argsort(rng.permutation(d)) for _ in range(m * repeats)])
+    # One order per typical row, whatever the number of rows, so a row gets the same reasons in any batch.
+    ranks = np.array([np.argsort(rng.permutation(d)) for _ in range(m)])
     ranks = np.concatenate([ranks, d - 1 - ranks])  # an order and its reverse cancel much of the noise
-    behind = np.tile(np.arange(m), 2 * repeats)  # the typical row of each order
+    behind = np.tile(np.arange(m), 2)  # the typical row of each order
 
     predicted, unseen = core.predict_pipeline(fitted, frame)
     ends, begins = _totals(fitted, predicted), _totals(fitted, core.predict_pipeline(fitted, typical)[0])
@@ -720,8 +739,7 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
     ):  # the trees are averaged, and the overall average counts as one more tree
         [booster], trees = core.load_boosters(model, x.shape[1]), model["trees"]
         raw = np.asarray(booster.predict(x, pred_contrib=True), dtype=np.float64)
-        if model["prior"]:
-            raw[:, -1] += model["prior"][0]
+        raw[:, -1] += trees * model.get("center", [0.0])[0] + (model["prior"][0] if model["prior"] else 0.0)
         return raw[:, None, :] / (trees + bool(model["prior"]))
     if model["kind"] == "linear":
         center = np.array(center)

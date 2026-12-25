@@ -11,6 +11,7 @@ from scipy.cluster import hierarchy
 from scipy.spatial.distance import pdist, squareform
 
 from . import portable as core
+from .data import names_rows
 from .explore import filtered
 from .portable import ROW, PipelineError
 from .project import Store
@@ -53,12 +54,18 @@ def clustermap(
     if skipped:
         hint = "" if by else ' Use the method "strength" to include labels.'
         raise PipelineError(f"Not a number: {', '.join(skipped)}.{hint}")
-    chosen = list(dict.fromkeys(columns or [])) or [
+    usable = [
         c
         for c in schema
-        if c != ROW and roles.get(c) not in ("id", "ignore") and (labels_too or core._is_numeric(schema[c]))
+        if c not in (ROW, by)
+        and roles.get(c) not in ("id", "ignore")
+        and (labels_too or core._is_numeric(schema[c]))
     ]
-    chosen, notes = [c for c in chosen if c != by], []
+    usual = [c for c in usable if c in roles or not names_rows(c)]
+    chosen, notes = [c for c in dict.fromkeys(columns or usual) if c != by], []
+    if not columns and len(usual) < len(usable):
+        left = ", ".join(c for c in usable if c not in usual)
+        notes.append(f"Left out, because they only name the rows: {left}. Choose them by name to see them.")
     if len(chosen) > MAX_COLUMNS:
         if columns:
             raise PipelineError(f"Choose at most {MAX_COLUMNS} columns.")

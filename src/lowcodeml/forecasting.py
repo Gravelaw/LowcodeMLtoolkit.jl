@@ -108,6 +108,18 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     return settings, notes
 
 
+def _growth(panel: dict) -> float | None:
+    """How many times higher a usual series is at its end than at its start, when that is at least twice."""
+    ratios = []
+    for y in panel["y"]:
+        y = y[np.isfinite(y)]
+        part = len(y) // 4
+        if part >= 3 and (y > 0).all():
+            ratios.append(float(np.median(y[-part:]) / np.median(y[:part])))
+    usual = float(np.median(ratios)) if ratios else 0.0
+    return usual if usual >= 2 else None
+
+
 def history_plan(steps: list[dict], needed: set[str], types: dict[str, str]) -> tuple[dict, list[dict]]:
     """The raw columns and table steps that lead to a history. Filters stay, unlike when rows are scored."""
     kept: list[dict] = []
@@ -229,6 +241,11 @@ def train(
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     if model != "baseline" and not _beats(summary, baseline, metric):
         notes.append("This model is not better than repeating the last season.")
+    if (growth := _growth(panel)) and not log_target and model not in ("baseline", "last_value"):
+        notes.append(
+            f"The level became {growth:.1f} times as high over this history. If it grows by a percentage, swings "
+            "grow too and the range is too narrow: compare with a run on the logarithm (log_target)."
+        )
     if fitted["range"] is None:
         notes.append("There are too few errors to give a range around the forecast. Use more windows.")
     unused = [c for c, r in store.table_entry(split["table"])["roles"].items() if r == "feature"]
@@ -707,6 +724,7 @@ def time_pattern(
     lags = min(max(2 * season + 1, 12), n // 2, 200)
     related = acf(y, nlags=lags, fft=True)[1:] if varies else np.zeros(0)
     found = {"trend": strength(trend), "season": strength(cycle) if seasonal else None}
+    chance = _season_p(y, season) if seasonal and varies else None
     show = slice(-MAX_POINTS, None)
     if n > MAX_POINTS:
         notes.append(
@@ -726,12 +744,14 @@ def time_pattern(
         "autocorrelation": [{"lag": i, "value": float(v)} for i, v in enumerate(related, 1)],
         "chance_limit": float(1.96 / np.sqrt(n)),
         "strength": found,
-        "sentence": _sentence(value, settings["every"], trend, found, effects if seasonal else []),
+        "season_p": chance,
+        "sentence": _sentence(value, settings["every"], trend, found, effects if seasonal else [], chance),
         "scope": scope,
         "notes": notes,
     }
 
 
+SEASON_LEVEL = 0.01
 _WORDS = {
     "month": [
         "January",
@@ -773,7 +793,64 @@ def _places(times: pl.Series, every: str, season: int) -> list[str]:
     return times.dt.strftime("%H:%M").to_list()
 
 
-def _sentence(value: str, every: str, trend: np.ndarray, found: dict, effects: list[dict]) -> str:
+def _season_p(y: np.ndarray, season: int) -> float:
+    """The chance of a season this regular when nothing repeats.
+
+    The strength of a season is no proof: averages per month over three years follow noise just as well. Two
+    tests share the work. One finds sharp patterns, the other smooth waves. Both allow for a level that
+    wanders, which can look like a season for a while.
+    """
+    found = [_repeats(np.diff(y), season)]
+    if len(y) >= 3 * season and season > 2:  # a wandering level can draw two waves, but rarely three
+        found.append(_wave(y, season))
+    return min(1.0, len(found) * min(found))
+
+
+def _repeats(change: np.ndarray, season: int) -> float:
+    """The QS test: do changes go together with those one and two seasons before?"""
+    from scipy.stats import chi2
+
+    d, n = change - change.mean(), len(change)
+    whole = float(d @ d)
+    lags = [k for k in (season, 2 * season) if n - k >= season // 2 + 2]
+    if whole <= 0 or not lags:
+        return 1.0
+    related = [max(0.0, float(d[k:] @ d[:-k]) / whole) for k in lags]
+    if related[0] == 0:
+        return 1.0
+    score = n * (n + 2) * sum(r**2 / (n - k) for r, k in zip(related, lags, strict=True))
+    return float(chi2.sf(score, len(lags)))
+
+
+def _wave(y: np.ndarray, season: int) -> float:
+    """An F test for a wave of one season and its half, next to a curved trend and errors that carry over."""
+    from scipy.stats import f as f_distribution
+
+    n = len(y)
+    t = np.arange(n)
+    turns = [2 * np.pi * k * t / season for k in range(1, min(2, (season - 1) // 2) + 1)]
+    plain = np.column_stack([np.ones(n), t / n, (t / n) ** 2])
+    full = np.column_stack([plain, *(g(a) for a in turns for g in (np.cos, np.sin))])
+
+    def left(x: np.ndarray, target: np.ndarray) -> np.ndarray:
+        return target - x @ np.linalg.lstsq(x, target, rcond=None)[0]
+
+    y = (y - y.mean()) / (y.std() or 1.0)
+    rest = left(full, y)
+    if rest @ rest < 1e-18 * n:  # an exact wave, or an exact trend
+        return 0.0 if left(plain, y) @ left(plain, y) > 1e-9 * n else 1.0
+    carry = max(0.0, float(rest[1:] @ rest[:-1] / (rest @ rest)))
+    carry = min(1.0, carry + (1 + 4 * carry + full.shape[1]) / n)  # short series make it look too small
+    now = [a[1:] - carry * a[:-1] for a in (plain, full, y)]
+    without, within = (left(x, now[2]) for x in now[:2])
+    extra, free = full.shape[1] - plain.shape[1], n - 1 - full.shape[1]
+    ratio = (without @ without - within @ within) / extra / ((within @ within) / free)
+    return float(f_distribution.sf(ratio, extra, free))
+
+
+def _sentence(
+    value: str, every: str, trend: np.ndarray, found: dict, effects: list[dict], chance: float | None
+) -> str:
     change = trend[-1] - trend[0]
     words = "rose" if change > 0 else "fell"
     out = (
@@ -782,7 +859,9 @@ def _sentence(value: str, every: str, trend: np.ndarray, found: dict, effects: l
         if found["trend"] >= 0.3
         else f"{value} shows no clear trend."
     )
-    if effects and found["season"] >= 0.3:
+    if effects and found["season"] >= 0.3 and (chance is None or chance >= SEASON_LEVEL):
+        out += " The averages per season differ, but not more than chance alone can give, so no season is shown to repeat."
+    elif effects and found["season"] >= 0.3:
         top, bottom = (f(effects, key=lambda e: e["effect"]) for f in (max, min))
         out += (
             f" It repeats with the season: highest at {top['place']} ({top['effect']:+,.4g}), lowest at "

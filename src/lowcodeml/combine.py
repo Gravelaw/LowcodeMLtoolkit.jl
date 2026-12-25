@@ -112,6 +112,7 @@ def save(store: Store, name: str, progress: Progress | None = None, **recipe) ->
         options={"combine": recipe},
         warnings=[sql.TOTALS] if summary else [],
         defaults=_defaults(store, found),
+        came_from=found["came_from"],
     )
 
 

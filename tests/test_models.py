@@ -270,7 +270,7 @@ def test_any_mix_can_be_written_in_several_ways():
         ("svm", {"kernel": "poly"}, "rbf, linear"),
         ("svm", {"C": 0}, "C must be a number"),
         ("svm", {"gamma": "big"}, "gamma must be"),
-        ("neural_network", {"layers": "2"}, "layers must be a number"),
+        ("neural_network", {"layers": "2"}, "layers must be a whole number"),
         ("random_forest", {"subsample": 1.0}, "subsample must be"),
     ],
 )

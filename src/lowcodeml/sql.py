@@ -103,11 +103,13 @@ def keep_result(
     options: dict | None = None,
     warnings: list[str] | None = None,
     defaults: dict | None = None,
+    came_from: dict[str, tuple[str, str]] | None = None,
 ) -> dict:
     """What `save_query` does, for any part of the tool that writes its own SQL.
 
     `options` are remembered beside the query, `warnings` only matter to projects that make models, and
-    `defaults` are the types and roles of a table that is new.
+    `defaults` are the types and roles of a table that is new. `came_from` names the table and column behind
+    each column, where it may have a new name.
     """
     name = check_name(name, "table name")
     known = store.manifest()["tables"]
@@ -122,6 +124,9 @@ def keep_result(
         meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = {n: tables.fingerprint(store, n) for n in names}
         meta["source"]["origins"] = _origins(store, names)
+        kept = pl.scan_parquet(result, glob=False).collect_schema().names()
+        if mine := _still_found(store, names, kept, came_from or {}):
+            meta["source"]["found"] = mine
         if store.manifest()["task"] != "analysis" and names:
             meta["notes"] += warnings or []
         return result, meta
@@ -131,10 +136,19 @@ def keep_result(
     )
 
 
-def outdated(store: Store, table: str) -> list[str]:
-    """Inputs of a saved query that were changed or removed since it ran."""
-    inputs, known = tables.table_meta(store, table)["source"].get("inputs", {}), store.manifest()["tables"]
-    return [n for n, was in inputs.items() if n not in known or tables.fingerprint(store, n) != was]
+def _still_found(
+    store: Store, names: list[str], kept: list[str], came_from: dict[str, tuple[str, str]]
+) -> dict[str, list[str]]:
+    """Groups and scores among the kept columns, with the columns that each was worked out from."""
+    out = {}
+    for table in names:
+        found = tables.found_columns(tables.table_meta(store, table))
+        for column in kept:
+            source, name = came_from.get(column, (table, column))
+            if source == table and name in found:
+                made = found[name]
+                out[column] = sorted({*made, *(c for c, (_, old) in came_from.items() if old in made)})
+    return out
 
 
 def workspace(store: Store) -> tempfile.TemporaryDirectory:
