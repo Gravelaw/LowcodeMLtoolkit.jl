@@ -127,6 +127,10 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 122 | Nearest similar rows (KNN) and several random draws (multiple imputation) are left out as ways to fill | KNN would store real rows, such as patients, inside every model and export. A prediction needs one value, not a set of them | scikit-learn's KNNImputer and IterativeImputer | Follows decision 43 |
 | 133 | Target, inputs and test rows are chosen in one dialog with three steps. The list of columns still sets a use per column | The owner could not find where to choose them in a table with 295 columns: the next-step link led to the page already open, and the choice was in a menu on one of the rows | Only a better hint; a page of its own | Owner asked, design |
 | 134 | The app asks which whole numbers with 3 to 20 values are codes, and changes nothing by itself | A number cannot tell whether 1, 2, 3 are names, counts or a scale. With two values it makes no difference | Making them categories on import; no warning | Design |
+| 135 | Five lists of design principles apply, with the rules in `design.md` | The collection the owner pointed at holds dozens that contradict each other. These five are about long work with one's own data, by people who are not programmers | Following every list; lists that ask for surprise | Owner |
+| 136 | Unsaved changes stay in the tab, not on disk, and the browser asks before closing | Nothing is lost by visiting another page, and a project never holds half a decision | Saving every change at once: each makes a new state of the table, and results become outdated; storing drafts in the browser, where values of the data would remain | Design review |
+| 137 | The next step names the test rows only when a model beats a simple guess | The test rows are for one look. Spending it on a model that is no use cannot be undone | Always offering the best run | Design review |
+| 138 | A list with more than 30 names opens a dialog with a search | A menu of 295 names cannot be read, and the browser's own menu has no search | A search field above every list; a library for menus | Design review |
 
 ## Dropped from the old project
 
