@@ -8,20 +8,19 @@ import platform
 import re
 import sys
 import tempfile
-import threading
 import time
 from importlib import metadata
 from pathlib import Path
 
 import numpy as np
 import polars as pl
-import psutil
 
 from . import cluster, folds, forecasting
 from . import data as tables
 from . import portable as core
 from .answers import Answers
 from .features import describe as features_used
+from .folds import PeakMemory
 from .portable import FOLD, ROW, TEST, PipelineError
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 
@@ -1063,36 +1062,3 @@ def environment() -> dict:
         "platform": f"{sys.platform}-{platform.machine()}",
         "packages": versions,
     }
-
-
-class PeakMemory:
-    """Highest memory use while the block runs: this process every 50 ms, and its workers twice a second."""
-
-    def __enter__(self) -> PeakMemory:
-        self.peak, self._stop = 0, threading.Event()
-        process = psutil.Process()
-
-        def watch() -> None:
-            workers, looks = 0, 0
-            while True:
-                if looks % 10 == 9:
-                    workers = sum(_size(p) for p in process.children(recursive=True))
-                looks += 1
-                self.peak = max(self.peak, process.memory_info().rss + workers)
-                if self._stop.wait(0.05):
-                    return
-
-        self._thread = threading.Thread(target=watch, daemon=True)
-        self._thread.start()
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self._stop.set()
-        self._thread.join()
-
-
-def _size(process: psutil.Process) -> int:
-    try:
-        return process.memory_info().rss
-    except psutil.Error:  # it has just ended
-        return 0

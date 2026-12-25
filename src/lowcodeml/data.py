@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import csv
 import glob
 import hashlib
@@ -18,6 +19,7 @@ from pathlib import Path
 import polars as pl
 
 from . import portable as core
+from .folds import free_memory
 from .portable import ROW, PipelineError
 from .project import (
     ROLES,
@@ -121,11 +123,15 @@ def add_table(
             comma = meta["dialect"].get("separator") == ";"  # used where the comma is the decimal mark
             progress(f"Working out the types from {meta['rows']:,} rows")
             view = work / "typed.parquet"
-            meta["types"], notes = infer_types(lf, meta["rows"], prefer_comma=comma, view=view)
+            fits = source.stat().st_size < free_memory()  # Polars holds rows that the disk is too slow for
+            meta["types"], notes = infer_types(
+                lf, meta["rows"], prefer_comma=comma, view=view if fits else None
+            )
             if view.exists():  # keep it under the name that a table with these types looks for
                 kept = work / _view_name(meta["types"], [], "")
-                view.replace(kept)
-                write_json(kept.with_suffix(".json"), [])
+                with contextlib.suppress(OSError):
+                    replace(view, kept)
+                    write_json(kept.with_suffix(".json"), [])
         except pl.exceptions.PolarsError as error:
             message = f"The file could not be read: {_first_line(error)}."
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
@@ -577,6 +583,15 @@ def infer_types(
         for i, column in enumerate(text_columns):
             fitting = [k for k in to_check[column] if likely[f"{i}|{k}"] == likely[f"{i}|any"] > 0]
             guesses[column] = _guess(to_check[column], fitting, prefer_comma)
+        if numbers := [
+            c for c, g in guesses.items() if g == "number"
+        ]:  # digits alone: too large for a number
+            digits = (
+                core.clean_text(c).str.contains(r"^[+-]?\d+$").all().alias(f"{i}")
+                for i, c in enumerate(numbers)
+            )
+            every = sample.select(digits).collect().row(0)
+            guesses |= {c: None for c, plain in zip(numbers, every, strict=True) if plain}
         whole = len(text_columns) == len(schema) - 1 and all(guesses.values())
         types |= _settle(lf, rows, {c: g for c, g in guesses.items() if g}, view if whole else None)
         text_columns = [c for c in text_columns if c not in types]
@@ -647,10 +662,16 @@ def _guess(likely: list[str], fitting: list[str], prefer_comma: bool) -> str | N
     """The type that the first rows point to, when it is one that `_settle` can confirm."""
     if not likely:
         return "text"
-    if fitting and fitting[0] in ("boolean", "integer", "number") and "number" in fitting:
+    if "number" in fitting:
         return None if prefer_comma else "integer" if "integer" in fitting else "number"
-    if "date" in fitting and not {"boolean", "integer", "number"} & set(likely):
+    if "boolean" in fitting:
+        return "boolean"
+    if {"boolean", "integer", "number"} & set(likely):
+        return None
+    if "date" in fitting:
         return "date"
+    if len(days := [k for k in fitting if k in ("date_dmy", "date_mdy")]) == 1:
+        return days[0]
     return "datetime" if fitting == likely == ["datetime"] else None
 
 
@@ -681,19 +702,24 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
             continue
         ask += [value.count().alias(f"{i}|any"), pl.col(f"{i}|typed").count().alias(f"{i}|fit")]
         if guess in ("integer", "number"):
-            ask += [
-                value.cast(pl.Int64, strict=False).count().alias(f"{i}|integer"),
-                core.cast_expr(f"{i}", "number", pl.String()).count().alias(f"{i}|number"),
-                value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
-                value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
-            ]
+            ask.append(value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"))
+        elif guess in ("date_dmy", "date_mdy"):
+            ask.append(value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short"))
     plans = [typed.select(ask)]
     if view:
         final = [
             pl.col(f"{i}" if guesses[c] == "text" else f"{i}|typed").alias(c) for i, c in enumerate(names)
         ]
-        plans.append(typed.select(ROW, *final).sink_parquet(view, lazy=True))
-    found = pl.collect_all(plans, engine="streaming")[0].row(0, named=True)
+        part = view.with_suffix(".part")
+        plans.append(typed.select(ROW, *final).sink_parquet(part, lazy=True))
+    try:
+        found = pl.collect_all(plans, engine="streaming")[0].row(0, named=True)
+    except (OSError, pl.exceptions.ComputeError):
+        if not view:
+            raise
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
+        return _settle(lf, rows, guesses, None)  # the disk is full, or the file has a fault: this tells which
     types = {}
     for i, column in enumerate(names):
         guess, present = guesses[column], found[f"{i}|any"]
@@ -701,17 +727,14 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
             if not found[f"{i}|digits"]:
                 few = found[f"{i}|unique"] <= max(50, min(0.05 * rows, 1000))
                 types[column] = "category" if few else "text"
-        elif guess in ("integer", "number"):
-            if found[f"{i}|zeros"] or found[f"{i}|number"] < present:
-                continue
-            if found[f"{i}|integer"] == present:
-                types[column] = "integer"
-            elif not found[f"{i}|digits"]:
-                types[column] = "number"
-        elif found[f"{i}|fit"] == present:
+        elif found[f"{i}|fit"] == present and not found.get(f"{i}|zeros") and not found.get(f"{i}|short"):
             types[column] = guess
-    if view and any((types.get(c) != g and g != "text") or c not in types for c, g in guesses.items()):
-        view.unlink()  # some column turned out to have another type
+    if view:  # only a shortcut: without it, the first look at the table writes the typed rows
+        with contextlib.suppress(OSError):
+            if all(c in types and g in ("text", types[c]) for c, g in guesses.items()):
+                replace(part, view)
+            else:
+                part.unlink()  # some column turned out to have another type
     return types
 
 

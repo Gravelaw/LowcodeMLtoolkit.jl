@@ -52,8 +52,10 @@ def profile(
 def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress) -> dict[str, dict]:
     """The facts of these columns. Files with rows never change, so facts that were found once stay true."""
     kept = rows.with_suffix(".facts")
-    stored = read_json(kept) if kept.is_file() else {}
-    known = stored["columns"] if stored.get("version") == _VERSION else {}
+    known = {}
+    with contextlib.suppress(OSError, ValueError, AttributeError, KeyError):  # damaged: measure again
+        stored = read_json(kept) if kept.is_file() else {}
+        known = dict(stored["columns"]) if stored.get("version") == _VERSION else {}
     missing = [n for n in names if n not in known]
     if not missing:
         return known
@@ -118,7 +120,7 @@ def _describe_numbers(present: pl.Series) -> dict:
     values = present.cast(pl.Float64).to_numpy()
     order = np.sort(values)
     # Whole numbers beyond 2^53 can differ and still be the same decimal number.
-    exact = np.abs(order[[0, -1]]).max() <= 2**53 if present.dtype.is_integer() else not np.isnan(order[-1])
+    exact = np.abs(order[[0, -1]]).max() < 2**53 if present.dtype.is_integer() else not np.isnan(order[-1])
     unique = 1 + int(np.count_nonzero(order[1:] != order[:-1])) if exact else present.n_unique()
     mean, sd = float(values.mean()), float(values.std(ddof=1)) if len(values) > 1 else None
     skew = None

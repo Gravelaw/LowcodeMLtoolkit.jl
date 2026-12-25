@@ -1,6 +1,8 @@
 """Folds side by side, and importance without repeated work: faster, and the same numbers."""
 
 import pickle
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -128,18 +130,65 @@ def test_leaving_early_ends_the_workers(rows, monkeypatch):
 def test_workers_start_only_when_they_pay_and_fit(monkeypatch):
     here = psutil.Process().memory_info().rss
     monkeypatch.setattr(folds, "START_SECONDS", 3.0)
-    monkeypatch.setattr(folds, "_free_memory", lambda: 100 * here)
-    assert folds._workers(4, 0.5, 1.0, 4) == 1  # two seconds of work, three to start
-    assert folds._workers(4, 5.0, 1.0, 4) == 4
-    assert folds._workers(59, 0.5, 1.0, 4) == 4
-    assert folds._workers(2, 60.0, 1.0, 8) == 2
-    assert folds._workers(4, 60.0, 1.0, 1) == 1
-    assert folds._workers(2, 60.0, 4.0, 4) == 1  # the first fold already kept every core busy
-    monkeypatch.setattr(folds, "_free_memory", lambda: 2.5 * here)
-    assert folds._workers(4, 60.0, 1.0, 4) == 2
+    monkeypatch.setattr(folds, "free_memory", lambda: 100 * here)
+    assert folds._workers(4, 0.5, 1.0, 4, here) == 1  # two seconds of work, three to start
+    assert folds._workers(4, 5.0, 1.0, 4, here) == 4
+    assert folds._workers(59, 0.5, 1.0, 4, here) == 4
+    assert folds._workers(2, 60.0, 1.0, 8, here) == 2
+    assert folds._workers(4, 60.0, 1.0, 1, here) == 1
+    assert folds._workers(2, 60.0, 4.0, 4, here) == 1  # the first fold already kept every core busy
+    monkeypatch.setattr(folds, "free_memory", lambda: 2.5 * here)
+    assert folds._workers(4, 60.0, 1.0, 4, here) == 2
     monkeypatch.undo()
     monkeypatch.setenv(folds.MEMORY_LIMIT, str(here))
-    assert folds._workers(4, 60.0, 1.0, 4) == 1
+    assert folds._workers(4, 60.0, 1.0, 4, here) == 1
+
+
+def test_larger_trees_later_in_a_tuning_count_too(monkeypatch):
+    grid = [one(), one(num_leaves=1023), one(num_leaves=63)]
+    assert folds._more_memory(grid, 150, 12_000) == (1023 - 31) * 150 * 255 * 16
+    assert folds._more_memory(grid, 150, 100) < folds._more_memory(grid, 150, 1000)
+    assert folds._more_memory([one(num_leaves=1023), one()], 150, 12_000) == 0
+    here = psutil.Process().memory_info().rss
+    monkeypatch.setattr(folds, "free_memory", lambda: 5 * here)
+    assert folds._workers(9, 60.0, 1.0, 4, here) == 4
+    assert folds._workers(9, 60.0, 1.0, 4, 3 * here) == 1
+
+
+def test_workers_make_room_before_the_limit_is_reached(rows, monkeypatch):
+    path, df = rows
+    specs, looks = [one(), one(num_leaves=4)], iter([False, True])
+    workers(monkeypatch, 1)
+    expected = answers(folds.run_folds(path, df, specs, 3, 2, {}, []))
+    workers(monkeypatch, 2)
+    monkeypatch.setattr(folds, "_short_of_memory", lambda: next(looks))
+    results = folds.run_folds(path, df, specs, 3, 2, {}, [])
+    found = [next(results), next(results)]
+    assert helpers_of(psutil.Process()) == []
+    assert answers([*found, *results]) == expected
+
+
+def test_workers_end_with_the_process_that_asks(rows):
+    path, _ = rows
+    code = f"""
+import polars as pl
+from lowcodeml import folds
+folds._workers = lambda *_: 2
+spec = {{**{one(n_estimators=3000)!r}}}
+quick = {{**spec, "params": {{**spec["params"], "n_estimators": 5}}}}
+results = folds.run_folds({str(path)!r}, pl.read_parquet({str(path)!r}), [quick, *[spec] * 9], 3, 2, {{}}, [])
+print(len([next(results), next(results)]), flush=True)
+list(results)
+"""
+    asking = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    assert asking.stdout.readline().strip() == b"2"
+    helpers = helpers_of(psutil.Process(asking.pid))
+    assert len(helpers) >= 2
+    for process in [psutil.Process(asking.pid), *psutil.Process(asking.pid).children()]:
+        if process not in helpers:  # in a Windows venv the first one is only a launcher
+            process.kill()
+    asking.wait()
+    assert psutil.wait_procs(helpers, timeout=5)[1] == []
 
 
 def test_a_gpu_is_not_shared_by_workers():

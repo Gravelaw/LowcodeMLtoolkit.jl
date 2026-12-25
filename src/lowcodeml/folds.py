@@ -14,11 +14,12 @@ import os
 import pickle
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from collections import deque
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from queue import SimpleQueue
 
@@ -49,12 +50,14 @@ def run_folds(
     The first fold runs here. Its time and memory tell whether workers are worth starting.
     """
     todo = [(spec, number) for spec in specs for number in range(folds)]
-    used = time.process_time()
-    first = _fit(df, *todo[0], learned.get(0), took)
-    used = time.process_time() - used
+    with PeakMemory() as memory:
+        used = time.process_time()
+        first = _fit(df, *todo[0], learned.get(0), took)
+        used = time.process_time() - used
+    need = memory.peak + _more_memory(specs, len(core.prep_names(first["prep"])), df.height)
     yield first
     left = todo[1:]
-    workers = _workers(len(left), took[0], used / max(took[0], 1e-9), cores)
+    workers = _workers(len(left), took[0], used / max(took[0], 1e-9), cores, need)
     if workers == 1 or any(_on_gpu(spec) for spec in specs):
         for spec, number in left:
             yield _fit(df, spec, number, learned.get(number), took)
@@ -77,6 +80,10 @@ def run_folds(
                 idle.put(helpers[-1])
             asked = deque(threads.submit(one, place) for place in range(1, len(todo)))
             while asked:  # a finished result is let go of as soon as it is used
+                while not asked[0].done():
+                    wait(list(asked)[:1], timeout=0.1)
+                    if _short_of_memory():
+                        raise _LostError
                 result, seconds = asked.popleft().result()
                 took.append(seconds)
                 done += 1
@@ -90,12 +97,12 @@ def run_folds(
             threads.shutdown()  # the pipes ended, so nobody waits any longer
             for helper in helpers:
                 helper.close()
-    for spec, number in todo[done:]:  # after a lost worker; one at a time needs the least memory
+    for spec, number in todo[done:]:  # the workers could not go on; one at a time needs the least memory
         yield _fit(df, spec, number, learned.get(number), took)
 
 
 class _LostError(Exception):
-    """A worker is gone. Most likely the system stopped it because memory ran out."""
+    """The workers can't go on: one is gone, most likely because memory ran out, or memory is about to run out."""
 
 
 class _Helper:
@@ -137,11 +144,30 @@ def _fit(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None, to
     return found
 
 
-def _workers(left: int, seconds: float, busy: float, cores: int) -> int:
+def _more_memory(specs: list[dict], columns: int, rows: int) -> int:
+    """Bytes that the largest trees of a tuning need beyond those of its first trial.
+
+    While a tree grows, every leaf keeps two numbers for each of up to 255 steps of each column."""
+
+    def counts(spec: dict) -> int:
+        leaves = [0]
+        for name, value in spec["params"].items():
+            if name.endswith("num_leaves"):
+                leaves.append(int(value))
+            elif name.endswith("max_depth") and spec["model"] == "xgboost":
+                leaves.append(2 ** min(int(value), 30))
+        return min(max(leaves), rows) * columns * 255 * 16
+
+    sizes = [counts(spec) for spec in specs]
+    return max(sizes) - sizes[0]
+
+
+def _workers(left: int, seconds: float, busy: float, cores: int, need: int) -> int:
     """How many workers to start for the folds that are left; 1 when they would not pay for their start.
 
-    `seconds` and `busy` say how long the first fold took and how many cores it kept busy."""
-    count = min(cores, left, int(_free_memory() // max(psutil.Process().memory_info().rss, 1)))
+    `seconds` and `busy` say how long the first fold took and how many cores it kept busy, and `need` is the
+    memory of one worker."""
+    count = min(cores, left, int(free_memory() // max(need, 1)))
     if count < 2:
         return 1
     slower = max(1.0, busy / (cores // count))  # a worker has fewer threads than the first fold had
@@ -149,11 +175,54 @@ def _workers(left: int, seconds: float, busy: float, cores: int) -> int:
     return count if side_by_side < 0.8 * left * seconds else 1  # every worker also takes memory
 
 
-def _free_memory() -> float:
+def free_memory() -> float:
+    """Bytes that may still be used, with room to spare for others."""
     free = 0.6 * psutil.virtual_memory().available
     if limit := os.environ.get(MEMORY_LIMIT):
         free = min(free, 0.9 * int(limit) - psutil.Process().memory_info().rss)
     return free
+
+
+def _short_of_memory() -> bool:
+    """Whether this process and its workers come close to their limit, or the computer to its own."""
+    memory = psutil.virtual_memory()
+    if memory.available < 0.05 * memory.total:
+        return True
+    limit = os.environ.get(MEMORY_LIMIT)
+    return bool(limit) and sum(_size(p) for p in tree(os.getpid())) > 0.85 * int(limit)
+
+
+class PeakMemory:
+    """Highest memory use while the block runs: this process every 50 ms, and its workers twice a second."""
+
+    def __enter__(self) -> PeakMemory:
+        self.peak, self._stop = 0, threading.Event()
+        process = psutil.Process()
+
+        def watch() -> None:
+            workers, looks = 0, 0
+            while True:
+                if looks % 10 == 9:
+                    workers = sum(_size(p) for p in process.children(recursive=True))
+                looks += 1
+                self.peak = max(self.peak, process.memory_info().rss + workers)
+                if self._stop.wait(0.05):
+                    return
+
+        self._thread = threading.Thread(target=watch, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._stop.set()
+        self._thread.join()
+
+
+def _size(process: psutil.Process) -> int:
+    try:
+        return process.memory_info().rss
+    except psutil.Error:  # it has just ended
+        return 0
 
 
 def _on_gpu(spec: dict) -> bool:
@@ -186,16 +255,22 @@ def kill_tree(pid: int) -> None:
 
 
 def _work() -> None:
-    """Answer one fold after the other, until nobody asks any more."""
-    source, out = sys.stdin.buffer, os.fdopen(os.dup(1), "wb")
+    """Answer one fold after the other, until the process that asks closes the pipe or ends."""
+    out, asked = os.fdopen(os.dup(1), "wb"), SimpleQueue()
     os.dup2(2, 1)  # what a library prints must not end up between the answers
+
+    def listen() -> None:
+        try:
+            while True:
+                asked.put(pickle.load(sys.stdin.buffer))
+        except (EOFError, OSError, pickle.UnpicklingError):
+            os._exit(0)  # the process that asks is gone, so nobody needs the fold that is being fitted
+
+    threading.Thread(target=listen, daemon=True).start()
     given = rows = None
     learned: dict[int, list[dict]] = {}  # the preparation of a fold is the same for every trial
     while True:
-        try:
-            news, (trial, number) = pickle.load(source)
-        except EOFError:
-            return
+        news, (trial, number) = asked.get()
         given, took = news or given, []
         try:
             path, columns, specs, folds = given

@@ -434,6 +434,53 @@ def test_guessing_types_first_gives_the_same_answer(monkeypatch):
     assert slow[0] | {"late_code": "text", "two_ways": "datetime", "day": "date"} == slow[0]
 
 
+def test_yes_or_no_and_american_dates_are_guessed_too(monkeypatch):
+    rows = 12_000
+    n = pl.int_range(rows)
+    american = pl.format("{}/{}/{}", 1 + n % 12, 1 + n % 28, 2000 + n % 20)
+    lf = pl.select(
+        pl.when(n % 3 == 0).then(pl.lit("yes")).otherwise(pl.lit("no")).alias("answer"),
+        american.alias("american"),
+        pl.when(n == rows - 1).then(pl.lit("1/2/20")).otherwise(american).alias("late_short_year"),
+        pl.when(n == rows - 1).then(pl.lit("maybe")).otherwise(pl.lit("yes")).alias("late_maybe"),
+        pl.format("{}{}", 10**18 + n, n % 9).alias("too_large"),
+    ).lazy().with_row_index(core.ROW)  # fmt: skip
+    monkeypatch.setattr(data, "LARGE", rows + 1)
+    slow = data.infer_types(lf, rows)
+    monkeypatch.setattr(data, "LARGE", 0)
+    assert data.infer_types(lf, rows) == slow
+    assert slow[0] | {"answer": "boolean", "american": "date_mdy"} == slow[0]
+
+
+@pytest.mark.parametrize("trouble", ["disk full", "file held", "little memory"])
+def test_an_import_goes_on_without_the_typed_rows(tmp_path, monkeypatch, trouble):
+    monkeypatch.setattr(data, "LARGE", 0)
+    _awkward(12_000).select("whole", "decimal", "day").sink_csv(tmp_path / "a.csv")
+    project = lc.create(tmp_path / "p")
+    if trouble == "disk full":
+        collect = pl.collect_all
+
+        def full(plans, **options):
+            if len(plans) > 1:
+                raise pl.exceptions.ComputeError("No space left on device")
+            return collect(plans, **options)
+
+        monkeypatch.setattr(pl, "collect_all", full)
+    elif trouble == "file held":  # by a virus scanner on Windows
+
+        def held(source, target):
+            raise PermissionError(13, "The file is used by another process")
+
+        monkeypatch.setattr(data, "replace", held)
+    else:
+        monkeypatch.setattr(data, "free_memory", lambda: 1000.0)
+    added = project.add(tmp_path / "a.csv", "a")
+    monkeypatch.undo()
+    assert added["rows"] == 12_000
+    assert not list((project.store.path / "data" / added["id"]).glob("view-*"))
+    assert len(project.profile("a")["columns"]) == 3
+
+
 def test_values_read_in_rounds_equal_values_read_at_once():
     """A large column tries one way of writing a date after the other; a small part tries all at once."""
     lf = _awkward(12_000)
@@ -483,3 +530,11 @@ def test_facts_match_numpy_and_are_kept(tmp_path):
         assert project.profile("a")["columns"][0]["kind"] == "category" and set(calls) == {"x", "y"}
     finally:
         profile.describe = original
+
+
+def test_damaged_facts_are_measured_again(project):
+    first = project.profile("people")
+    (kept,) = project.store.path.glob("data/*/*.facts")
+    for damaged in ("{", "[]", '{"version": 1}'):
+        kept.write_text(damaged)
+        assert project.profile("people") == first
