@@ -17,6 +17,11 @@
 .plot .value {
   fill: var(--ink);
 }
+.plot .halo {
+  stroke: var(--bg);
+  stroke-width: 4;
+  paint-order: stroke;
+}
 .plot .title {
   fill: var(--ink);
   font-size: calc(15px * var(--chart-text, 1));

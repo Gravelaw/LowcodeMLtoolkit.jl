@@ -229,12 +229,25 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `text` | `auto`, `words`, `labels` | counts words (TF-IDF); `auto` for columns that hold sentences |
 | `interactions` | 0 to 50 | adds up to this many products of two numbers, if they add something |
 | `select` | `all`, `auto`, a number | drops constants, near copies and columns that do no better than a shuffled copy; or keeps the best few |
+| `groups` | 0, or 2 to 50 | puts similar rows together and tells the model which group a row is in |
+| `unusual` | yes or no | tells the model how unusual the whole row is compared with the training rows |
 | `pca` | a share or a number | mixes the numbers into fewer components |
 | `numeric_missing`, `missing_flag`, `scale`, `max_categories`, `max_words` | | filling, marking, scaling, and how many labels and words to keep |
 
 `outliers`, `transform`, `bins`, `categories`, `text` and `numeric_missing` can differ per column. A free text column needs the role `feature`. On the command line: `lowcodeml prepare logistic --auto-prep`, then `lowcodeml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
 
 **Keep the preparation with the table.** `p.prep("passengers", "auto")` stores the settings, and every new run that brings none of its own uses them. In the browser: Data page, "4 Prepare for models". `p.prep("passengers", None)` goes back to the standard ones, and `prep={}` uses the standard ones for one run.
+
+**Let whole rows count.** `groups` and `unusual` look at all columns together, which a linear or logistic model cannot do by itself. They never see the target, and are learned again in every fold like the rest. The run shows the groups with their size, their average target and how stable they are, and the average target from the most ordinary to the most unusual rows. Tree models find most of this alone, so compare with a run without them.
+
+**Try preparation settings too.** Put `prep.` before the name. Every combination with the model settings is scored on the same folds, at most 200 in all:
+
+```python
+t = p.tune("logistic", {"C": [0.1, 1], "prep.groups": [0, 4, 8], "prep.outliers": ["keep", "iqr"]})
+t["spec"]["prep"]  # the preparation of the best trial
+```
+
+On the command line: `lowcodeml train logistic --grid prep.groups=0,4,8`. In the browser, open "Try other preparations too" and tick some. A chart shows which values did well. Settings for single columns cannot be tried this way, and forecasts have no preparation. With many trials the best score is a little too good, because it was picked for being the best; the locked test rows give the honest one.
 
 Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the other new settings need a target.
 

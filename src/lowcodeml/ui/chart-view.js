@@ -1,7 +1,7 @@
 // How the charts are used: read a value, zoom, move, change axes and colours, with mouse, touch or keys.
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
 import { button, copyTable, field, fold, h, input, s, save, select, table, tick, toast } from "./core.js";
-import { centre, ink, short } from "./chart-plot.js";
+import { centre, idOf, ink, short } from "./chart-plot.js";
 import { copyPicture, csv, picture, png } from "./chart-file.js";
 
 const PALETTES = {
@@ -81,7 +81,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     whole.disabled = !zoomed();
     closer.disabled = further.disabled = !made.axes.x && !made.axes.y;
     state.textContent = [view.said, made.cut && "An axis is cut off, so the length of the bars does not show their size."].filter(Boolean).join(" ");
-    if (current) point(made.targets.find((t) => t.tip === current.tip) ?? null);
+    if (current) point(made.targets.find((t) => idOf(t) === idOf(current)) ?? null);
   }
   const later = () => (frameAsked ||= requestAnimationFrame(draw));
   dress(figure, view);
@@ -132,8 +132,8 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   }
   function pin(target) {
     if (!target) return;
-    const old = view.pins.indexOf(target.tip);
-    old < 0 ? view.pins.push(target.tip) : view.pins.splice(old, 1);
+    const old = view.pins.indexOf(idOf(target));
+    old < 0 ? view.pins.push(idOf(target)) : view.pins.splice(old, 1);
     draw();
   }
 

@@ -3,8 +3,8 @@ import { copyTable, h, s, save, toast } from "./core.js";
 import { ink } from "./chart-plot.js";
 import { dress } from "./chart-view.js";
 
-const LOOK = ["fill", "stroke", "stroke-width", "stroke-dasharray", "fill-opacity", "font-size", "font-weight", "text-anchor"];
-const USUAL = { stroke: "none", "stroke-width": "1px", "stroke-dasharray": "none", "fill-opacity": "1", "text-anchor": "start", "font-weight": "400" };
+const LOOK = ["fill", "stroke", "stroke-width", "stroke-dasharray", "fill-opacity", "font-size", "font-weight", "text-anchor", "paint-order"];
+const USUAL = { stroke: "none", "stroke-width": "1px", "stroke-dasharray": "none", "fill-opacity": "1", "text-anchor": "start", "font-weight": "400", "paint-order": "normal" };
 const FONT = "system-ui, 'Segoe UI', Roboto, sans-serif";
 
 /**
@@ -104,7 +104,7 @@ export function drawn(markup, title) {
   const copy = (node) => {
     if (node.nodeType === Node.TEXT_NODE) return node.data;
     if (node.nodeType !== Node.ELEMENT_NODE || !DRAWN.has(node.tagName)) return null;
-    const kept = [...node.attributes].filter((a) => /^(id|clip-path|d|x|y|cx|cy|r|rx|width|height|viewBox|transform|fill|stroke|fill-opacity|stroke-width|stroke-dasharray|stroke-linejoin|text-anchor|font-size|font-weight|font-family)$/.test(a.name) && !/url\((?!["']?#)/i.test(a.value));
+    const kept = [...node.attributes].filter((a) => /^(id|clip-path|d|x|y|cx|cy|r|rx|width|height|viewBox|transform|fill|stroke|fill-opacity|stroke-width|stroke-dasharray|stroke-linejoin|paint-order|text-anchor|font-size|font-weight|font-family)$/.test(a.name) && !/url\((?!["']?#)/i.test(a.value));
     return s(node.tagName, Object.fromEntries(kept.map((a) => [a.name, a.value])), [...node.childNodes].map(copy));
   };
   const svg = copy(root);

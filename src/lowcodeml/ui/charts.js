@@ -37,8 +37,8 @@ const references = (view, { x, y }, [left, top, right, bottom]) => (view.refs ??
   if (!at || !(r.value >= at.low && r.value <= at.high)) return null;
   const p = at(r.value), words = r.text || short(r.value);
   return r.axis === "x"
-    ? [s("path", { class: "mine", d: `M${p},${top}V${bottom}` }), s("text", { class: "value", x: p + (p > (left + right) / 2 ? -5 : 5), y: top + 11, "text-anchor": p > (left + right) / 2 ? "end" : "start" }, words)]
-    : [s("path", { class: "mine", d: `M${left},${p}H${right}` }), s("text", { class: "value", x: right - 4, y: p > top + 18 ? p - 5 : p + 14, "text-anchor": "end" }, words)];
+    ? [s("path", { class: "mine", d: `M${p},${top}V${bottom}` }), s("text", { class: "value halo", x: p + (p > (left + right) / 2 ? -5 : 5), y: top + 11, "text-anchor": p > (left + right) / 2 ? "end" : "start" }, words)]
+    : [s("path", { class: "mine", d: `M${left},${p}H${right}` }), s("text", { class: "value halo", x: right - 4, y: p > top + 18 ? p - 5 : p + 14, "text-anchor": "end" }, words)];
 });
 
 /**
@@ -110,12 +110,12 @@ export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot(title
   const left = Math.min(200, 16 + longest(rows.map((r) => r.label), 26) * LETTER) * t, ends = rows.map((r) => r.value).filter((v) => v != null);
   const whole = [Math.min(0, ...ends), Math.max(0, ...ends)], cut = view.x ?? whole;
   const from = left + (whole[0] < 0 ? 62 * t : 0), to = wide - 74 * t, scaled = Boolean(view.x || view.xLabel || view.refs?.length);
-  const foot = scaled ? 42 * t : 0, step = Math.max(view.tall ? (view.tall - foot - 8) / Math.max(list.length, 1) : 0, 28 * t), thick = Math.min(step - 10, 40), height = list.length * step + 8 + foot;
+  const foot = scaled ? 42 * t : 0, head = view.refs?.length ? 18 * t : 0, step = Math.max(view.tall ? (view.tall - foot - head - 8) / Math.max(list.length, 1) : 0, 28 * t), thick = Math.min(step - 10, 40), height = head + list.length * step + 8 + foot;
   const x = Object.assign(axis(...cut, from, to), { whole, kind: "number", words: view.xLabel ?? "" }), bottom = height - foot;
   const held = (v) => x(Math.max(cut[0], Math.min(cut[1], v))), base = held(0), box = [from, 0, to, bottom], targets = [];
   const marks = list.map((r, i) => {
-    const y = i * step + (step - thick) / 2 + 1, end = held(r.value ?? 0), size = Math.abs(end - base), middle = y + thick / 2 + 4 * t;
-    targets.push({ box: [0, i * step + 1, wide, step], at: [end, y + thick / 2], tip: `${r.label}\n${r.tip ?? format(r.value)}`, tone: toneOf(r), row: i, col: 0 });
+    const y = head + i * step + (step - thick) / 2 + 1, end = held(r.value ?? 0), size = Math.abs(end - base), middle = y + thick / 2 + 4 * t;
+    targets.push({ box: [0, head + i * step + 1, wide, step], at: [end, y + thick / 2], tip: `${r.label}\n${r.tip ?? format(r.value)}`, tone: toneOf(r), row: i, col: 0 });
     return [s("text", { x: left - 8, y: middle, "text-anchor": "end" }, clip(String(r.label), 26)),
       size > 0 && s("path", { d: barPath(Math.min(base, end), y, Math.max(size, 1), thick, end < base ? "left" : "right"), style: color(toneOf(r)) }),
       view.values !== false && s("text", { class: "value", x: r.value < 0 ? end - 6 : Math.max(end, base) + 6, y: middle, "text-anchor": r.value < 0 ? "end" : "start" }, r.value == null ? "–" : format(r.value))];
@@ -373,9 +373,9 @@ export const heatmap = (title, { rows, columns, values, row_tree: rowTree, colum
 });
 
 /** One line of dots per column, a dot per row of data. lanes: [{label, points: [{x, tone, tip}]}] */
-export const swarm = (title, lanes, label) => plot(title, (view) => {
+export const swarm = (title, lanes, label, { zero = true } = {}) => plot(title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, step = Math.max(32 * t, view.tall ? (view.tall - 46 * t) / lanes.length : 0), height = lanes.length * step + 46 * t, left = (16 + longest(lanes.map((l) => l.label), 24) * LETTER) * t, size = view.size ?? 1;
-  const whole = padded([0, ...lanes.flatMap((l) => l.points.map((p) => p.x))]), bottom = height - 42 * t, box = [left, 0, wide - 12, bottom], targets = [];
+  const whole = padded([...(zero ? [0] : []), ...lanes.flatMap((l) => l.points.map((p) => p.x))]), bottom = height - 42 * t, box = [left, 0, wide - 12, bottom], targets = [];
   const x = Object.assign(axis(...(view.x ?? whole), left, wide - 12), { whole, kind: "number", words: view.xLabel ?? label });
   const dots = lanes.map((lane, i) => {
     const middle = i * step + step / 2, stacks = new Map();
@@ -385,14 +385,14 @@ export const swarm = (title, lanes, label) => plot(title, (view) => {
       stacks.has(bin) ? stacks.get(bin).push(p) : stacks.set(bin, [p]);
     }
     const tallest = Math.max(1, ...[...stacks.values()].map((b) => b.length)), space = Math.min(4, (step - 8) / tallest);
-    const placed = [...stacks.values()].flatMap((bin) => bin.map((p, k) => ({ x: x(p.x), y: middle + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * space, tip: p.tip, tone: p.tone, row: i }))).sort((a, b) => a.x - b.x);
+    const placed = [...stacks.values()].flatMap((bin) => bin.map((p, k) => ({ x: x(p.x), y: middle + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * space, tip: p.tip, id: `${i} ${p.tip}`, tone: p.tone, row: i }))).sort((a, b) => a.x - b.x);
     placed.forEach((one, col) => targets.push(Object.assign(one, { col })));
     return placed.map((p) => s("circle", { cx: p.x, cy: p.y, r: 2.6 * size, style: color(p.tone) }));
   });
   return {
     height, box, targets, axes: { x }, can: { size: true, tall: true },
     marks: [ticks(x, 5).map((v) => [view.grid !== false && s("path", { class: "grid", d: `M${x(v)},0V${bottom}` }), s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, short(v))]),
-      x.low <= 0 && x.high >= 0 && s("path", { class: "axis", d: `M${x(0)},0V${bottom}` }),
+      zero && x.low <= 0 && x.high >= 0 && s("path", { class: "axis", d: `M${x(0)},0V${bottom}` }),
       lanes.map((lane, i) => s("text", { x: left - 8, y: i * step + step / 2 + 4, "text-anchor": "end" }, clip(lane.label, 24))), dots,
       references(view, { x }, box), s("text", { class: "name", x: (left + wide - 12) / 2, y: height - 6, "text-anchor": "middle" }, x.words)],
   };

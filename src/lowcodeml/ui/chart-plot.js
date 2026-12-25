@@ -54,6 +54,9 @@ export function label({ x, y, tip }, { wide, height, text = 1 }) {
 }
 export const centre = (t) => (t.at ? t.at : t.box ? [t.box[0] + t.box[2] / 2, t.box[1] + t.box[3] / 2] : [t.x, t.y]);
 
+/** What a value is found by after the chart was drawn again. */
+export const idOf = (t) => t.id ?? t.tip;
+
 /**
  * A chart. `make(view)` returns what to draw and how to use it:
  * marks and height; targets: [{x, y, tip, tone, row, col}] or with `box` = [x, y, width, height] instead of x and y;
@@ -65,7 +68,7 @@ export function plot(title, make) {
   /** Draw into `into` and return what `make` said about it. */
   const draw = (view, into = svg) => {
     const made = make(view), wide = view.wide ?? 640;
-    const pins = (view.pins ?? []).map((tip) => made.targets.find((t) => t.tip === tip)).filter(Boolean).map((t) => {
+    const pins = (view.pins ?? []).map((id) => made.targets.find((t) => idOf(t) === id)).filter(Boolean).map((t) => {
       const [x, y] = centre(t);
       return label({ x, y, tip: t.tip }, { wide, height: made.height, text: view.text });
     });
