@@ -84,7 +84,7 @@ p.predict(run, "titanic.csv", "predictions-py.csv")
 
 ## Combine tables
 
-No SQL needed. In the browser, open Data and then "Combine tables". You can add columns from another table, or put tables under each other, such as one file per year. The page suggests the columns that belong together, shows how many rows find a match, and shows the first rows before you save anything.
+No SQL needed. In the browser, open Data and then "Combine tables". You can add columns from another table, or put tables under each other, such as one file per year. The page suggests the columns that belong together, shows how many rows find a match, and shows the result for rows that you choose before you save anything.
 
 ```
 ithax-ml combine players tracking_2023 tracking_2024

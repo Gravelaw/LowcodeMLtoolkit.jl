@@ -261,3 +261,93 @@ def test_an_id_of_every_row_is_not_summarized(tmp_path):
         "number_of_visits",
         "average_minutes",
     ]
+
+
+@pytest.mark.parametrize("options", [{}, {"repeats": "each"}, {"keep": "matching"}])
+def test_a_sample_is_a_part_of_the_saved_table(league, options):
+    league.combine("players", YEARS, save="all", **options)
+    saved = [tuple(r.values()) for r in data.json_rows(league.query("FROM \"all\""))]
+    for sample in (
+        {"rows": 2},
+        {"rows": 2, "how": "random", "seed": 3},
+        {"rows": 5, "column": "name", "values": ["bo ", "Di"]},
+    ):
+        shown = league.combine("players", YEARS, sample=sample, **options)
+        again = combine.try_sample(league.store, sample, **shown["recipe"])
+        assert again == shown["preview"]
+        rows = [tuple(r.values()) for r in again["rows"]]
+        assert 0 < len(rows) <= sample["rows"] and set(rows) <= set(saved)
+
+
+def test_certain_rows_of_a_sample(league):
+    def look(values, column="name", **options):
+        sample = {"rows": 4, "column": column, "values": values}
+        return league.combine("players", YEARS, sample=sample, **options)["preview"]
+
+    found = look(["BO", "Di", "Zed"])
+    assert [r["name"] for r in found["rows"]] == ["Bo", "Di"]
+    assert found["about"].startswith("2 rows of players with BO or Di in name.")
+    assert found["notes"] == ["players has no Zed in name."]
+    left_out = look(["Bo", "Di"], keep="matching")
+    assert left_out["notes"] == ["Left out, because there is no match in track: Di."]
+    assert look(["Zed"])["rows"] == []
+    assert [r["nfl_id"] for r in look(["007", "x"], "nfl_id")["rows"]] == [7]
+    # Every value gets its turn, also if the first one alone would fill the sample.
+    turns = {"rows": 2, "column": "nfl_id", "values": [7, 8]}
+    rows = league.combine("track_2023", "players", sample=turns)["preview"]["rows"]
+    assert [r["nfl_id"] for r in rows] == [7, 8]
+
+
+def test_a_sample_of_tables_under_each_other(league):
+    found = league.stack(YEARS, sample={"rows": 4, "how": "random"})["preview"]
+    assert [r["from_table"] for r in found["rows"]] == ["track_2023"] * 2 + ["track_2024"] * 2
+    found = league.stack(YEARS, sample={"column": "nfl_id", "values": [9, 55]})["preview"]
+    assert [r["nfl_id"] for r in found["rows"]] == [9]
+    assert found["notes"] == ["No table has 55 in nfl_id."]
+
+
+def test_a_sample_that_cannot_be_shown(league):
+    for sample, words in (
+        ({"rows": 0}, "1 to 10,000 rows"),
+        ({"how": "last"}, "how must be one of"),
+        ({"how": "chosen", "column": "name"}, "at least one value"),
+        ({"column": "height", "values": ["1"]}, "no column named 'height'"),
+        ({"limit": 5}, "Unknown setting"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            league.combine("players", YEARS, sample=sample)
+    with pytest.raises(PipelineError, match="always has all rows"):
+        league.combine("players", YEARS, save="t", sample={"rows": 5})
+
+
+def test_tables_of_different_kinds_are_not_mixed(league, monkeypatch):
+    found = league.combine("players", [*YEARS, "results"])
+    assert (found["ready"], found["kinds"]) == (False, [YEARS, ["results"]])
+    with pytest.raises(PipelineError, match="hold different things"):
+        league.combine("players", [*YEARS, "results"], save="mixed")
+    assert league.combine("players", [*YEARS, "results"], on="nfl_id", alike=True, save="mixed")["rows"] == 4
+    # One that was saved before this rule can still be updated.
+    recipe = data.table_meta(league.store, "mixed")["options"]["combine"]
+    old = {k: v for k, v in recipe.items() if k != "alike"}
+    monkeypatch.setattr(data, "table_meta", _without(data.table_meta, "alike"))
+    assert combine.save(league.store, "mixed", **old)["rows"] == 4
+
+
+def _without(read, key):
+    def reading(store, name):
+        meta = read(store, name)
+        meta["options"].get("combine", {}).pop(key, None)
+        return meta
+
+    return reading
+
+
+def test_a_sample_on_the_command_line(league, monkeypatch, capsys):
+    monkeypatch.chdir(league.store.path)
+    assert main(["combine", "players", *YEARS, "--where", "name=Bo,Cy"]) == 0
+    assert "2 rows of players with Bo or Cy in name." in capsys.readouterr().out
+    assert main(["combine", "players", *YEARS, "--rows", "2", "--random"]) == 0
+    assert "2 random rows of players." in capsys.readouterr().out
+    assert main(["combine", "players", *YEARS, "results"]) == 0
+    assert "use --alike" in capsys.readouterr().out
+    assert main(["combine", "players", *YEARS, "--rows", "2", "--save", "t"]) == 2

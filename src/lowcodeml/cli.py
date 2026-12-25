@@ -134,6 +134,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="how to summarize a column when several rows match",
     )
     p.add_argument("--ignore-case", action="store_true", help="ignore capitals and spaces when matching")
+    p.add_argument(
+        "--alike", action="store_true", help="the added tables are of one kind, though columns differ"
+    )
+    p.add_argument("--rows", type=int, help="rows of the preview, up to 10000 (default: 20)")
+    p.add_argument("--random", action="store_true", help="preview random rows, not the first ones")
+    p.add_argument(
+        "--where", type=_pair, metavar="column=value,value", help="preview the rows with these values"
+    )
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
 
     p = command("types", "Show or change column types")
@@ -492,12 +500,23 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "repeats": "each" if args.every_row else None,
                 "measures": {c: m.split(",") for c, m in args.measure} or None,
                 "loose": args.ignore_case,
+                "alike": args.alike or None,
             }
-        elif args.on or args.matching or args.every_row or args.measure or args.ignore_case:
-            raise PipelineError("--stack only takes tables and --save.", "usage")
+        elif args.on or args.matching or args.every_row or args.measure or args.ignore_case or args.alike:
+            raise PipelineError("--stack only takes tables, --save and the rows of the preview.", "usage")
+        if args.random and args.where:
+            raise PipelineError("Choose either --random or --where.", "usage")
+        sample: dict = {"rows": args.rows, "how": "random" if args.random else None}
+        if args.where:
+            sample |= {"column": args.where[0], "values": args.where[1].split(",")}
+        sample = {k: v for k, v in sample.items() if v is not None}
         if args.save:
+            if sample:
+                raise PipelineError(
+                    "A saved table has all rows. Leave out --rows, --random and --where.", "usage"
+                )
             return combine.save(store, args.save, **recipe), 0
-        return combine.check(store, **recipe), 0
+        return combine.check(store, **recipe, sample=sample), 0
     if name == "types":
         if args.types:
             data.set_types(store, args.table, dict(args.types), accept_blanks=args.accept_blanks)
@@ -971,14 +990,17 @@ def show_combined(result: dict) -> str:
         if side["examples"]:
             lines.append(f"Only in {side['table']}, for example: {', '.join(side['examples'])}")
     lines += [f"note: {w}" for w in result["warnings"]]
+    if kinds := result.get("kinds"):
+        lines += [f"  {', '.join(k)}" for k in kinds]
+        lines.append("Combine and save the first line, then add the next one to the saved table.")
+        lines.append("If they do hold the same kind of rows, use --alike.")
     if result["ready"]:
         shown = {
             **result["preview"],
             "more": False,
-            "note": "Add --save NAME to keep the table.",
-            "notes": [],
+            "note": "Add --save NAME to keep the table with all its rows.",
         }
-        lines += ["", show_rows(shown)]
+        lines += ["", result["preview"]["about"], show_rows(shown)]
     return "\n".join(lines)
 
 

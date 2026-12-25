@@ -488,7 +488,7 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     page.get_by_role("radio", name="Summarize them").check()
     page.get_by_role("radio", name="Leave them out").check()
     expect(page.locator(".lead")).to_contain_text("The result has 2 rows")
-    page.get_by_role("button", name="Save as table").click()
+    page.get_by_role("button", name="Save as a new table").click()
     expect(page.get_by_role("link", name="Change the combination")).to_be_visible()
     assert p.frame("players_track").height == 2
 
@@ -506,6 +506,58 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     page.get_by_text("For experts: the SQL behind this").click()
     page.get_by_role("button", name="Change it as SQL").click()
     expect(page.locator("textarea")).to_have_value(re.compile("UNION ALL BY NAME"))
+    assert not problems
+
+
+def test_a_combination_is_tried_on_rows_that_the_user_chooses(page, workbench, tmp_path):
+    """First, random and certain rows of the result, before anything is saved; and no mixing of other kinds."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "league")
+    for name, text in {
+        "players": "nfl_id,name\n" + "".join(f"{i},Player {i}\n" for i in range(300)),
+        "plays": "nfl_id,yards\n" + "".join(f"{i % 300},{i}\n" for i in range(900)),
+        "games": "game_id,week,home\n1,1,A\n2,1,B\n",
+    }.items():
+        (tmp_path / f"{name}.csv").write_text(text)
+        p.add(tmp_path / f"{name}.csv")
+
+    page.goto(workbench)
+    page.get_by_role("link", name="league").first.click()
+    page.get_by_role("link", name="players").first.click()
+    page.get_by_role("link", name="Combine tables").click()
+    page.get_by_role("checkbox", name=re.compile("^plays")).check()
+    page.get_by_role("checkbox", name=re.compile("^games")).check()
+    expect(page.locator(".lead")).to_contain_text("hold different things")
+    page.get_by_role("button", name="Add plays", exact=True).click()
+
+    preview = page.get_by_role("region", name="Preview of the result")
+    expect(page.get_by_text("The first 100 rows of players.")).to_be_visible()
+    expect(preview.locator("tbody tr")).to_have_count(100)
+    page.get_by_role("radio", name="Random rows of players").check()
+    expect(page.get_by_text("100 random rows of players.")).to_be_visible()
+    before = preview.inner_text()
+    page.get_by_role("button", name="Other random rows").click()
+    expect(preview).not_to_have_text(before, use_inner_text=True)
+    page.get_by_role("spinbutton", name="How many rows").fill("250")
+    page.get_by_role("spinbutton", name="How many rows").press("Enter")
+    expect(page.get_by_text("Rows 1 to 100 of 250")).to_be_visible()
+    page.get_by_role("button", name="Next").click()
+    expect(page.get_by_text("Rows 101 to 200 of 250")).to_be_visible()
+    page.get_by_role("radio", name="Rows with certain values").check()
+    page.locator('label.field:has(> span:text-is("Column")) select').select_option("name")
+    page.get_by_label("Values, one per line").fill("player 7\nPlayer 290\nNobody")
+    page.get_by_role("button", name="Show these rows").click()
+    expect(page.get_by_text("2 rows of players with player 7 or Player 290 in name.")).to_be_visible()
+    expect(page.get_by_text("players has no Nobody in name.")).to_be_visible()
+    expect(preview.locator("tbody tr")).to_have_count(2)
+    page.get_by_role("radio", name="Leave them out").check()  # the sample stays when the combination changes
+    expect(page.get_by_text("This makes a new table with all 300 rows, not only the sample.")).to_be_visible()
+    expect(preview.locator("tbody tr")).to_have_count(2)
+    page.get_by_role("button", name="Save as a new table").click()
+    expect(page.get_by_role("link", name="Change the combination")).to_be_visible()
+    assert p.frame("players_plays").height == 300
     assert not problems
 
 
@@ -603,11 +655,11 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
 
     click("Keep or remove rows…")
     field("What to do").select_option("remove")
-    page.get_by_label("Column", exact=True).select_option("round")
+    page.locator('label.field:has(> span:text-is("Column")) select').select_option("round")
     page.get_by_label("Test", exact=True).select_option(">")
     page.get_by_label("Value", exact=True).fill("6")
     click("+ Another condition")
-    page.get_by_label("Column", exact=True).nth(1).select_option("college name")
+    page.locator('label.field:has(> span:text-is("Column")) select').nth(1).select_option("college name")
     page.get_by_label("Value", exact=True).nth(1).fill("Rome")
     click("Show what changes")
     expect(page.locator("dialog .lead")).to_contain_text("of 80 go")
@@ -662,7 +714,7 @@ def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
     expect(field("n_estimators")).to_have_value("37")
     page.get_by_text("Preparation", exact=True).click()
     expect(field("Extreme numbers")).to_have_value("iqr")
-    scores_by = page.get_by_label("Column", exact=True).first
+    scores_by = page.locator('label.field:has(> span:text-is("Column")) select').first
     expect(scores_by.locator("option", has_text="city")).to_have_count(1)
     expect(scores_by.locator("option", has_text="customer_id")).to_have_count(0)
 

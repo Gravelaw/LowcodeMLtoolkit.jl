@@ -461,10 +461,20 @@ For anyone with more than one file. Open Data and then "Combine tables".
 | more rows of the same kind | Put tables under each other | a file per year |
 
 1. Choose the table to start from. Its rows are the rows of the result.
-2. Tick the table to add. Tick several only if they are of one kind, such as a table per year. They are put under each other first.
+2. Tick the table to add. Tick several only if they are of one kind, such as a table per year. They are put under each other first. If they hold different things, the page says so and lets you add them one after another.
 3. Check the suggested match. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
 4. Read the sentence and the picture on the right: how many rows match, and examples of those that do not.
-5. Save. The new table remembers its sources. When one of them changes, it shows "Update this table".
+5. Under "Try it on a sample", choose rows that you know. See below.
+6. Save. This always makes a new table with all rows; your other tables stay as they are. The new table remembers its sources. When one of them changes, it shows "Update this table".
+
+**Try it on a sample.** The preview shows the first rows, random rows, or rows with certain values, such as `Ann` and `Bo` in `name`. Choose 100 to 10,000 rows. Averages and totals in the preview use all rows that belong to them, so they are the ones that will be saved. With "Keep them all", a sample shows several matches of each row. In Python:
+
+```python
+p.combine("players", "tracking_2024", sample={"rows": 500, "how": "random"})
+p.combine("players", "tracking_2024", sample={"column": "name", "values": ["Ann", "Bo"]})
+```
+
+On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
 **Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
 

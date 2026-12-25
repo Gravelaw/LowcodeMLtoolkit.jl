@@ -61,7 +61,9 @@ class Project:
         """Add columns of other tables to the rows of `base`. Shows what would match, or keeps it with `save`.
 
         `on` is a column, a list of columns, or {column of base: column of the other}. Left out, it is suggested.
-        Options: keep ("all", "matching"), repeats ("summary", "each"), measures, columns and loose.
+        Options: keep ("all", "matching"), repeats ("summary", "each"), measures, columns, loose, and alike=True
+        for tables of one kind whose columns differ. Without `save`, sample chooses the rows of the preview:
+        {"rows": 500}, {"rows": 500, "how": "random"} or {"column": "name", "values": ["Ann", "Bo"]}.
         """
         from . import combine
 
@@ -69,11 +71,14 @@ class Project:
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
-    def stack(self, tables: list[str], save: str | None = None) -> dict:
-        """Put tables with the same columns under each other. Shows the result, or keeps it with `save`."""
+    def stack(self, tables: list[str], save: str | None = None, **options: Any) -> dict:
+        """Put tables with the same columns under each other. Shows the result, or keeps it with `save`.
+
+        Without `save`, sample chooses the rows of the preview, as for `combine`.
+        """
         from . import combine
 
-        recipe = {"how": "rows", "tables": tables}
+        recipe = {"how": "rows", "tables": tables, **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
     def types(self, table: str, accept_blanks: bool = False, **types: str) -> dict:

@@ -173,7 +173,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "combine": lambda r: (
         {
             k: r[k]
-            for k in ("ready", "sentence", "warnings", "recipe", "rows", "left", "right", "partly")
+            for k in ("ready", "sentence", "warnings", "recipe", "rows", "left", "right", "partly", "kinds")
             if k in r
         }
         | ({"preview": rows_view(r["preview"])} if "preview" in r else {"options": r.get("options")})
@@ -291,7 +291,9 @@ class Recipe(BaseModel):
     base: Annotated[str | None, Field(description="With columns: the table whose rows are kept")] = None
     tables: Annotated[
         list[str],
-        Field(description="The other tables. Several must be of one kind, such as a table per year"),
+        Field(
+            description="The other tables. Several must be of one kind, such as a table per year. Add other kinds one after another"
+        ),
     ]
     on: Annotated[
         list[list[str]] | None,
@@ -312,6 +314,23 @@ class Recipe(BaseModel):
         None
     )
     loose: Annotated[bool, Field(description="Ignore capitals and spaces when matching text")] = False
+    alike: Annotated[
+        bool | None,
+        Field(
+            description="True: the added tables are of one kind although their columns differ. Ask the user"
+        ),
+    ] = None
+
+
+class Sample(BaseModel):
+    """Which rows a preview shows."""
+
+    rows: Annotated[int, Field(ge=1, le=200)] = combine.SHOWN
+    how: Literal["first", "random", "chosen"] = "first"
+    column: Annotated[
+        str | None, Field(description="With chosen: a column of the first table, or of any with how=rows")
+    ] = None
+    values: Annotated[list[str] | None, Field(description="With chosen: the values to look for")] = None
 
 
 class Server:
@@ -696,10 +715,14 @@ def _projects_and_data(app: Server) -> None:
         return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like)
 
     @app.tool("Try a combination of tables", reads=True)
-    async def try_combine(project: Project, recipe: Recipe, ctx: Context) -> dict:
-        """Put tables together without SQL. Shows how many rows match, warnings and the first rows; nothing is
-        saved. Leave settings out to have them suggested, and tell the user what was suggested."""
-        return await app.job(ctx, project, "combine", **recipe.model_dump())
+    async def try_combine(
+        project: Project, recipe: Recipe, ctx: Context, sample: Sample | None = None
+    ) -> dict:
+        """Put tables together without SQL. Shows how many rows match, warnings and a few rows, which `sample`
+        can choose; nothing is saved. Leave settings out to have them suggested, and tell the user what was
+        suggested. If the answer has `kinds`, combine and save the first kind, then add the next one to that."""
+        rows = sample.model_dump() if sample else None
+        return await app.job(ctx, project, "combine", **recipe.model_dump(), sample=rows)
 
     @app.tool("Save a combination as a table", risky=True)
     async def save_combine(

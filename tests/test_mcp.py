@@ -351,6 +351,9 @@ async def test_tables_are_combined_without_sql(home):
         found = await call("try_combine", project="demo", recipe=recipe)
         assert found["recipe"]["on"] == [["city", "city"]] and found["rows"] == found["left"]["matched"]
         assert "letters" in found["preview"]["columns"]
+        rome = {"how": "chosen", "column": "city", "values": ["Rome"]}
+        some = await call("try_combine", project="demo", recipe=recipe, sample=rome)
+        assert "with Rome in city" in some["preview"]["about"]
         saved = await call("save_combine", project="demo", recipe=found["recipe"], table="wide")
         assert saved["rows"] == found["rows"]
         assert "no column named" in await call.refused(
