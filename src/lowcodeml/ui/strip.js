@@ -2,15 +2,15 @@
 import { h, num, plural } from "./core.js";
 import { icon } from "./icons.js";
 
-/** The first thing that still has to happen, as [text, address], or null. */
-export function nextStep(app) {
+/** The first thing that still has to happen, as [text, address], or null. `shown` is the table on the page. */
+export function nextStep(app, shown) {
   const { view } = app;
   const names = Object.keys(view.tables);
   if (!names.length) return ["Add data", app.address("data")];
   if (view.task === "analysis") return null;
-  const table = view.split?.table ?? names.find((t) => Object.values(view.tables[t].roles).includes("target"));
-  if (!table) return ["Choose what to predict", app.address("data", { table: names[0] })];
-  if (view.task === "forecasting" && !Object.values(view.tables[table]?.roles ?? {}).includes("time")) return ["Choose the date column", app.address("data", { table })];
+  const table = view.split?.table ?? [shown, ...names].find((t) => Object.values(view.tables[t]?.roles ?? {}).includes("target"));
+  if (!table) return ["Choose what to predict", app.address("data", { table: shown ?? names[0], choose: "target" })];
+  if (view.task === "forecasting" && !Object.values(view.tables[table]?.roles ?? {}).includes("time")) return ["Choose the date column", app.address("data", { table, choose: "inputs" })];
   if (!view.split || view.split.stale) return ["Set test rows aside", app.address("model")];
   const runs = view.runs.filter((r) => r.split === view.split.id && r.model !== "baseline");
   if (!runs.length) return ["Train a model", app.address("model")];
@@ -27,7 +27,7 @@ export function nextStep(app) {
 export function strip(app, table) {
   const { split } = app.view, info = app.view.tables[table];
   if (!info) return null;
-  const next = nextStep(app);
+  const next = nextStep(app, table);
   const link = next && h("p", { class: "next" }, "Next: ", h("a", { href: next[1] }, next[0]));
   const bar = (left, right, ...parts) => h("div", { class: "strip" }, h("div", { class: "strip-words" }, h("p", { class: "learn" }, left), right && h("p", null, right), link), h("div", { class: "strip-bar", "aria-hidden": "true" }, parts));
   if (split?.table !== table) return bar(`${plural(info.rows, "row")} in ${table}${app.view.task !== "analysis" && !split ? ", none set aside" : ""}`, null, h("span", { class: "fold" }));
