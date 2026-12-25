@@ -102,14 +102,15 @@ def test_the_sql_is_the_one_a_person_would_write(clinic):
     "text",
     [
         "from PATIENTS",
-        "select CITY, count(*) as people from patients p group by p.city order by people desc",
-        "select city, count(*) from patients group by 1 order by count(*) desc limit 5;",
-        'select p.city, e."heart rate" from patients as p join "ECG 2024" e on e.id = p.id where e."on" >= \'2024-01-10\'',
+        "select CITY, count(*) as people from patients p group by p.city order by people desc, p.city",
+        "select city, count(*) from patients group by 1 order by count(*) desc, city limit 5;",
+        'select p.city, e."heart rate" from patients as p join "ECG 2024" e on e.id = p.id where e."on" >= \'2024-01-10\' order by p.city, e."heart rate"',
         'select "Age x" as age from patients order by age',
     ],
 )
 def test_sql_by_hand_is_read_if_the_choices_can_show_it(clinic, text):
     recipe = queries.read_query(clinic.store, text)["recipe"]
+    # Each query says the whole order: rows that tie may come in any order.
     assert clinic.query(queries.write_query(clinic.store, recipe)["sql"]).rows() == clinic.query(text).rows()
 
 

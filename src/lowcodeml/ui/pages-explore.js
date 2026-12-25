@@ -5,6 +5,7 @@ import { icon } from "./icons.js";
 import { cleanDialog } from "./pages-clean.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, chart, heatmap, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
+import { whatStays } from "./pages-saved.js";
 import { patternForm } from "./pages-patterns.js";
 
 const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
@@ -42,7 +43,7 @@ export async function explorePage(app) {
       names.length > 1 && h("label", { class: "beside" }, h("span", null, "Table"), select(names, name, (n) => app.go("explore", { q, table: n }))),
       button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
     ],
-    body: split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log]),
+    body: split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log, whatStays(app, name)]),
   };
 }
 
