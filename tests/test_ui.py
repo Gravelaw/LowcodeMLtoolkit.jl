@@ -15,6 +15,7 @@ from test_forecasting import shops
 from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
 from test_patterns import shoppers
+from test_prep import shop
 
 import lowcodeml as lc
 
@@ -215,6 +216,50 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     expect(page.locator(".lead")).to_contain_text("accurate", timeout=60_000)
     go("Report")
     expect(page.get_by_text("Forecast of sales, Rome").first).to_be_visible()
+
+
+def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    shop().write_csv(tmp_path / "shop.csv")
+    p = lc.create(tmp_path / "projects" / "shop", task="classification")
+    p.add(tmp_path / "shop.csv")
+    p.types("shop", shop="category", note="text", same="category")
+    p.roles("shop", buys="target", note="feature")
+    p.split("shop")
+
+    def field(label):
+        return page.locator(f'label.field:has(> span:text-is("{label}")) > :nth-child(2)')
+
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_text("Preparation", exact=True).click()
+    page.get_by_role("button", name="Automatic", exact=True).click()
+    expect(field("Pull in long tails").first).to_have_value("auto")
+    page.get_by_text("Other settings for one column").click()
+    field("Which column").select_option("luck")
+    page.get_by_role("group", name="luck").get_by_label("Put numbers in groups").select_option("4")
+
+    page.get_by_role("button", name="Show what this does").click()
+    preview = page.get_by_role("dialog", name="Preparation preview")
+    expect(preview.get_by_role("figure", name="How useful each column is")).to_be_visible(timeout=60_000)
+    preview.get_by_label("Show", exact=True).select_option(label="income: before and after")
+    expect(preview.get_by_role("figure", name="income after")).to_be_visible()
+    preview.get_by_role("button", name="Add to report").first.click()
+    preview.get_by_role("button", name="Close").click()
+
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    page.get_by_text("How the columns were prepared").click()
+    show = page.get_by_label("Show", exact=True)
+    for option in show.locator("option").all_text_contents():
+        show.select_option(label=option)
+    expect(page.get_by_role("figure", name="Products that were added")).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Report").click()
+    expect(page.get_by_role("heading", name="income before")).to_be_visible()
+    assert not problems
 
 
 def test_groups_and_unusual_rows(page, workbench, tmp_path):

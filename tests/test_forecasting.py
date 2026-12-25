@@ -458,6 +458,12 @@ def test_the_command_line(tmp_path, capsys):
     assert "window 3" in capsys.readouterr().out
 
 
+def test_preparation_does_not_apply(sales):
+    for ask in (lambda: sales.train("ridge", prep="auto"), lambda: sales.preview_prep("ridge")):
+        with pytest.raises(PipelineError, match="past values and the calendar"):
+            ask()
+
+
 def test_groups_and_forecasts_live_in_one_project(sales, tmp_path):
     shops().with_columns(size=pl.col("sales").log()).write_csv(tmp_path / "sizes.csv")
     sales.add(tmp_path / "sizes.csv", "sizes")

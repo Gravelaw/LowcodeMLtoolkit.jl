@@ -600,13 +600,24 @@ def _explain(scorer: Scorer, frame: pl.DataFrame, center: np.ndarray | None) -> 
 
 
 def _by_feature(fitted: dict, values: np.ndarray) -> np.ndarray:
-    """A column can become several matrix columns; along the last axis their values add up."""
-    out, place = [], 0
+    """Values per matrix column, added up per input column along the last axis.
+
+    An input can become several matrix columns. A product or a component is made from several inputs, so its
+    value is shared: equally for a product, by squared weight (these add up to 1) for a component.
+    """
+    features = fitted["spec"]["features"]
+    out, place = np.zeros((*values.shape[:-1], len(features))), 0
     for state in fitted["prep"]:
         width = len(core.prep_names([state]))
-        out.append(values[..., place : place + width].sum(axis=-1))
+        total = values[..., place : place + width].sum(axis=-1)
         place += width
-    return np.stack(out, axis=-1)
+        if state["kind"] == "component":
+            shares = np.array(state["weights"]) ** 2
+        else:
+            shares = np.ones(len(state.get("of", [None])))
+        for name, share in zip(state.get("of", [state["name"]]), shares / shares.sum(), strict=True):
+            out[..., features.index(name)] += total * share
+    return out
 
 
 def _contributions(fitted: dict, x: np.ndarray, center: np.ndarray | None) -> np.ndarray:

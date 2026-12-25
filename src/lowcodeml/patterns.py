@@ -114,6 +114,19 @@ def _columns(
     return chosen, notes
 
 
+def _check_prep(prep: dict | None) -> dict:
+    """Limits, curves and bins work without a target. The rest needs one, or would hide the columns that the
+    reasons and descriptions name."""
+    prep = core.check_prep({"text": "labels", **(prep or {})})
+    for settings in (prep, *prep["columns"].values()):
+        for name in ("categories", "text", "interactions", "select", "pca"):
+            if settings.get(name, "labels") not in ("labels", "all", 0):
+                raise PipelineError(
+                    f"The preparation setting {name} only works when a model learns a target. Leave it out here."
+                )
+    return prep
+
+
 def _source(store: Store, table: str) -> dict:
     """Where the rows come from, in the form that scoring, export and lineage need."""
     active = store.manifest().get("active_split")
@@ -162,15 +175,15 @@ def _find(
 
     started, clock = now(), time.perf_counter()
     params = core.check_pattern(method, task, params)
-    if unknown := set(prep or {}) - set(core.DEFAULT_PREP):
-        raise PipelineError(f"Unknown preparation setting: {', '.join(sorted(unknown))}.")
-    if (prep or {}).get("numeric_missing") == "keep":
+    prep = _check_prep(prep)
+    if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
         raise PipelineError(
             "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
         )
     source = _source(store, table)
     lf, scope = tables.scoped_scan(store, table)
     chosen, notes = _columns(store, table, lf.collect_schema(), features)
+    core.check_prep(prep, chosen)
     id_column = next((c for c, r in store.table_entry(table)["roles"].items() if r == "id"), None)
     inputs, steps = scoring_plan(
         source["steps"], {*chosen, *filter(None, [id_column])}, source["types"], source["target"] or ""
@@ -194,7 +207,7 @@ def _find(
         "features": chosen,
         "inputs": inputs,
         "steps": steps,
-        "prep": {**core.DEFAULT_PREP, **(prep or {})},
+        "prep": prep,
         "model": method,
         "params": params,
         "share": share,
@@ -466,7 +479,7 @@ def _usual(df: pl.DataFrame, fitted: dict) -> dict:
     for state in fitted["prep"]:
         width = len(core.prep_names([state]))
         part, place, name = x[:, place : place + width], place + width, state["name"]
-        if state["kind"] == "onehot":
+        if state["kind"] in ("onehot", "bins"):
             blocks += np.eye(width)[int(part.mean(axis=0).argmax())].tolist()
             words[name] = core.prep_names([state])[blocks[-width:].index(1.0)].removeprefix(f"{name} = ")
         elif width:

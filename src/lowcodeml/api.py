@@ -29,7 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from . import __version__, data, registry, sql, training
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
-from .portable import FUNCTIONS, MODELS, PATTERNS, TYPES, PipelineError
+from .portable import AUTO_PREP, DEFAULT_PREP, FUNCTIONS, MODELS, PATTERNS, TYPES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import ROLES, TASKS, Store, check_name, file_lock, now, read_json, write_json
 
@@ -172,6 +172,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "forecasters": FORECASTERS,
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
+            "prep": {"standard": DEFAULT_PREP, "automatic": AUTO_PREP},
             "models": {name: {k: m[k] for k in ("label", "tasks", "params")} for name, m in MODELS.items()},
             "patterns": {
                 name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()

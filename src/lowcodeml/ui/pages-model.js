@@ -2,6 +2,7 @@
 import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, problem, range, section, select, split, table, tick, toast, when } from "./core.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
+import { prepForm, prepResult } from "./prep.js";
 
 const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro"]);
 const METRIC = {
@@ -54,11 +55,10 @@ function trainForm(app, now, info, old) {
   const models = Object.entries(app.info.models).filter(([, m]) => m.tasks.includes(task));
   const usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== now.target);
   const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && !(info.types[c] === "text" && !info.roles[c]));
-  const spec = old?.spec, prep = { numeric_missing: "median", missing_flag: true, scale: true, max_categories: 50, ...spec?.prep };
+  const spec = old?.spec;
   const holder = h("div", { class: "form" }), metrics = app.info.metrics[several ? "multiclass" : task];
   const metric = select(metrics.map((m) => [m, metricName(m)]), old?.metric ?? metrics[0]);
   const features = checks("Inputs", usable, spec?.features.filter((f) => usable.includes(f)) ?? usual), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" });
-  const missing = select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"], ["keep", "Leave missing (trees only)"]], prep.numeric_missing), flag = checkbox(prep.missing_flag), scaled = checkbox(prep.scale), rare = input(prep.max_categories, { type: "number", min: 2 });
   const threshold = select([["0.5", "Say yes from 50%"], ["best_f1", "Choose the best F1 on validation rows"]], "0.5"), logTarget = checkbox(spec?.log_target);
   const count = h("span"), counted = () => (count.textContent = `Inputs: ${features.chosen.length} of ${usable.length}`);
   features.addEventListener("change", counted);
@@ -89,17 +89,29 @@ function trainForm(app, now, info, old) {
   const first = spec && app.info.models[spec.model] ? spec.model : task === "classification" ? "logistic" : "ridge";
   const model = select(models.map(([k, m]) => [k, m.label]), first, show);
   show(first);
+  const prep = prepForm(app.info.prep, spec?.prep, usable, async () => {
+    const title = "Preparation preview", shown = h("p", { role: "status" }, "Looking at the training rows…"), { box } = dialog(title, h("div", { class: "form" }, shown));
+    try {
+      const seen = await app.run("preview_prep", { model: model.value, prep: prep.read(), features: features.chosen, seed: Number(seed.value), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }, title, { always: true });
+      if (seen) shown.replaceWith(prepResult(seen, now.target, keepPrep(app, now.table, title, "Rows to learn from, without the test rows")));
+      else box.close();
+    } catch (error) {
+      shown.replaceWith(problem(error));
+    }
+  });
   return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}.`), form("Train", async (say) => {
     const run = await app.run("train", {
       model: model.value, ...read(), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
-      prep: { numeric_missing: missing.value, missing_flag: flag.checked, scale: scaled.checked, max_categories: Number(rare.value) },
+      prep: prep.read(),
       ...(several ? {} : task === "classification" ? { threshold: threshold.value === "best_f1" ? "best_f1" : 0.5 } : { log_target: logTarget.checked }),
     }, `Train ${app.info.models[model.value].label}`, { say, at: app.address("model") });
     if (run) app.go("model", { run: run.id });
   }, field("Model", model), holder, field("Choose by", metric), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
-  fold("Preparation", field("Fill missing numbers with", missing), tick("Also mark where a value was missing", flag), tick("Scale numbers (linear models)", scaled), field("Labels kept per column", rare, "Rarer labels are grouped together."), h("small", null, "Learned from the training folds only.")),
+  prep.node,
   fold("More", field("Name of this run", name), several ? null : task === "classification" ? field("Yes or no", threshold) : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)))];
 }
+
+const keepPrep = (app, table, method, scope) => (title, text) => (extra) => app.keep({ title, table, text, scope, method, ...extra });
 
 // ---- ranking
 
@@ -189,6 +201,7 @@ function detail(app, run) {
     names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups),
     run.model !== "baseline" && h("div", { class: "pair" }, manyRows(app, run, keep), measures(app, run)),
     run.model !== "baseline" && h("div", { class: "pair" }, oneRow(app, run, keep), oneColumn(app, run, keep)),
+    run.preparation && fold("How the columns were prepared", prepResult(run.preparation, run.spec.target, keepPrep(app, run.table, `${run.label}, run ${run.id}`, "All rows the final model learned from"))),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, why.coefficients[0]?.class != null && { key: "class", label: "Class" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients), h("small", null, why.coefficients[0]?.class != null && "Compared with the average of all classes. ", why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
     run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([{ key: "trial", label: "#", num: true }, ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), { key: "mean", label: metricName(run.metric), num: true, sort: true }, { key: "sd", label: "±", num: true }], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
     fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
@@ -324,10 +337,13 @@ function oneRow(app, run, keep) {
 /** How the average prediction moves with one column (partial dependence). */
 function oneColumn(app, run, keep) {
   const result = h("div", { class: "form", "aria-live": "polite" }), usual = run.explanation.permutation.map((p) => p.feature);
+  let latest = 0;
   const draw = async () => {
+    const mine = ++latest;
     const name = column.value, answer = answerName(run, several(run) ? outcome.value : undefined);
     if (name === "-") return result.replaceChildren();
     const r = await app.act("partial_dependence", { run_id: run.id, column: name, outcome: several(run) ? outcome.value : null }), title = `How ${name} changes the prediction`;
+    if (mine !== latest) return undefined; // another column or class was chosen while this one was worked out
     const points = r.points.map((p) => ({ ...p, tip: `${name} ${num(p.value)}\naverage prediction ${said(run, p.prediction)}` }));
     // The axis always covers the usual spread of predictions, so a weak column looks weak.
     const ys = padded([...r.usual_range, ...points.map((p) => p.prediction)]), labels = { x: name, y: answer };
