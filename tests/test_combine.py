@@ -266,7 +266,7 @@ def test_an_id_of_every_row_is_not_summarized(tmp_path):
 @pytest.mark.parametrize("options", [{}, {"repeats": "each"}, {"keep": "matching"}])
 def test_a_sample_is_a_part_of_the_saved_table(league, options):
     league.combine("players", YEARS, save="all", **options)
-    saved = [tuple(r.values()) for r in data.json_rows(league.query("FROM \"all\""))]
+    saved = [tuple(r.values()) for r in data.json_rows(league.query('FROM "all"'))]
     for sample in (
         {"rows": 2},
         {"rows": 2, "how": "random", "seed": 3},

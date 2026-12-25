@@ -655,11 +655,11 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
 
     click("Keep or remove rows…")
     field("What to do").select_option("remove")
-    page.locator('label.field:has(> span:text-is("Column")) select').select_option("round")
+    page.get_by_label("Column", exact=True).select_option("round")
     page.get_by_label("Test", exact=True).select_option(">")
     page.get_by_label("Value", exact=True).fill("6")
     click("+ Another condition")
-    page.locator('label.field:has(> span:text-is("Column")) select').nth(1).select_option("college name")
+    page.get_by_label("Column", exact=True).nth(1).select_option("college name")
     page.get_by_label("Value", exact=True).nth(1).fill("Rome")
     click("Show what changes")
     expect(page.locator("dialog .lead")).to_contain_text("of 80 go")
@@ -714,7 +714,7 @@ def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
     expect(field("n_estimators")).to_have_value("37")
     page.get_by_text("Preparation", exact=True).click()
     expect(field("Extreme numbers")).to_have_value("iqr")
-    scores_by = page.locator('label.field:has(> span:text-is("Column")) select').first
+    scores_by = page.get_by_label("Column", exact=True).first
     expect(scores_by.locator("option", has_text="city")).to_have_count(1)
     expect(scores_by.locator("option", has_text="customer_id")).to_have_count(0)
 
