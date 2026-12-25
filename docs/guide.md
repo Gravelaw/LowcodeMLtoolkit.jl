@@ -405,7 +405,9 @@ import lowcodeml as lc
 p = lc.create("demand", task="forecasting")
 p.add("sales.csv", "sales")
 p.roles("sales", units="target", day="time", shop="group")  # the group names the series and is optional
-p.time_pattern("sales", "units", "day", group="shop", every="week")  # trend, season, autocorrelation
+p.time_pattern(
+    "sales", "units", "day", group="shop", every="week", combine="sum"
+)  # trend, season, autocorrelation
 p.split("sales", horizon=8, every="week", combine="sum")
 
 a = p.train("ets")
@@ -430,6 +432,8 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 **Read the scores.** `mase` below 1 means the forecast is off by less than the usual change from one season to the next. `wape` is the total error as a share of the total. The shaded range is made to hold the real value 8 times in 10; its width comes from the errors in the validation windows.
 
 - `time_pattern` calls something a season only when it repeats more than chance alone would. Averages per month of three years of noise also differ.
+- `time_pattern` averages the rows of one period, which suits prices, levels and positions. Use `combine="sum"` for amounts.
+- Data can come in bursts, such as games on some days. When fewer than half of the periods have rows, `time_pattern` takes a longer period and says so. If you set `every` yourself, it shows the values but no trend or season, because those would only describe the gaps.
 - A short history, or one series that stops before the others, gives a note with the forecast.
 - When swings grow with the level, train with `log_target=True`.
 - The models know only past values and the calendar. A price or a promotion is not used.

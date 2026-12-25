@@ -9,6 +9,8 @@ const GAPS = [["missing", "Unknown"], ["zero", "Zero: nothing happened"]];
 const AUTO = [["auto", "Find out"], ["yes", "Yes"], ["no", "No"]];
 const LEARNERS = new Set(["ridge", "lightgbm", "xgboost"]);
 const periodWords = (every, n = 2) => (every === "number" ? (n === 1 ? "step" : "steps") : /^\d/.test(every) ? `periods of ${every}` : n === 1 ? every : `${every}s`);
+/** What one place on the time axis stands for. */
+const eachIs = (every) => (every === "number" ? "" : /^\d/.test(every) ? `Periods of ${every}` : `One ${every} each`);
 const wholeOrNull = (box) => (box.value.trim() === "" ? null : Number(box.value));
 const periodChoices = (app) => [["", "Find it from the dates"], ...Object.keys(app.info.periods).map((p) => [p, p === "number" ? "one step (whole numbers)" : `one ${p}`.replace(/^one (\d)/, "$1")])];
 
@@ -84,7 +86,7 @@ export function forecastTrainForm(app, now, old) {
 const T = (key, label, more = {}) => ({ key, label, num: true, ...more });
 /** Places on one time axis for rows that have a `time`. */
 function axis(...parts) {
-  const times = [...new Set(parts.flat().map((p) => String(p.time)))].sort((a, b) => (parts.flat().every((p) => typeof p.time === "number") ? a - b : a < b ? -1 : 1));
+  const all = parts.flat(), counted = all.every((p) => typeof p.time === "number"), times = [...new Set(all.map((p) => String(p.time)))].sort((a, b) => (counted ? a - b : a < b ? -1 : 1));
   const place = new Map(times.map((t, i) => [t, i]));
   const days = times.map((t) => t.replace(/[ T]00:00:00.*$/, "").replace(/(:\d\d):00(\.0+)?$/, "$1")), months = days.every((t) => /^\d{4}-\d\d-01$/.test(t));
   return [months ? days.map((t) => t.slice(0, 7)) : days, (p) => place.get(String(p.time))];
@@ -139,7 +141,7 @@ function backtestChart(run, r, draw, keep) {
   const title = `${r.target}${r.names.length ? `, ${r.series}` : ""}: forecast against what happened`, parts = [...r.windows.map((w) => [`window ${w.window}`, w.points]), ...(r.test ? [["test", r.test]] : [])];
   const [times, at] = axis(r.history, ...parts.map(([, points]) => points));
   const real = [...r.history.map((p) => [at(p), p.value]), ...(r.test ?? []).map((p) => [at(p), p.actual])];
-  const svg = timeline(title, { times, lines: [{ name: "really", tone: "--ink", points: real }, ...parts.map(([, points]) => ({ name: "forecast", tone: "--c1", points: points.map((p) => [at(p), p.predicted]) }))], bands: parts.map(([, points]) => ({ points: points.map((p) => [at(p), p.low, p.high]) })), marks: parts.map(([name, points]) => [at(points[0]), name === "test" ? "test" : ""]) }, { x: r.every === "number" ? "" : `One ${r.every} each`, y: r.target });
+  const svg = timeline(title, { times, lines: [{ name: "really", tone: "--ink", points: real }, ...parts.map(([, points]) => ({ name: "forecast", tone: "--c1", points: points.map((p) => [at(p), p.predicted]) }))], bands: parts.map(([, points]) => ({ points: points.map((p) => [at(p), p.low, p.high]) })), marks: parts.map(([name, points]) => [at(points[0]), name === "test" ? "test" : ""]) }, { x: eachIs(r.every), y: r.target });
   const rows = parts.flatMap(([window, points]) => points.map((p) => ({ window, ...p })));
   return [picker(r, draw), chart({ title, svg, legend: legendOf([["What happened", "--ink"], [`Forecast, with the range for ${pct(r.level, 0)} of the values`, "--c1"]]), keep: keep(title, "Each window was forecast only from what came before it."),
     data: { columns: [{ key: "window", label: "Window" }, { key: "time", label: "Period" }, T("predicted", "Forecast"), T("low", "Low"), T("high", "High"), T("actual", "Really")], rows }, note: "At each dashed line a forecast starts that only knew what came before." })].filter(Boolean);
@@ -153,7 +155,7 @@ export async function futureChart(app, about, source, series = null, holder = h(
   const [times, at] = axis(r.history, r.forecast), end = r.history.findLast((p) => p.value != null);
   // The forecast starts at the last known value, so the eye can follow the line.
   const joined = end && at(end) === at(r.forecast[0]) - 1 ? [[at(end), end.value]] : [];
-  const svg = timeline(title, { times, lines: [{ name: "forecast", tone: "--c1", points: [...joined, ...r.forecast.map((p) => [at(p), p.predicted])] }, { name: "known", tone: "--ink", points: r.history.map((p) => [at(p), p.value]) }], bands: [{ points: [...joined.map(([i, v]) => [i, v, v]), ...r.forecast.map((p) => [at(p), p.low, p.high])] }] }, { x: r.every === "number" ? "" : `One ${r.every} each`, y: r.target });
+  const svg = timeline(title, { times, lines: [{ name: "forecast", tone: "--c1", points: [...joined, ...r.forecast.map((p) => [at(p), p.predicted])] }, { name: "known", tone: "--ink", points: r.history.map((p) => [at(p), p.value]) }], bands: [{ points: [...joined.map(([i, v]) => [i, v, v]), ...r.forecast.map((p) => [at(p), p.low, p.high])] }] }, { x: eachIs(r.every), y: r.target });
   const columns = [{ key: "time", label: "Period" }, T("predicted", "Forecast"), T("low", "Low"), T("high", "High")];
   holder.replaceChildren(...[picker(r, (name) => futureChart(app, about, source, name, holder)), r.notes.length > 0 && notice("warn", "Read before you use it:", list(r.notes)),
     chart({ title, svg, legend: legendOf([["Known", "--ink"], [`Forecast, with the range for ${pct(r.level, 0)} of the values`, "--c1"]]), data: { columns, rows: r.forecast }, keep: (extra) => app.keep({ title, table: source, text: `The next ${r.forecast.length} ${periodWords(r.every, r.forecast.length)}.`, scope: `From the rows of ${source}`, method: about.model ?? `run ${about.run}`, ...extra }),
@@ -179,7 +181,7 @@ export function trendForm({ app, name, columns, holder }) {
   const dates = [...new Set([role("time"), ...columns.dates, ...Object.keys(info.types).filter((c) => info.types[c] === "integer")].filter(Boolean))];
   if (!dates.length || !columns.numbers.length) return h("p", null, "This needs a column with dates and a column with numbers.");
   const target = role("target"), value = select(columns.numbers, columns.numbers.includes(target) ? target : columns.numbers.find((c) => c !== dates[0])), time = select(dates, dates[0]), group = select([["", "All rows together"], ...columns.labels.filter((c) => c !== dates[0])], role("group") ?? "");
-  const every = select(periodChoices(app), ""), combine = select(COMBINE.slice(1), "sum"), gaps = select(GAPS, "missing"), where = input("", { class: "mono", placeholder: 'country == "NO"' });
+  const every = select(periodChoices(app), ""), combine = select([COMBINE[2], COMBINE[1], COMBINE[3]], (app.view.split?.table === name && app.view.split.settings.combine) || "mean"), gaps = select(GAPS, "missing"), where = input("", { class: "mono", placeholder: 'country == "NO"' });
   let latest = 0, series = null;
   const draw = async () => {
     const mine = ++latest;
@@ -188,6 +190,9 @@ export function trendForm({ app, name, columns, holder }) {
       const r = await app.act("time_pattern", { table: name, value: value.value, time: time.value, group: group.value || null, series: group.value ? series : null, every: every.value || null, combine: combine.value, gaps: gaps.value, where: where.value.trim() || null });
       shown = patternResult(app, name, r, (next) => {
         series = next || null;
+        return draw();
+      }, (longer) => {
+        every.value = longer;
         return draw();
       });
     } catch (error) {
@@ -200,21 +205,22 @@ export function trendForm({ app, name, columns, holder }) {
     draw();
   };
   draw();
-  return h("form", { class: "form", onchange: change, onsubmit: (e) => { e.preventDefault(); draw(); } }, field("Number", value), field("Over", time), field("Series", group, "Then choose one of them on the right."), field("One period is", every), field("Rows of one period", combine), fold("Options", field("Periods without rows are", gaps), field("Only rows where", where)));
+  return h("form", { class: "form", onchange: change, onsubmit: (e) => { e.preventDefault(); draw(); } }, field("Number", value), field("Over", time), field("Series", group, "Then choose one of them on the right."), field("One period is", every), field("Several rows in one period", combine, "Add up amounts, such as sales. Average levels, such as prices or positions."), fold("Options", field("Periods without rows are", gaps), field("Only rows where", where)));
 }
 
-function patternResult(app, name, r, pick) {
+function patternResult(app, name, r, pick, lengthen) {
   const about = `${r.value}${r.series ? `, ${r.series}` : ""}`, [times, at] = axis(r.points), unit = periodWords(r.every);
   const keep = (title) => (extra) => app.keep({ title, table: name, text: r.sentence, scope: r.scope.note, method: "STL decomposition", ...extra });
-  const points = (key) => r.points.map((p) => [at(p), p[key]]), over = { x: r.every === "number" ? r.time : `One ${r.every} each` };
+  const points = (key) => r.points.map((p) => [at(p), p[key]]), over = { x: eachIs(r.every) || r.time };
   const main = `${about} over time`, season = `What the ${r.season_name || "season"} does to ${about}`, acf = `How ${about} goes with its own past`, rest = `What trend and season do not explain in ${about}`;
+  const said = r.measure === r.value ? r.value : r.measure[0].toUpperCase() + r.measure.slice(1), trend = r.enough;
   const strong = r.autocorrelation.filter((a) => Math.abs(a.value) > r.chance_limit).length;
   return [
-    section(main, r.names.length > 0 && select([["", "All together"], ...r.names], r.series ?? "", pick, { "aria-label": "Series", style: { width: "auto" } }), h("p", { class: "lead" }, r.sentence), r.notes.length > 0 && notice("warn", r.notes.join(" ")),
-      chart({ title: main, legend: legendOf([[r.value, "--ink"], ["Trend", "--c1"]]), svg: timeline(main, { times, lines: [{ name: r.value, tone: "--ink", points: points("value") }, { name: "trend", tone: "--c1", points: points("trend") }] }, { ...over, y: r.value }), keep: keep(main), data: { columns: [{ key: "time", label: r.time }, T("value", r.value), T("trend", "Trend"), T("season", "Season"), T("rest", "Left over")], rows: r.points }, note: `${r.scope.note[0].toUpperCase()}${r.scope.note.slice(1)}. ${num(r.periods)} ${unit}.` })),
-    h("div", { class: "pair" },
+    section(main, r.names.length > 0 && select([["", "All together"], ...r.names], r.series ?? "", pick, { "aria-label": "Series", style: { width: "auto" } }), h("p", { class: "lead" }, r.sentence), r.longer && h("p", null, button(`Use periods of ${/^\d/.test(r.longer) ? "" : "one "}${r.longer}`, () => lengthen(r.longer), "main")), r.notes.length > 0 && notice("warn", r.notes.join(" ")),
+      chart({ title: main, legend: legendOf([[said, "--ink"], ...(trend ? [["Trend", "--c1"]] : [])]), svg: timeline(main, { times, lines: [{ name: r.measure, tone: "--ink", points: points("value") }, ...(trend ? [{ name: "trend", tone: "--c1", points: points("trend") }] : [])] }, { ...over, y: said }), keep: keep(main), data: { columns: [{ key: "time", label: r.time }, T("value", said), ...(trend ? [T("trend", "Trend"), T("season", "Season"), T("rest", "Left over")] : [])], rows: trend ? r.points : r.points.filter((p) => p.value != null) }, note: `${r.scope.note[0].toUpperCase()}${r.scope.note.slice(1)}. ${num(r.periods)} ${unit}.` })),
+    trend && h("div", { class: "pair" },
       r.effects.length > 0 && h("div", { class: "form" }, h("h3", null, season), chart({ title: season, tableFirst: false, keep: keep(season), svg: r.effects.length > 24 ? timeline(season, { times: r.effects.map((e) => e.place), lines: [{ name: "effect", tone: "--c1", points: r.effects.map((e, i) => [i, e.effect]) }] }, { x: "", y: "Above or below the trend" }) : bars(season, r.effects.map((e) => ({ label: e.place, value: e.effect })), { format: (v) => `${v > 0 ? "+" : ""}${num(v, 3)}` }), data: { columns: [{ key: "place", label: "Part of the season" }, T("effect", "Above or below the trend")], rows: r.effects }, note: `Average distance from the trend. The season explains ${pct(r.strength.season, 0)} of what the trend leaves open.` })),
       r.autocorrelation.length > 0 && h("div", { class: "form" }, h("h3", null, acf), chart({ title: acf, keep: keep(acf), svg: spikes(acf, r.autocorrelation.map((a) => ({ ...a, tip: `${a.lag} ${periodWords(r.every, a.lag)} apart\ncorrelation ${a.value.toFixed(2)}` })), r.chance_limit, { x: `${unit[0].toUpperCase()}${unit.slice(1)} apart`, y: "Correlation" }), data: { columns: [T("lag", "Apart"), T("value", "Correlation")], rows: r.autocorrelation }, note: `Autocorrelation. Bars inside the dashed lines can be chance. ${strong ? "Bars outside them mean that past values help to forecast." : "None is outside, so past values will hardly help to forecast."}` })),
       h("div", { class: "form" }, h("h3", null, rest), chart({ title: rest, keep: keep(rest), svg: timeline(rest, { times, lines: [{ name: "left over", tone: "--c1", points: points("rest") }] }, { ...over, y: "Left over" }, { zero: true }), data: { columns: [{ key: "time", label: r.time }, T("rest", "Left over")], rows: r.points }, note: "A single large spike is an unusual period worth a look." }))),
-  ];
+  ].filter(Boolean);
 }

@@ -185,7 +185,7 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
             facts.append(f"- Columns that say much the same, so they share importance: {linked}")
         if ahead := manifest["forecast"]:
             facts.append(
-                f"- Forecasts {ahead['horizon']} periods of one {ahead['every']} from the rows it is given"
+                f"- Forecasts {ahead['horizon']} periods ({ahead['every']}) from the rows it is given"
             )
         warnings = split["warnings"] + manifest["notes"]
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
