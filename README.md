@@ -23,7 +23,7 @@ ithax-ml --version
 
 The app was called lowcodeml before. Projects, saved models and `.lcml` files from then open as they are, and the `lowcodeml` command still works. In Python the package keeps its name: `import lowcodeml`. If you installed the app under the old name, pull the newest code and run `uv tool install --reinstall ./LowcodeMLtoolkit.jl` once to get the `ithax-ml` command. Name your extras again, such as `"./LowcodeMLtoolkit.jl[gpu,mcp]"`.
 
-To train on an NVIDIA GPU with XGBoost, install the extra: `uv tool install "./LowcodeMLtoolkit.jl[gpu]"`. Then run `ithax-ml gpu`. It does a small real fit and tells you if the GPU was used.
+To train on an NVIDIA GPU with XGBoost, install the extra: `uv tool install "./LowcodeMLtoolkit.jl[gpu]"`. Then run `ithax-ml gpu`. It does a small real fit and tells you if the GPU was used. With the setting `device: auto`, XGBoost uses the GPU from about 100,000 rows to learn from, because the CPU is faster on smaller tables.
 
 ## Five-minute start: command line
 

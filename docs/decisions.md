@@ -111,6 +111,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 105 | A chart whose bars do not start at zero says so | The reader may cut an axis, but then the length of a bar no longer shows its size | Refusing to cut it; saying nothing | Interactive charts |
 | 106 | A kept chart goes into the report as a drawing with its values, rebuilt from a list of allowed shapes | Values and zoom work in the saved file, and without scripts the browser still shows the values. Nothing else in a kept picture can reach the page | A still picture; a chart library inside each report | Interactive charts |
 | 107 | The app is called Ithax-ML, with the command `ithax-ml`. The Python package, the `/metrics` names, `.lcml` files and the old command and API key setting keep the old name | People read the new name everywhere. Scripts, connected assistants and monitoring refer to the old names, and must not break | Renaming the package too, with a second package that forwards the old imports | Owner chose the name |
+| 108 | `device: auto` uses the graphics card only with 100,000 rows or more to learn from | Timed on the owner's computer: at 50,000 rows the card took 1 s longer, at 150,000 both were level, at 3 million the card was 2.9 times as fast. On the processor, folds can also run side by side | The card whenever there is one; timing both on every computer | Measured, test chosen by the owner |
 
 ## Dropped from the old project
 

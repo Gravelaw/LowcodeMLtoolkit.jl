@@ -14,7 +14,7 @@ const METRIC = {
   wape: ["Error share", "all errors as a share of all real values"], mase: ["Error against usual change", "average error divided by how much the series usually changes"],
 };
 const CHOICE = {
-  cpu: "CPU", auto: "GPU if it works, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same",
+  cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same",
 };
 export const metricName = (m) => METRIC[m]?.[0] ?? m;
 export const person = () => input(localStorage.getItem("person") ?? "", { required: true });

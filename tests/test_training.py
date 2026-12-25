@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, folds, training
+from lowcodeml import PipelineError, folds, portable, training
 from lowcodeml.project import read_json
 
 
@@ -157,7 +157,20 @@ def test_impossible_settings_are_refused(split, model, options):
 def test_xgboost_reports_the_device_it_really_used(split):
     pytest.importorskip("xgboost")
     device = split.train("xgboost", params={"device": "auto", "n_estimators": 5})["device"]
-    assert device["actual"].startswith("cuda") or device["reason"]
+    assert device["actual"] == "cpu" and "the CPU is faster" in device["reason"]
+
+
+@pytest.mark.parametrize(("rows", "asked"), [(99, 0), (100, 1)])
+def test_the_graphics_card_is_for_large_tables(monkeypatch, rows, asked):
+    pytest.importorskip("xgboost")
+    probes = []
+    monkeypatch.setattr(portable, "CARD_ROWS", 100)
+    monkeypatch.setattr(portable, "probe_cuda", lambda: probes.append(1) or "No card here.")
+    x = np.random.default_rng(0).normal(size=(rows, 2))
+    params = portable.check_model("xgboost", "regression", {"device": "auto", "n_estimators": 2})
+    model = portable._fit_xgboost(params, {"objective": "reg:squarederror"}, x, x[:, 0], [], 0, 1)
+    assert len(probes) == asked and model["device"]["actual"] == "cpu"
+    assert ("No card here." if asked else "the CPU is faster") in model["notes"][0]
 
 
 PYTHON = {"op": "python", "function": "f"}
