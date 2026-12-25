@@ -1936,3 +1936,69 @@ def test_table_steps_in_python_ask_once(page, workbench, split, tmp_path):
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
     expect(dialog).to_have_count(0)
+
+
+def test_a_step_link_keeps_what_was_unticked(page, workbench, tmp_path):
+    rng = np.random.default_rng(0)
+    frame = pl.DataFrame({c: rng.normal(size=80) for c in ("a", "b", "leak")})
+    frame.with_columns(y=pl.Series(rng.choice(["yes", "no"], 80))).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "projects" / "links", task="classification")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/links/data?table=t&choose=inputs")
+    box = page.get_by_role("dialog")
+    box.get_by_role("checkbox", name="leak").uncheck()
+    box.get_by_role("button", name="Test rows").click()
+    expect(box.get_by_role("button", name="Set aside")).to_be_visible()
+    assert p.store.table_entry("t")["roles"]["leak"] == "ignore"
+
+
+def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp_path):
+    (tmp_path / "t.csv").write_text("a,b\n1,x\n2,y\n")
+    p = lc.create(tmp_path / "projects" / "stays")
+    for name in ("one", "two"):
+        p.add(tmp_path / "t.csv", name)
+    page.goto(workbench)
+    home = f"{page.url.split('#')[0]}#/stays"
+    page.goto(f"{home}/data?table=one")
+    use, save = (
+        page.get_by_label("a is used as", exact=True),
+        page.locator(".savebar").get_by_role("button", name="Save"),
+    )
+
+    # Another table is removed from the menu: the change can still be saved.
+    use.select_option("ignore")
+    page.get_by_role("button", name="Remove the table two").click(force=True)
+    page.get_by_role("button", name="Remove table", exact=True).click()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    save.click()
+    expect(page.locator(".savebar")).to_have_count(0)
+    assert p.store.table_entry("one")["roles"] == {"a": "ignore"}
+
+    # Another window changes the project: the change stays on the page and can be saved after a look.
+    use.select_option("id")
+    p.roles("one", b="ignore")
+    save.click()
+    expect(page.locator("#toasts")).to_contain_text("Your changes are still here")
+    expect(use).to_have_value("id")
+    save.click()
+    expect(page.locator(".savebar")).to_have_count(0)
+    assert p.store.table_entry("one")["roles"] == {"a": "id", "b": "ignore"}
+
+
+def test_the_words_for_the_report_stay_after_a_visit_to_another_page(page, workbench, tmp_path):
+    (tmp_path / "t.csv").write_text("a,b\n1,x\n2,y\n")
+    p = lc.create(tmp_path / "projects" / "words")
+    p.add(tmp_path / "t.csv")
+    page.goto(workbench)
+    home = f"{page.url.split('#')[0]}#/words"
+    page.goto(f"{home}/explore?table=t")
+    page.get_by_role("button", name="Add to report").first.click()
+    expect(page.locator("#toasts")).to_contain_text("Added to the report")
+    page.goto(f"{home}/report")
+    page.get_by_label("Summary").fill("What matters most")
+    page.goto(f"{home}/data?table=t")
+    expect(page.get_by_label("a is used as", exact=True)).to_be_visible()
+    page.goto(f"{home}/report")
+    expect(page.get_by_label("Summary")).to_have_value("What matters most")

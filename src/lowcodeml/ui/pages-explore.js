@@ -28,7 +28,7 @@ export async function explorePage(app) {
   const q = QUESTIONS[app.query.q] ? app.query.q : "chart";
   const questions = Object.entries(QUESTIONS).map(([key, [text, , hint]]) => [key, text, hint]);
   const make = () => {
-    const holder = h("div", { class: "says" }), log = h("div"), context = { app, name, columns: columnsOf(app.view.tables[name]), holder, log: () => testLog(app, log) };
+    const holder = h("div", { class: "says" }), log = h("div"), context = { app, name, columns: columnsOf(app, app.view.tables[name]), holder, log: () => testLog(app, log) };
     holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     return { form: QUESTIONS[q][1](context), holder, log };
   };
@@ -47,12 +47,14 @@ export async function explorePage(app) {
   };
 }
 
-function columnsOf(info) {
+function columnsOf(app, info) {
   // Numbers that only name a row are never a sensible first choice, so they go last.
   const name = (c) => info.roles[c] === "id" || namesRows(c);
   const last = (names) => [...names.filter((c) => !name(c)), ...names.filter(name)];
   const kind = (c) => info.types[c], typed = Object.keys(info.types);
-  const target = (names) => [...names.filter((c) => info.roles[c] === "target"), ...names.filter((c) => info.roles[c] !== "target")];
+  // A target with a value of its own in nearly every row makes no groups, so it is not suggested for that.
+  const groups = (c) => info.roles[c] === "target" && (!number(c) || (kind(c) === "integer" && app.view.task !== "regression"));
+  const target = (names) => [...names.filter(groups), ...names.filter((c) => !groups(c))];
   const number = (c) => NUMBERS.has(kind(c));
   const decimals = [...typed.filter((c) => number(c) && kind(c) !== "integer"), ...typed.filter((c) => kind(c) === "integer")];
   return {

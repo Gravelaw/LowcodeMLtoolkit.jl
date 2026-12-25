@@ -151,7 +151,9 @@ export function combinePage(app) {
         first.replaceChildren(...preview());
       } catch (error) {
         if (mine !== asked) return;
-        answer.replaceChildren(problem(error));
+        // A column that was chosen here is gone, for example because the step that made it was undone.
+        const again = error.code === "column_missing" && state.how === "columns" && button("Suggest the columns again", () => change({ links: state.links.map((l) => ({ ...l, ...LATER })) }, true));
+        answer.replaceChildren(problem(error), ...(again ? [h("p", null, "The table changed after you made these choices. Your tables stay ticked. What to match on and what to add is suggested anew. ", again)] : []));
         first.replaceChildren();
       } finally {
         if (mine === asked) {

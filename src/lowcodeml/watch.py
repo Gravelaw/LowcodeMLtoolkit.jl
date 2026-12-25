@@ -322,9 +322,13 @@ def add_outcomes(
         raise PipelineError("Groups and unusual rows have no real outcome to compare with.", "usage")
     answers = _lines(folder, "answers")
     if not answers.height:
-        raise PipelineError(
-            f"No answers of {model} were recorded yet, so there is nothing to compare.", "empty"
-        )
+        text = f"No answers of {model} were recorded yet, so there is nothing to compare."
+        if scorer.spec["task"] != "forecasting" and not scorer.spec.get("id"):
+            text += (
+                " This model has no identifier column, so rows from a table or a file are only counted. To match "
+                "outcomes, use a column as identifier and train again, or ask over HTTP, where answers get an id."
+            )
+        raise PipelineError(text, "empty")
     with registry.open_rows(store, source, options) as lf:
         lines = outcomes_of(scorer, lf, key, actual)
     known = lines.join(answers.select("k").unique(), on="k", how="semi")

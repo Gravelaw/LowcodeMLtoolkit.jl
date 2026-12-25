@@ -227,8 +227,9 @@ def train(
             log.append(
                 {"trial": number, "params": trial["params"], "mean": mean, "sd": sd, "seconds": seconds}
             )
-            rank = core.loss(metric, mean, spec)
-            if best is None or rank < core.loss(metric, best["summary"][metric]["mean"], spec):
+            if best is None or core.mean_loss(metric, summary, spec) < core.mean_loss(
+                metric, best["summary"], spec
+            ):
                 best = {"number": number, "spec": trial, "tested": tested, "summary": summary}
         spec, tested, summary = best["spec"], best["tested"], best["summary"]
         progress("Explaining on the last window", None)

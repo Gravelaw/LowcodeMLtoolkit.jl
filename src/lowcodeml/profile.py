@@ -300,19 +300,23 @@ def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None
         if core._is_numeric(column.dtype):
             link = _strength(core._as_float(column.filter(present)), goal[present])
             whole = column.dtype.is_integer() and column.drop_nulls().n_unique() == present.sum()
+            names_rows = roles.get(name) == "id" or tables.names_rows(name)
+            sure = 0.0
+            if two and not names_rows:
+                sure = _told_apart(core._as_float(column.filter(present)), goal[present, 0])
             if link > 0.95:
                 warn(name, "answer", f"Almost the same as the target (rank correlation {link:.2f}).")
+            elif sure > 0.98:  # strong measurements that are known before the outcome stay below this
+                text = (
+                    f"Its value alone tells the two outcomes apart (right for {sure:.1%} of pairs of rows)."
+                )
+                warn(name, "answer", text)
             elif (roles.get(name) == "id" or whole) and link > max(0.1, 4 / np.sqrt(present.sum())):
                 warn(
                     name,
                     "id",
                     f"This identifier goes with the target (rank correlation {link:.2f}). Row order may leak.",
                 )
-            elif two and not whole:
-                sure = _told_apart(core._as_float(column.filter(present)), goal[present, 0])
-                if sure > 0.98:  # strong measurements that are known before the outcome stay below this
-                    text = f"Its value alone tells the two outcomes apart (right for {sure:.1%} of pairs of rows)."
-                    warn(name, "answer", text)
         # A number can be a code for the outcome without going up and down with it.
         if not (found and found[-1]["column"] == name):
             pairs = pl.DataFrame({"k": column.cast(pl.String), "y": df[target].cast(pl.String)}).drop_nulls()

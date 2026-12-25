@@ -1,5 +1,5 @@
 // Report: the results someone chose to keep, a comment on each, and one HTML file to send.
-import { button, del, empty, field, fold, form, get, h, input, num, plural, put, save, section, split, table, toast, url } from "./core.js";
+import { button, del, empty, field, fold, form, get, h, input, kept, num, plural, put, save, section, split, table, toast, url } from "./core.js";
 import { drawn, enliven } from "./chart-file.js";
 import { describeStep } from "./pages-clean.js";
 
@@ -14,7 +14,7 @@ const liveImage = (f) => {
 export async function reportPage(app) {
   const findings = await get(`${app.home()}/findings`);
   if (!findings.length) return { title: "Report", body: empty("Your report is empty", h("p", null, "Press “Add to report” on a chart or a test in ", h("a", { href: app.address("explore") }, "Explore"), " to keep it here.")) };
-  const title = input(`${app.id}: findings`), summary = h("textarea", { rows: 5 });
+  const { title, summary } = kept(["report", app.id], () => ({ title: input(`${app.id}: findings`), summary: h("textarea", { rows: 5 }) }));
   return {
     title: "Report",
     about: "The results you kept, with your comments, as one file to send.",

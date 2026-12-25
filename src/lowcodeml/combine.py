@@ -33,7 +33,7 @@ MEASURES = {
     "median": "median({})",
     "spread": "stddev_samp({})",
     "different": "count(DISTINCT {})",
-    "most_common": "mode({})",
+    "most_common": "mode({0} ORDER BY {0})",  # the first one when several are as common, so it is always the same
 }
 _FITS = {
     "number": list(MEASURES),
@@ -507,9 +507,12 @@ class _Rows:
             if len(having) < len(self.names)
         ]
         total = sum(counts.values())
+        self.source_of = {c: having[0] for c, having in self.columns.items()}
         warnings = []
         for c, having in self.columns.items():
             kinds = {n: next(k for x, k in self.kinds[n].items() if x.lower() == c) for n in having}
+            if len(set(kinds.values())) > 1:
+                self._without_values(c, having, kinds)
             if len(set(kinds.values())) > 1:
                 words = ", ".join(f"{k} in {n}" for n, k in kinds.items())
                 warnings.append(f"{self.spelled[c]} is not the same kind everywhere: {words}.")
@@ -539,11 +542,23 @@ class _Rows:
             "shared": len(shared),
             "label": _label(self.names),
             "came_from": {
-                self.spelled[c]: (having[0], self.spelled[c]) for c, having in self.columns.items()
+                self.spelled[c]: (n, next(x for x in self.kinds[n] if x.lower() == c))
+                for c, n in self.source_of.items()
             },
             "main": self.names[0],
             "multiplied": True,  # an identifier of one table can come back in the next
         }
+
+    def _without_values(self, column: str, having: list[str], kinds: dict[str, str]) -> None:
+        """A column that is blank in all rows of a table counts as text there. It has no say in what the column is."""
+        for name in [n for n in having if kinds[n] == "text"]:
+            own = next(x for x in self.kinds[name] if x.lower() == column)
+            if (
+                len(kinds) > 1
+                and not self.db.execute(f"SELECT count({quoted(own)}) FROM {quoted(name)}").fetchall()[0][0]
+            ):
+                del kinds[name]
+        self.source_of[column] = next(iter(kinds))
 
     def sample(self, sample: dict) -> tuple[str, str, list[str]]:
         """Rows of every table, because the first table alone would fill the preview."""
@@ -612,6 +627,7 @@ class _Table:
         self.decimals = {
             c for c, t in zip(self.own.columns, self.own.types, strict=True) if t.id in ("double", "float")
         }
+        self.whole = {c for c, t in zip(self.own.columns, self.own.types, strict=True) if "int" in t.id}
         self.wide = self.kinds  # also with the columns that its links add
         self.origin = {c: (names[0], c) for c in self.kinds}
         self.links: list[_Link] = []
@@ -703,6 +719,7 @@ class _Link:
         self.base = table.label
         self.copies: list[str] = []
         self.added: list[tuple[str, str | None, str | None]] = []
+        self.codes: list[str] = []  # numbers that look like names, so their most common value was suggested
         self.suggested = self.repeated = False
         self.facts: dict = {}
         for a, b in recipe["on"] or []:
@@ -819,6 +836,24 @@ class _Link:
                 out[column] = ["different"]
             elif kind in ("number", "yes/no"):
                 out[column] = ["average"]
+        self.codes = self._maybe_codes([c for c, m in out.items() if m == ["average"]])
+        return out | {c: ["most_common"] for c in self.codes}
+
+    def _maybe_codes(self, columns: list[str]) -> list[str]:
+        """Whole numbers from 1 up with few different values often stand for names, such as 1 = left. An average of
+        those means nothing. With a 0 among them they are more likely counts, such as the number of children."""
+        columns = [c for c in columns if c in self.other.whole]
+        if not columns:
+            return []
+        ask = ", ".join(
+            f"approx_count_distinct({c}), count({c}), min({c}), max({c})" for c in map(quoted, columns)
+        )
+        facts = self.db.execute(f"SELECT {ask} FROM {self._from_other()}").fetchall()[0]
+        out = []
+        for i, column in enumerate(columns):
+            different, filled, low, high = facts[4 * i : 4 * i + 4]
+            if filled and 3 <= different <= min(20, filled / 20) and low >= 1 and high <= 99:
+                out.append(column)
         return out
 
     # -- the facts
@@ -991,6 +1026,11 @@ class _Link:
         if facts["would_match"]:
             out.append(
                 f"{_count(facts['would_match'], 'more row')} would match if capitals and spaces were ignored."
+            )
+        if codes := [c for c in self.codes if (recipe["measures"] or {}).get(c) == ["most_common"]]:
+            out.append(
+                f"{_and(codes)} may hold codes, such as 1 = left and 2 = right. So the most common value is suggested, "
+                "not the average. If they are amounts, choose the average under the summaries."
             )
         if self.copies:
             out.append(
