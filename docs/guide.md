@@ -11,7 +11,7 @@ Three ideas apply everywhere:
 | Page | What you do there |
 | --- | --- |
 | Data | Import, query with SQL, clean up, set types and uses, set test rows aside |
-| Explore | Summaries, charts, statistical tests, why a number changed |
+| Explore | Summaries, charts, statistical tests, why a number changed, groups of similar rows, unusual rows |
 | Model | Train, compare, score the test rows once, register, export |
 | Deploy | Predict, check drift, promote, roll back, copy commands |
 | Report | Collect findings and save them as one HTML file |
@@ -69,6 +69,31 @@ p.clustermap("passengers", by="Pclass")  # how groups differ, in standard deviat
 ```
 
 It describes the rows and tests nothing. Test a pair that matters with `p.relate`. On the command line: `lowcodeml clustermap passengers --by Pclass`.
+
+**Find groups of similar rows.** Leave the number out and 2 to 10 are tried.
+
+```python
+g = p.find_groups("passengers", features=["Age", "Fare", "Pclass", "Sex"])
+g["result"]["groups"]  # size of each group and what sets it apart
+p.save_result(g, "passenger groups")  # every row with its group, as a new table
+```
+
+- **Groups always come out, also from noise.** Read two numbers first. *Silhouette* says how clear the groups are; compare it with the one for shuffled data. *Stability* says if the same groups return when other rows are used: 1 is identical, 0 is chance. A note warns when either is poor.
+- `method="gaussian_mixture"` allows stretched and overlapping groups and gives each row a probability. It picks the number of groups by BIC.
+- Group 1 is the largest. Numbers do not keep their meaning when you search again.
+- Columns with the role target, id, group, time or ignore are left out. Name `features` to choose yourself: the groups depend on it more than on the method.
+
+**Find unusual rows.** You choose the share, because the data cannot say how many rows are wrong.
+
+```python
+u = p.find_unusual("passengers", share=0.02)
+u["result"]["top"]  # the most unusual rows and the columns that make them stand out
+p.explain_row(u, id=259)  # one row in full; also with table="new", or "odd@1" for a registered version
+```
+
+- The standard method measures the distance from the average row and knows which columns move together, so it also finds a normal weight with an impossible height. Many extreme rows can hide each other: remove the obvious ones and look again.
+- `method="isolation_forest"` makes no assumption about the shape of the data, but misses more when there are many yes/no and label columns. Neither method finds rows that lie between two groups.
+- Unusual is not the same as wrong.
 
 **Ask in SQL.** Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes.
 
@@ -135,6 +160,33 @@ p.compare(a, b)
 
 **Choose the split that matches real use.** Give a column the role `group` (patient, well, customer) and its rows stay together. Give a column the role `time` and validation rows always come after the training rows. The split then follows the role unless you name another strategy.
 
+**Prepare the columns.** Missing numbers are filled, labels are encoded and numbers are scaled without asking. For more, let the training rows decide, or set it yourself. Look first:
+
+```python
+p.preview_prep("logistic")  # what automatic preparation would do to each column
+a = p.train("logistic", prep="auto")
+b = p.train("logistic", prep={"outliers": "iqr", "columns": {"Fare": {"transform": "power"}}})
+a["preparation"]  # what was done, and in how many folds each column was kept
+```
+
+| Setting | Values | What it does |
+| --- | --- | --- |
+| `outliers` | `keep`, `iqr`, `far`, `percentile` | pulls extreme numbers in to a limit: 1.5 or 3 times the middle range, or the outer 1% |
+| `transform` | `none`, `auto`, `power` | pulls in a long tail (Yeo-Johnson); `auto` only for skewed columns; trees ignore it |
+| `bins` | 0, or 2 to 20 | puts a number in groups of about equal size |
+| `categories` | `labels`, `target`, `auto` | one column per label, or the average target per label; `auto` averages above 20 labels |
+| `text` | `auto`, `words`, `labels` | counts words (TF-IDF); `auto` for columns that hold sentences |
+| `interactions` | 0 to 50 | adds up to this many products of two numbers, if they add something |
+| `select` | `all`, `auto`, a number | drops constants, near copies and columns that do no better than a shuffled copy; or keeps the best few |
+| `pca` | a share or a number | mixes the numbers into fewer components |
+| `numeric_missing`, `missing_flag`, `scale`, `max_categories`, `max_words` | | filling, marking, scaling, and how many labels and words to keep |
+
+`outliers`, `transform`, `bins`, `categories`, `text` and `numeric_missing` can differ per column. A free text column needs the role `feature`. On the command line: `lowcodeml prepare logistic --auto-prep`, then `lowcodeml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+
+Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the other new settings need a target.
+
+Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
+
 **Check for leakage.** `lowcodeml profile passengers --scoring-table new` warns about columns that nearly equal the target, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
 **Join before you split.** Make the training table with `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same query, so import them and run it on those tables.
@@ -199,6 +251,8 @@ lowcodeml model promote survival@1 --by you --reason "first release"
 
 `check` shows the gates: files intact, one final evaluation on untouched rows, better than the average, and not worse than production. A failed gate stops the promotion. `--waive` promotes anyway and writes that in the audit log. `lowcodeml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further.
 
+**Groups and unusual rows as a model.** Register, promote, score, serve, stream, export and check drift with the same commands. There is no test score, so the gates differ: stable when learned from other rows, clearer than in shuffled data (groups), and a warning that a new version gives the group numbers or scores a new meaning. The output has the group with `group_probability` or `group_distance`, or `unusual` with `unusual_score`. The limit stays the one that was learned, so more flagged rows than before is itself a signal.
+
 **Move a model.** `lowcodeml model package survival@production --out survival.lcml` writes one file. On the other machine, `lowcodeml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. LightGBM models are also checked line by line before LightGBM reads them. Still, open models only from people you trust: XGBoost models do not get that check. A model with its own `steps.py` runs only with `--allow-code`.
 
 **Score in batch.**
@@ -207,7 +261,7 @@ lowcodeml model promote survival@1 --by you --reason "first release"
 lowcodeml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
 ```
 
-A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`. A `.manifest.json` file next to the output records the model and the checksums.
+A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
 
 **Serve over HTTP.**
 
@@ -217,7 +271,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
   -d '{"rows": [{"Pclass": "1", "Sex": "female", "Age": 30, "SibSp": 0, "Parch": 0, "Fare": 80, "Embarked": "C", "PassengerId": 1}]}'
 ```
 
-`/v1/explain` takes the same rows and returns the push of every column, up to 1,000 rows at a time. Add `"outcome": "gold"` to choose a class. A linear model registered before explanations existed must be registered again.
+`/v1/explain` takes the same rows and returns the push of every column, up to 1,000 rows at a time. Add `"outcome": "gold"` to choose a class. A model for unusual rows returns its reasons here; groups have none, because their profile is the explanation. A linear model registered before explanations existed must be registered again.
 
 There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `LOWCODEML_API_KEY`. `lowcodeml model dockerfile` prints a Dockerfile.
 

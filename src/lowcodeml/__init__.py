@@ -130,6 +130,24 @@ class Project:
 
         return regression(self.store, table, outcome, factors, **options)
 
+    def find_groups(self, table: str, groups: int | None = None, **options: Any) -> dict:
+        """Put similar rows together. Options: method, features, prep, seed. The result scores like a run."""
+        from .patterns import find_groups
+
+        return find_groups(self.store, table, groups, **options)
+
+    def find_unusual(self, table: str, share: float = 0.01, **options: Any) -> dict:
+        """Flag the most unusual `share` of rows, with reasons. Options: method, params, features, prep, seed."""
+        from .patterns import find_unusual
+
+        return find_unusual(self.store, table, share, **options)
+
+    def save_result(self, run: dict | str | int, name: str) -> dict:
+        """Keep the rows with their group or score as a new table."""
+        from .patterns import save_result
+
+        return save_result(self.store, _run_id(run), name)
+
     def test_log(self, family: str | None = None) -> list[dict]:
         from .stats import test_log
 
@@ -141,6 +159,12 @@ class Project:
         from .training import make_split
 
         return make_split(self.store, table, strategy, **options)
+
+    def preview_prep(self, model: str, prep: dict | str | None = "auto", **options: Any) -> dict:
+        """What preparation settings would do to each column. Nothing is trained or stored."""
+        from .features import preview
+
+        return preview(self.store, model, prep, **options)
 
     def train(self, model: str, **options: Any) -> dict:
         from .training import train

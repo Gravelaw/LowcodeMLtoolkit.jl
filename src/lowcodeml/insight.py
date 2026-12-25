@@ -13,13 +13,13 @@ import numpy as np
 import polars as pl
 from scipy.stats import rankdata
 
-from . import cluster
+from . import cluster, patterns
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, read_json
 from .scoring import Scorer, records_to_frame
-from .training import get_run
+from .training import get_model_run, get_run, raw_inputs
 
 BACKGROUND_ROWS = 20_000  # rows behind the average that linear models are compared with
 MAX_LABELS = 15
@@ -49,6 +49,9 @@ def explain_row(
     the table the run learned from, without the test rows, or from another `table` with the same columns.
     With three or more classes, `outcome` is the class to explain. The default is the predicted one.
     """
+    run, scorer = _named(store, run_id)
+    if run["task"] in core.PATTERN_TASKS:
+        return _explain_pattern(store, run, scorer, id, row, table)
     run, scorer = _open(store, run_id)
     spec = scorer.spec
     if (id is None) == (row is None):
@@ -76,9 +79,14 @@ def explain_records(
     scorer: Scorer, rows: list[dict], outcome: str | None = None
 ) -> tuple[list[dict], list[str]]:
     """Why a registered model gives these records their predictions. It needs no project, only the bundle."""
-    _check_explainable(scorer)
+    pattern = scorer.spec["task"] in core.PATTERN_TASKS
+    usual = _usual(scorer) if pattern else _check_explainable(scorer)
+    if pattern and outcome is not None:
+        raise PipelineError("There are no classes to choose from when looking for unusual rows.", "usage")
     frame, notes = records_to_frame(rows, scorer.spec["inputs"])
     frame = scorer.frame(frame.lazy())
+    if pattern:
+        return patterns.explain_unusual(scorer.fitted, frame, usual), notes
     why = _explain(scorer, frame, _stored_center(scorer))
     ids = _ids(frame, scorer.spec)
     return [
@@ -89,8 +97,11 @@ def explain_records(
 def add_reasons(scorer: Scorer, frame: pl.DataFrame, table: pl.DataFrame, count: int) -> pl.DataFrame:
     """Predictions with the columns that pushed each of them most, such as `calls = 5 (+0.42)`.
 
-    With three or more classes, the reasons are those for the predicted class.
+    With three or more classes, the reasons are those for the predicted class. For unusual rows they are the
+    columns that make the row stand out most, such as `calls = 90 (usual: 2)`.
     """
+    if scorer.spec["task"] in core.PATTERN_TASKS:
+        return table.with_columns(patterns.reason_columns(scorer.fitted, frame, _usual(scorer), count))
     _check_explainable(scorer)
     why = _explain(scorer, frame, _stored_center(scorer))
     at = np.zeros(frame.height, dtype=int)
@@ -171,6 +182,41 @@ def explain_rows(
         "total": total,
         "notes": why.notes,
     }
+
+
+def _explain_pattern(
+    store: Store, run: dict, scorer: Scorer, id: str | int | None, row: int | None, table: str | None
+) -> dict:
+    """Why a row is unusual."""
+    usual = _usual(scorer)
+    if (id is None) == (row is None):
+        raise PipelineError("Give either the id of the row or its number.", "usage")
+    if id is not None and not scorer.spec["id"]:
+        raise PipelineError("This run has no id column. Give the row number instead.", "usage")
+    if table not in (None, run["table"]):
+        found = _find_other(store, scorer, table, id, row)
+        return _placed(run, table, found, patterns.explain_unusual(scorer.fitted, found, usual)[0])
+    rows = patterns.learned_rows(store, run)[ROW]
+    if id is None:
+        rows = rows.filter(rows == row - 1)
+    found = scorer.frame(raw_inputs(store, run, scorer.spec["inputs"], rows).lazy())
+    if id is not None:
+        found = found.filter(pl.col(scorer.spec["id"]).cast(pl.String) == str(id).strip())
+    found = _single(found, id, row, f" among the rows run {run['id']} learned from")
+    return _placed(run, run["table"], found, patterns.explain_unusual(scorer.fitted, found, usual)[0])
+
+
+def _placed(run: dict, table: str, found: pl.DataFrame, story: dict) -> dict:
+    return {"run": run["id"], "table": table, "row": int(found[ROW][0]) + 1, **story}
+
+
+def _usual(scorer: Scorer) -> dict:
+    """The row that unusual rows are compared with. For groups, their profile is the explanation."""
+    if scorer.spec["task"] == "clustering":
+        raise PipelineError(
+            "Only unusual rows are explained one by one. For groups, read their profile.", "usage"
+        )
+    return read_json(scorer.folder / CENTER)["usual"]
 
 
 def _shap_map(spec: dict, pushes: np.ndarray, columns: np.ndarray) -> dict | None:
@@ -294,7 +340,7 @@ def _direction(level: np.ndarray | None, push: np.ndarray) -> float | None:
 
 def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dict]:
     """Validation rows the model got most wrong while they were held out: the first ones worth explaining."""
-    run = get_run(store, run_id)
+    run = get_model_run(store, run_id)
     spec = run["spec"]
     folder = store.path / "runs" / run["id"]
     oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
@@ -405,18 +451,23 @@ def _grid(present: pl.Series, points: int) -> pl.Series:
 # ---- shared
 
 
-def _open(store: Store, reference: str | int) -> tuple[dict, Scorer]:
+def _named(store: Store, reference: str | int) -> tuple[dict, Scorer]:
     """A run by its number, or a registered model such as `churn@2` together with the run it came from."""
     if str(reference).isdigit():
         run = get_run(store, reference)
-        scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
-    else:
-        from . import registry
+        return run, Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
+    from . import registry
 
-        folder = registry.resolve(store, str(reference))
-        registry.verify(folder)
-        scorer = Scorer(folder, str(reference))
-        run = get_run(store, scorer.run)
+    folder = registry.resolve(store, str(reference))
+    registry.verify(folder)
+    scorer = Scorer(folder, str(reference))
+    return get_run(store, scorer.run), scorer
+
+
+def _open(store: Store, reference: str | int) -> tuple[dict, Scorer]:
+    """The same, for questions that only a model with a target can answer."""
+    run, scorer = _named(store, reference)
+    get_model_run(store, run["id"])
     _check_explainable(scorer)
     return run, scorer
 
@@ -553,7 +604,9 @@ def _unseen_notes(unseen: dict, frame: pl.DataFrame) -> list[str]:
 def _estimated(fitted: dict) -> bool:
     """Whether SHAP values are estimated: this kind of model has no quick exact way to work them out."""
     kind = fitted["model"]["kind"]
-    return kind in ("kernel", "network", "stack") or (kind == "forest" and core.is_multiclass(fitted["spec"]))
+    return kind in ("kernel", "network", "stack") or (
+        kind == "random_forest" and core.is_multiclass(fitted["spec"])
+    )
 
 
 def _totals(fitted: dict, predicted: np.ndarray) -> np.ndarray:
@@ -618,13 +671,24 @@ def _estimate(fitted: dict, frame: pl.DataFrame, center: dict) -> Explained:
 
 
 def _by_feature(fitted: dict, values: np.ndarray) -> np.ndarray:
-    """A column can become several matrix columns; along the last axis their values add up."""
-    out, place = [], 0
+    """Values per matrix column, added up per input column along the last axis.
+
+    An input can become several matrix columns. A product or a component is made from several inputs, so its
+    value is shared: equally for a product, by squared weight (these add up to 1) for a component.
+    """
+    features = fitted["spec"]["features"]
+    out, place = np.zeros((*values.shape[:-1], len(features))), 0
     for state in fitted["prep"]:
         width = len(core.prep_names([state]))
-        out.append(values[..., place : place + width].sum(axis=-1))
+        total = values[..., place : place + width].sum(axis=-1)
         place += width
-    return np.stack(out, axis=-1)
+        if state["kind"] == "component":
+            shares = np.array(state["weights"]) ** 2
+        else:
+            shares = np.ones(len(state.get("of", [None])))
+        for name, share in zip(state.get("of", [state["name"]]), shares / shares.sum(), strict=True):
+            out[..., features.index(name)] += total * share
+    return out
 
 
 def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> np.ndarray:
@@ -636,7 +700,9 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
     average row.
     """
     model = fitted["model"]
-    if model["kind"] == "forest":  # the trees are averaged, and the overall average counts as one more tree
+    if (
+        model["kind"] == "random_forest"
+    ):  # the trees are averaged, and the overall average counts as one more tree
         [booster], trees = core.load_boosters(model, x.shape[1]), model["trees"]
         raw = np.asarray(booster.predict(x, pred_contrib=True), dtype=np.float64)
         if model["prior"]:
@@ -744,7 +810,7 @@ def _answers(fitted: dict, totals: np.ndarray) -> np.ndarray:
 def _scale(fitted: dict) -> str:
     spec = fitted["spec"]
     if spec["classes"]:
-        if fitted["model"]["kind"] == "forest" and not core.is_multiclass(spec):
+        if fitted["model"]["kind"] == "random_forest" and not core.is_multiclass(spec):
             return "chance"
         return "score" if core.is_multiclass(spec) else "log-odds"
     return "log" if spec["log_target"] else "target"

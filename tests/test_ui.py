@@ -12,6 +12,8 @@ import sys
 import pytest
 from playwright.sync_api import Error, expect, sync_playwright
 from test_multiclass import medals, start
+from test_patterns import shoppers
+from test_prep import shop
 
 import lowcodeml as lc
 
@@ -208,4 +210,83 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     )
     if shots := os.environ.get("LOWCODEML_SHOTS"):
         page.screenshot(path=shots, full_page=True)
+    assert not problems
+
+
+def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    shop().write_csv(tmp_path / "shop.csv")
+    p = lc.create(tmp_path / "projects" / "shop", task="classification")
+    p.add(tmp_path / "shop.csv")
+    p.types("shop", shop="category", note="text", same="category")
+    p.roles("shop", buys="target", note="feature")
+    p.split("shop")
+
+    def field(label):
+        return page.locator(f'label.field:has(> span:text-is("{label}")) > :nth-child(2)')
+
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_text("Preparation", exact=True).click()
+    page.get_by_role("button", name="Automatic", exact=True).click()
+    expect(field("Pull in long tails").first).to_have_value("auto")
+    page.get_by_text("Other settings for one column").click()
+    field("Which column").select_option("luck")
+    page.get_by_role("group", name="luck").get_by_label("Put numbers in groups").select_option("4")
+
+    page.get_by_role("button", name="Show what this does").click()
+    preview = page.get_by_role("dialog", name="Preparation preview")
+    expect(preview.get_by_role("figure", name="How useful each column is")).to_be_visible(timeout=60_000)
+    preview.get_by_label("Show", exact=True).select_option(label="income: before and after")
+    expect(preview.get_by_role("figure", name="income after")).to_be_visible()
+    preview.get_by_role("button", name="Add to report").first.click()
+    preview.get_by_role("button", name="Close").click()
+
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    page.get_by_text("How the columns were prepared").click()
+    show = page.get_by_label("Show", exact=True)
+    for option in show.locator("option").all_text_contents():
+        show.select_option(label=option)
+    expect(page.get_by_role("figure", name="Products that were added")).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Report").click()
+    expect(page.get_by_role("heading", name="income before")).to_be_visible()
+    assert not problems
+
+
+def test_groups_and_unusual_rows(page, workbench, tmp_path):
+    """No target: find groups, read the charts, keep one, then find unusual rows and score with them."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    shoppers()[0].write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "shop")
+    project.add(tmp_path / "shoppers.csv")
+    project.roles("shoppers", id="id")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_label("Which rows are alike?").check()
+    page.get_by_role("button", name="Find groups").click()
+    expect(page.get_by_role("figure", name="Map of the rows")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("figure", name="How many groups?")).to_be_visible()
+    page.get_by_label("Group to describe").select_option("2")
+    profile = page.get_by_role("figure", name="What sets group 2 apart")
+    expect(profile).to_be_visible()
+    profile.locator("xpath=..").get_by_role("button", name="Add to report").click()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+
+    page.get_by_label("Which rows are unusual?").check()
+    page.get_by_role("button", name="Find unusual rows").click()
+    expect(page.get_by_role("figure", name="Spread of the scores")).to_be_visible(timeout=60_000)
+    page.get_by_role("button", name="Why is id 7 unusual?").click()
+    expect(page.get_by_role("figure", name="Why id 7 is unusual")).to_contain_text("spend = 900")
+    page.get_by_role("link", name="Answer for new rows").click()
+    page.get_by_role("button", name="Predict", exact=True).click()
+    expect(page.get_by_role("heading", name="600 predictions for shoppers")).to_be_visible(timeout=60_000)
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_text("This project answers questions about data")).to_be_visible()
     assert not problems

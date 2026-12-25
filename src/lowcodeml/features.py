@@ -1,0 +1,214 @@
+"""What the preparation did to the columns, in a form that can be drawn: before and after, bins, choices."""
+
+from __future__ import annotations
+
+import numpy as np
+import polars as pl
+
+from . import portable as core
+from .portable import FOLD, ROW, PipelineError
+from .project import Store
+
+MAX_SHOWN = 15  # labels and words per column
+
+
+def preview(
+    store: Store,
+    model: str,
+    prep: dict | str | None = None,
+    features: list[str] | None = None,
+    log_target: bool = False,
+    seed: int = 42,
+    split_id: str | None = None,
+) -> dict:
+    """What these settings would do, learned from all development rows. Nothing is trained or stored."""
+    from . import training
+
+    split = training.get_split(store, split_id)
+    if split["stale"]:
+        raise PipelineError("The table changed after this split was made. Create a new split.", "stale_split")
+    task = store.manifest()["task"]
+    core.check_model(model, task, {})
+    if model == "baseline":
+        raise PipelineError("The average uses no columns, so there is nothing to prepare.")
+    chosen, notes = training.feature_choice(store, split, features)
+    if model == "stack":
+        notes.append("In a stack every model prepares the columns in its own way. This is what an SVM gets.")
+        model = "svm"
+    spec = {
+        "task": task,
+        "target": split["target"],
+        "classes": split["classes"],
+        "labels": split["labels"],
+        "log_target": log_target,
+        "prep": core.check_prep(training.prep_settings(prep), chosen),
+    }
+    df = pl.read_parquet(
+        store.path / "splits" / split["id"] / "dev.parquet",
+        columns=[ROW, FOLD, split["target"], *chosen],
+        glob=False,
+    )
+    y = core.encode_target(df[split["target"]], spec)
+    options = {}
+    if core.is_multiclass(spec):
+        seen, y = np.unique(y, return_inverse=True)
+        options = {"classes": len(seen), "outcomes": [split["classes"][int(c)] for c in seen]}
+    state = core.fit_prep(df, chosen, spec["prep"], model, None, y, seed=seed, **options)
+    return {
+        "model": model,
+        "table": split["table"],
+        "notes": notes,
+        **describe(df, {"spec": spec, "prep": state}),
+    }
+
+
+def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = None) -> dict:
+    """The fitted preparation with small, plot-ready summaries of the rows it was learned from.
+
+    `folds` holds the preparation of each fold. It shows whether a choice holds or changes with the rows.
+    """
+    spec, state = fitted["spec"], fitted["prep"]
+    simple = not core.is_multiclass(spec)
+    truth = core.encode_target(df[spec["target"]], {**spec, "log_target": False}) if simple else None
+    out: dict = {
+        "rows": df.height,
+        "outcome": (spec["labels"] or spec["classes"])[1] if simple and spec["classes"] else None,
+        "columns": [],
+        "numbers": [],
+        "bins": [],
+        "labels": [],
+        "words": [],
+        "products": [],
+        "components": [],
+        "matrix_columns": len(core.prep_names(state)),
+    }
+    chosen = any("gain" in s for s in state) or any(s["kind"] == "dropped" for s in state)
+    for s in state:
+        kind, name = s["kind"], s["name"]
+        if kind == "product":
+            out["products"].append(
+                {"name": name, "strength": s["strength"], **_steady(folds, name, "product")}
+            )
+            continue
+        if kind == "component":
+            weights = sorted(zip(s["of"], s["weights"], strict=True), key=lambda w: -abs(w[1]))
+            out["components"].append(
+                {
+                    "name": name,
+                    "share": s["share"],
+                    "weights": [{"column": c, "weight": w} for c, w in weights],
+                }
+            )
+            continue
+        row = {"column": name, "kept": kind not in ("dropped", "empty"), "did": _words_for(s, spec)}
+        if chosen:
+            row |= {"gain": s.get("gain"), "noise": s.get("noise"), **_steady(folds, name, None)}
+        out["columns"].append(row)
+        if kind == "number" and (s["clip"] or s["power"]):
+            out["numbers"].append(_before_after(df[name], s))
+        elif kind == "bins":
+            out["bins"].append({"column": name, "groups": _bins(df[name], s, truth)})
+        elif kind == "target":
+            out["labels"].append(_label_averages(df[name], s, spec, out["outcome"]))
+        elif kind == "words":
+            pairs = list(zip(s["words"], s["share"], strict=True))[:MAX_SHOWN]
+            out["words"].append(
+                {
+                    "column": name,
+                    "count": len(s["words"]),
+                    "words": [{"word": w, "share": v} for w, v in pairs],
+                }
+            )
+    out["numbers"].sort(key=lambda n: -abs(n["skew_before"]))
+    return out
+
+
+def _steady(folds: list[list[dict]] | None, name: str, kind: str | None) -> dict:
+    """In how many folds the same choice was made."""
+    if not folds:
+        return {}
+    if kind:
+        same = sum(any(s["name"] == name and s["kind"] == kind for s in f) for f in folds)
+    else:
+        same = sum(any(s["name"] == name and s["kind"] not in ("dropped", "empty") for s in f) for f in folds)
+    return {"folds_kept": same, "folds": len(folds)}
+
+
+def _words_for(s: dict, spec: dict) -> str:
+    """One phrase per column for the table."""
+    kind = s["kind"]
+    if kind == "dropped":
+        return f"dropped: {s['why']}"
+    if kind == "empty":
+        return "left out: no values in the training rows"
+    if kind == "bins":
+        return f"put in {len(s['edges']) + 1} groups"
+    if kind == "target":
+        return "each label replaced by its average target"
+    if kind == "words":
+        return f"{len(s['words'])} words counted"
+    if kind in ("onehot", "codes"):
+        count = len(s["levels"]) + (s["reference"] is not None)
+        return f"{count} label{'' if count == 1 else 's'}{', rarer ones grouped' if s['other'] else ''}"
+    parts = []
+    if s["clip"]:
+        parts.append(f"limited to {s['clip'][0]:.4g} to {s['clip'][1]:.4g}")
+    if s["power"]:
+        parts.append("long tail pulled in")
+    if s["flag"]:
+        parts.append(f"missing filled with {s['fill']:.4g} and marked")
+    if s.get("hidden"):
+        parts.append("mixed into the components")
+    return ", ".join(parts) or "used as it is"
+
+
+def _histogram(values: np.ndarray) -> dict:
+    counts, edges = np.histogram(values, bins=min(24, max(5, int(np.sqrt(len(values))))))
+    return {"edges": edges.tolist(), "counts": counts.tolist()}
+
+
+def _before_after(column: pl.Series, s: dict) -> dict:
+    present = column.drop_nulls()
+    before, after = core._as_float(present), core._numbers(present, s)
+    low, high = s["clip"] or (None, None)
+    return {
+        "column": column.name,
+        "clip": s["clip"],
+        "below": int((before < low).sum()) if s["clip"] else 0,
+        "above": int((before > high).sum()) if s["clip"] else 0,
+        "lambda": s["power"]["lambda"] if s["power"] else None,
+        "skew_before": core.skewness(before),
+        "skew_after": core.skewness(after),
+        "before": _histogram(before),
+        "after": _histogram(after),
+    }
+
+
+def _bins(column: pl.Series, s: dict, truth: np.ndarray | None) -> list[dict]:
+    code, out = core._bin_codes(column, s), []
+    for value, label in [*enumerate(core.bin_labels(s["edges"]), 2), (1, core.MISSING)]:
+        here = code == value
+        rows = int(here.sum())
+        if rows or value != 1:
+            average = float(truth[here].mean()) if truth is not None and rows else None
+            out.append({"group": label, "rows": rows, "average": average})
+    return out
+
+
+def _label_averages(column: pl.Series, s: dict, spec: dict, outcome: str | None) -> dict:
+    """The learned averages of the most common labels, in units of the target."""
+    values = np.array(s["values"])
+    values = values if s["outcomes"] else core.decode(values, spec)
+    rows = np.bincount(core._label_codes(column, s["levels"]), minlength=len(values))
+    names = [*s["levels"][:MAX_SHOWN], *([core.OTHER] if s["other"] else [])]
+    places = [*range(2, len(s["levels"][:MAX_SHOWN]) + 2), *([0] if s["other"] else [])]
+    outcomes = s["outcomes"] or [outcome]
+    return {
+        "column": column.name,
+        "count": len(s["levels"]),
+        "outcomes": outcomes,
+        "labels": [
+            {"label": n, "rows": int(rows[at]), "averages": values[at].tolist()}
+            for n, at in zip(names, places, strict=True)
+        ],
+    }

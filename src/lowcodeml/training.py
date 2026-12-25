@@ -20,6 +20,7 @@ import psutil
 from . import cluster
 from . import data as tables
 from . import portable as core
+from .features import describe as features_used
 from .portable import FOLD, ROW, TEST, PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
 
@@ -277,12 +278,27 @@ def feature_choice(
         if column == split["target"] or role in ("id", "ignore", "group", "time", "target"):
             continue
         if role is None and split["types"].get(column) == "text":
-            notes.append(f"'{column}' is free text and was left out. Give it the role 'feature' to use it.")
+            notes.append(
+                f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
+            )
             continue
         chosen.append(column)
     if not chosen:
         raise PipelineError("There are no feature columns left to train on.", "no_features")
     return chosen, notes
+
+
+def prep_settings(prep: dict | str | None) -> dict:
+    if prep == "auto":
+        return dict(core.AUTO_PREP)
+    if isinstance(prep, str):
+        raise PipelineError('prep must be settings by name, or "auto".')
+    return prep or {}
+
+
+def _group_column(split: dict) -> list[str]:
+    """Target averages must not mix rows of one group, so the group column is read with the inputs."""
+    return [split["settings"]["group"]] if split["settings"]["strategy"] == "group" else []
 
 
 def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
@@ -349,7 +365,7 @@ def train(
     *,
     params: dict | None = None,
     grid: dict[str, list] | None = None,
-    prep: dict | None = None,
+    prep: dict | str | None = None,
     features: list[str] | None = None,
     metric: str | None = None,
     log_target: bool = False,
@@ -362,7 +378,8 @@ def train(
 ) -> dict:
     """Cross-validate one setting, or every combination in `grid`, then refit the best on all development rows.
 
-    `threshold` is a number, or "best_f1" to choose it from out-of-fold predictions.
+    `threshold` is a number, or "best_f1" to choose it from out-of-fold predictions. `prep` holds preparation
+    settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide.
     """
     from . import insight  # it reads runs, so it imports this module
 
@@ -381,9 +398,6 @@ def train(
         core.check_model(model, task, one)
     if log_target and task != "regression":
         raise PipelineError("A log target only makes sense for regression.")
-    unknown = set(prep or {}) - set(core.DEFAULT_PREP)
-    if unknown:
-        raise PipelineError(f"Unknown preparation setting: {', '.join(sorted(unknown))}.")
     if not (threshold == "best_f1" or (isinstance(threshold, int | float) and 0 < threshold < 1)):
         raise PipelineError('threshold must be between 0 and 1, or "best_f1".')
     if multiclass and threshold != 0.5:
@@ -391,6 +405,7 @@ def train(
             "A threshold only works with two classes. With more, the most likely class is the answer."
         )
     chosen, notes = feature_choice(store, split, features)
+    prep = core.check_prep(prep_settings(prep), chosen)
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")
     inputs, steps = scoring_plan(
@@ -409,7 +424,7 @@ def train(
         "features": chosen,
         "inputs": inputs,
         "steps": steps,
-        "prep": {**core.DEFAULT_PREP, **(prep or {})},
+        "prep": prep,
         "model": model,
         "log_target": log_target,
         "threshold": None if multiclass else threshold if isinstance(threshold, int | float) else 0.5,
@@ -421,14 +436,14 @@ def train(
     folder = store.path / "splits" / split["id"]
     code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     progress("Loading rows", None)
-    # Models that split their training rows again need the column that decides the split.
-    again = [split["settings"][r] for r in ("group", "time") if r in split["settings"]]
-    columns = list(dict.fromkeys([ROW, FOLD, target, *chosen, *(again if core.checks_itself(model) else [])]))
-    df = pl.read_parquet(folder / "dev.parquet", columns=columns, glob=False)
+    # Models that split their training rows again also need the column that puts rows in order of time.
+    moment = [split["settings"]["time"]] if "time" in split["settings"] and core.checks_itself(model) else []
+    wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *moment, *chosen])
+    df = pl.read_parquet(folder / "dev.parquet", columns=list(wanted), glob=False)
     k, total = split["settings"]["folds"], len(trials_params)
 
     with PeakMemory() as memory:
-        trials, best = [], None
+        trials, best, learned = [], None, {}  # the preparation does not depend on the settings of a trial
         for number, trial_params in enumerate(trials_params):
             trial_spec = {**spec, "params": core.check_model(model, task, trial_params)}
             trial_clock = time.perf_counter()
@@ -442,7 +457,7 @@ def train(
                 progress(stage, (number * k + done) / (total * k + 1))
 
             members = _Members(df, trial_spec)
-            scores, oof, actual, last = core.cross_validate(df, trial_spec, on_fold, members.add)
+            scores, oof, actual, last = core.cross_validate(df, trial_spec, on_fold, learned, members.add)
             summary = core.summarize(scores)
             if metric not in summary:
                 raise PipelineError(
@@ -485,6 +500,10 @@ def train(
         explanation = explain(df, best["last"], best["actual"], metric)
         progress("Refitting on all development rows", None)
         fitted = core.fit_pipeline(df, spec)
+        parts = core.members_of(fitted)
+        preparation = (
+            None if model == "baseline" or parts else features_used(df, fitted, list(learned.values()))
+        )
     if spec["steps"]:
         progress("Checking that raw rows can be scored", None)
         _check_scoring(store, split, df, fitted, code)
@@ -527,8 +546,9 @@ def train(
                 "best_trial": best["number"],
                 "suggested_threshold": suggestion,
                 "explanation": explanation,
-                "members": best["members"].report(best["actual"], used, threshold == "best_f1"),
+                "members": best["members"].report(best["actual"], used, threshold == "best_f1", parts),
                 "learning": fitted["model"].get("learning"),
+                "preparation": preparation,
                 "curves": _curves(best["actual"][used], best["oof"][used], spec),
                 "rows": df.height,
                 "test_exposed": bool(split["evaluations"]),
@@ -560,7 +580,9 @@ class _Members:
         self.oof[number][rows] = predicted
         self.shares.setdefault(number, []).append(share)
 
-    def report(self, actual: np.ndarray, used: np.ndarray, best_f1: bool) -> list[dict] | None:
+    def report(
+        self, actual: np.ndarray, used: np.ndarray, best_f1: bool, parts: list[dict]
+    ) -> list[dict] | None:
         """The share of each member and its own scores: the ones it gets when it is trained alone."""
         out = []
         for i, name in enumerate(self.names):
@@ -570,6 +592,8 @@ class _Members:
             scores = _rescore(self.df, spec, actual, self.oof[i])
             entry = {"model": name, "label": core.MODELS[name]["label"], "shares": self.shares[i]}
             entry["share"] = float(np.mean(self.shares[i]))
+            entry["preparation"] = features_used(self.df, parts[i])
+            entry["learning"] = parts[i]["model"].get("learning")
             out.append({**entry, "summary": core.summarize(scores), "folds": scores})
         return out or None
 
@@ -784,6 +808,17 @@ def get_run(store: Store, run_id: str | int) -> dict:
     return {"id": run_id, **read_json(path)}
 
 
+def get_model_run(store: Store, run_id: str | int) -> dict:
+    """A run that predicts a target. Groups and unusual rows have no right answer to compare with."""
+    run = get_run(store, run_id)
+    if run["task"] in core.PATTERN_TASKS:
+        raise PipelineError(
+            f"Run {run['id']} looks for {core.PATTERN_TASKS[run['task']]} and has no target, so this does not apply.",
+            "no_target",
+        )
+    return run
+
+
 def list_runs(store: Store) -> list[dict]:
     folders = sorted(p.name for p in (store.path / "runs").iterdir() if (p / "run.json").is_file())
     return [get_run(store, name) for name in folders]
@@ -796,7 +831,7 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
     """
     from scipy import stats
 
-    runs = [get_run(store, r) for r in run_ids]
+    runs = [get_model_run(store, r) for r in run_ids]
     if len(runs) < 2:
         raise PipelineError("Choose at least two runs to compare.")
     metric = metric or runs[0]["metric"]
@@ -840,7 +875,7 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
 
 def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dict:
     """Validation scores for each value of a column, for example per hospital or per region."""
-    run = get_run(store, run_id)
+    run = get_model_run(store, run_id)
     oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
     dev = pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
     if column not in dev.collect_schema():
@@ -867,7 +902,7 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
 
 def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     """Score a run on the test rows. Recorded before the rows are opened, so it cannot happen unnoticed."""
-    run = get_run(store, run_id)
+    run = get_model_run(store, run_id)
     folder = store.path / "splits" / run["split"]
     path, lock = store.path / "evaluations.json", store.path / ".evaluations.lock"
     with file_lock(lock):

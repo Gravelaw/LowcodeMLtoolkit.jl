@@ -294,6 +294,19 @@ def test_tuning_the_mix_on_the_command_line(split, capsys, monkeypatch):
 # ---- the rest of the app
 
 
+@pytest.mark.parametrize("model", NEW)
+def test_automatic_preparation_works_with_every_model(split, model):
+    """Products, dropped columns and target averages; in a stack every member prepares its own columns."""
+    prep = {"interactions": 1, "select": "auto", "categories": "target"}
+    run = split.train(model, params=SMALL[model], prep=prep)
+    assert run["summary"]["roc_auc"]["mean"] > 0.6
+    row = split.explain_row(run, id=int(split.frame("people")["id"][0]))
+    assert {c["feature"] for c in row["contributions"]} == {"age", "income", "city"}
+    seen = [m["preparation"] for m in run["members"]] if model == "stack" else [run["preparation"]]
+    assert all(p["columns"] for p in seen)
+    assert split.preview_prep(model, prep)["columns"]
+
+
 def test_estimated_shap_values_match_the_definition():
     """All orders of three columns by hand, with every typical row, against the estimate."""
     df = table()

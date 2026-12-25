@@ -11,7 +11,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import insight
+from . import insight, patterns
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
@@ -32,20 +32,28 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     name = check_name(name, "model name")
     run = get_run(store, run_id)
     source = store.path / "runs" / run["id"]
-    split = get_split(store, run["split"])
+    pattern = run["task"] in core.PATTERN_TASKS
+    split = None if pattern else get_split(store, run["split"])
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
         for file in ("model.json", "portable.py", "steps.py"):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)
-        dev = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
-        raw = raw_inputs(store, split, scorer.spec["inputs"], dev[ROW])
-        write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
+        if pattern:
+            answers = pl.read_parquet(source / "rows.parquet", glob=False)
+            rows, answers = answers[ROW], _names(answers["answer"], run["task"])
+            if (source / insight.CENTER).is_file():
+                shutil.copyfile(source / insight.CENTER, work / insight.CENTER)
+        else:
+            rows = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)[ROW]
+            answers = pl.read_parquet(source / "oof.parquet", glob=False)["predicted"]
+            write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
+        raw = raw_inputs(store, split or run, scorer.spec["inputs"], rows)
         write_json(work / "golden.json", _golden(scorer, raw))
-        oof = pl.read_parquet(source / "oof.parquet", glob=False)["predicted"]
-        write_json(work / "baseline.json", make_baseline(raw.drop(ROW), oof))
-        evaluation = next((e for e in split["evaluations"] if e["run"] == run["id"] and "scores" in e), None)
+        write_json(work / "baseline.json", make_baseline(raw.drop(ROW), answers))
+        looks = split["evaluations"] if split else []
+        evaluation = next((e for e in looks if e["run"] == run["id"] and "scores" in e), None)
         manifest = {
             "bundle_format": BUNDLE_FORMAT,
             "name": name,
@@ -82,6 +90,11 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     return {"version": version, **manifest}
 
 
+def _names(answers: pl.Series, task: str) -> pl.Series:
+    """Group numbers are names, so drift counts them like labels. Scores of unusual rows stay numbers."""
+    return answers.cast(pl.String) if task == "clustering" else answers
+
+
 def _golden(scorer: Scorer, raw: pl.DataFrame) -> dict:
     """Input rows with known answers, to prove that a bundle predicts the same on another machine.
 
@@ -102,7 +115,7 @@ def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]
     return scorer.frame(frame.lazy()), notes
 
 
-def _card(manifest: dict, run: dict, split: dict) -> str:
+def _card(manifest: dict, run: dict, split: dict | None) -> str:
     def line(name: str, scores: dict | None) -> str:
         return (
             f"| {name} | "
@@ -110,25 +123,36 @@ def _card(manifest: dict, run: dict, split: dict) -> str:
             + " |"
         )
 
-    top = ", ".join(r["feature"] for r in run["explanation"]["permutation"][:5])
-    linked = "; ".join(" + ".join(g["features"]) for g in run["explanation"].get("groups") or [])
     lineage = manifest["lineage"]
-    warnings = split["warnings"] + manifest["notes"]
+    if split is None:
+        what, checked = core.PATTERN_TASKS[run["task"]], len(run["folds"])
+        scores = [line(f"Learned again from {checked} random halves", manifest["validation"])]
+        facts, warnings = _pattern_facts(run), manifest["notes"]
+        intro = f"{run['label']}: finds {what}. There is no target, so there is no accuracy to report."
+    else:
+        scores = [
+            line(f"Validation ({len(run['folds'])} folds)", manifest["validation"]),
+            line("Final test", manifest["test"]),
+        ]
+        top = ", ".join(r["feature"] for r in run["explanation"]["permutation"][:5])
+        linked = "; ".join(" + ".join(g["features"]) for g in run["explanation"].get("groups") or [])
+        facts = [f"- Split: {split['settings']}", f"- Relies most on: {top}"]
+        if linked:
+            facts.append(f"- Columns that say much the same, so they share importance: {linked}")
+        warnings = split["warnings"] + manifest["notes"]
+        intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
     return "\n".join(
         [
             f"# {manifest['name']}",
             "",
-            f"{run['label']} predicting **{manifest['target']}** ({run['task']}).",
+            intro,
             "",
             "| Scores | |",
             "| --- | --- |",
-            line(f"Validation ({len(run['folds'])} folds)", manifest["validation"]),
-            line("Final test", manifest["test"]),
+            *scores,
             "",
             f"- Trained on `{lineage['source']['name']}` (SHA-256 `{lineage['source']['sha256'][:16]}…`), {run['rows']:,} rows",
-            f"- Split: {split['settings']}",
-            f"- Relies most on: {top}",
-            *([f"- Columns that say much the same, so they share importance: {linked}"] if linked else []),
+            *facts,
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
             "",
             "## Known limits",
@@ -137,6 +161,19 @@ def _card(manifest: dict, run: dict, split: dict) -> str:
             "",
         ]
     )
+
+
+def _pattern_facts(run: dict) -> list[str]:
+    found = run["result"]
+    if run["task"] == "clustering":
+        return [
+            f"- Group {g['group']} ({g['share']:.0%} of rows): {'; '.join(g['traits']) or 'close to the average row'}"
+            for g in found["groups"]
+        ]
+    return [
+        f"- Flags a score from {found['threshold']:.4g}: {found['flagged']:,} of the training rows",
+        f"- Relies most on: {', '.join(c['column'] for c in found['columns'][:5])}",
+    ]
 
 
 # ---- checking and moving bundles
@@ -266,7 +303,7 @@ def list_models(store: Store) -> list[dict]:
                     "production": int(folder.name) == pointer["production"],
                     **{
                         k: manifest[k]
-                        for k in ("run", "label", "created", "metric", "validation", "test", "inputs")
+                        for k in ("run", "label", "task", "created", "metric", "validation", "test", "inputs")
                     },
                 }
             )
@@ -289,6 +326,9 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         check("intact", True, f"{result['files']} files and {result['golden_rows']} known rows match", False)
     except PipelineError as error:
         check("intact", False, str(error), False)
+    if manifest["task"] in core.PATTERN_TASKS:
+        _pattern_gates(store, name, version, manifest, check)
+        return checks
     evaluations = get_split(store, manifest["lineage"]["split"])["evaluations"]
     mine = next((e for e in evaluations if e["run"] == manifest["run"] and "scores" in e), None)
     if mine is None:
@@ -317,6 +357,32 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
                 f"{metric}: version {current} {old}, version {version} {new:.4g}",
             )
     return checks
+
+
+def _pattern_gates(store: Store, name: str, version: int, manifest: dict, check) -> None:
+    """Without a target there is no score on test rows. What counts is whether the answer holds up."""
+    run, scores = get_run(store, manifest["run"]), manifest["validation"]
+    needed = patterns.STABLE[run["task"]]
+    check(
+        "stable",
+        scores["stability"] >= needed,
+        f"Learned again from half of the rows: stability {scores['stability']:.2f}, at least {needed} is needed.",
+    )
+    if run["task"] == "clustering":
+        mixed = run["result"]["shuffled_silhouette"]
+        detail = f"silhouette {scores['silhouette']:.2f}, shuffled {mixed:.2f}"
+        check("clearer than in shuffled data", scores["silhouette"] > mixed, detail)
+    current = _pointer(version_folder(store, name, version).parent)["production"]
+    if current and current != version:
+        live = _read_manifest(version_folder(store, name, current))
+        same = live["run"] == manifest["run"]
+        meaning = "Group numbers" if run["task"] == "clustering" else "Scores and flags"
+        detail = (
+            "The same run."
+            if same
+            else f"{meaning} do not mean the same as in version {current}. Tell their users."
+        )
+        check("same meaning as production", same, detail)
 
 
 def promote(store: Store, name: str, version: int, *, by: str, reason: str, waive: bool = False) -> dict:
@@ -477,11 +543,12 @@ def drift(
     frame = core.apply_steps(raw, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
     predicted, _ = core.predict_pipeline(scorer.fitted, frame)
     # With three or more classes, the shares of the predicted classes are compared.
-    answers = (
-        core.predicted_labels(predicted, scorer.spec)
-        if core.is_multiclass(scorer.spec)
-        else pl.Series("p", predicted)
-    )
+    if scorer.spec["task"] == "clustering":
+        answers = _names(pl.Series("p", core.group_numbers(predicted)), "clustering")
+    elif core.is_multiclass(scorer.spec):
+        answers = core.predicted_labels(predicted, scorer.spec)
+    else:
+        answers = pl.Series("p", predicted)
     prediction = _compare_shape("(prediction)", baseline["prediction"], answers, warn, alert)
     found = [*columns, prediction]
     status = (
@@ -519,7 +586,7 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
         raise PipelineError("The model that made this file is not in this project.", "not_found")
     # Two runs with the same settings make identical models, so the recorded run decides.
     run = get_run(store, record["run_id"] if record.get("run_id") in runs else runs[0])
-    split = get_split(store, run["split"])
+    split = get_split(store, run["split"]) if run["split"] else None
     versions = [
         {"model": m["name"], "version": v["version"], "production": v["production"]}
         for m in list_models(store)
@@ -537,9 +604,9 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
         "predictions": {k: record[k] for k in ("created", "input", "input_sha256", "rows", "output_sha256")},
         "run": {k: run[k] for k in ("id", "created", "label", "metric", "summary", "environment")},
         "training_data": tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"],
-        "steps": split["steps"],
-        "split": {"id": split["id"], "checksum": split["checksum"], **split["settings"]},
-        "test_evaluations": split["evaluations"],
+        "steps": (split or run)["steps"],
+        "split": split and {"id": split["id"], "checksum": split["checksum"], **split["settings"]},
+        "test_evaluations": split["evaluations"] if split else [],
         "model_version": record.get("model_version"),
         "registered": versions,
         "approvals": approvals,

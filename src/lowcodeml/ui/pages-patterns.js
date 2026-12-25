@@ -1,0 +1,175 @@
+// Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
+// stored run, so it can answer for new rows, be registered and be exported like a model.
+import { button, checks, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, section, select, table, toast, when } from "./core.js";
+import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
+import { exportRun, register } from "./pages-model.js";
+
+const TONES = ["--c1", "--c2", "--c3"];
+const text = (v) => (v == null ? "missing" : typeof v === "boolean" ? (v ? "yes" : "no") : num(v));
+const capital = (words) => words[0].toUpperCase() + words.slice(1);
+
+export function patternForm({ app, name, holder }, task) {
+  const groups = task === "clustering", info = app.view.tables[name], q = groups ? "alike" : "unusual";
+  const methods = Object.entries(app.info.patterns).filter(([, m]) => m.task === task);
+  const usable = [...Object.keys(info.types), ...info.derived];
+  const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && !(info.types[c] === "text" && !info.roles[c]));
+  const features = checks("Compare rows by", usable, usual), method = select(methods.map(([k, m]) => [k, m.label]), methods[0][0]);
+  const number = input("", { type: "number", min: 2, max: 50, placeholder: "Find a good number" }), share = input(1, { type: "number", min: 0.01, max: 49, step: "any", required: true });
+  const missing = select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"]], "median"), label = input("", { maxlength: 80 }), seed = input(42, { type: "number" });
+  const count = h("span"), counted = () => (count.textContent = `Compare by: ${features.chosen.length} of ${plural(usable.length, "column")}`);
+  features.addEventListener("change", counted);
+  features.addEventListener("click", () => queueMicrotask(counted));
+  counted();
+  const earlier = app.view.patterns.filter((r) => r.table === name && r.task === task).toReversed(), run = earlier.find((r) => r.id === app.query.run) ?? earlier[0];
+  if (run) {
+    get(`${app.home()}/runs/${run.id}`).then((full) => holder.replaceChildren(...(groups ? groupsShown : unusualShown)(app, full), earlierRuns(app, earlier, run)))
+      .catch((error) => holder.replaceChildren(notice("bad", error.message)));
+  } else holder.replaceChildren(h("p", null, groups ? "Puts rows that resemble each other into groups and says what sets each group apart. Nothing has to be predicted." : "Ranks rows by how much they differ from the rest and says which columns make them stand out. Nothing has to be predicted."));
+  return form(groups ? "Find groups" : "Find unusual rows", async (say) => {
+    const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value }, seed: Number(seed.value), label: label.value.trim() };
+    const made = groups
+      ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
+      : await app.run("find_unusual", { ...shared, share: Number(share.value) / 100 }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
+    if (made) app.go("explore", { table: name, q, run: made.id });
+  }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : field("Rows to flag (%)", share, "Your choice. The data cannot say how many rows are wrong."),
+  field("Method", method), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
+  fold("Options", field("Fill missing numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
+}
+
+function earlierRuns(app, runs, current) {
+  if (runs.length < 2) return h("span");
+  const scores = Object.keys(runs[0].summary);
+  return section("Results for this table", null, table([
+    { key: "id", label: "Run", render: (r) => h("a", { href: app.runAddress(r), "aria-current": r.id === current.id ? "true" : null }, r.id) }, { key: "label", label: "Method", wrap: true },
+    ...scores.map((key) => ({ key, label: capital(key), num: true, render: (r) => num(r.summary[key].mean, 2) })), { key: "created", label: "Made", render: (r) => when(r.created) },
+  ], runs, { label: "Results", picked: (r) => r.id === current.id }));
+}
+
+// ---- shared parts
+
+const keeper = (app, run, title, words) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, text: words, scope: run.scope, method: run.label, ...extra });
+const part = (title, ...body) => h("div", { class: "form" }, h("h3", null, title), body);
+const heading = (app, run, title, lead, words) => section(title, [
+  button("Keep as a table…", () => keepTable(app, run)), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Answer for new rows"),
+  button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run)),
+], h("p", { class: "lead" }, lead), h("p", null, words), run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)));
+
+function keepTable(app, run) {
+  const name = input(`${run.table} ${run.task === "clustering" ? "groups" : "scores"}`.slice(0, 64), { required: true });
+  const { close } = dialog("Keep as a table", form("Keep", async (say) => {
+    const made = await app.run("save_result", { run_id: run.id, name: name.value }, `Keep ${name.value}`, { say });
+    close();
+    if (!made) return;
+    toast(`Table ${made.table} has ${num(made.rows)} rows.`);
+    app.go("explore", { table: made.table });
+  }, h("p", null, `Every row with its ${run.task === "clustering" ? "group" : "score"}, as a new table you can chart, test and query.`), field("Table name", name)), [closer("Cancel")]);
+}
+
+/** Every row as a dot on a flat map (principal components). `tone` gives the colour of an answer. */
+function rowMap(app, run, title, tone, legend, answer) {
+  const m = run.result.map, axis = (i) => (m.axes[i] ? `Mostly ${m.axes[i].join(" and ")} (${pct(m.share[i], 0)} of the differences)` : "No second direction");
+  const rows = m.x.map((x, i) => ({ row: m.row[i], x, y: m.y[i], answer: m.answer[i] })).sort((a, b) => (tone(a.answer) !== "--c-rest") - (tone(b.answer) !== "--c-rest"));
+  return chart({
+    title, legend, svg: scatterPlot(title, rows.map((r) => ({ ...r, tone: tone(r.answer), tip: `Row ${num(r.row)}\n${answer(r.answer)}` })), { x: axis(0), y: axis(1) }),
+    data: { columns: [{ key: "row", label: "Row", num: true }, { key: "answer", label: run.spec.target }, { key: "x", num: true }, { key: "y", num: true }], rows: rows.slice(0, 500) },
+    keep: keeper(app, run, title, `The map shows ${pct(m.share[0] + m.share[1], 0)} of the differences between rows.`),
+    note: `${plural(rows.length, "row")}. A flat map shows ${pct(m.share[0] + m.share[1], 0)} of the differences, so groups that overlap here can still be apart. Each axis is named after the columns that count most in it.${rows.length > 500 ? " The table shows 500 of them." : ""}`,
+  });
+}
+
+const about = (run) => fold("Settings, time and memory", facts([["Table", run.table], ["Rows", run.scope], ["Compared by", run.spec.features.join(", ")], ["Made", when(run.created)], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ method: run.model, params: run.spec.params, prep: run.spec.prep, seed: run.spec.seed }, null, 1)));
+
+// ---- groups
+
+function groupsShown(app, run) {
+  const { groups, columns, shuffled_silhouette: mixed } = run.result, { silhouette, stability } = run.summary, title = `Groups in ${run.table}`;
+  const words = `Silhouette ${num(silhouette.mean, 2)}: how much closer rows are to their own group than to the next, from -1 to 1. Shuffled data reaches ${num(mixed, 2)}. Stability ${num(stability.mean, 2)}: how alike the groups are when learned from other rows; 1 is identical, 0 is chance.`;
+  const sizes = "Rows per group", many = groups.length > TONES.length;
+  const map = h("div"), profile = h("div");
+  const paint = (only) => {
+    const tone = (g) => (only ? (g === only ? TONES[0] : "--c-rest") : TONES[g - 1] ?? "--c-rest");
+    const legend = only ? [[`Group ${only}`, TONES[0]], ["All others", "--c-rest"]] : [...groups.slice(0, TONES.length).map((g, i) => [`Group ${g.group}`, TONES[i]]), ...(many ? [["All others", "--c-rest"]] : [])];
+    map.replaceChildren(rowMap(app, run, only ? `Map of the rows, group ${only}` : "Map of the rows", tone, legendOf(legend), (g) => `Group ${g}`));
+  };
+  const value = (c, v) => (v == null ? "missing" : c.kind === "label" ? `${v.label} ${pct(v.share, 0)}` : c.kind === "yes" ? `yes ${pct(v, 0)}` : num(v));
+  const describe = (g) => {
+    const name = `What sets group ${g} apart`, rows = columns.map((c) => ({ column: c.column, ...c.groups[g - 1], here: value(c, c.groups[g - 1].value), all: c.kind === "label" ? `${c.groups[g - 1].value.label} ${pct(c.groups[g - 1].value.usual, 0)}` : value(c, c.overall) })).sort((a, b) => Math.abs(b.difference) - Math.abs(a.difference));
+    profile.replaceChildren(chart({
+      title: name, svg: bars(name, rows.slice(0, 15).map((r) => ({ label: r.column, value: r.difference, tip: `in the group: ${r.here}\nall rows: ${r.all}` })), { format: (v) => `${v > 0 ? "+" : ""}${num(v, 2)}` }),
+      data: { columns: [{ key: "column", label: "Column" }, { key: "here", label: `Group ${g}` }, { key: "all", label: "All rows" }, { key: "difference", label: "Difference (SD)", num: true }], rows: rows.map(({ column, here, all, difference }) => ({ column, here, all, difference })) },
+      keep: keeper(app, run, name, groups[g - 1].traits.join(". ")), note: "Difference from all rows, in standard deviations, so columns can be compared. For labels: the most common label in the group.",
+    }));
+  };
+  const pick = (choices, change, name) => select(choices, choices[0][0], (v) => change(Number(v)), { "aria-label": name, style: { width: "auto" } });
+  paint(0);
+  describe(1);
+  return [
+    heading(app, run, title, `${plural(groups.length, "group")} in ${num(run.rows)} rows`, words),
+    table([
+      { key: "group", label: "Group", render: (g) => h("b", null, String(g.group)) }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true, render: (g) => pct(g.share) },
+      groups[0].sure != null && { key: "sure", label: "How sure", num: true, render: (g) => pct(g.sure) }, { key: "traits", label: "What stands out", wrap: true, render: (g) => (g.traits.length ? g.traits.join("; ") : "Close to the average row") },
+    ], groups, { label: "Groups" }),
+    h("div", { class: "pair" },
+      part("Map of the rows", many && h("label", null, "In colour ", pick([[0, "The three largest"], ...groups.map((g) => [g.group, `Group ${g.group}`])], paint, "Groups in colour")), map),
+      part("What sets a group apart", h("label", null, "Group ", pick(groups.map((g) => [g.group, `Group ${g.group}`]), describe, "Group to describe")), profile),
+      part(sizes, chart({ title: sizes, svg: bars(sizes, groups.map((g) => ({ label: `Group ${g.group}`, value: g.rows, tip: `${num(g.rows)} rows\n${pct(g.share)}` }))), data: { columns: [{ key: "group", label: "Group" }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true }], rows: groups.map(({ group, rows, share }) => ({ group: String(group), rows, share })) }, keep: keeper(app, run, sizes, "") })),
+      run.trials.length > 1 && part("How many groups?", numberChart(app, run))),
+    groups.length > 1 && part("All groups side by side", sideBySide(app, run, value)),
+    fold("All columns in all groups", table([{ key: "column", label: "Column" }, { key: "all", label: "All rows", render: (c) => value(c, c.overall) }, ...groups.map((g, i) => ({ key: `g${i}`, label: `Group ${g.group}`, render: (c) => value(c, c.groups[i].value) }))], columns, { label: "All columns in all groups" })),
+    about(run),
+  ];
+}
+
+/** How far every group is from all rows, in every column. The columns that differ most come first. */
+function sideBySide(app, run, value) {
+  const { groups, columns } = run.result, title = "All groups side by side", largest = (c) => Math.max(...c.groups.map((g) => Math.abs(g.difference)));
+  const shown = [...columns].sort((a, b) => largest(b) - largest(a)).slice(0, 25), names = groups.map((g) => `Group ${g.group}`);
+  const values = groups.map((_, i) => shown.map((c) => c.groups[i].difference));
+  return chart({
+    title, svg: heatmap(title, { rows: names, columns: shown.map((c) => c.column), values, row_tree: [], column_tree: [] }, {
+      limit: Math.max(0.1, ...shown.map(largest)), scaleLabel: "standard deviations from all rows",
+      tip: (i, j) => `${names[i]} (${plural(groups[i].rows, "row")})\n${shown[j].column}: ${value(shown[j], shown[j].groups[i].value)}\n${num(values[i][j], 2)} standard deviations from all rows`,
+    }),
+    data: { columns: [{ key: "group", label: "Group" }, ...shown.map((c, j) => ({ key: `c${j}`, label: c.column, num: true }))], rows: names.map((group, i) => ({ group, ...Object.fromEntries(shown.map((_, j) => [`c${j}`, values[i][j]])) })) },
+    keep: keeper(app, run, title, "Blue: above all rows. Orange: below."), note: `Blue: above all rows. Orange: below. For labels: how much more or less often the group's most common label occurs.${shown.length < columns.length ? ` The ${shown.length} columns that differ most are shown.` : ""}`,
+  });
+}
+
+/** The measure that chose the number of groups, for each number tried. */
+function numberChart(app, run) {
+  const bic = run.trials[0].bic != null, key = bic ? "bic" : "silhouette", chosen = run.trials.find((t) => t.chosen), title = "How many groups?", name = bic ? "BIC, lower is better" : "Silhouette, higher is better";
+  const points = run.trials.map((t) => ({ x: t.groups, y: t[key], tip: `${t.groups} groups\n${num(t[key], 3)}${t.chosen ? "\nchosen" : ""}` }));
+  const ticks = run.trials.map((t) => [t.groups, String(t.groups)]);
+  return chart({
+    title, svg: curve(title, points, { x: "Number of groups", y: name, xTicks: ticks }, { xs: padded(points.map((p) => p.x)), ys: padded(points.map((p) => p.y), 0.1) }),
+    data: { columns: [{ key: "groups", label: "Groups", num: true }, { key: "silhouette", label: "Silhouette", num: true }, bic && { key: "bic", label: "BIC", num: true }, { key: "chosen", label: "Chosen" }].filter(Boolean), rows: run.trials },
+    keep: keeper(app, run, title, `${chosen.groups} groups were chosen.`), note: `${chosen.groups} was chosen. When several numbers score about the same, take the one you can use.`,
+  });
+}
+
+// ---- unusual rows
+
+function unusualShown(app, run) {
+  const r = run.result, title = `Unusual rows in ${run.table}`, id = run.spec.id, spread = "Spread of the scores", which = "Columns that make rows unusual", why = h("div", { class: "form", "aria-live": "polite" });
+  const explain = async (row) => {
+    const found = await app.act("explain_row", { run_id: run.id, row }), name = found.id == null ? `row ${found.row}` : `${id} ${found.id}`, words = `Why ${name} is unusual`;
+    why.replaceChildren(chart({
+      title: words, svg: bars(words, found.reasons.slice(0, 12).map((c) => ({ label: `${c.column} = ${text(c.value)}`, value: c.contribution, tip: `usual value: ${text(c.usual)}\nscore falls by ${num(c.contribution, 3)}` })), { format: (v) => num(v, 2) }),
+      data: { columns: [{ key: "column", label: "Column" }, { key: "value", label: "Value" }, { key: "usual", label: "Usual value" }, { key: "contribution", label: "Fall in score", num: true }], rows: found.reasons },
+      keep: keeper(app, run, words, `Score ${num(found.score, 3)}; rows are flagged from ${num(found.threshold, 3)}.`), note: "How much the score falls when one column gets its usual value and the others stay. The falls do not add up: some rows are unusual only as a combination.",
+    }));
+    why.scrollIntoView({ block: "nearest" });
+  };
+  return [
+    heading(app, run, title, `${plural(r.flagged, "row")} flagged of ${num(run.rows)} (${pct(r.flagged_share, 2)})`, `Stability ${num(run.summary.stability.mean, 2)}: the share of flagged rows that stay flagged when the method learns from other rows.`),
+    part(`The ${r.top.length === 1 ? "most unusual row" : `${r.top.length} most unusual rows`}`, table([
+      { key: "row", label: id ?? "Row", render: (t) => button(String(t.id ?? t.row), () => explain(t.row), "text", { "aria-label": `Why is ${id ?? "row"} ${t.id ?? t.row} unusual?` }) }, { key: "score", label: "Score", num: true, render: (t) => num(t.score, 3) },
+      { key: "reasons", label: "What stands out", wrap: true, render: (t) => t.reasons.map((c) => `${c.column} = ${text(c.value)} (usual: ${text(c.usual)})`).join("; ") || "Only the combination" },
+    ], r.top, { label: "Most unusual rows" }), h("p", null, h("small", null, "Choose a row to see why.")), why),
+    h("div", { class: "pair" },
+      part(spread, chart({ title: spread, legend: legendOf([[`Flagged, from ${num(r.threshold, 3)}`, "--c2"], ["Other rows", "--c1"]]), svg: histogram(spread, r.scores, "Score, higher is more unusual", false, r.threshold), data: { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }], rows: r.scores.counts.map((rows, i) => ({ from: r.scores.edges[i], to: r.scores.edges[i + 1], rows })) }, keep: keeper(app, run, spread, `${num(r.flagged)} rows are flagged.`), note: "Rows far to the right, apart from the others, are the ones to look at first." })),
+      part(which, chart({ title: which, svg: bars(which, r.columns.slice(0, 15).map((c) => ({ label: c.column, value: c.contribution })), { format: (v) => num(v, 2) }), data: { columns: [{ key: "column", label: "Column" }, { key: "contribution", label: "Average fall in score", num: true }], rows: r.columns }, keep: keeper(app, run, which, ""), note: `The average fall in score of ${r.flagged > 200 ? "the 200 most unusual" : "the flagged"} rows when the column gets its usual value.` })),
+      part("Map of the rows", rowMap(app, run, "Map of the rows", (a) => (a ? "--c2" : "--c-rest"), legendOf([["Flagged", "--c2"], ["Other rows", "--c-rest"]]), (a) => (a ? "flagged" : "not flagged")))),
+    about(run),
+  ];
+}

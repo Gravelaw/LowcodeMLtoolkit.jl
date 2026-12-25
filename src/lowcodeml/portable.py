@@ -6,7 +6,7 @@ Only the standard library, numpy, polars, scikit-learn, lightgbm and (optionally
 
 Two kinds of step, never mixed:
   table steps  (derive, filter, replace, dedupe, python) run before the split and learn nothing from data
-  preparation  (impute, encode, scale) learns its parameters from training rows only
+  preparation  (impute, limit, bend, encode, select, combine, scale) learns from training rows only
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import re
@@ -600,9 +601,83 @@ DEFAULT_PREP = {
     "missing_flag": True,  # add a 0/1 column where training values were missing
     "scale": True,  # standardize numbers; trees ignore this, SVMs and neural networks need it
     "max_categories": 50,  # rarer labels are grouped as "(other)"
+    "outliers": "keep",  # keep | iqr | far | percentile: pull extreme numbers in to a limit
+    "transform": "none",  # none | auto (skewed columns only) | power; trees ignore this
+    "bins": 0,  # 2 to 20: replace each number by the group it falls in
+    "categories": "labels",  # labels | target | auto (target when there are more than 20 labels)
+    "text": "auto",  # auto (words when a column holds sentences) | words | labels
+    "max_words": 200,  # words kept per text column
+    "interactions": 0,  # up to 50: add the most telling products of two numbers
+    "select": "all",  # all | auto (drop what does not help) | a number: keep that many columns
+    "pca": 0,  # below 1: share of the variation to keep; 1 or more: number of components
+    "columns": {},  # other settings for one column, such as {"income": {"transform": "power"}}
 }
+# What "do it for me" means. Every part decides per column, from the training rows.
+AUTO_PREP = {
+    "outliers": "far",
+    "transform": "auto",
+    "categories": "auto",
+    "interactions": 5,
+    "select": "auto",
+}
+PREP_CHOICES = {
+    "numeric_missing": ("median", "mean", "zero", "keep"),
+    "outliers": ("keep", "iqr", "far", "percentile"),
+    "transform": ("none", "auto", "power"),
+    "categories": ("labels", "target", "auto"),
+    "text": ("auto", "words", "labels"),
+}
+PREP_LIMITS = {"max_categories": (1, 10_000), "max_words": (1, 5000), "interactions": (0, 50)}
+COLUMN_PREP = ("numeric_missing", "outliers", "transform", "bins", "categories", "text")
 OTHER, MISSING = "(other)", "(missing)"
 TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes and need no scaling
+MANY_LABELS = 20
+SMOOTHING = 10  # a label needs this many rows before its own average counts as much as the overall one
+LEARN_ROWS = 20_000  # rows used to choose columns, products and components
+
+
+def check_prep(prep: dict, features: list[str] | None = None) -> dict:
+    """All preparation settings, with defaults filled in. Refuses unknown names and values."""
+
+    def check(settings: dict, allowed: Any, where: str = "") -> None:
+        unknown = set(settings) - set(allowed)
+        if unknown:
+            raise PipelineError(
+                f"Unknown preparation setting{where}: {', '.join(sorted(unknown))}. Use: {', '.join(allowed)}."
+            )
+        for name, value in settings.items():
+            number = isinstance(value, int | float) and not isinstance(value, bool)
+            whole = number and float(value).is_integer()
+            if name in PREP_CHOICES:
+                right, words = value in PREP_CHOICES[name], ", ".join(PREP_CHOICES[name])
+            elif name in PREP_LIMITS:
+                low, high = PREP_LIMITS[name]
+                right, words = whole and low <= value <= high, f"a whole number from {low} to {high}"
+            elif name == "bins":
+                right, words = whole and (value == 0 or 2 <= value <= 20), "0, or 2 to 20"
+            elif name == "select":
+                right = value in ("all", "auto") or (whole and value >= 1)
+                words = "all, auto or a number of columns to keep"
+            elif name == "pca":
+                right = number and (0 <= value < 1 or (whole and value <= 100))
+                words = "a share below 1, such as 0.9, or a number of components up to 100"
+            elif name == "columns":
+                right, words = isinstance(value, dict), "settings per column"
+            else:
+                right, words = isinstance(value, bool), "true or false"
+            if not right:
+                raise PipelineError(f"Preparation setting {name}{where} must be {words}. Got: {value!r}.")
+
+    check(prep, DEFAULT_PREP)
+    for column, own in prep.get("columns", {}).items():
+        if features is not None and column not in features:
+            raise PipelineError(
+                f"There are preparation settings for '{column}', which is not an input.", "column_missing"
+            )
+        if not isinstance(own, dict):
+            raise PipelineError(f"Preparation settings for '{column}' must be names with values.")
+        check(own, COLUMN_PREP, f" for '{column}'")
+    return {**DEFAULT_PREP, **prep}
 
 
 def _as_float(column: pl.Series) -> np.ndarray:
@@ -617,48 +692,229 @@ def _is_numeric(dtype: pl.DataType) -> bool:
     return dtype.is_numeric() or dtype == pl.Boolean or dtype.is_temporal()
 
 
-def fit_prep(df: pl.DataFrame, features: list[str], prep: dict, model: str, mask: np.ndarray | None = None):
-    """Learn fill values, scaling and category levels. `mask` selects the training rows."""
-    prep = {**DEFAULT_PREP, **prep}
+def skewness(values: np.ndarray) -> float:
+    spread = float(np.std(values))
+    return float(np.mean(((values - np.mean(values)) / spread) ** 3)) if spread > 0 else 0.0
+
+
+def _limits(values: np.ndarray, how: str) -> list[float] | None:
+    """The lowest and highest value to allow, or None when nothing lies outside."""
+    if how == "keep":
+        return None
+    if how == "percentile":
+        low, high = np.quantile(values, [0.01, 0.99])
+    else:
+        first, third = np.quantile(values, [0.25, 0.75])
+        if first == third:  # half of the values are the same, so this rule would flatten all others
+            return None
+        reach = (1.5 if how == "iqr" else 3.0) * (third - first)
+        low, high = max(first - reach, values.min()), min(third + reach, values.max())
+    return [float(low), float(high)] if low > values.min() or high < values.max() else None
+
+
+def _bend(values: np.ndarray, power: dict) -> np.ndarray:
+    """Yeo-Johnson: a smooth curve that pulls in a long tail. It keeps the order of the values."""
+    v, lam = (values - power["shift"]) / power["unit"], power["lambda"]
+    out, up = np.empty_like(v), ~(v < 0)
+    out[up] = np.log1p(v[up]) if abs(lam) < 1e-8 else ((v[up] + 1) ** lam - 1) / lam
+    down, rest = v[~up], 2 - lam
+    out[~up] = -np.log1p(-down) if abs(rest) < 1e-8 else -((1 - down) ** rest - 1) / rest
+    return out
+
+
+def _fit_power(values: np.ndarray, how: str, rng: np.random.Generator) -> dict | None:
+    skew = abs(skewness(values))
+    if how == "none" or (how == "auto" and skew <= 1):
+        return None
+    from sklearn.preprocessing import PowerTransformer
+
+    if len(values) > 100_000:
+        values = rng.choice(values, 100_000, replace=False)
+    shift = float(values.min())
+    unit = float(np.median(values)) - shift or float(np.std(values))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fitted = PowerTransformer(standardize=False).fit(((values - shift) / unit)[:, None])
+    power = {"shift": shift, "unit": unit, "lambda": float(np.clip(fitted.lambdas_[0], -3, 3))}
+    better = abs(skewness(_bend(values, power))) < skew
+    return power if better else None
+
+
+def _numbers(column: pl.Series, s: dict) -> np.ndarray:
+    """A number column with limits, fill value and curve applied, before scaling."""
+    values = np.array(_as_float(column), dtype=np.float64)
+    if s.get("clip"):
+        values = np.clip(values, *s["clip"])
+    if s["fill"] is not None:
+        values[column.is_null().to_numpy()] = s["fill"]
+    return _bend(values, s["power"]) if s.get("power") else values
+
+
+def _label_codes(column: pl.Series, levels: list[str]) -> np.ndarray:
+    """0 for a label that is not in `levels`, 1 for missing, then 2, 3, ... in the order of `levels`."""
+    codes = pl.Series(range(2, len(levels) + 2), dtype=pl.Int32)
+    text = column.cast(pl.String)
+    code = text.replace_strict(pl.Series(levels, dtype=pl.String), codes, default=0, return_dtype=pl.Int32)
+    return np.where(text.is_null().to_numpy(), 1, code.fill_null(0).to_numpy())
+
+
+def _bin_codes(column: pl.Series, s: dict) -> np.ndarray:
+    """1 for missing, then 2, 3, ... from the lowest bin to the highest. A value on an edge goes up."""
+    values = _as_float(column)
+    return np.where(
+        column.is_null().to_numpy(), 1, np.searchsorted(np.array(s["edges"]), values, side="right") + 2
+    )
+
+
+def bin_labels(edges: list[float]) -> list[str]:
+    e = [f"{v:.6g}" for v in edges]
+    return [f"below {e[0]}", *(f"{a} to {b}" for a, b in itertools.pairwise(e)), f"{e[-1]} or more"]
+
+
+def _word_counter(**options: Any):
+    """Words of two letters or more. Bare numbers, such as order numbers, are not words."""
+    from sklearn.feature_extraction.text import CountVectorizer
+
+    return CountVectorizer(lowercase=True, token_pattern=r"(?u)\b(?!\d+\b)\w\w+\b", **options)
+
+
+def _fit_words(column: pl.Series, limit: int) -> dict | None:
+    """The words used in at least two rows and at most half of them, the common ones first."""
+    texts = column.drop_nulls().cast(pl.String).to_list()
+    counter = _word_counter(binary=True)
+    try:
+        used = np.asarray(counter.fit_transform(texts).sum(axis=0)).ravel()
+    except ValueError:  # no words at all
+        return None
+    order = [
+        (-int(used[i]), word)
+        for word, i in counter.vocabulary_.items()
+        if 2 <= used[i] <= max(len(texts) / 2, 2)
+    ]
+    order = sorted(order)[:limit]
+    if not order:
+        return None
+    weight = [math.log((1 + len(texts)) / (1 - n)) + 1 for n, _ in order]
+    return {
+        "kind": "words",
+        "words": [w for _, w in order],
+        "idf": weight,
+        "share": [-n / len(texts) for n, _ in order],
+    }
+
+
+def _word_matrix(column: pl.Series, s: dict) -> np.ndarray:
+    """TF-IDF: how often a word is used in this row, more for rare words, scaled to the length of the text."""
+    counter = _word_counter(vocabulary={w: i for i, w in enumerate(s["words"])})
+    counts = counter.transform(column.cast(pl.String).fill_null("").to_list()).tocsr().astype(np.float64)
+    counts.data = (1 + np.log(counts.data)) * np.array(s["idf"])[counts.indices]
+    rows = np.repeat(np.arange(counts.shape[0]), np.diff(counts.indptr))
+    length = np.sqrt(np.bincount(rows, counts.data**2, minlength=counts.shape[0]))
+    counts.data /= length[rows]
+    return counts.toarray()
+
+
+def _is_prose(column: pl.Series, max_categories: int) -> bool:
+    text = column.cast(pl.String)
+    return text.n_unique() > max_categories and (text.str.count_matches(r"\S+").mean() or 0) >= 3
+
+
+def _averages(codes: np.ndarray, y: np.ndarray, levels: int, classes: int) -> np.ndarray:
+    """Average target per label, one column per class. Labels with few rows are drawn to the overall average."""
+    size = levels + 2
+    rows = np.bincount(codes, minlength=size)[:, None]
+    if classes > 1:
+        flat = codes.astype(np.int64) * classes + y.astype(np.int64)
+        total = np.bincount(flat, minlength=size * classes).reshape(size, classes).astype(float)
+    else:
+        total = np.bincount(codes, weights=y, minlength=size)[:, None]
+    overall = total.sum(axis=0) / max(len(codes), 1)
+    return (total + SMOOTHING * overall) / (rows + SMOOTHING)
+
+
+def _honest_averages(
+    codes: np.ndarray, y: np.ndarray, part: np.ndarray, levels: int, classes: int
+) -> np.ndarray:
+    """Average target per label for each row, taken over the rows of the other parts only."""
+    out = np.empty((len(codes), classes))
+    for p in np.unique(part):
+        here = part == p
+        rest = ~here if not here.all() else here
+        out[here] = _averages(codes[rest], y[rest], levels, classes)[codes[here]]
+    return out
+
+
+def fit_prep(
+    df: pl.DataFrame,
+    features: list[str],
+    prep: dict,
+    model: str,
+    mask: np.ndarray | None = None,
+    y: np.ndarray | None = None,
+    *,
+    classes: int = 1,
+    outcomes: list[str] | None = None,
+    seed: int = 0,
+    threads: int = 1,
+) -> list[dict]:
+    """Learn the preparation: one entry per column, then entries for products and components.
+
+    `mask` selects the training rows. `y` is the target of those rows as numbers; it is only needed for
+    target averages, products and choosing columns. With `classes` above 1 it holds class numbers.
+    """
+    prep = check_prep(prep)
     tree = model in TREES
     keep_rows = None if mask is None else pl.Series(mask)
+    rng = np.random.default_rng(seed)
     state = []
+
+    def need_target(what: str) -> np.ndarray:
+        if y is None:
+            raise PipelineError(f"{what} needs a target column.", "no_target")
+        return y
+
     for name in features:
+        own = {**prep, **prep["columns"].get(name, {})}
         column = df[name] if keep_rows is None else df[name].filter(keep_rows)
         if column.null_count() == column.len():
             state.append({"name": name, "kind": "empty"})
-            continue
-        if _is_numeric(column.dtype):
-            values = _as_float(column.drop_nulls())
-            how, had_missing = prep["numeric_missing"], column.null_count() > 0
-            if how == "keep" and not tree:
-                raise PipelineError(
-                    "Only tree models can keep missing values. Fill them with median, mean or zero."
-                )
-            fill = {"median": np.median, "mean": np.mean, "zero": lambda v: 0.0, "keep": np.median}[how](
-                values
-            )
-            full = values if not had_missing else np.append(values, np.full(column.null_count(), fill))
-            scale = bool(prep["scale"]) and not tree
-            spread = float(np.std(full)) if scale else 1.0
-            state.append(
-                {
-                    "name": name,
-                    "kind": "number",
-                    "fill": None if how == "keep" and had_missing else float(fill),
-                    "flag": bool(prep["missing_flag"]) and had_missing and how != "keep",
-                    "center": float(np.mean(full)) if scale else 0.0,
-                    "spread": spread if spread > 0 else 1.0,
-                }
-            )
+        elif _is_numeric(column.dtype):
+            state.append(_fit_number(column, own, tree, model, rng))
         else:
+            words = own["text"] == "words" or (
+                own["text"] == "auto" and _is_prose(column, own["max_categories"])
+            )
+            found = _fit_words(column, int(own["max_words"])) if words else None
+            if found:
+                state.append({"name": name, **found})
+                continue
             counts = (
                 column.drop_nulls()
                 .cast(pl.String)
-                .value_counts()
-                .sort(["count", name], descending=[True, False])
+                .value_counts(name="__rows")
+                .sort(["__rows", name], descending=[True, False])
             )
-            cap = min(int(prep["max_categories"]), 250 if tree else 10_000)
+            if own["categories"] == "target" or (own["categories"] == "auto" and counts.height > MANY_LABELS):
+                target = need_target("Replacing labels by the average target")
+                levels = counts.filter(pl.col("__rows") > 1)[name].head(10_000).to_list()
+                average = _averages(_label_codes(column, levels), target, len(levels), classes)
+                scale = bool(own["scale"]) and not tree
+                seen = average[_label_codes(column, levels)]
+                spread = seen.std(axis=0) if scale else np.ones(classes)
+                state.append(
+                    {
+                        "name": name,
+                        "kind": "target",
+                        "levels": levels,
+                        "values": average.tolist(),
+                        "outcomes": outcomes if classes > 1 else None,
+                        "other": counts.height > len(levels),
+                        "center": (seen.mean(axis=0) if scale else np.zeros(classes)).tolist(),
+                        "spread": np.where(spread > 0, spread, 1.0).tolist(),
+                    }
+                )
+                continue
+            cap = min(int(own["max_categories"]), 250 if tree else 10_000)
             levels = counts[name].head(cap).to_list()
             state.append(
                 {
@@ -670,55 +926,391 @@ def fit_prep(df: pl.DataFrame, features: list[str], prep: dict, model: str, mask
                     "missing": column.null_count() > 0,
                 }
             )
-    return state
+
+    if prep["select"] == "all" and not prep["interactions"] and not prep["pca"]:
+        return state
+    # The rest looks at several columns at once. A sample of the training rows is enough for that.
+    from threadpoolctl import threadpool_limits
+
+    rows = np.arange(df.height) if mask is None else np.flatnonzero(mask)
+    if len(rows) > LEARN_ROWS:
+        chosen = np.sort(rng.choice(len(rows), LEARN_ROWS, replace=False))
+        rows, y = rows[chosen], None if y is None else y[chosen]
+    sample = df[rows]
+    choose, extra = prep["select"], []
+
+    def compete(protected: set[str]) -> None:
+        _select(sample, state, need_target("Choosing columns"), classes, choose, seed, threads, protected)
+
+    with threadpool_limits(threads):
+        if choose != "all":
+            _drop_copies(sample, state)
+        if choose not in ("all", "auto"):
+            compete(set())
+        numbers = [s for s in state if s["kind"] == "number"]
+        if prep["interactions"] and numbers:
+            target = need_target("Choosing products")
+            scale = bool(prep["scale"]) and not tree
+            extra += _fit_products(sample, numbers, target, classes, int(prep["interactions"]), scale)
+        if choose == "auto":  # a column that matters only together with another one must survive this
+            compete({name for s in extra for name in s["of"]})
+        if prep["pca"]:
+            extra += _fit_components(sample, [s for s in state if s["kind"] == "number"], prep["pca"])
+    return state + extra
+
+
+def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.random.Generator) -> dict:
+    name, values, had_missing = column.name, _as_float(column.drop_nulls()), column.null_count() > 0
+    how = own["numeric_missing"]
+    # Limits and curves make no sense for dates, yes/no and columns with only two values.
+    plain = column.dtype.is_numeric() and column.drop_nulls().n_unique() > 2
+    if plain and own["bins"]:
+        edges = np.unique(np.quantile(values, np.linspace(0, 1, int(own["bins"]) + 1)[1:-1]))
+        edges = edges[edges > values.min()]
+        if len(edges):
+            first = 1 if model == "linear" else 0  # without a penalty, one group must be the reference
+            return {
+                "name": name,
+                "kind": "bins",
+                "edges": edges.tolist(),
+                "ordinal": tree,
+                "skip": first,
+                "missing": had_missing,
+            }
+    if how == "keep" and not tree:
+        raise PipelineError("Only tree models can keep missing values. Fill them with median, mean or zero.")
+    clip = _limits(values, own["outliers"]) if plain else None
+    if clip:
+        values = np.clip(values, *clip)
+    fill = {"median": np.median, "mean": np.mean, "zero": lambda v: 0.0, "keep": np.median}[how](values)
+    power = _fit_power(values, own["transform"], rng) if plain and not tree else None
+    full = values if not had_missing else np.append(values, np.full(column.null_count(), fill))
+    if power:
+        full = _bend(full, power)
+    scale = bool(own["scale"]) and not tree
+    if model in PATTERNS and column.dtype == pl.Boolean:  # stays 0/1 like labels, or it would outweigh them
+        scale = False
+    spread = float(np.std(full)) if scale else 1.0
+    return {
+        "name": name,
+        "kind": "number",
+        "clip": clip,
+        "fill": None if how == "keep" and had_missing else float(fill),
+        "power": power,
+        "flag": bool(own["missing_flag"]) and had_missing and how != "keep",
+        "center": float(np.mean(full)) if scale else 0.0,
+        "spread": spread if spread > 0 else 1.0,
+        "plain": plain,
+    }
+
+
+def _drop(s: dict, why: str) -> None:
+    """Turn the entry of a column into a note on why it is not used."""
+    score = {k: s[k] for k in ("gain", "noise") if k in s}
+    name = s["name"]
+    s.clear()
+    s.update({"name": name, "kind": "dropped", "why": why, **score})
+
+
+def _drop_copies(sample: pl.DataFrame, state: list[dict]) -> None:
+    """Drop columns with one value, and numbers that say almost the same as an earlier number."""
+    numbers = []
+    for s in state:
+        if s["kind"] in ("empty", "words"):
+            continue
+        column = sample[s["name"]]
+        if column.n_unique() < 2:
+            _drop(s, "every value is the same")
+        elif s["kind"] in ("number", "bins"):
+            values = np.array(_as_float(column), dtype=np.float64)
+            missing = column.is_null().to_numpy()
+            values[missing] = values[~missing].mean()
+            numbers.append((s, values))
+    if len(numbers) < 2:
+        return
+    with np.errstate(all="ignore"):
+        alike = np.abs(np.nan_to_num(np.corrcoef(np.array([v for _, v in numbers]))))
+    kept: list[int] = []
+    for i, (s, _) in enumerate(numbers):
+        twin = next((j for j in kept if alike[i, j] > 0.98), None)
+        if twin is None:
+            kept.append(i)
+        else:
+            _drop(s, f"almost the same as {numbers[twin][0]['name']} (correlation {alike[i, twin]:.3f})")
+
+
+def _select(
+    sample: pl.DataFrame,
+    state: list[dict],
+    y: np.ndarray,
+    classes: int,
+    keep: Any,
+    seed: int,
+    threads: int,
+    protected: set[str],
+) -> None:
+    """Mark columns that do not help as dropped.
+
+    Each column competes with a shuffled copy of itself in five small tree models, each on another part of the
+    training rows. A column that does not beat its copy is noise as far as these rows can tell. Trees see
+    curves and combinations, so this is fairer than a correlation. Columns of words are always kept.
+    """
+    import lightgbm as lgb
+
+    n, part = sample.height, np.random.default_rng([seed, 7]).permutation(sample.height) % 5
+    items: list[dict] = []
+    columns: list[np.ndarray] = []
+    owner: list[int] = []  # which item each column belongs to
+    labels: list[int] = []  # columns that hold label numbers instead of amounts
+    for s in state:
+        if s["kind"] in ("empty", "words", "dropped"):
+            continue
+        column = sample[s["name"]]
+        if s["kind"] in ("number", "bins"):
+            values = np.array(_as_float(column), dtype=np.float64)
+            values[column.is_null().to_numpy()] = np.nan
+            values = values[:, None]
+        else:
+            levels = s["levels"] if s.get("reference") is None else [*s["levels"], s["reference"]]
+            code = _label_codes(column, levels)
+            if len(levels) > 10:  # with many labels a tree fits noise, and the shuffled copy looks as good
+                values = _honest_averages(code, y, part, len(levels), classes)
+            else:
+                values = code.astype(np.float64)[:, None]
+                labels.append(len(owner))
+        owner += [len(items)] * values.shape[1]
+        columns.append(values)
+        items.append(s)
+    if not items:
+        return
+    x, p, place_of, count = np.hstack(columns), len(items), np.array(owner), len(owner)
+    several, yes_no = classes > 1, set(np.unique(y)) <= {0.0, 1.0}
+    settings = {
+        "objective": "multiclass" if several else "binary" if yes_no else "regression",
+        **({"num_class": classes} if several else {}),
+        "num_leaves": 15,
+        "learning_rate": 0.1,
+        "feature_fraction_bynode": 0.7,
+        "min_data_in_leaf": max(5, min(20, n // 50)),
+        "num_threads": threads,
+        "deterministic": True,
+        "force_col_wise": True,
+        "verbosity": -1,
+    }
+    rounds, tries = max(10, 50 // classes), 5
+    gain, noise, wins = np.zeros(p), np.zeros(p), np.zeros(p, dtype=int)
+    for attempt in range(tries):
+        rng = np.random.default_rng([seed, attempt])
+        part = np.sort(rng.choice(n, max(2, int(n * 0.6)), replace=False))
+        shuffled = np.empty((len(part), count))
+        for i in range(p):  # the columns of one input are shuffled together
+            shuffled[:, place_of == i] = x[rng.permutation(part)][:, place_of == i]
+        data = lgb.Dataset(
+            np.hstack([x[part], shuffled]),
+            y[part],
+            categorical_feature=[*labels, *(i + count for i in labels)] or "auto",
+            params={"verbosity": -1},
+        )
+        found = lgb.train({**settings, "seed": seed + attempt}, data, rounds).feature_importance("gain")
+        found = found / (found.sum() or 1.0)
+        real, copy = (np.bincount(place_of, f, minlength=p) for f in (found[:count], found[count:]))
+        gain, noise = gain + real / tries, noise + copy / tries
+        wins += real > copy
+    order = np.argsort(-gain, kind="stable")
+    place = {int(i): rank for rank, i in enumerate(order)}
+    for i, s in enumerate(items):
+        s["gain"], s["noise"] = float(gain[i]), float(noise[i])
+        if keep == "auto":
+            clear = wins[i] >= tries - 1 and gain[i] > 1.2 * noise[i]
+            if place[i] > 0 and not clear and s["name"] not in protected:
+                _drop(s, "no better than a shuffled copy of itself")
+        elif place[i] >= int(keep):
+            _drop(s, f"not among the {int(keep)} most useful columns")
+
+
+def _standard(sample: pl.DataFrame, items: list[dict]) -> tuple[np.ndarray, list[float], list[float]]:
+    values = np.column_stack([_numbers(sample[s["name"]], s) for s in items])
+    center, spread = np.nanmean(values, axis=0), np.nanstd(values, axis=0)
+    spread = np.where(spread > 0, spread, 1.0)
+    return np.nan_to_num((values - center) / spread), center.tolist(), spread.tolist()
+
+
+def _fit_products(
+    sample: pl.DataFrame, numbers: list[dict], y: np.ndarray, classes: int, limit: int, scale: bool
+) -> list[dict]:
+    """The products and squares that go best with what straight lines through the numbers leave unexplained."""
+    z, center, spread = _standard(sample, numbers)
+    goals = np.column_stack([y == c for c in range(classes)]).astype(float) if classes > 1 else y[:, None]
+    basis, _ = np.linalg.qr(np.column_stack([np.ones(len(z)), z]))
+
+    def rest(m: np.ndarray) -> np.ndarray:
+        """What the columns themselves cannot explain, scaled to length 1."""
+        left = m - basis @ (basis.T @ m)
+        size = np.linalg.norm(left, axis=0)
+        size[size < 1e-6 * (np.linalg.norm(m, axis=0) + 1e-12)] = np.inf
+        return left / size
+
+    left = rest(goals)
+    # With many columns, only the ones that go best with the target by themselves or squared are paired.
+    direct = np.abs(z.T @ (goals - goals.mean(axis=0)) / (np.linalg.norm(goals, axis=0) + 1e-12)).max(axis=1)
+    squared = np.abs(rest(z**2).T @ left).max(axis=1) * math.sqrt(len(z))
+    top = sorted(np.argsort(-np.maximum(direct, squared), kind="stable")[:15].tolist())
+    pairs = [(a, b) for i, a in enumerate(top) for b in top[i:] if a != b or numbers[a].get("plain")]
+    strength = (
+        np.abs(rest(np.column_stack([z[:, a] * z[:, b] for a, b in pairs])).T @ left).max(axis=1)
+        if pairs
+        else []
+    )
+    out = []
+    for i in np.argsort(-np.asarray(strength), kind="stable")[:limit]:
+        if strength[i] < 3.5 / math.sqrt(len(z)):  # what chance alone reaches with this many pairs
+            break
+        a, b = pairs[i]
+        names = [numbers[a]["name"], numbers[b]["name"]]
+        product = z[:, a] * z[:, b]
+        size = float(product.std()) if scale else 1.0
+        out.append(
+            {
+                "name": f"{names[0]} squared" if a == b else f"{names[0]} × {names[1]}",
+                "kind": "product",
+                "of": names,
+                "centers": [center[a], center[b]],
+                "spreads": [spread[a], spread[b]],
+                "strength": float(strength[i]),
+                "center": float(product.mean()) if scale else 0.0,
+                "spread": size if size > 0 else 1.0,
+            }
+        )
+    return out
+
+
+def _fit_components(sample: pl.DataFrame, numbers: list[dict], amount: float) -> list[dict]:
+    """PCA: replace the numbers by fewer, unrelated mixtures of them."""
+    items = [s for s in numbers if s.get("plain")]
+    if len(items) < 2:
+        return []
+    z, center, spread = _standard(sample, items)
+    values, vectors = np.linalg.eigh(z.T @ z / len(z))
+    values, vectors = np.maximum(values[::-1], 0), vectors[:, ::-1]
+    share = values / values.sum() if values.sum() > 0 else np.full(len(values), 1 / len(values))
+    count = int(np.searchsorted(np.cumsum(share), amount - 1e-9) + 1) if amount < 1 else int(amount)
+    count = min(count, len(items))
+    weights = vectors[:, :count].T
+    weights = weights * np.sign(weights[np.arange(count), np.abs(weights).argmax(axis=1)])[:, None]
+    for s in items:
+        s["hidden"] = True  # the components take the place of the column itself
+    return [
+        {
+            "name": f"component {i + 1}",
+            "kind": "component",
+            "of": [s["name"] for s in items],
+            "centers": center,
+            "spreads": spread,
+            "weights": weights[i].tolist(),
+            "share": float(share[i]),
+        }
+        for i in range(count)
+    ]
 
 
 def prep_names(state: list[dict]) -> list[str]:
     """Name of each matrix column, in order."""
     names = []
     for s in state:
-        if s["kind"] in ("number", "codes"):
-            names.append(s["name"])
+        kind, name = s["kind"], s["name"]
+        if kind in ("number", "codes", "product", "component"):
+            if not s.get("hidden"):
+                names.append(name)
             if s.get("flag"):
-                names.append(f"{s['name']} is missing")
-        elif s["kind"] == "onehot":
+                names.append(f"{name} is missing")
+        elif kind == "onehot":
             extra = ([OTHER] if s["other"] else []) + ([MISSING] if s["missing"] else [])
-            names += [f"{s['name']} = {level}" for level in [*s["levels"], *extra]]
+            names += [f"{name} = {level}" for level in [*s["levels"], *extra]]
+        elif kind == "bins":
+            groups = [*bin_labels(s["edges"])[s["skip"] :], *([MISSING] if s["missing"] else [])]
+            names += [f"{name} (group)"] if s["ordinal"] else [f"{name} = {g}" for g in groups]
+        elif kind == "target":
+            names += (
+                [f"{name} (share of {o})" for o in s["outcomes"]] if s["outcomes"] else [f"{name} (average)"]
+            )
+        elif kind == "words":
+            names += [f"{name} has {w}" for w in s["words"]]
     return names
 
 
 def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = None):
-    """Build the model matrix. Also returns how many values had a label never seen in training."""
+    """Build the model matrix. Also returns how many values had a label never seen in training.
+
+    Use `training_matrix` for the rows the preparation was learned from.
+    """
     keep_rows = None if mask is None else pl.Series(mask)
     n = df.height if mask is None else int(mask.sum())
     width = len(prep_names(state))
     dtype = np.float64 if n * width <= 50_000_000 else np.float32
     x = np.zeros((n, width), dtype=dtype, order="F")
-    unseen, j = {}, 0
+    items, unseen, j = {s["name"]: s for s in state if s["kind"] == "number"}, {}, 0
+
+    def read(name: str) -> pl.Series:
+        return df[name] if keep_rows is None else df[name].filter(keep_rows)
+
+    def standard(s: dict, i: int) -> np.ndarray:
+        name = s["of"][i]
+        return (_numbers(read(name), items[name]) - s["centers"][i]) / s["spreads"][i]
+
     for s in state:
-        if s["kind"] == "empty":
+        kind = s["kind"]
+        if kind in ("empty", "dropped"):
             continue
-        column = df[s["name"]] if keep_rows is None else df[s["name"]].filter(keep_rows)
-        if s["kind"] == "number":
-            missing = column.is_null().to_numpy()
-            values = np.array(_as_float(column), dtype=np.float64)
-            if s["fill"] is not None:
-                values[missing] = s["fill"]
-            x[:, j] = (values - s["center"]) / s["spread"]
+        if kind == "product":
+            x[:, j] = (standard(s, 0) * standard(s, 1) - s["center"]) / s["spread"]
             j += 1
+            continue
+        if kind == "component":  # one column at a time, so a row gets the same value alone or in a batch
+            total = np.zeros(n)
+            for i, weight in enumerate(s["weights"]):
+                total += np.nan_to_num(standard(s, i)) * weight
+            x[:, j] = total
+            j += 1
+            continue
+        column = read(s["name"])
+        if kind == "number":
+            if not s.get("hidden"):
+                x[:, j] = (_numbers(column, s) - s["center"]) / s["spread"]
+                j += 1
             if s["flag"]:
-                x[:, j] = missing
+                x[:, j] = column.is_null().to_numpy()
+                j += 1
+            continue
+        if kind == "words":
+            size = len(s["words"])
+            x[:, j : j + size] = _word_matrix(column, s)
+            j += size
+            continue
+        if kind == "bins":
+            code = _bin_codes(column, s)
+            if s["ordinal"]:
+                x[:, j] = code - 1
+                j += 1
+                continue
+            for i in range(s["skip"], len(s["edges"]) + 1):
+                x[:, j] = code == i + 2
+                j += 1
+            if s["missing"]:
+                x[:, j] = code == 1
                 j += 1
             continue
         known = s["levels"] if s.get("reference") is None else [*s["levels"], s["reference"]]
-        codes = pl.Series(range(2, len(known) + 2), dtype=pl.Int32)
-        text = column.cast(pl.String)
-        code = text.replace_strict(pl.Series(known, dtype=pl.String), codes, default=0, return_dtype=pl.Int32)
-        code = np.where(text.is_null().to_numpy(), 1, code.fill_null(0).to_numpy())
+        code = _label_codes(column, known)
         surprises = int((code == 0).sum())
         if surprises and not s["other"]:
             unseen[s["name"]] = surprises
-        if s["kind"] == "codes":
+        if kind == "target":
+            values = np.array(s["values"])[code]
+            for i, (center, spread) in enumerate(zip(s["center"], s["spread"], strict=True)):
+                x[:, j] = (values[:, i] - center) / spread
+                j += 1
+            continue
+        if kind == "codes":
             x[:, j] = code
             j += 1
             continue
@@ -730,6 +1322,43 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
                 x[:, j] = code == value
                 j += 1
     return x, unseen
+
+
+def training_matrix(
+    df: pl.DataFrame,
+    state: list[dict],
+    mask: np.ndarray | None,
+    y: np.ndarray | None,
+    *,
+    classes: int = 1,
+    groups: pl.Series | None = None,
+    seed: int = 0,
+) -> np.ndarray:
+    """The model matrix for the rows the preparation was learned from.
+
+    An average target per label contains the answer of the row itself, and a model would learn to trust it far
+    too much. So here each row gets the average over other rows: the training rows are cut in five, and each
+    part uses the averages of the other four. `groups` (for these rows) keeps a group in one part.
+    """
+    x, _ = apply_prep(df, state, mask)
+    if not any(s["kind"] == "target" for s in state):
+        return x
+    rng, n, j = np.random.default_rng([seed, 5]), x.shape[0], 0
+    if groups is None:
+        part = rng.permutation(n) % 5
+    else:
+        names, code = np.unique(groups.cast(pl.String).fill_null("").to_numpy(), return_inverse=True)
+        part = (rng.permutation(len(names)) % 5)[code]
+    keep_rows = None if mask is None else pl.Series(mask)
+    for s in state:
+        width = len(prep_names([s]))
+        if s["kind"] == "target":
+            column = df[s["name"]] if keep_rows is None else df[s["name"]].filter(keep_rows)
+            code = _label_codes(column, s["levels"])
+            values = _honest_averages(code, y, part, len(s["levels"]), classes)
+            x[:, j : j + width] = (values - np.array(s["center"])) / np.array(s["spread"])
+        j += width
+    return x
 
 
 # ---------------------------------------------------------------- models
@@ -980,7 +1609,7 @@ def fit_model(
     categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes"]
     several = {"num_class": classes} if classes > 1 else {}
     if name == "random_forest":
-        return _fit_forest(params, classify, x, y, categorical, seed, threads, classes)
+        return _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes)
     if name == "lightgbm":
         import lightgbm as lgb
 
@@ -1016,7 +1645,7 @@ def _class_weights(estimator: Any) -> tuple[np.ndarray, np.ndarray]:
     return weights, start
 
 
-def _fit_forest(params, classify, x, y, categorical, seed, threads, classes):
+def _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes):
     """A random forest grown by LightGBM. Each tree sees its own rows, each split its own columns.
 
     For a chance, the trees average zeros and ones: the share of each leaf, as in a classic forest. With
@@ -1057,7 +1686,7 @@ def _fit_forest(params, classify, x, y, categorical, seed, threads, classes):
         gain += booster.feature_importance("gain")
     prior = [float(t.mean()) for t in targets] if classify else None
     return {
-        "kind": "forest",
+        "kind": "random_forest",
         "texts": texts,
         "trees": trees,
         "prior": prior,
@@ -1066,7 +1695,7 @@ def _fit_forest(params, classify, x, y, categorical, seed, threads, classes):
     }
 
 
-def _standard(y: np.ndarray) -> tuple[float, float]:
+def _middle(y: np.ndarray) -> tuple[float, float]:
     return float(np.mean(y)), float(np.std(y)) or 1.0
 
 
@@ -1088,7 +1717,7 @@ def _fit_svm(params, classify, x, y, seed, classes, inner):
         )
     wide = float(x.var()) * x.shape[1]
     gamma = float(params["gamma"]) if params["gamma"] != "scale" else 1 / wide if wide > 0 else 1.0
-    center, spread = (0.0, 1.0) if classify else _standard(y)
+    center, spread = (0.0, 1.0) if classify else _middle(y)
     targets = [(y == c).astype(float) for c in range(classes)] if classes > 1 else [(y - center) / spread]
     slow = False
 
@@ -1159,7 +1788,7 @@ def _fit_network(params, classify, x, y, seed, classes, inner):
     """
     from sklearn.neural_network import MLPClassifier, MLPRegressor
 
-    center, spread = (0.0, 1.0) if classify else _standard(y)
+    center, spread = (0.0, 1.0) if classify else _middle(y)
     target = y.astype(int) if classify else (y - center) / spread
     labels = np.arange(max(classes, 2))
     rounds, patience = int(params["max_epochs"]), 15
@@ -1407,7 +2036,7 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1, forest: bool
 
 def load_boosters(model: dict, features: int) -> list[Any]:
     """The LightGBM or XGBoost models inside a model, read once and then kept. Only a forest has several."""
-    classes, forest = len(model.get("seen", [0])), model["kind"] == "forest"
+    classes, forest = len(model.get("seen", [0])), model["kind"] == "random_forest"
     texts = model["texts"] if forest else [model["text"]]
     if len(texts) != (classes if forest else 1):
         raise PipelineError("The forest does not fit the classes of this pipeline.", "integrity")
@@ -1525,7 +2154,7 @@ def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
         return _predict_kernel(model, x)
     if kind == "network":
         return _predict_network(model, x)
-    if kind == "forest":
+    if kind == "random_forest":
         return _predict_forest(model, x)
     booster = load_booster(model, x.shape[1])
     if kind == "lightgbm":
@@ -1581,7 +2210,7 @@ def inner_folds(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int) -
     )
 
 
-def _fit_part(df: pl.DataFrame, spec: dict, mask: np.ndarray | None) -> dict:
+def _fit_part(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, state: list[dict] | None = None) -> dict:
     """Preparation and model, learned from the training rows."""
     target = df[spec["target"]] if mask is None else df[spec["target"]].filter(pl.Series(mask))
     y = encode_target(target, spec)
@@ -1589,20 +2218,28 @@ def _fit_part(df: pl.DataFrame, spec: dict, mask: np.ndarray | None) -> dict:
         raise PipelineError("The training rows contain only one class.")
     if spec["model"] == "stack":
         return _fit_stack(df, spec, mask, y)
-    state = fit_prep(df, spec["features"], spec["prep"], spec["model"], mask)
-    x, _ = apply_prep(df, state, mask)
-    settings = (spec["model"], spec["task"], spec["params"], x)
+    classes, seen, outcomes = 1, None, None
+    if is_multiclass(spec):
+        # A group or time split can keep a class out of the training rows. The model learns the others.
+        seen, y = np.unique(y, return_inverse=True)
+        classes, outcomes = len(seen), [spec["classes"][int(c)] for c in seen]
+    if state is None:
+        prep = {} if spec["model"] == "baseline" else spec["prep"]
+        options = {"classes": classes, "outcomes": outcomes, "seed": spec["seed"], "threads": spec["threads"]}
+        state = fit_prep(df, spec["features"], prep, spec["model"], mask, y, **options)
+    groups = (spec.get("split") or {}).get("group")
+    groups = df[groups] if groups in df.columns else None
+    if groups is not None and mask is not None:
+        groups = groups.filter(pl.Series(mask))
+    x = training_matrix(df, state, mask, y, classes=classes, groups=groups, seed=spec["seed"])
 
     def inner(k: int) -> list:
         return inner_folds(df, spec, mask, k)
 
-    if is_multiclass(spec):
-        # A group or time split can keep a class out of the training rows. The model learns the others.
-        seen, y = np.unique(y, return_inverse=True)
-        model = fit_model(*settings, y, state, spec["seed"], spec["threads"], len(seen), inner)
+    settings = (spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
+    model = fit_model(*settings, classes, inner)
+    if seen is not None:
         model["seen"] = seen.astype(int).tolist()
-    else:
-        model = fit_model(*settings, y, state, spec["seed"], spec["threads"], inner=inner)
     if spec["model"] in ("svm", "neural_network") and not {**DEFAULT_PREP, **spec["prep"]}["scale"]:
         model["notes"].append("The numbers were not scaled. This kind of model usually needs scaling.")
     return {"prep": state, "model": model}
@@ -1678,9 +2315,16 @@ def _shares(answers: np.ndarray, y: np.ndarray, spec: dict) -> np.ndarray:
     return shares / shares.sum()
 
 
-def fit_pipeline(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> dict:
-    """Fit preparation and model on the training rows. `spec` is a plain dict, stored with the run."""
-    return {"format": FORMAT, "spec": spec, **_fit_part(df, spec, mask)}
+def fit_pipeline(
+    df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None, state: list[dict] | None = None
+) -> dict:
+    """Fit preparation and model on the training rows. `spec` is a plain dict, stored with the run.
+
+    `state` is a preparation already learned from the same rows with the same settings, to save time.
+    """
+    if spec["task"] in PATTERN_TASKS:
+        return fit_patterns(df, spec, mask)
+    return {"format": FORMAT, "spec": spec, **_fit_part(df, spec, mask, state)}
 
 
 def _answer(part: dict, spec: dict, df: pl.DataFrame, mask: np.ndarray | None = None):
@@ -1704,7 +2348,11 @@ def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = N
     """Predicted probability of the positive class, or predicted value. Also reports unseen labels.
 
     With three or more classes: a table with one probability per class, in the order of `classes`.
+    Without a target: how well each row fits each group, or how unusual each row is.
     """
+    if fitted["spec"]["task"] in PATTERN_TASKS:
+        x, unseen = apply_prep(df, fitted["prep"], mask)
+        return predict_patterns(fitted["model"], x), unseen
     values, unseen = _answer(fitted, fitted["spec"], df, mask)
     return decode(values, fitted["spec"]), unseen
 
@@ -1783,18 +2431,21 @@ HIGHER_IS_BETTER = {
 }
 
 
-def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None, on_member=None):
+def cross_validate(df: pl.DataFrame, spec: dict, on_fold=None, learned: dict | None = None, on_member=None):
     """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit.
 
+    `learned` collects the preparation of each fold. Pass it again to try other model settings faster.
     For a stack, `on_member(fold, number, rows, share, predictions)` also gets what each member said.
     """
+    learned = {} if learned is None else learned
     masks = fold_masks(df[FOLD].to_numpy(), spec["split"])
     raw_target = df[spec["target"]]
     actual = encode_target(raw_target, {**spec, "log_target": False})
     oof = np.full((df.height, len(spec["classes"])) if is_multiclass(spec) else df.height, np.nan)
     scores, fitted = [], None
     for number, (train, valid) in enumerate(masks):
-        fitted = fit_pipeline(df, spec, train)
+        fitted = fit_pipeline(df, spec, train, learned.get(number))
+        learned[number] = fitted["prep"]
         oof[valid], _ = predict_pipeline(fitted, df, valid)
         scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"]))
         if on_member:
@@ -1825,7 +2476,9 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
     target, columns = spec["target"], []
     if spec.get("id"):
         columns.append(df[spec["id"]])
-    if spec["task"] == "classification":
+    if spec["task"] in PATTERN_TASKS:
+        columns += _pattern_columns(values, spec, output)
+    elif spec["task"] == "classification":
         label = predicted_labels(values, spec)
         if spec["target_type"] == "integer":
             label = label.cast(pl.Int64)
@@ -1896,3 +2549,290 @@ def summarize(scores: list[dict[str, float]]) -> dict[str, dict[str, float]]:
                 "sd": float(np.std(values, ddof=1)) if len(values) > 1 else 0.0,
             }
     return out
+
+
+# ---------------------------------------------------------------- patterns: no target to predict
+
+PATTERN_TASKS = {"clustering": "groups of similar rows", "anomaly": "unusual rows"}
+PATTERNS: dict[str, dict] = {
+    "kmeans": {
+        "label": "Groups around a centre (k-means)",
+        "task": "clustering",
+        "params": {"groups": None},
+        "measure": "group_distance",
+    },
+    "gaussian_mixture": {
+        "label": "Overlapping groups (Gaussian mixture)",
+        "task": "clustering",
+        "params": {"groups": None},
+        "measure": "group_probability",
+    },
+    "distance": {
+        "label": "Far from the average row (Mahalanobis distance)",
+        "task": "anomaly",
+        "params": {},
+        "measure": "score",
+    },
+    "isolation_forest": {
+        "label": "Easy to separate from the rest (isolation forest)",
+        "task": "anomaly",
+        "params": {"trees": 200, "rows_per_tree": 256},
+        "measure": "score",
+    },
+}
+MAX_GROUPS = 50
+FIT_ROWS = 200_000  # groups and distances are learned from at most this many rows; every row gets an answer
+CHECK_ROWS = 5_000  # the silhouette compares every pair of rows
+CHECK_ROWS_ANOMALY = 50_000
+WIDE = 300  # matrix columns; the size of these models grows with the square of it
+BLOCK = 65_536
+
+
+def check_pattern(name: str, task: str, params: dict) -> dict:
+    """Fill in defaults and reject unknown methods and settings."""
+    allowed = [k for k, m in PATTERNS.items() if m["task"] == task]
+    if name not in allowed:
+        raise PipelineError(
+            f"Method '{name}' does not find {PATTERN_TASKS[task]}. Use one of: {', '.join(allowed)}."
+        )
+    defaults = PATTERNS[name]["params"]
+    if unknown := set(params) - set(defaults):
+        raise PipelineError(
+            f"{PATTERNS[name]['label']} has no setting {', '.join(sorted(unknown))}. "
+            f"Settings: {', '.join(defaults) or 'none'}."
+        )
+    params = {**defaults, **params}
+    limits = {"groups": (2, MAX_GROUPS), "trees": (10, 2000), "rows_per_tree": (16, 65_536)}
+    for key, value in params.items():
+        low, high = limits[key]
+        if key == "groups" and value is None:  # chosen from the data before the fit
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise PipelineError(f"{key} must be a whole number from {low:,} to {high:,}.")
+    return params
+
+
+def some_rows(n: int, limit: int, seed: int) -> np.ndarray:
+    """At most `limit` row positions, in order. The same ones each time for one seed."""
+    if n <= limit:
+        return np.arange(n)
+    return np.sort(np.random.default_rng(seed).choice(n, limit, replace=False))
+
+
+def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> dict:
+    """Learn preparation and groups, or what a usual row looks like. No target is involved."""
+    state = fit_prep(df, spec["features"], spec["prep"], spec["model"], mask)
+    x, _ = apply_prep(df, state, mask)
+    if x.shape[1] == 0 or not np.any(np.ptp(x, axis=0) > 0):
+        raise PipelineError("Every row has the same values in these columns, so there is nothing to find.")
+    params = check_pattern(spec["model"], spec["task"], spec["params"])
+    if spec["model"] in ("gaussian_mixture", "distance") and x.shape[1] > WIDE:
+        raise PipelineError(
+            f"These inputs become {x.shape[1]:,} columns after encoding; this method takes at most {WIDE}. "
+            "Leave out columns with many labels, or use k-means or an isolation forest."
+        )
+    model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"])
+    if spec["task"] == "clustering":
+        return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
+    share = float(spec["share"])
+    if not 0 < share < 0.5:
+        raise PipelineError("The share of unusual rows must be above 0 and below 0.5.")
+    scores = predict_patterns(model, x)
+    count = min(max(1, round(len(scores) * share)), len(scores))
+    threshold = float(np.partition(scores, len(scores) - count)[len(scores) - count])
+    spec = {**spec, "params": params, "threshold": threshold}
+    return {"format": FORMAT, "spec": spec, "prep": state, "model": model}
+
+
+def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int) -> dict:
+    from threadpoolctl import threadpool_limits
+
+    with threadpool_limits(threads), warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        if name == "isolation_forest":
+            return _fit_forest(params, x, seed)
+        rows = x[some_rows(len(x), FIT_ROWS, seed)].astype(np.float64)
+        if name == "distance":
+            from sklearn.covariance import LedoitWolf
+
+            found = LedoitWolf().fit(rows)
+            whiten = np.linalg.inv(np.linalg.cholesky(found.covariance_)).T
+            return {
+                "kind": "distance",
+                "center": found.location_.tolist(),
+                "whiten": whiten.tolist(),
+                "notes": [],
+            }
+        k = params["groups"]
+        if k is None:
+            raise PipelineError("Choose the number of groups.")
+        different = len(np.unique(rows, axis=0)) if len(rows) <= 100_000 else k
+        if different < k:
+            raise PipelineError(f"There are only {different} different rows, too few for {k} groups.")
+        if name == "kmeans":
+            from sklearn.cluster import KMeans
+
+            found = KMeans(k, n_init=10, random_state=seed).fit(rows)
+            order = np.argsort(
+                -np.bincount(found.labels_, minlength=k), kind="stable"
+            )  # group 1 is the largest
+            return {"kind": "centers", "centers": found.cluster_centers_[order].tolist(), "notes": []}
+        from sklearn.mixture import GaussianMixture
+
+        # The added variance keeps a group from closing in on a yes/no column that never varies inside it.
+        found = GaussianMixture(k, reg_covar=0.01, n_init=3, max_iter=300, random_state=seed).fit(rows)
+        order = np.argsort(-np.bincount(found.predict(rows), minlength=k), kind="stable")
+        late = any("converge" in str(w.message) for w in caught)
+        return {
+            "kind": "mixture",
+            "weights": found.weights_[order].tolist(),
+            "centers": found.means_[order].tolist(),
+            "whiten": found.precisions_cholesky_[order].tolist(),
+            "bic": float(found.bic(rows)),
+            "notes": ["The groups did not fully settle. Try fewer groups."] if late else [],
+        }
+
+
+def _path_length(rows: np.ndarray) -> np.ndarray:
+    """Average number of splits needed to separate one of `rows` random rows."""
+    rows = np.asarray(rows, dtype=np.float64)
+    many = np.maximum(rows, 3)
+    usual = 2 * (np.log(many - 1) + np.euler_gamma) - 2 * (many - 1) / many
+    return np.where(rows <= 1, 0.0, np.where(rows <= 2, 1.0, usual))
+
+
+def _fit_forest(params: dict, x: np.ndarray, seed: int) -> dict:
+    from sklearn.ensemble import IsolationForest
+
+    size = min(params["rows_per_tree"], len(x))
+    forest = IsolationForest(n_estimators=params["trees"], max_samples=size, random_state=seed).fit(x)
+    trees, steps = [], 0
+    for estimator in forest.estimators_:
+        tree = estimator.tree_
+        leaf, own = tree.children_left < 0, np.arange(tree.node_count)
+        depth = np.zeros(tree.node_count)
+        for node in np.flatnonzero(~leaf):  # parents come before their children
+            depth[[tree.children_left[node], tree.children_right[node]]] = depth[node] + 1
+        steps = max(steps, int(depth.max()))
+        trees.append(
+            {  # a leaf points to itself, so a row can take the same number of steps in every tree
+                "feature": np.where(leaf, 0, tree.feature).tolist(),
+                "threshold": np.where(leaf, 0.0, tree.threshold).tolist(),
+                "left": np.where(leaf, own, tree.children_left).tolist(),
+                "right": np.where(leaf, own, tree.children_right).tolist(),
+                "length": (depth + _path_length(tree.n_node_samples)).tolist(),
+            }
+        )
+    return {"kind": "forest", "trees": trees, "steps": steps, "usual": float(_path_length(size)), "notes": []}
+
+
+def predict_patterns(model: dict, x: np.ndarray) -> np.ndarray:
+    """For groups: a table with one number per group, the highest where the row belongs. That is the
+    probability of the group, or minus the distance to its centre. For unusual rows: a score, higher is
+    more unusual. A row gets the same answer alone or in a batch of millions."""
+    parts = [_predict_block(model, x[i : i + BLOCK]) for i in range(0, max(len(x), 1), BLOCK)]
+    return np.concatenate(parts)
+
+
+def _predict_block(model: dict, x: np.ndarray) -> np.ndarray:
+    if model["kind"] == "forest":
+        return _forest_scores(model, x)
+    x = x.astype(np.float64)
+    if model["kind"] == "distance":
+        return np.sqrt(_squares(x, model["center"], model["whiten"]))
+    if model["kind"] == "centers":
+        return -np.sqrt(np.column_stack([_squares(x, c, None) for c in model["centers"]]))
+    logs = []
+    for weight, center, whiten in zip(model["weights"], model["centers"], model["whiten"], strict=True):
+        spread = float(np.sum(np.log(np.diag(whiten)))) - 0.5 * len(center) * math.log(2 * math.pi)
+        logs.append(math.log(max(weight, 1e-300)) + spread - 0.5 * _squares(x, center, whiten))
+    logs = np.column_stack(logs)
+    odds = np.exp(logs - logs.max(axis=1, keepdims=True))
+    return odds / odds.sum(axis=1, keepdims=True)
+
+
+def _squares(x: np.ndarray, center: list, whiten: list | None) -> np.ndarray:
+    """Squared distance to a centre. Column by column, because matrix products depend on the batch size."""
+    total = np.zeros(len(x))
+    if whiten is None:
+        for j, middle in enumerate(center):
+            total += (x[:, j] - middle) ** 2
+        return total
+    for j in range(len(center)):  # `whiten` is upper triangular
+        part = np.zeros(len(x))
+        for i in range(j + 1):
+            if whiten[i][j]:
+                part += (x[:, i] - center[i]) * whiten[i][j]
+        total += part**2
+    return total
+
+
+def _forest_scores(model: dict, x: np.ndarray) -> np.ndarray:
+    x, rows, total = x.astype(np.float32), np.arange(len(x)), np.zeros(len(x))
+    if not 0 <= model["steps"] <= 64:
+        raise PipelineError("The model file is damaged.", "integrity")
+    try:
+        for tree in model["trees"]:
+            feature, threshold = np.array(tree["feature"]), np.array(tree["threshold"])
+            left, right, node = (
+                np.array(tree["left"]),
+                np.array(tree["right"]),
+                np.zeros(len(x), dtype=np.int64),
+            )
+            for _ in range(model["steps"]):
+                node = np.where(x[rows, feature[node]] <= threshold[node], left[node], right[node])
+            total += np.array(tree["length"])[node]
+    except IndexError as error:
+        raise PipelineError("The model file is damaged.", "integrity") from error
+    return 2.0 ** (-total / (len(model["trees"]) * max(model["usual"], 1e-12)))
+
+
+def group_numbers(values: np.ndarray) -> np.ndarray:
+    """The group of each row, counted from 1."""
+    return values.argmax(axis=1) + 1
+
+
+def _pattern_columns(values: np.ndarray, spec: dict, output: str) -> list[pl.Series]:
+    """`label`: the group, or yes/no. `probability`: the number behind it. `both`: the two together."""
+    name, measure = spec["target"], PATTERNS[spec["model"]]["measure"]
+    if spec["task"] == "clustering":
+        answer, number = group_numbers(values), np.abs(values.max(axis=1))
+    else:
+        answer, number = values >= spec["threshold"], values
+        measure = f"{name}_{measure}"
+    found = {"label": pl.Series(name, answer), "probability": pl.Series(measure, number)}
+    return list(found.values()) if output == "both" else [found[output]]
+
+
+def check_patterns(df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, repeats: int = 5) -> list[dict]:
+    """How much the answer depends on which rows were seen: learn again from random halves of the rows.
+
+    `stability` compares both answers for the same rows. For groups it is the adjusted Rand index: 1 is the
+    same grouping, 0 is chance. For unusual rows it is the share of flagged rows that both flag.
+    `silhouette` says how much closer rows are to their own group than to the next one, from -1 to 1.
+    """
+    from sklearn.metrics import adjusted_rand_score, silhouette_score
+
+    groups, seed, n = spec["task"] == "clustering", spec["seed"], df.height
+    sample = df[some_rows(n, CHECK_ROWS if groups else CHECK_ROWS_ANOMALY, seed)]
+    x, _ = apply_prep(sample, fitted["prep"])
+    usual = predict_patterns(fitted["model"], x)
+    rounds = []
+    for number in range(repeats):
+        rng = np.random.default_rng([seed, number])
+        half = np.zeros(n, dtype=bool)
+        half[rng.choice(n, min(n // 2, FIT_ROWS), replace=False)] = True
+        again, _ = predict_pipeline(fit_patterns(df, {**spec, "seed": seed + number + 1}, half), sample)
+        if groups:
+            first, second = group_numbers(usual), group_numbers(again)
+            scores = {"stability": float(adjusted_rand_score(first, second))}
+            several = 1 < len(np.unique(second)) < len(second)
+            scores["silhouette"] = float(silhouette_score(x, second)) if several else 0.0
+        else:
+            count = max(1, round(len(usual) * spec["share"]))
+            first, second = (set(np.argsort(-v, kind="stable")[:count].tolist()) for v in (usual, again))
+            scores = {"stability": len(first & second) / len(first | second)}
+        rounds.append(scores)
+        if on_round:
+            on_round(number + 1, repeats)
+    return rounds

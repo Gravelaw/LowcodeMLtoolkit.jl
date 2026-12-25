@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import Project, __version__
-from .portable import MODELS, STRATEGIES, PipelineError
+from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .project import TASKS, Store
 
 EXIT = {
@@ -34,6 +34,18 @@ def _value(text: str) -> Any:
         return json.loads(text)
     except json.JSONDecodeError:
         return text
+
+
+def _prep(args: argparse.Namespace) -> dict:
+    """`--prep bins=5` for every column, `--prep age:bins=5` for one, on top of `--auto-prep`."""
+    prep: dict = dict(AUTO_PREP) if args.auto_prep else {}
+    for key, text in args.prep:
+        column, colon, name = key.rpartition(":")
+        if colon:
+            prep.setdefault("columns", {}).setdefault(column, {})[name] = _value(text)
+        else:
+            prep[name] = _value(text)
+    return prep
 
 
 def _pair(text: str) -> tuple[str, str]:
@@ -124,11 +136,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--positive", help="with two classes: the one to predict the probability of")
 
+    p = command("prepare", "Show what preparation settings would do to each column, without training")
+    p.add_argument("model", choices=[m for m in MODELS if m != "baseline"])
+    p.add_argument(
+        "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
+    )
+    p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
+    p.add_argument("--feature", action="append", default=None, dest="features")
+
     p = command("train", "Train a model, or search a grid with --grid")
     p.add_argument("model", choices=MODELS)
     p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
     p.add_argument("--grid", action="append", default=[], type=_pair, metavar="name=v1,v2")
-    p.add_argument("--prep", action="append", default=[], type=_pair, metavar="name=value")
+    p.add_argument(
+        "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
+    )
+    p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--feature", action="append", default=None, dest="features")
     p.add_argument("--metric")
     p.add_argument("--log-target", action="store_true")
@@ -136,6 +159,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
     p.add_argument("--label", default="")
+
+    for name, task, text in (
+        ("groups", "clustering", "Put similar rows together. No target is needed"),
+        ("unusual", "anomaly", "Find the most unusual rows. No target is needed"),
+    ):
+        p = command(name, text)
+        p.add_argument("table")
+        methods = [k for k, m in PATTERNS.items() if m["task"] == task]
+        p.add_argument("--method", choices=methods, default=methods[0])
+        if name == "groups":
+            p.add_argument("--groups", type=int, help="how many (default: 2 to 10 are tried)")
+        else:
+            p.add_argument("--share", type=float, default=0.01, help="share of rows to flag (default: 0.01)")
+            p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
+        p.add_argument("--prep", action="append", default=[], type=_pair, metavar="name=value")
+        p.add_argument("--feature", action="append", default=None, dest="features")
+        p.add_argument("--seed", type=int, default=42)
+        p.add_argument("--threads", type=int)
+        p.add_argument("--label", default="")
+        p.add_argument("--save", metavar="NAME", help="also keep the rows with their answer as a table")
 
     command("runs", "List training runs")
     p = command("compare", "Compare runs fold by fold")
@@ -354,6 +397,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "split":
         options = {k: getattr(args, k) for k in ("folds", "test_size", "seed", "positive")}
         return project.split(args.table, args.strategy, **options), 0
+    if name == "prepare":
+        return project.preview_prep(args.model, _prep(args), features=args.features), 0
     if name == "train":
         grid = {k: [_value(v) for v in text.split(",")] for k, text in args.grid}
         result = training.train(
@@ -361,7 +406,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             args.model,
             params={k: _value(v) for k, v in args.param},
             grid=grid or None,
-            prep={k: _value(v) for k, v in args.prep},
+            prep=_prep(args),
             features=args.features,
             metric=args.metric,
             log_target=args.log_target,
@@ -371,6 +416,18 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             label=args.label,
             progress=lambda stage, share=None: print(stage, file=sys.stderr),
         )
+        return result, 0
+    if name in ("groups", "unusual"):
+        options = {k: getattr(args, k) for k in ("method", "features", "seed", "threads", "label")}
+        options["prep"] = {k: _value(v) for k, v in args.prep}
+        options["progress"] = lambda stage, share=None: print(stage, file=sys.stderr)
+        if name == "groups":
+            result = project.find_groups(args.table, args.groups, **options)
+        else:
+            params = {k: _value(v) for k, v in args.param}
+            result = project.find_unusual(args.table, args.share, params=params, **options)
+        if args.save:
+            result["saved"] = project.save_result(result, args.save)
         return result, 0
     if name == "runs":
         return project.runs(), 0
@@ -521,6 +578,16 @@ def show(result: Any) -> str:
         scores = ", ".join(f"{k} {v['mean']:.4g} ± {v['sd']:.2g}" for k, v in result["summary"].items())
         notes = [f"note: {n}" for n in result["notes"]]
         return "\n".join([f"Run {result['id']} · {result['label']} · {result['seconds']} s", scores, *notes])
+    if "result" in result and "summary" in result:
+        return show_pattern(result)
+    if "reasons" in result and "threshold" in result:
+        verdict = "unusual" if result["unusual"] else "not flagged"
+        head = f"Row {result['row']}: score {result['score']:.4g}, {verdict} (from {result['threshold']:.4g})"
+        lines = [
+            f"  {r['contribution']:+10.4g}  {r['column']} = {short(r['value'])} (usual: {short(r['usual'])})"
+            for r in result["reasons"]
+        ]
+        return "\n".join([head, "How much the score falls when one column gets its usual value:", *lines])
     if "contributions" in result:
         what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
         lines = [
@@ -564,6 +631,16 @@ def show(result: Any) -> str:
         return "\n".join(
             [f"Average {what} for each {result['column']}, over {result['rows']:,} rows", *lines]
         )
+    if "matrix_columns" in result:
+        lines = [f"  {c['column']:24} {c['did']}" for c in result["columns"]]
+        lines += [f"  {p['name']:24} added, strength {p['strength']:.2f}" for p in result["products"]]
+        lines += [
+            f"  {c['name']:24} {c['share']:.1%} of the variation, mostly "
+            + ", ".join(w["column"] for w in c["weights"][:3])
+            for c in result["components"]
+        ]
+        head = f"{len(result['columns'])} inputs become {result['matrix_columns']} columns for the model"
+        return "\n".join([head, *lines, *(f"note: {n}" for n in result["notes"])])
     if "columns" in result and "warnings" in result and "total" in result:
         lines = [f"{result['note']}"]
         lines += [
@@ -603,6 +680,33 @@ def show(result: Any) -> str:
         for k, v in result.items()
         if k not in ("options", "dialect")
     )
+
+
+def short(value: Any) -> str:
+    return f"{value:.4g}" if isinstance(value, float) else str(value)
+
+
+def show_pattern(run: dict) -> str:
+    """Groups with what sets them apart, or the most unusual rows with their reasons."""
+    found = run["result"]
+    scores = ", ".join(f"{k} {v['mean']:.2f}" for k, v in run["summary"].items())
+    lines = [f"Run {run['id']} · {run['label']} · {run['rows']:,} rows · {scores}"]
+    if run["task"] == "clustering":
+        lines += [
+            f"  Group {g['group']}: {g['rows']:,} row{'s' if g['rows'] != 1 else ''} ({g['share']:.0%}). {'; '.join(g['traits']) or 'Close to the average row'}"
+            for g in found["groups"]
+        ]
+    else:
+        lines.append(f"{found['flagged']:,} rows flagged. The most unusual ones:")
+        for r in found["top"][:10]:
+            why = "; ".join(
+                f"{x['column']} = {short(x['value'])} (usual: {short(x['usual'])})" for x in r["reasons"]
+            )
+            which = f"row {r['row']}" if r["id"] is None else f"{run['spec']['id']} {r['id']}"
+            lines.append(f"  {r['score']:.3f}  {which}: {why or 'unusual only as a combination'}")
+    if "saved" in run:
+        lines.append(f"Kept as table '{run['saved']['table']}'.")
+    return "\n".join([*lines, *(f"note: {n}" for n in run["notes"])])
 
 
 def show_clustermap(result: dict) -> str:
