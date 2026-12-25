@@ -161,6 +161,14 @@ Write a column name with spaces as `[Total due]`.
 
 **Without a formula.** In the browser, open the Data page and press "Clean this table…". It lists what was found, and has a form for every common fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save. Every fix is a step in the panel on the left, where you can remove it again. The file itself never changes.
 
+**Blanks.** The same dialog draws which rows are blank in which columns, and sorts the columns into mostly, partly and hardly blank. Columns that are blank in the same rows are one line, and so are numbered columns such as `visit_1` to `visit_40`. "What to do…" offers, per line, to leave the blanks, to choose how models fill them, to add one yes/no column that marks them, not to use the columns, to remove the rows, or as a last resort to type a value. It says how many rows would go before you choose.
+
+**Fill blanks by statistics.** `p.suggest_fills("passengers")`, or `ithax-ml fills passengers`, says for each column how a model should fill it, and why. It hides one known value in five, guesses it with the average, the middle value and an estimate from the other columns, and compares the errors. The estimate is taken when it misses by at least 10% less than the average. Otherwise a long tail gets the middle value and an even spread the average. Columns with two values get the most common one, and labels keep "missing" as an answer of their own. A column that is mostly blank is not estimated. Ids and the target are never filled.
+
+The table keeps its blanks. `p.prep("passengers", {"numeric_missing": "auto"})` applies the suggestions to new models: each run learns the values again from its own training rows. Tree models get the blanks as they are. In the browser: "Clean this table…", "Fill blanks by statistics…", which also draws the values before and after. The `fill` step, which puts one typed value in the table, is for blanks whose meaning you know.
+
+**Choosing among many columns.** Wherever you choose several columns, there is a search, numbered columns can be ticked as a whole, and what you chose stays in view above the list.
+
 Filling with an average, scaling (standardizing) and encoding are not steps, because they learn from many rows. They are under "4 Prepare for models" on the same page, and learn from the training rows only.
 
 **Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. To remove a table, point at it in the menu and press the bin beside its name, or use "Details…" on the Data page. You see what used it before you confirm. Removing a table keeps its files, because runs may need them. *Disk space* in the menu lists what no table uses any more.
@@ -234,9 +242,11 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `groups` | 0, or 2 to 50 | puts similar rows together and tells the model which group a row is in |
 | `unusual` | yes or no | tells the model how unusual the whole row is compared with the training rows |
 | `pca` | a share or a number | mixes the numbers into fewer components |
-| `numeric_missing`, `missing_flag`, `scale`, `max_categories`, `max_words` | | filling, marking, scaling, and how many labels and words to keep |
+| `numeric_missing` | `median`, `mean`, `common`, `zero`, `estimate`, `auto`, `keep` | fills blank numbers. `estimate` works out a likely value from up to 10 other columns. `auto` decides per column, see below. `keep` leaves them, for tree models only |
+| `label_missing` | `own`, `common` | a blank label counts as an answer of its own, or as the most common label |
+| `missing_flag`, `scale`, `max_categories`, `max_words` | | marking blanks, scaling, and how many labels and words to keep |
 
-`outliers`, `transform`, `bins`, `categories`, `text` and `numeric_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+`outliers`, `transform`, `bins`, `categories`, `text`, `numeric_missing` and `label_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
 
 **Keep the preparation with the table.** `p.prep("passengers", "auto")` stores the settings, and every new run that brings none of its own uses them. In the browser: Data page, "4 Prepare for models". `p.prep("passengers", None)` goes back to the standard ones, and `prep={}` uses the standard ones for one run.
 
@@ -551,10 +561,15 @@ On the command line, `--on nfl_id` or `--on nfl_id=player` sets the match, `--me
 Several kinds of tables work there too: `ithax-ml combine players plays games` finds a link for each. To set each link yourself, use Python:
 
 ```python
-p.combine("players", [], save="wide", links=[
-    {"tables": ["plays"], "on": [["nfl_id", "nfl_id"]], "repeats": "summary"},
-    {"tables": ["games"], "to": "plays", "on": [["game_id", "game_id"]]},
-])
+p.combine(
+    "players",
+    [],
+    save="wide",
+    links=[
+        {"tables": ["plays"], "on": [["nfl_id", "nfl_id"]], "repeats": "summary"},
+        {"tables": ["games"], "to": "plays", "on": [["game_id", "game_id"]]},
+    ],
+)
 ```
 
 The query behind it is under "For experts: the SQL behind this". Use it as a start for your own.

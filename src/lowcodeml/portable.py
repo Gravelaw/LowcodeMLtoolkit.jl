@@ -714,7 +714,9 @@ def fold_masks(folds: np.ndarray, split: dict) -> list[tuple[np.ndarray, np.ndar
 # ---------------------------------------------------------------- preparation (learned from training rows)
 
 DEFAULT_PREP = {
-    "numeric_missing": "median",  # median | mean | zero | keep (trees only)
+    # median | mean | common | zero | estimate (from the other columns) | auto | keep (trees only)
+    "numeric_missing": "median",
+    "label_missing": "own",  # own: a blank is an answer of its own | common: the most common label
     "missing_flag": True,  # add a 0/1 column where training values were missing
     "scale": True,  # standardize numbers; trees ignore this, SVMs and neural networks need it
     "max_categories": 50,  # rarer labels are grouped as "(other)"
@@ -733,6 +735,7 @@ DEFAULT_PREP = {
 }
 # What "do it for me" means. Every part decides per column, from the training rows.
 AUTO_PREP = {
+    "numeric_missing": "auto",
     "outliers": "far",
     "transform": "auto",
     "categories": "auto",
@@ -740,20 +743,24 @@ AUTO_PREP = {
     "select": "auto",
 }
 PREP_CHOICES = {
-    "numeric_missing": ("median", "mean", "zero", "keep"),
+    "numeric_missing": ("median", "mean", "common", "zero", "estimate", "auto", "keep"),
+    "label_missing": ("own", "common"),
     "outliers": ("keep", "iqr", "far", "percentile"),
     "transform": ("none", "auto", "power"),
     "categories": ("labels", "target", "auto"),
     "text": ("auto", "words", "labels"),
 }
 PREP_LIMITS = {"max_categories": (1, 10_000), "max_words": (1, 5000), "interactions": (0, 50)}
-COLUMN_PREP = ("numeric_missing", "outliers", "transform", "bins", "categories", "text")
+COLUMN_PREP = ("numeric_missing", "label_missing", "outliers", "transform", "bins", "categories", "text")
 OTHER, MISSING = "(other)", "(missing)"
 TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes and need no scaling
 MANY_LABELS = 20
 SMOOTHING = 10  # a label needs this many rows before its own average counts as much as the overall one
 SEEN_ROWS = 200_000  # values that tell whether 32 bits are enough; LightGBM makes its steps from as many
 LEARN_ROWS = 20_000  # rows used to choose columns, products and components
+FILL_ROWS = 5_000  # rows from which one column learns to be estimated from the others
+FILL_FROM = 10  # and the most columns it is estimated from
+FILL_GAIN = 0.1  # an estimate must miss by this much less than the average, or it is not worth it
 
 
 def check_prep(prep: dict, features: list[str] | None = None) -> dict:
@@ -868,14 +875,152 @@ def _fit_power(values: np.ndarray, how: str, rng: np.random.Generator) -> dict |
     return power if better else None
 
 
-def _numbers(column: pl.Series, s: dict) -> np.ndarray:
-    """A number column with limits, fill value and curve applied, before scaling."""
+def _numbers(column: pl.Series, s: dict, read: Any = None) -> np.ndarray:
+    """A number column with limits, fill value and curve applied, before scaling. `read(name)` gives another
+    column of the same rows, for blanks that are estimated from those."""
     values = np.array(_as_float(column), dtype=np.float64)
     if s.get("clip"):
         values = np.clip(values, *s["clip"])
     if s["fill"] is not None:
-        values[column.is_null().to_numpy()] = s["fill"]
+        blank = column.is_null().to_numpy()
+        values[blank] = s["fill"]
+        if s.get("estimate") and blank.any():
+            values[blank] = _estimate(s["estimate"], read, np.flatnonzero(blank))
     return _bend(values, s["power"]) if s.get("power") else values
+
+
+def _estimate(e: dict, read: Any, at: np.ndarray) -> np.ndarray:
+    """The likely values of a column in the rows `at`, from other columns. A blank there says nothing."""
+    out = np.full(len(at), e["base"], dtype=np.float64)
+    for source in e["from"]:
+        column = read(source["name"])[at]
+        if "levels" in source:
+            out += np.array([0.0, 0.0, *source["weights"]])[_label_codes(column, source["levels"])]
+        else:
+            away = (np.array(_as_float(column), dtype=np.float64) - source["center"]) / source["spread"]
+            out += np.where(column.is_null().to_numpy(), 0.0, away) * source["weight"]
+    return np.clip(out, e["low"], e["high"])
+
+
+def plan_fills(df: pl.DataFrame, features: list[str], wanted: dict[str, str], tree: bool) -> dict[str, dict]:
+    """How to fill the blanks of number columns, learned from `df`, which must hold training rows only.
+
+    `wanted` maps a column to "auto" or "estimate". For each, the known values of one row in five are hidden and
+    guessed, by the average, the middle value and an estimate from the other columns. The answer holds `how`, the
+    typical miss of each way, and what the estimate is made of.
+    """
+    rng = np.random.default_rng(0)
+    if df.height > FILL_ROWS:
+        df = df[np.sort(rng.choice(df.height, FILL_ROWS, replace=False))]
+    hidden = rng.random(df.height) < 0.2
+    # One matrix for all columns: numbers in units of their spread and a column per common label; blanks are 0.
+    parts, places, known = [], [], []
+    for name in features if wanted else []:
+        column = df[name]
+        there = column.is_not_null().to_numpy()
+        if there.sum() < 10:
+            continue
+        if _is_numeric(column.dtype):
+            values = np.array(_as_float(column), dtype=np.float64)
+            center, spread = float(values[there].mean()), float(values[there].std())
+            if not spread > 0 or not np.isfinite(spread):
+                continue
+            parts.append(np.where(there, (values - center) / spread, 0.0)[:, None])
+            places.append({"name": name, "center": center, "spread": spread})
+        else:
+            counts = column.drop_nulls().cast(pl.String).value_counts(name="__rows")
+            levels = counts.filter(pl.col("__rows") >= 10).sort(["__rows", name], descending=[True, False])
+            if not 1 < levels.height <= MANY_LABELS:
+                continue
+            code = _label_codes(column, levels[name].to_list())
+            parts.append((code[:, None] == np.arange(2, levels.height + 2)).astype(np.float64))
+            places.append({"name": name, "levels": levels[name].to_list()})
+        known.append(there)
+    owner = np.repeat(np.arange(len(parts)), [p.shape[1] for p in parts]) if parts else np.zeros(0, int)
+    z = np.column_stack(parts) if parts else np.zeros((df.height, 0))
+    squares, known_in = z * z, np.array(known, dtype=np.float64).reshape(len(parts), df.height)
+
+    def learn(name: str, y: np.ndarray, rows: np.ndarray, blank: np.ndarray) -> dict | None:
+        """A ridge regression on the few columns that go best with this one."""
+        count = int(rows.sum())
+        middle, spread = float(y[rows].mean()), float(y[rows].std())
+        if count < 40 or not spread > 0:
+            return None
+        weight = rows.astype(np.float64)
+        mean = weight @ z / count
+        apart = np.sqrt(np.maximum(weight @ squares / count - mean**2, 1e-12))
+        away = np.where(rows, (y - middle) / spread, 0.0)
+        link = np.abs(away @ z / count) / apart
+        best = np.zeros(len(places))
+        np.maximum.at(best, owner, link)
+        # A column that is blank in the same rows has nothing to say there.
+        usable = known_in @ blank.astype(np.float64) >= 0.5 * max(int(blank.sum()), 1)
+        for i, place in enumerate(places):
+            if place["name"] == name or not usable[i]:
+                best[i] = 0.0
+        chosen = [
+            int(i) for i in np.argsort(-best, kind="stable")[:FILL_FROM] if best[i] > 3 / math.sqrt(count)
+        ]
+        if not chosen:
+            return None
+        cols = np.flatnonzero(np.isin(owner, chosen))
+        a = z[np.ix_(rows, cols)]
+        mean = a.mean(axis=0)
+        a = a - mean
+        gram = a.T @ a
+        gram[np.diag_indices_from(gram)] += 0.01 * count
+        w = np.linalg.solve(gram, a.T @ (y[rows] - middle))
+        found = [
+            {
+                "name": places[i]["name"],
+                "levels": places[i]["levels"],
+                "weights": w[owner[cols] == i].tolist(),
+            }
+            if "levels" in places[i]
+            else {**places[i], "weight": float(w[owner[cols] == i][0])}
+            for i in chosen
+        ]
+        low, high = float(y[rows].min()), float(y[rows].max())
+        return {"base": middle - float(mean @ w), "from": found, "low": low, "high": high}
+
+    out = {}
+    for name, how in wanted.items():
+        column = df[name]
+        there = column.is_not_null().to_numpy()
+        y, count = np.nan_to_num(np.array(_as_float(column), dtype=np.float64)), int(there.sum())
+        plan: dict = {"how": "median", "estimate": None, "miss": {}, "why": "few", "known": count}
+        out[name] = plan
+        if how == "auto" and tree:
+            plan.update(how="keep", why="tree")
+            continue
+        if count == 0:
+            continue
+        guess = learn(name, y, there, ~there)
+        train, check = there & ~hidden, there & hidden
+        if check.sum() >= 10 and train.sum() >= 40:
+            truth = y[check]
+
+            def miss(values: Any, truth: np.ndarray = truth) -> float:
+                return float(np.sqrt(np.mean((truth - values) ** 2)))
+
+            plan["miss"] = {"mean": miss(y[train].mean()), "median": miss(np.median(y[train]))}
+            if tried := learn(name, y, train, ~there):
+                plan["miss"]["estimate"] = miss(_estimate(tried, df.__getitem__, np.flatnonzero(check)))
+        better = plan["miss"].get("estimate", math.inf) <= (1 - FILL_GAIN) * plan["miss"].get("mean", 0.0)
+        if how == "estimate":
+            plan.update(
+                how="estimate" if guess else "median", estimate=guess, why="asked" if guess else "alone"
+            )
+        elif count < 0.5 * df.height:
+            plan["why"] = "mostly blank"
+        elif column.dtype == pl.Boolean or len(np.unique(y[there])) <= 2:
+            plan.update(how="common", why="yes/no")
+        elif better and guess:
+            plan.update(how="estimate", estimate=guess, why="estimate")
+        elif count >= 50:
+            skewed = abs(skewness(y[there])) > 1
+            plan.update(how="median" if skewed else "mean", why="skewed" if skewed else "even")
+    return out
 
 
 def _label_codes(column: pl.Series, levels: list[str]) -> np.ndarray:
@@ -1004,13 +1149,24 @@ def fit_prep(
     def rows_of(name: str) -> pl.Series:
         return df[name] if keep_rows is None else df[name].filter(keep_rows)
 
+    def own_of(name: str) -> dict:
+        return {**prep, **prep["columns"].get(name, {})}
+
     def number(name: str) -> dict:
         column = rows_of(name)
         if column.null_count() == column.len():
             return {"name": name, "kind": "empty"}
-        return _fit_number(column, {**prep, **prep["columns"].get(name, {})}, tree, model, rng)
+        return _fit_number(column, own_of(name), tree, model, rng, fills.get(name), rows_of)
 
     numbers = [name for name in features if _is_numeric(df.schema[name])]
+    ways = {name: own_of(name)["numeric_missing"] for name in numbers}
+    wanted = {c: how for c, how in ways.items() if how in ("auto", "estimate") and rows_of(c).null_count()}
+    fills = {}
+    if wanted:  # only then are other columns needed, and a sample of the training rows is enough
+        some = np.arange(df.height) if mask is None else np.flatnonzero(mask)
+        if len(some) > FILL_ROWS:
+            some = np.sort(np.random.default_rng(seed).choice(some, FILL_ROWS, replace=False))
+        fills = plan_fills(df[some].select(features), features, wanted, tree)
     # A curve is learned from a random sample, so then the columns must keep their turn.
     curves = {prep["transform"], *(own.get("transform", "none") for own in prep["columns"].values())}
     if threads > 1 and df.height > 100_000 and curves == {"none"}:
@@ -1040,6 +1196,10 @@ def fit_prep(
                 .value_counts(name="__rows")
                 .sort(["__rows", name], descending=[True, False])
             )
+            common = {}
+            if own["label_missing"] == "common" and column.null_count():
+                common = {"common": counts[name][0]}
+                column = column.cast(pl.String).fill_null(common["common"])
             if own["categories"] == "target" or (own["categories"] == "auto" and counts.height > MANY_LABELS):
                 target = need_target("Replacing labels by the average target")
                 levels = counts.filter(pl.col("__rows") > 1)[name].head(10_000).to_list()
@@ -1051,6 +1211,7 @@ def fit_prep(
                     {
                         "name": name,
                         "kind": "target",
+                        **common,
                         "levels": levels,
                         "values": average.tolist(),
                         "outcomes": outcomes if classes > 1 else None,
@@ -1066,6 +1227,7 @@ def fit_prep(
                 {
                     "name": name,
                     "kind": "codes" if tree else "onehot",
+                    **common,
                     "levels": levels[1:] if model == "linear" else levels,
                     "reference": levels[0] if model == "linear" else None,
                     "other": counts.height > cap,
@@ -1159,9 +1321,20 @@ def _parts(weights: np.ndarray, places: list[range]) -> list[float]:
     return (total / total.sum() if total.sum() > 0 else np.full(len(total), 1 / len(total))).tolist()
 
 
-def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.random.Generator) -> dict:
+def _fit_number(
+    column: pl.Series,
+    own: dict,
+    tree: bool,
+    model: str,
+    rng: np.random.Generator,
+    plan: dict | None,
+    read: Any,
+) -> dict:
     name, values, had_missing = column.name, _as_float(column.drop_nulls()), column.null_count() > 0
-    how = own["numeric_missing"]
+    how = plan["how"] if plan else own["numeric_missing"]
+    if how in ("auto", "estimate") and not plan:  # nothing is blank here, but a new row may have a blank
+        how = "keep" if tree and how == "auto" else "median"
+    estimate = plan["estimate"] if plan else None
     # Limits and curves make no sense for dates, yes/no and columns with only two values.
     plain = column.dtype.is_numeric() and (len(np.unique(values[:1000])) > 2 or len(np.unique(values)) > 2)
     if plain and own["bins"]:
@@ -1182,9 +1355,13 @@ def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.ra
     clip = _limits(values, own["outliers"]) if plain else None
     if clip:
         values = np.clip(values, *clip)
-    fill = {"median": np.median, "mean": np.mean, "zero": lambda v: 0.0, "keep": np.median}[how](values)
+    ways = {"mean": np.mean, "zero": lambda v: 0.0, "common": _most_common}
+    fill = ways.get(how, np.median)(values)
     power = _fit_power(values, own["transform"], rng) if plain and not tree else None
     full = values if not had_missing else np.append(values, np.full(column.null_count(), fill))
+    if estimate:
+        blank = column.is_null().to_numpy()
+        full[len(values) :] = _estimate(estimate, read, np.flatnonzero(blank))
     if power:
         full = _bend(full, power)
     scale = bool(own["scale"]) and not tree
@@ -1198,13 +1375,20 @@ def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.ra
         "name": name,
         "kind": "number",
         "clip": clip,
+        "how": how if had_missing else None,
         "fill": None if how == "keep" and had_missing else float(fill),
+        "estimate": estimate,
         "power": power,
         "flag": bool(own["missing_flag"]) and had_missing and how != "keep",
         "center": center,
         "spread": spread if spread > 0 else 1.0,
         "plain": plain,
     }
+
+
+def _most_common(values: np.ndarray) -> float:
+    found, counts = np.unique(values, return_counts=True)
+    return float(found[np.argmax(counts)])
 
 
 def _drop(s: dict, why: str) -> None:
@@ -1332,7 +1516,7 @@ def _select(
 
 
 def _standard(sample: pl.DataFrame, items: list[dict]) -> tuple[np.ndarray, list[float], list[float]]:
-    values = np.column_stack([_numbers(sample[s["name"]], s) for s in items])
+    values = np.column_stack([_numbers(sample[s["name"]], s, sample.__getitem__) for s in items])
     center, spread = np.nanmean(values, axis=0), np.nanstd(values, axis=0)
     spread = np.where(spread > 0, spread, 1.0)
     return np.nan_to_num((values - center) / spread), center.tolist(), spread.tolist()
@@ -1461,7 +1645,7 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
 
     def standard(s: dict, i: int) -> np.ndarray:
         name = s["of"][i]
-        return (_numbers(read(name), items[name]) - s["centers"][i]) / s["spreads"][i]
+        return (_numbers(read(name), items[name], read) - s["centers"][i]) / s["spreads"][i]
 
     for s in state:
         kind = s["kind"]
@@ -1493,7 +1677,7 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
         column = read(s["name"])
         if kind == "number":
             if not s.get("hidden"):
-                x[:, j] = (_numbers(column, s) - s["center"]) / s["spread"]
+                x[:, j] = (_numbers(column, s, read) - s["center"]) / s["spread"]
                 j += 1
             if s["flag"]:
                 x[:, j] = column.is_null().to_numpy()
@@ -1518,6 +1702,8 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
                 j += 1
             continue
         known = s["levels"] if s.get("reference") is None else [*s["levels"], s["reference"]]
+        if s.get("common") is not None:
+            column = column.cast(pl.String).fill_null(s["common"])
         code = _label_codes(column, known)
         surprises = int((code == 0).sum())
         if surprises and not s["other"]:
@@ -1615,6 +1801,8 @@ def training_matrix(
         width = len(prep_names([s]))
         if s["kind"] == "target":
             column = df[s["name"]] if keep_rows is None else df[s["name"]].filter(keep_rows)
+            if s.get("common") is not None:
+                column = column.cast(pl.String).fill_null(s["common"])
             code = _label_codes(column, s["levels"])
             values = _honest_averages(code, y, part, len(s["levels"]), classes)
             x[:, j : j + width] = (values - np.array(s["center"])) / np.array(s["spread"])

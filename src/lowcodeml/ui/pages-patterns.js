@@ -1,6 +1,7 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { button, checks, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, toast, when } from "./core.js";
+import { button, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, toast, when } from "./core.js";
+import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { exportRun, register } from "./pages-model.js";
 import { aboutMetric, higher, metricName } from "./scores.js";
@@ -14,7 +15,7 @@ export function patternForm({ app, name, holder }, task) {
   const methods = Object.entries(app.info.patterns).filter(([, m]) => m.task === task);
   const usable = [...Object.keys(info.types), ...info.derived];
   const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && (info.roles[c] || (info.types[c] !== "text" && !namesRows(c))));
-  const features = checks("Compare rows by", usable, usual), method = select(methods.map(([k, m]) => [k, m.label]), methods[0][0]);
+  const features = columnPicker("Compare rows by", usable, usual), method = select(methods.map(([k, m]) => [k, m.label]), methods[0][0]);
   const number = input("", { type: "number", min: 2, max: 50, placeholder: "Find a good number" }), share = input(1, { type: "number", min: 0.01, max: 49, step: "any", required: true });
   const by = select([], null), scores = () => {
     const mixture = method.value === "gaussian_mixture";
@@ -25,7 +26,6 @@ export function patternForm({ app, name, holder }, task) {
   const missing = select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"]], "median"), label = input("", { maxlength: 80 }), seed = input(42, { type: "number" });
   const count = h("span"), counted = () => (count.textContent = `Compare by: ${features.chosen.length} of ${plural(usable.length, "column")}`);
   features.addEventListener("change", counted);
-  features.addEventListener("click", () => queueMicrotask(counted));
   counted();
   const earlier = app.view.patterns.filter((r) => r.table === name && r.task === task).toReversed(), run = earlier.find((r) => r.id === app.query.run) ?? earlier[0];
   if (run) {

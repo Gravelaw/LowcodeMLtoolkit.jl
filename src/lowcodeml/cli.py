@@ -172,6 +172,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("clean", "Show what may need cleaning, with a ready step for each finding")
     p.add_argument("table")
 
+    p = command("fills", "Suggest how models should fill the blanks of each column, and why")
+    p.add_argument("table")
+
     p = command("profile", "Describe every column and warn about leakage")
     p.add_argument("table")
     p.add_argument("--scoring-table")
@@ -588,6 +591,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.disk_space(), 0
     if name == "clean":
         return project.suggest_cleaning(args.table), 0
+    if name == "fills":
+        return project.suggest_fills(args.table), 0
     if name == "profile":
         return project.profile(args.table, scoring_table=args.scoring_table), 0
     if name == "split":

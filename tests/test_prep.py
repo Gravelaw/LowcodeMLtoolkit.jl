@@ -14,6 +14,7 @@ from test_multiclass import medals, start
 
 import lowcodeml as lc
 from lowcodeml import portable as core
+from lowcodeml.answers import _Part
 from lowcodeml.cli import main
 
 EVERYTHING = {**core.AUTO_PREP, "categories": "target", "pca": 0.9, "columns": {"income": {"bins": 4}}}
@@ -327,3 +328,87 @@ def test_groups_and_unusual_rows_take_the_settings_that_need_no_target(store):
     for wrong in ({"pca": 2}, {"select": "auto"}, {"columns": {"shop": {"categories": "target"}}}):
         with pytest.raises(core.PipelineError, match="only works when a model learns a target"):
             store.find_groups("shop", prep=wrong)
+
+
+def people(rows=2000):
+    """Weight follows height and sex, cost has a long tail, and nothing says anything about luck."""
+    rng = np.random.default_rng(3)
+    sex = rng.choice(["F", "M"], rows)
+    height = 168 + 12 * (sex == "M") + rng.normal(0, 7, rows)
+    full = pl.DataFrame(
+        {
+            "sex": sex,
+            "height": height,
+            "weight": 0.9 * (height - 100) + rng.normal(0, 4, rows),
+            "cost": rng.lognormal(1, 1.2, rows),
+            "luck": rng.normal(size=rows),
+            "smokes": rng.random(rows) < 0.3,
+            "scan": rng.normal(size=rows),
+        }
+    )
+    share = {"sex": 0.05, "weight": 0.25, "cost": 0.2, "luck": 0.2, "smokes": 0.2, "scan": 0.8}
+    holes = [pl.when(pl.Series(rng.random(rows) >= s)).then(pl.col(c)).alias(c) for c, s in share.items()]
+    return full, full.with_columns(holes)
+
+
+def test_each_column_gets_the_way_of_filling_that_suits_it():
+    full, df = people()
+    wanted = dict.fromkeys(["weight", "cost", "luck", "smokes", "scan"], "auto")
+    plans = core.plan_fills(df, df.columns, wanted, tree=False)
+    assert {c: p["how"] for c, p in plans.items()} == {
+        "weight": "estimate",
+        "cost": "median",
+        "luck": "mean",
+        "smokes": "common",
+        "scan": "median",
+    }
+    assert plans["scan"]["why"] == "mostly blank"
+    assert {s["name"] for s in plans["weight"]["estimate"]["from"]} == {"height", "sex"}
+    # The error that is told is the error on the values that were really missing.
+    state = core.fit_prep(df, df.columns, {"numeric_missing": "auto"}, "ridge")
+    weight = next(s for s in state if s["name"] == "weight")
+    filled = core._numbers(df["weight"], weight, df.__getitem__)
+    blank = df["weight"].is_null().to_numpy()
+    wrong = np.sqrt(np.mean((filled - full["weight"].to_numpy())[blank] ** 2))
+    assert wrong == pytest.approx(plans["weight"]["miss"]["estimate"], rel=0.15)
+    assert wrong < 0.6 * plans["weight"]["miss"]["mean"]
+    assert all(p["how"] == "keep" for p in core.plan_fills(df, df.columns, wanted, tree=True).values())
+
+
+@pytest.mark.parametrize(
+    "prep",
+    [
+        {"numeric_missing": "auto", "label_missing": "common"},
+        {"numeric_missing": "estimate", "interactions": 3, "pca": 2, "scale": False},
+    ],
+)
+def test_estimated_values_are_the_same_alone_and_from_training_rows_only(prep):
+    _, df = people(600)
+    y = df["height"].to_numpy()
+    mask = np.arange(600) < 400
+    state = core.fit_prep(df, df.columns, prep, "ridge", mask, y[mask])
+    changed = df.with_columns(pl.when(pl.Series(mask)).then("weight").otherwise(9999.0).alias("weight"))
+    assert core.fit_prep(changed, df.columns, prep, "ridge", mask, y[mask]) == state
+    x, _ = core.apply_prep(df, state)
+    assert np.isfinite(x).all()
+    assert np.array_equal(np.vstack([core.apply_prep(df[i], state)[0] for i in range(50)]), x[:50])
+    assert np.array_equal(core.apply_prep(df, state, mask)[0], x[mask])
+    if "label_missing" in prep:
+        assert not any("sex = (missing)" in n for n in core.prep_names(state))
+
+
+def test_an_estimate_follows_when_its_source_changes():
+    _, df = people(600)
+    y = df["height"].to_numpy()
+    for extra in ({}, {"interactions": 3, "pca": 2}):
+        prep = core.fit_prep(df, df.columns, {"numeric_missing": "estimate", **extra}, "ridge", None, y)
+        x, _ = core.apply_prep(df, prep)
+        part = _Part.__new__(_Part)
+        part.prep, part.x, part.places = prep, x, core.matrix_columns(prep)
+        part.used = np.ones(x.shape[1], dtype=bool)
+        other = df.select(pl.col("height") + 10)
+        places, entries, others = part.touched({"height"})
+        table = other.with_columns(df[c] for c in others)
+        again = x.copy()
+        again[:, places] = core.apply_prep(table, entries)[0]
+        assert np.array_equal(again, core.apply_prep(df.with_columns(other["height"]), prep)[0])

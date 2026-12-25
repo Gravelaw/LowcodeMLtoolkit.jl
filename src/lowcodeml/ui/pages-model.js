@@ -1,5 +1,6 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
 import { button, checkbox, checks, closer, copyTable, dialog, empty, facts, field, fold, form, get, h, input, list, modelPick, namesRows, notice, num, pct, picks, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
+import { columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
@@ -59,11 +60,10 @@ function trainForm(app, now, info, old) {
   const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && !(info.types[c] === "text" && !info.roles[c]));
   const spec = old?.spec;
   const holder = h("div", { class: "form" }), metrics = app.info.metrics[several ? "multiclass" : task].filter((m) => !(several && /^top_/.test(m) && Number(m[4]) >= now.classes.length));
-  const features = checks("Inputs", usable, spec?.features.filter((f) => usable.includes(f)) ?? usual), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" });
+  const features = columnPicker("Inputs", usable, spec?.features.filter((f) => usable.includes(f)) ?? usual), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" });
   const threshold = select([["0.5", "From a chance of 50%"], ["best", "From where the chosen score is best"], ["best_f1", "From where F1 is best"]], old?.threshold_rule ?? (spec && task === "classification" && spec.threshold !== 0.5 ? "best_f1" : "0.5")), logTarget = checkbox(spec?.log_target);
   const count = h("span"), counted = () => (count.textContent = `Inputs: ${features.chosen.length} of ${usable.length}`);
   features.addEventListener("change", counted);
-  features.addEventListener("click", () => queueMicrotask(counted));
   counted();
   let read = () => ({}), setter = null;
   const value = (text, standard) => {
