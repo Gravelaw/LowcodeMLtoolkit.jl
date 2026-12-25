@@ -276,3 +276,18 @@ def same_as_the_pipeline(fitted, new, choices):
         for table_, found in zip(others, answers.with_other(others), strict=True):
             expected = core.predict_pipeline(fitted, new.with_columns(table_.get_columns()))[0]
             np.testing.assert_allclose(found, expected, rtol=near, err_msg=str(columns))
+
+
+def test_a_later_preparation_with_more_columns_counts_too():
+    def trial(**prep):
+        return {
+            "model": "logistic",
+            "params": {},
+            "features": ["a", "b"],
+            "prep": {**core.DEFAULT_PREP, **prep},
+        }
+
+    types = pl.Schema({"a": pl.Float64, "b": pl.String})
+    plain, wide = trial(text="labels"), trial(text="labels", bins=10, groups=8)
+    assert folds._more_memory([plain, wide], 5, 1000, types) == 3 * 8 * 1000 * (9 + 8)
+    assert folds._more_memory([wide, plain], 22, 1000, types) == 0

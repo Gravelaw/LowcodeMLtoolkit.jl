@@ -200,7 +200,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("train", "Train a model, or search a grid with --grid")
     p.add_argument("model", choices=list(dict.fromkeys([*MODELS, *FORECASTERS])))
     p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
-    p.add_argument("--grid", action="append", default=[], type=_pair, metavar="name=v1,v2")
+    p.add_argument(
+        "--grid",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="name=v1,v2",
+        help="try every combination; prep.groups=0,4 tries preparation settings",
+    )
     p.add_argument(
         "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
     )
