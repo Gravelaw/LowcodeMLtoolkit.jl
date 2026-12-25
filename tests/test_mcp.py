@@ -473,3 +473,36 @@ async def test_setup_shows_full_paths(home, capsys):
     assert config["args"][-3:] == [str(folder), "--root", str(home / "shared")]
     assert "claude mcp add" in text
     assert "sent to the company" in text
+
+
+async def test_scores_of_the_users_own(home):
+    """Costs and formulas need no yes. Python does, and the question shows the code."""
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        await call("split_data", project="demo", table="people")
+        await call("add_metric", project="demo", name="Cost 5:1", costs={"missed": 5, "false_alarm": 1})
+        assert asked == []
+        run = await call("train_model", project="demo", model="logistic", metric="Cost 5:1", threshold="best")
+        assert run["summary"]["Cost 5:1"]["mean"] < 1
+        code = home / "work" / "demo" / "metrics.py"
+        assert "no " in await call.refused("add_metric", project="demo", name="Wrong", function="wrong")
+        code.write_text("def wrong(a, b):\n    return (a != b).mean()\n")
+        await call("add_metric", project="demo", name="Wrong", function="wrong")
+        assert len(asked) == 1 and "return (a != b).mean()" in asked[0]
+
+
+@pytest.mark.parametrize("reply", [NO, LATER, None])
+async def test_python_scores_do_not_run_without_a_yes(home, reply):
+    client, asked = connect(server(home).mcp, reply)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        await call("split_data", project="demo", table="people")
+        ran = home / "ran"
+        code = f"open({str(ran)!r}, 'w').close()\ndef wrong(a, b):\n    return 1.0\n"
+        (home / "work" / "demo" / "metrics.py").write_text(code)
+        said = await call.refused("add_metric", project="demo", name="Wrong", function="wrong")
+        assert not ran.exists()
+        assert reply is not None or "ithax-ml metric allow" in said

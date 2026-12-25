@@ -4,6 +4,7 @@ import { button, closer, dialog, empty, facts, field, fold, form, get, h, input,
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { exportRun, register } from "./pages-model.js";
+import { aboutMetric, higher, metricName } from "./scores.js";
 
 const TONES = ["--c1", "--c2", "--c3"];
 const text = (v) => (v == null ? "missing" : typeof v === "boolean" ? (v ? "yes" : "no") : num(v));
@@ -16,6 +17,12 @@ export function patternForm({ app, name, holder }, task) {
   const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && (info.roles[c] || (info.types[c] !== "text" && !namesRows(c))));
   const features = columnPicker("Compare rows by", usable, usual), method = select(methods.map(([k, m]) => [k, m.label]), methods[0][0]);
   const number = input("", { type: "number", min: 2, max: 50, placeholder: "Find a good number" }), share = input(1, { type: "number", min: 0.01, max: 49, step: "any", required: true });
+  const by = select([], null), scores = () => {
+    const mixture = method.value === "gaussian_mixture";
+    by.replaceChildren(...(mixture ? ["bic", ...app.info.group_metrics] : app.info.group_metrics).map((m) => h("option", { value: m }, metricName(m))));
+  };
+  method.addEventListener("change", scores);
+  scores();
   const missing = select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"]], "median"), label = input("", { maxlength: 80 }), seed = input(42, { type: "number" });
   const count = h("span"), counted = () => (count.textContent = `Compare by: ${features.chosen.length} of ${plural(usable.length, "column")}`);
   features.addEventListener("change", counted);
@@ -28,11 +35,11 @@ export function patternForm({ app, name, holder }, task) {
   return form(groups ? "Find groups" : "Find unusual rows", async (say) => {
     const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value }, seed: Number(seed.value), label: label.value.trim() };
     const made = groups
-      ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
+      ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null, metric: number.value ? null : by.value }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
       : await app.run("find_unusual", { ...shared, share: Number(share.value) / 100 }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
     if (made) app.go("explore", { table: name, q, run: made.id });
   }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : field("Rows to flag (%)", share, "Your choice. The data cannot say how many rows are wrong."),
-  field("Method", method), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
+  groups && field("Clearest by", by), field("Method", method), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   fold("Options", field("Fill missing numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
 }
 
@@ -41,7 +48,7 @@ function earlierRuns(app, runs, current) {
   const scores = Object.keys(runs[0].summary);
   return section("Results for this table", null, table([
     { key: "id", label: "Run", render: (r) => h("a", { href: app.runAddress(r), "aria-current": r.id === current.id ? "true" : null }, r.id) }, { key: "label", label: "Method", wrap: true },
-    ...scores.map((key) => ({ key, label: capital(key), num: true, render: (r) => num(r.summary[key].mean, 2) })), { key: "created", label: "Made", render: (r) => when(r.created) },
+    ...scores.map((key) => ({ key, label: metricName(key), num: true, render: (r) => num(r.summary[key]?.mean, 2) })), { key: "created", label: "Made", render: (r) => when(r.created) },
   ], runs, { label: "Results", picked: (r) => r.id === current.id }));
 }
 
@@ -84,7 +91,7 @@ const about = (run) => fold("Settings, time and memory", facts([["Table", run.ta
 
 function groupsShown(app, run) {
   const { groups, columns, shuffled_silhouette: mixed } = run.result, { silhouette, stability } = run.summary, title = `Groups in ${run.table}`;
-  const words = `Silhouette ${num(silhouette.mean, 2)}: how much closer rows are to their own group than to the next, from -1 to 1. Shuffled data reaches ${num(mixed, 2)}${run.result.one_cloud_silhouette == null ? "" : `, one cloud without any groups ${num(run.result.one_cloud_silhouette, 2)}`}. Stability ${num(stability.mean, 2)}: how alike the groups are when learned from other rows; 1 is identical, 0 is chance.`;
+  const words = `Silhouette ${num(silhouette.mean, 2)}: how much closer rows are to their own group than to the next, from -1 to 1. Shuffled data reaches ${num(mixed, 2)}${run.result.one_cloud_silhouette == null ? "" : `, one cloud without any groups ${num(run.result.one_cloud_silhouette, 2)}`}. Stability ${num(stability.mean, 2)}: how alike the groups are when learned from other rows; 1 is identical, 0 is chance.${run.summary.davies_bouldin ? ` Davies-Bouldin ${num(run.summary.davies_bouldin.mean, 2)} (lower is clearer), Calinski-Harabasz ${num(run.summary.calinski_harabasz.mean, 3)} (higher is clearer).` : ""}`;
   const sizes = "Rows per group", many = groups.length > TONES.length;
   const map = h("div"), profile = h("div");
   const paint = (only) => {
@@ -138,13 +145,13 @@ function sideBySide(app, run, value) {
 
 /** The measure that chose the number of groups, for each number tried. */
 function numberChart(app, run) {
-  const bic = run.trials[0].bic != null, key = bic ? "bic" : "silhouette", chosen = run.trials.find((t) => t.chosen), title = "How many groups?", name = bic ? "BIC, lower is better" : "Silhouette, higher is better";
-  const points = run.trials.map((t) => ({ x: t.groups, y: t[key], tip: `${t.groups} groups\n${num(t[key], 3)}${t.chosen ? "\nchosen" : ""}` }));
+  const bic = run.trials[0].bic != null, key = run.chosen_by ?? (bic ? "bic" : "silhouette"), all = [...(bic ? ["bic"] : []), ...["silhouette", "davies_bouldin", "calinski_harabasz"].filter((m) => run.trials[0][m] !== undefined)], chosen = run.trials.find((t) => t.chosen), title = "How many groups?", name = `${metricName(key)}, ${higher(key) ? "higher" : "lower"} is better`;
+  const points = run.trials.filter((t) => t[key] != null).map((t) => ({ x: t.groups, y: t[key], tip: `${t.groups} groups\n${num(t[key], 3)}${t.chosen ? "\nchosen" : ""}` }));
   const ticks = run.trials.map((t) => [t.groups, String(t.groups)]);
   return chart({
     title, svg: curve(title, points, { x: "Number of groups", y: name, xTicks: ticks }, { xs: padded(points.map((p) => p.x)), ys: padded(points.map((p) => p.y), 0.1) }),
-    data: { columns: [{ key: "groups", label: "Groups", num: true }, { key: "silhouette", label: "Silhouette", num: true }, bic && { key: "bic", label: "BIC", num: true }, { key: "chosen", label: "Chosen" }].filter(Boolean), rows: run.trials },
-    keep: keeper(app, run, title, `${chosen.groups} groups were chosen.`), note: `${chosen.groups} was chosen. When several numbers score about the same, take the one you can use.`,
+    data: { columns: [{ key: "groups", label: "Groups", num: true }, ...all.map((m) => ({ key: m, label: metricName(m), num: true })), { key: "chosen", label: "Chosen" }], rows: run.trials },
+    keep: keeper(app, run, title, `${chosen.groups} groups were chosen.`), note: `${chosen.groups} was chosen by ${metricName(key)}: ${aboutMetric(key)}. The table shows the other scores. When several numbers score about the same, take the one you can use.`,
   });
 }
 

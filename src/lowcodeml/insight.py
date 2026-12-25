@@ -583,7 +583,7 @@ def _class_at(fitted: dict, outcome: str | None) -> int:
 
 @dataclass
 class Explained:
-    """SHAP values on the scale the model adds up on: log-odds, scores per class, the (logged) target, or for
+    """SHAP values on the scale the model adds up on: log-odds, scores per class, the target or its logarithm, or for
     a random forest with two classes the chance itself.
 
     `pushes` has a row per case, a line per class the model learned (one line without classes), and a value
@@ -652,6 +652,8 @@ def _totals(fitted: dict, predicted: np.ndarray) -> np.ndarray:
     if spec["classes"]:
         chance = np.clip(predicted, 1e-12, 1 - 1e-12)
         return np.log(chance / (1 - chance))[:, None]
+    if core.adds_on_log(fitted):
+        return np.log(np.maximum(predicted, 1e-300))[:, None]
     return (np.log1p(predicted) if spec["log_target"] else predicted)[:, None]
 
 
@@ -838,7 +840,9 @@ def _answers(fitted: dict, totals: np.ndarray) -> np.ndarray:
     if core.is_multiclass(spec):
         shares = np.exp(totals - totals.max(axis=-1, keepdims=True))
         return shares / shares.sum(axis=-1, keepdims=True)
-    return 1 / (1 + np.exp(-totals)) if spec["classes"] else core.decode(totals, spec)
+    if spec["classes"]:
+        return 1 / (1 + np.exp(-totals))
+    return np.exp(totals) if core.adds_on_log(fitted) else core.decode(totals, spec)
 
 
 def _scale(fitted: dict) -> str:
@@ -847,7 +851,7 @@ def _scale(fitted: dict) -> str:
         if fitted["model"]["kind"] == "random_forest" and not core.is_multiclass(spec):
             return "chance"
         return "score" if core.is_multiclass(spec) else "log-odds"
-    return "log" if spec["log_target"] else "target"
+    return "log" if spec["log_target"] or core.adds_on_log(fitted) else "target"
 
 
 def _names(spec: dict) -> list[str]:

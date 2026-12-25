@@ -9,14 +9,14 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib import metadata
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting
+from . import cluster, folds, forecasting, scores
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -25,14 +25,9 @@ from .features import describe as features_used
 from .folds import PeakMemory
 from .portable import FOLD, ROW, TEST, PipelineError
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
+from .scores import DEFAULT_METRIC
 
-DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse", "forecasting": "mae"}
-METRICS = {
-    "classification": ["log_loss", "roc_auc", "pr_auc", "brier", "accuracy", "f1", "precision", "recall"],
-    "multiclass": ["log_loss", "accuracy", "balanced_accuracy", "f1_macro", "roc_auc_macro", "brier"],
-    "regression": ["rmse", "mae", "r2", "rmsle"],
-    "forecasting": forecasting.METRICS,
-}
+RULES = ("best", "best_f1")  # ways to choose the threshold from validation rows
 MAX_TRIALS = 200
 SMALL_TABLE = 10_000  # rows
 
@@ -445,7 +440,9 @@ def train(
 
     With `stop_weak`, only the best third of the combinations goes on after the first fold.
 
-    `threshold` is a number, or "best_f1" to choose it from out-of-fold predictions. `prep` holds preparation
+    `metric` is one of `scores.METRICS` or a score of the user's own, see `scores.add_metric`. `threshold` is a
+    number, or "best" for the one with the best score on out-of-fold predictions ("best_f1": always the best
+    F1). `prep` holds preparation
     settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide. The grid can try them
     too, as in `{"C": [0.1, 1], "prep.groups": [0, 4]}`.
     """
@@ -492,13 +489,22 @@ def train(
         core.check_model(model, task, one)
     if log_target and task != "regression":
         raise PipelineError("A log target only makes sense for regression.")
-    if not (threshold == "best_f1" or (isinstance(threshold, int | float) and 0 < threshold < 1)):
-        raise PipelineError('threshold must be between 0 and 1, or "best_f1".')
+    for one in trials_params if log_target else ():
+        goal = one.get("objective")
+        if model == "glm" or goal in ("percentage", *core.LOG_OBJECTIVES):
+            raise PipelineError(
+                f"{goal or model} already works with ratios. Use it without the log target, or another objective."
+            )
+    if threshold not in RULES and not (isinstance(threshold, int | float) and 0 < threshold < 1):
+        raise PipelineError('threshold must be between 0 and 1, "best" or "best_f1".')
     if multiclass and threshold != 0.5:
         raise PipelineError(
             "A threshold only works with two classes. With more, the most likely class is the answer."
         )
+    mine, left_out = scores.for_training(store, metric, task, split["classes"])
+    scores.check_metric(metric, task, split["classes"], mine)
     chosen, notes = feature_choice(store, split, features)
+    notes += left_out
     if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
         notes.append(f"Used the preparation saved for '{split['table']}'.")
     prep = core.check_prep(prep_settings(prep), chosen)
@@ -528,18 +534,30 @@ def train(
         "model": model,
         "log_target": log_target,
         "threshold": None if multiclass else threshold if isinstance(threshold, int | float) else 0.5,
+        "metric": metric,
+        "metrics": mine,
         "split": split["settings"],
         "seed": seed,
         "threads": threads,
     }
-    _check_metric(metric, "multiclass" if multiclass else task)
+    rule = threshold if threshold in RULES else None
+    if rule == "best" and not core.uses_threshold(metric, spec):
+        raise PipelineError(
+            f"{metric} looks at the chances themselves, so no threshold is best for it. Use a number, best_f1, or a "
+            "score such as f1, mcc or what mistakes cost."
+        )
+    own = scores.scorers(store, spec)
+    pick = chooser(rule, metric, spec, own)
     code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
+    own_code = scores.code_bytes(store, spec)
     progress("Loading rows", None)
     # Models that split their training rows again also need the column that puts rows in order of time.
     moment = [split["settings"]["time"]] if "time" in split["settings"] and core.checks_itself(model) else []
     wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *moment, *chosen])
     rows = tables.split_file(store, split["id"], "dev")
     df = pl.read_parquet(rows, columns=list(wanted), glob=False)
+    if task == "regression":
+        scores.check_target(metric, df[target].to_numpy())
     k, total = split["settings"]["folds"], len(trials_params) * len(preps)
 
     with PeakMemory() as memory:
@@ -552,7 +570,7 @@ def train(
             for one in trials_params
         ]
         took: list[float] = []
-        race = _Race(df, specs, metric, k, learned) if stop_weak and total > 1 else None
+        race = _Race(df, specs, metric, k, learned, own, pick) if stop_weak and total > 1 else None
         if race and race.pointless:
             notes.append(race.pointless)
             race = None
@@ -581,19 +599,24 @@ def train(
                 on_fold(0, k)
 
                 members = _Members(df, trial_spec)
-                scores, oof, actual, last = core.cross_validate(
+                found, oof, actual, last = core.cross_validate(
                     df,
                     trial_spec,
                     on_fold,
                     learned[folds.prep_key(trial_spec["prep"])],
                     members.add,
                     race.folds(number, results) if race else results,
+                    own,
                 )
-                summary = core.summarize(scores)
+                used = ~np.isnan(
+                    oof[:, 0] if multiclass else oof
+                )  # a time split never validates its first block
+                if pick:
+                    trial_spec = {**trial_spec, "threshold": pick(actual[used], oof[used])}
+                    found = _rescore(df, trial_spec, actual, oof, own)
+                summary = core.summarize(found)
                 if metric not in summary:
-                    raise PipelineError(
-                        f"{metric} cannot be computed on every fold. Use fewer folds or another metric."
-                    )
+                    raise PipelineError(scores.missing_words(metric, spec))
                 seconds = sum(took[before:]) + (took[number] if race else 0)
                 trials.append(
                     {
@@ -605,13 +628,14 @@ def train(
                         "seconds": round(seconds, 3),
                     }
                 )
-                sign = -1 if metric in core.HIGHER_IS_BETTER else 1
-                if best is None or sign * summary[metric]["mean"] < best["rank"]:
+                rank = core.loss(metric, summary[metric]["mean"], spec)
+                if best is None or rank < best["rank"]:
                     best = {
-                        "rank": sign * summary[metric]["mean"],
+                        "rank": rank,
                         "number": number + 1,
                         "spec": trial_spec,
-                        "scores": scores,
+                        "scores": found,
+                        "used": used,
                         "oof": oof,
                         "actual": actual,
                         "last": last,
@@ -619,20 +643,16 @@ def train(
                     }
         if race:
             trials = race.with_stopped(trials, prep_grid, took)
-        spec = best["spec"]
-        # A time split never validates its first block.
-        used = ~np.isnan(best["oof"][:, 0] if multiclass else best["oof"])
+        spec, used = best["spec"], best["used"]
         two = task == "classification" and not multiclass
         suggestion = _best_f1(best["actual"][used], best["oof"][used]) if two else None
-        if threshold == "best_f1":
-            spec = {**spec, "threshold": suggestion}
-            best["scores"] = _rescore(df, spec, best["actual"], best["oof"])
+        if rule:
             notes.append(
-                "The threshold was chosen on the validation rows, so F1, precision, recall and accuracy are "
-                "slightly optimistic."
+                "The threshold was chosen on the validation rows, so scores of yes and no are slightly optimistic: "
+                "accuracy, F1, precision, recall and costs."
             )
         progress("Explaining on validation rows", None)
-        explanation = explain(df, best["last"], best["actual"], metric)
+        explanation = explain(df, best["last"], best["actual"], metric, threshold=spec["threshold"], own=own)
         progress("Refitting on all development rows", None)
         fitted = core.fit_pipeline(df, spec)
         parts = core.members_of(fitted)
@@ -645,12 +665,12 @@ def train(
         progress("Checking that raw rows can be scored", None)
         _check_scoring(store, split, df, fitted, code)
 
-    baseline = core.summarize(_baseline_scores(df, spec, best_f1=threshold == "best_f1"))
+    baseline = core.summarize(_baseline_scores(df, spec, pick, own))
     summary = core.summarize(best["scores"])
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
-    notes += fitted["model"]["notes"]
-    if model != "baseline" and not _beats(summary, baseline, metric):
+    notes += fitted["model"]["notes"] + scores.advice(metric, spec)
+    if model != "baseline" and not _beats(summary, baseline, metric, spec):
         notes.append("This model is not better than always predicting the average.")
 
     with store.new_folder("runs") as work:
@@ -658,6 +678,8 @@ def train(
         (work / "portable.py").write_bytes(engine)
         if code is not None:
             (work / "steps.py").write_bytes(code)
+        if own_code is not None:
+            (work / "metrics.py").write_bytes(own_code)
         write_json(work / "model.json", fitted)
         write_json(work / insight.CENTER, insight.background(store, split["id"], fitted))
         _oof_table(df, spec, best["actual"], best["oof"], used).write_parquet(work / "oof.parquet")
@@ -682,11 +704,12 @@ def train(
                 "trials": trials,
                 "best_trial": best["number"],
                 "suggested_threshold": suggestion,
+                "threshold_rule": rule,
                 "explanation": explanation,
-                "members": best["members"].report(best["actual"], used, threshold == "best_f1", parts),
+                "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
                 "preparation": preparation,
-                "curves": _curves(best["actual"][used], best["oof"][used], spec),
+                "curves": _curves(best["actual"][used], best["oof"][used], spec, own),
                 "rows": df.height,
                 "test_exposed": bool(split["evaluations"]),
                 "device": fitted["model"].get(
@@ -707,8 +730,11 @@ class _Race:
 
     There is one choice, after all first folds, so the number of workers cannot change the result."""
 
-    def __init__(self, df: pl.DataFrame, specs: list[dict], metric: str, count: int, learned: dict):
+    def __init__(
+        self, df: pl.DataFrame, specs: list[dict], metric: str, count: int, learned: dict, own: dict, pick
+    ):
         self.df, self.specs, self.metric, self.count, self.learned = df, specs, metric, count, learned
+        self.own, self.pick = own, pick
         self.first: list[dict] = []
         self.scores: list[float | None] = []
         self.going: list[int] = []
@@ -730,17 +756,17 @@ class _Race:
             found = next(results)
             self.learned[folds.prep_key(self.specs[number]["prep"])][0] = found["prep"]
             self.first.append({**found, "fitted": None})  # only the last fold is explained
-            scores = core.score_metrics(
-                truth, found["answers"], spec["task"], spec["threshold"], only=self.metric
-            )
-            self.scores.append(scores.get(self.metric))
+            said = found["answers"]
+            at = self.pick(truth, said) if self.pick else spec["threshold"]
+            value = core.score_metrics(truth, said, spec["task"], at, only=self.metric, own=self.own)
+            self.scores.append(value.get(self.metric))
         self.going += self._best()
 
     def _best(self) -> list[int]:
         if None in self.scores:  # the score cannot be computed on this fold; training will say so
             return [*range(len(self.specs))]
-        sign = -1 if self.metric in core.HIGHER_IS_BETTER else 1
-        ranked = sorted(range(len(self.specs)), key=lambda i: (sign * self.scores[i], i))
+        losses = [core.loss(self.metric, score, self.specs[0]) for score in self.scores]
+        ranked = sorted(range(len(self.specs)), key=lambda i: (losses[i], i))
         return sorted(ranked[: folds.stay(len(self.specs))])
 
     def choose(self) -> list[int]:
@@ -789,20 +815,20 @@ class _Members:
         self.shares.setdefault(number, []).append(share)
 
     def report(
-        self, actual: np.ndarray, used: np.ndarray, best_f1: bool, parts: list[dict]
+        self, actual: np.ndarray, used: np.ndarray, pick: Callable | None, parts: list[dict], own: dict
     ) -> list[dict] | None:
         """The share of each member and its own scores: the ones it gets when it is trained alone."""
         out = []
         for i, name in enumerate(self.names):
             spec = self.spec
-            if best_f1:  # each gets its own best threshold, as the stack did
-                spec = {**spec, "threshold": _best_f1(actual[used], self.oof[i][used])}
-            scores = _rescore(self.df, spec, actual, self.oof[i])
+            if pick:  # each gets its own best threshold, as the stack did
+                spec = {**spec, "threshold": pick(actual[used], self.oof[i][used])}
+            found = _rescore(self.df, spec, actual, self.oof[i], own)
             entry = {"model": name, "label": core.MODELS[name]["label"], "shares": self.shares[i]}
             entry["share"] = float(np.mean(self.shares[i]))
             entry["preparation"] = features_used(self.df, parts[i])
             entry["learning"] = parts[i]["model"].get("learning")
-            out.append({**entry, "summary": core.summarize(scores), "folds": scores})
+            out.append({**entry, "summary": core.summarize(found), "folds": found})
         return out or None
 
 
@@ -821,19 +847,26 @@ def _oof_table(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray
     )
 
 
-def _rescore(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray) -> list[dict]:
+def _rescore(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray, own: dict) -> list[dict]:
     masks = core.fold_masks(df[FOLD].to_numpy(), spec["split"])
-    return [core.score_metrics(actual[v], oof[v], spec["task"], spec["threshold"]) for _, v in masks]
+    return [core.score_metrics(actual[v], oof[v], spec["task"], spec["threshold"], own=own) for _, v in masks]
 
 
-def _baseline_scores(df: pl.DataFrame, spec: dict, best_f1: bool) -> list[dict]:
+def _baseline_scores(df: pl.DataFrame, spec: dict, pick: Callable | None, own: dict) -> list[dict]:
     """The plain average on the same folds. It gets its own best threshold when the model got one."""
     spec = {**spec, "features": [], "model": "baseline", "params": {}, "prep": {}, "log_target": False}
-    scores, oof, actual, _ = core.cross_validate(df, spec)
-    if best_f1:
+    found, oof, actual, _ = core.cross_validate(df, spec, own=own)
+    if pick:
         used = ~np.isnan(oof)
-        scores = _rescore(df, {**spec, "threshold": _best_f1(actual[used], oof[used])}, actual, oof)
-    return scores
+        found = _rescore(df, {**spec, "threshold": pick(actual[used], oof[used])}, actual, oof, own)
+    return found
+
+
+def chooser(rule: str | None, metric: str, spec: dict, own: dict) -> Callable | None:
+    """How the threshold is chosen from answers for held-out rows. None: it is a fixed number."""
+    if rule == "best":
+        return lambda actual, predicted: core.best_threshold(actual, predicted, metric, spec, own)
+    return _best_f1 if rule else None
 
 
 def _combinations(base: dict, grid: dict[str, list] | None) -> list[dict]:
@@ -865,17 +898,12 @@ def _own_settings(trials: list[dict]) -> list[dict]:
     return out
 
 
-def _check_metric(metric: str, task: str) -> None:
-    allowed = METRICS[task]
-    if metric not in allowed:
-        raise PipelineError(f"Unknown metric '{metric}' for {task}. Use one of: {', '.join(allowed)}.")
-
-
-def _beats(summary: dict, baseline: dict, metric: str) -> bool:
+def _beats(summary: dict, baseline: dict, metric: str, spec: dict) -> bool:
     if metric not in baseline:
         return True
-    better = summary[metric]["mean"] - baseline[metric]["mean"]
-    return better > 0 if metric in core.HIGHER_IS_BETTER else better < 0
+    return core.loss(metric, summary[metric]["mean"], spec) < core.loss(
+        metric, baseline[metric]["mean"], spec
+    )
 
 
 def _best_f1(actual: np.ndarray, predicted: np.ndarray) -> float:
@@ -926,7 +954,39 @@ def _class_curves(actual: np.ndarray, predicted: np.ndarray, classes: list[str])
     }
 
 
-def _curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> dict:
+def _threshold_curve(actual: np.ndarray, predicted: np.ndarray, spec: dict, own: dict) -> dict | None:
+    """The chosen score for other thresholds."""
+    if not core.uses_threshold(spec["metric"], spec):
+        return None
+    at, found = core.scores_by_threshold(
+        actual, predicted, spec["metric"], spec, own, np.arange(1, 100) / 100
+    )
+    return {
+        "metric": spec["metric"],
+        "threshold": at.tolist(),
+        "score": [float(v) if np.isfinite(v) else None for v in found],
+    }
+
+
+def _level_curve(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> dict | None:
+    """For a model that aims for a level instead of the average: how many real values stayed below it."""
+    params = spec["params"]
+    aims = spec["model"] == "quantile" or params.get("objective") in ("quantile", "absolute")
+    if not aims:
+        return None
+    order = np.argsort(predicted, kind="stable")
+    bins = [b for b in np.array_split(order, 10) if len(b)]
+    below = actual <= predicted
+    return {
+        "aim": 0.5 if params.get("objective") == "absolute" else params["quantile"],
+        "share": float(below.mean()),
+        "predicted": [float(predicted[b].mean()) for b in bins],
+        "below": [float(below[b].mean()) for b in bins],
+        "rows": [len(b) for b in bins],
+    }
+
+
+def _curves(actual: np.ndarray, predicted: np.ndarray, spec: dict, own: dict) -> dict:
     """Small, plot-ready summaries of the out-of-fold predictions."""
     if core.is_multiclass(spec):
         return _class_curves(actual, predicted, spec["classes"])
@@ -937,7 +997,8 @@ def _curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> dict:
             "residuals": {
                 "predicted": predicted[rows].tolist(),
                 "residual": (actual - predicted)[rows].tolist(),
-            }
+            },
+            "level": _level_curve(actual, predicted, spec),
         }
     from sklearn.metrics import roc_curve
 
@@ -957,11 +1018,20 @@ def _curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> dict:
             "true_positive": int((said_yes & (actual == 1)).sum()),
         },
         "prevalence": float(actual.mean()),
+        "thresholds": _threshold_curve(actual, predicted, spec, own),
     }
 
 
 def explain(
-    df: pl.DataFrame, fitted: dict, actual: np.ndarray, metric: str, rows: int = 20_000, repeats: int = 5
+    df: pl.DataFrame,
+    fitted: dict,
+    actual: np.ndarray,
+    metric: str,
+    rows: int = 20_000,
+    repeats: int = 5,
+    *,
+    threshold: float | None = None,
+    own: dict | None = None,
 ):
     """What the model relies on, measured on validation rows it was not trained on."""
     spec, model = fitted["spec"], fitted["model"]
@@ -975,18 +1045,25 @@ def explain(
         metric = "log_loss"
     answers = Answers(fitted, sample)
 
-    def score(predicted: np.ndarray) -> float:
-        return core.score_metrics(truth, predicted, spec["task"], only=metric)[metric]
+    def cost(predicted: np.ndarray, metric: str) -> float | None:
+        """The score as something where less is better."""
+        value = core.score_metrics(truth, predicted, spec["task"], threshold, only=metric, own=own).get(
+            metric
+        )
+        return None if value is None else core.loss(metric, value, spec)
 
-    reference = score(answers.usual)
-    sign = 1 if metric in core.HIGHER_IS_BETTER else -1
+    reference = cost(answers.usual, metric)
+    if reference is None:  # these rows alone do not allow it
+        metric = DEFAULT_METRIC[spec["task"]]
+        reference = cost(answers.usual, metric)
 
     def shuffle(columns: list[str]) -> dict:
         """How much worse the score gets when these columns are shuffled, all in the same new order."""
         orders = [rng.permutation(sample.height) for _ in range(repeats)]
         found = answers.with_other([sample.select(columns)[order] for order in orders])
-        drops = [sign * (reference - score(predicted)) for predicted in found]
-        return {"importance": float(np.mean(drops)), "sd": float(np.std(drops))}
+        losses = [value for predicted in found if (value := cost(predicted, metric)) is not None]
+        worse = [value - reference for value in losses] or [0.0]
+        return {"importance": float(np.mean(worse)), "sd": float(np.std(worse))}
 
     permutation = [{"feature": f, **shuffle([f])} for f in spec["features"]]
     permutation.sort(key=lambda r: -r["importance"])
@@ -1031,7 +1108,7 @@ def get_run(store: Store, run_id: str | int) -> dict:
     path = store.path / "runs" / run_id / "run.json"
     if not run_id.isdigit() or not path.is_file():
         raise PipelineError(f"Run {run_id} not found.", "not_found")
-    return {"id": run_id, **read_json(path)}
+    return scores.with_later(store, {"id": run_id, **read_json(path)})
 
 
 def get_model_run(store: Store, run_id: str | int) -> dict:
@@ -1062,6 +1139,18 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
         raise PipelineError("Choose at least two runs to compare.")
     metric = metric or runs[0]["metric"]
     first, rows = runs[0], []
+    if not scores.same_meaning(metric, *(r for r in runs if metric in r["summary"])):
+        raise PipelineError(
+            f"'{metric}' was worked out with different definitions for these runs. Score them again first: open the "
+            "score on the Model page, or use: ithax-ml metric score",
+            "not_scored",
+        )
+    if any(metric not in r["summary"] for r in runs) and metric in scores.own_metrics(store):
+        lacking = ", ".join(r["id"] for r in runs if metric not in r["summary"])
+        raise PipelineError(
+            f"Not every run has the score '{metric}' yet: {lacking}. Work it out with: ithax-ml metric score",
+            "not_scored",
+        )
     comparable = len({r["split_checksum"] for r in runs}) == 1 and len({r["split"] for r in runs}) == 1
     split = get_split(store, first["split"])
     k = len(first["folds"])
@@ -1077,11 +1166,12 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
             "comparable": same,
         }
         if run is not first and same and metric in run["summary"] and metric in first["summary"]:
+            size = abs if metric == "bias" else float  # a bias of -5 is as wrong as one of 5
             diffs = np.array(
-                [a[metric] - b[metric] for a, b in zip(run["folds"], first["folds"], strict=True)]
+                [size(a[metric]) - size(b[metric]) for a, b in zip(run["folds"], first["folds"], strict=True)]
             )
             row["difference"] = float(diffs.mean())
-            better = diffs > 0 if metric in core.HIGHER_IS_BETTER else diffs < 0
+            better = diffs > 0 if core.higher_is_better(metric, first["spec"]) else diffs < 0
             row["better_folds"] = f"{int(better.sum())} of {k}"
             if diffs.std(ddof=1) > 0 and split["settings"]["strategy"] not in ("time", "horizon"):
                 error = float(np.sqrt(diffs.var(ddof=1) * (1 / k + 1 / (k - 1))))
@@ -1092,6 +1182,7 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
     message = None if comparable else "Not comparable: these runs were validated on different rows."
     return {
         "metric": metric,
+        "higher_is_better": core.higher_is_better(metric, first["spec"]),
         "reference": first["id"],
         "comparable": comparable,
         "message": message,
@@ -1118,19 +1209,27 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
         predicted = oof.select(core.probability_columns(spec)).to_numpy()
     else:
         actual, predicted = oof["actual"].to_numpy(), oof["predicted"].to_numpy()
+    # The user's own Python only runs in a job, not while a page waits for an answer.
+    shown = {n: m for n, m in (spec.get("metrics") or {}).items() if m["kind"] != "python"}
+    own = scores.scorers(store, {**spec, "metrics": shown})
+    metric = run["metric"]
+    if metric in (spec.get("metrics") or {}) and metric not in shown:
+        metric = DEFAULT_METRIC[run["task"]]
     places = pl.DataFrame({"value": values, "at": range(len(values))})
     groups = places.group_by("value", maintain_order=True).agg("at", pl.len().alias("rows"))
     out = []
     for value, at, rows in groups.sort("rows", descending=True).head(limit).iter_rows():
-        scores = core.score_metrics(actual[at], predicted[at], run["task"], spec["threshold"])
-        out.append({"value": "(missing)" if value is None else str(value), "rows": rows, **scores})
-    return {"column": column, "metric": run["metric"], "groups": out, "total_groups": groups.height}
+        found = core.score_metrics(actual[at], predicted[at], run["task"], spec["threshold"], own=own)
+        out.append({"value": "(missing)" if value is None else str(value), "rows": rows, **found})
+    return {"column": column, "metric": metric, "groups": out, "total_groups": groups.height}
 
 
 def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     """Score a run on the test rows. Recorded before the rows are opened, so it cannot happen unnoticed."""
     run = get_model_run(store, run_id)
     path, lock = store.path / "evaluations.json", store.path / ".evaluations.lock"
+    own = scores.scorers(store, run["spec"], run["id"])
+    scores.check_code(store, run["spec"], run["id"])  # before the rows are opened
     with file_lock(lock):
         split = get_split(store, run["split"])
         if split["rows"]["test"] == 0:
@@ -1150,17 +1249,18 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     fitted = read_json(store.path / "runs" / run["id"] / "model.json")
     spec = fitted["spec"]
     if spec["task"] == "forecasting":
-        found = forecasting.test_forecast(store, split, fitted)
-        rows, scores = split["rows"]["test"], found["scores"]
+        found = forecasting.test_forecast(store, split, fitted, own)
+        rows, result = split["rows"]["test"], found["scores"]
         entry["in_range"] = found["in_range"]
     else:
         test = pl.read_parquet(tables.split_file(store, run["split"], "test"), glob=False)
         predicted, _ = core.predict_pipeline(fitted, test)
         actual = core.encode_target(test[spec["target"]], {**spec, "log_target": False})
-        rows, scores = test.height, core.score_metrics(actual, predicted, spec["task"], spec["threshold"])
+        rows = test.height
+        result = core.score_metrics(actual, predicted, spec["task"], spec["threshold"], own=own)
     entry |= {
         "rows": rows,
-        "scores": scores,
+        "scores": result,
         "validation": {m: v["mean"] for m, v in run["summary"].items()},
     }
     if earlier:
