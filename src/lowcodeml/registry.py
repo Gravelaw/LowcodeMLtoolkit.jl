@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import forecasting, insight, patterns, scores
+from . import forecasting, insight, own_code, patterns, scores
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
@@ -38,6 +38,8 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     pattern = run["task"] in core.PATTERN_TASKS
     split = None if pattern else get_split(store, run["split"])
     _same_kind(store, name, run)
+    if (source / "steps.py").is_file() and any(s["op"] == "python" for s in run["spec"].get("steps", [])):
+        own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
         for file in ("model.json", "portable.py", "portable_forecast.py", "steps.py"):
@@ -423,12 +425,17 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
             )
         else:
             old, new = live["validation"].get(metric), manifest["validation"][metric]
-            if not scores.same_meaning(metric, run, get_run(store, live["run"])):
+            before = get_run(store, live["run"])
+            if not scores.same_meaning(metric, run, before):
                 old = (
                     None  # a score of the user's own with this name, but with other costs or another formula
                 )
-            passed = old is not None and core.loss(metric, new, run["spec"]) <= core.loss(
-                metric, old, run["spec"]
+            size = {
+                k: r["summary"].get(metric, {}).get("size", v)
+                for k, r, v in (("new", run, new), ("old", before, old))
+            }
+            passed = old is not None and core.loss(metric, size["new"], run["spec"]) <= core.loss(
+                metric, size["old"], run["spec"]
             )
             check(
                 "not worse than production",

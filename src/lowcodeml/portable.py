@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import ast
 import hashlib
-import importlib.util
 import itertools
 import json
 import math
@@ -592,10 +591,8 @@ def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, c
 def _python_step(df: pl.DataFrame, step: dict, code: Path | None) -> pl.DataFrame:
     if code is None or not Path(code).is_file():
         raise PipelineError("this step needs steps.py in the project folder.")
-    spec = importlib.util.spec_from_file_location("project_steps", code)
-    module = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(module)
+        module = _load_module("project_steps", Path(code), Path(code).read_bytes())
         function = getattr(module, step["function"], None)
         if function is None:
             raise PipelineError(f"steps.py has no function '{step['function']}'.")
@@ -611,6 +608,19 @@ def _python_step(df: pl.DataFrame, step: dict, code: Path | None) -> pl.DataFram
             f"{step['function']} must return a DataFrame with the same rows in the same order."
         )
     return out
+
+
+def _load_module(name: str, code: Path, source: bytes) -> ModuleType:
+    """Run exactly this text. Python's own import would also trust a compiled copy in __pycache__, which can hold
+    another program, and would follow a line that names another encoding than the one the user was shown."""
+    try:
+        text = source.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise PipelineError(f"{code.name} is not saved as UTF-8 text. Save it as UTF-8.") from error
+    module = ModuleType(name)
+    module.__file__ = str(code)
+    exec(compile(text, str(code), "exec", dont_inherit=True), module.__dict__)
+    return module
 
 
 # ---------------------------------------------------------------- splitting
@@ -1197,7 +1207,7 @@ def fit_prep(
                 .sort(["__rows", name], descending=[True, False])
             )
             common = {}
-            if own["label_missing"] == "common" and column.null_count():
+            if own["label_missing"] == "common":  # also without blanks here: a new row can have one
                 common = {"common": counts[name][0]}
                 column = column.cast(pl.String).fill_null(common["common"])
             if own["categories"] == "target" or (own["categories"] == "auto" and counts.height > MANY_LABELS):
@@ -3447,6 +3457,12 @@ def loss(metric: str, value: float, spec: dict | None = None) -> float:
     return -value if higher_is_better(metric, spec) else value
 
 
+def mean_loss(metric: str, summary: dict[str, dict[str, float]], spec: dict | None = None) -> float:
+    """The loss of a score over all folds, from `summarize`."""
+    found = summary[metric]
+    return loss(metric, found.get("size", found["mean"]), spec)
+
+
 # ---- the user's own scores
 
 # Besides these, a formula for a score can use every function for a single row.
@@ -3545,10 +3561,7 @@ def _load_scores(code: Path | None, sha256: str) -> Any:
     source = Path(code).read_bytes()
     if hashlib.sha256(source).hexdigest() != sha256:
         raise PipelineError("metrics.py is not the file that this score was made with.", "integrity")
-    module = ModuleType("project_metrics")
-    module.__file__ = str(code)
-    exec(compile(source, str(code), "exec"), module.__dict__)
-    return module
+    return _load_module("project_metrics", Path(code), source)
 
 
 def _python_score(own: dict, spec: dict, code: Any, name: str) -> Callable:
@@ -3663,10 +3676,13 @@ def scores_by_threshold(
 def best_threshold(actual: np.ndarray, predicted: np.ndarray, metric: str, spec: dict, own: dict) -> float:
     """The chance from which the answer should be yes, to get the best score on these rows."""
     at, scores = scores_by_threshold(actual, predicted, metric, spec, own)
+    usable = np.clip(at, 1e-6, 1 - 1e-6)
+    if (usable != at).any():  # with a chance of exactly 1, "never yes" is out of reach: judge what is left
+        at, scores = scores_by_threshold(actual, predicted, metric, spec, own, np.unique(usable))
     losses = np.array([loss(metric, v, spec) for v in scores])
     if np.isnan(losses).all():
         raise PipelineError(f"{metric} has no value at any threshold.")
-    return float(np.clip(at[int(np.nanargmin(losses))], 1e-6, 1 - 1e-6))
+    return float(at[int(np.nanargmin(losses))])
 
 
 def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None = None) -> dict:
@@ -3809,7 +3825,8 @@ def training_table(lf: pl.LazyFrame, types: dict, steps: list, target: str | Non
 
 
 def summarize(scores: list[dict[str, float]]) -> dict[str, dict[str, float]]:
-    """Mean and standard deviation of each metric over the folds that have it."""
+    """Mean and standard deviation of each metric over the folds that have it. A bias also gets its average `size`,
+    because one of +40 and one of -40 are not a bias of 0."""
     out = {}
     for name in dict.fromkeys(k for s in scores for k in s):
         values = [s[name] for s in scores if name in s and math.isfinite(s[name])]
@@ -3818,6 +3835,8 @@ def summarize(scores: list[dict[str, float]]) -> dict[str, dict[str, float]]:
                 "mean": float(np.mean(values)),
                 "sd": float(np.std(values, ddof=1)) if len(values) > 1 else 0.0,
             }
+            if name == "bias":
+                out[name]["size"] = float(np.mean(np.abs(values)))
     return out
 
 

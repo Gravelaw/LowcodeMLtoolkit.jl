@@ -80,9 +80,10 @@ function driftForm(app, model, rows, result, ahead) {
 function versionTable(app, m) {
   const score = (scores, v) => (scores ? `${metricName(v.metric)} ${num(scores[v.metric])}` : "not done");
   return section(`Versions of ${m.name}`, m.versions.length > 1 && m.production ? button("Roll back…", () => rollBack(app, m)) : null, table([
-    { key: "version", label: "Version", render: (v) => (v.production ? h("b", null, `${v.version}, in production`) : String(v.version)) }, { key: "label", label: "Model", wrap: true }, { key: "run", label: "Run", render: (v) => h("a", { href: app.runAddress(app.view.patterns.find((r) => r.id === v.run) ?? { id: v.run }) }, v.run) },
-    { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => (["clustering", "anomaly"].includes(v.task) ? "no target" : score(v.test, v)) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
+    { key: "version", label: "Version", render: (v) => (v.production ? h("b", null, `${v.version}, in production`) : String(v.version)) },
     { key: "do", label: "", render: (v) => (v.production ? "" : button("Promote…", () => promote(app, m.name, v.version), "text", { "aria-label": `Promote ${m.name} version ${v.version}` })) },
+    { key: "label", label: "Model", wrap: true }, { key: "run", label: "Run", render: (v) => h("a", { href: app.runAddress(app.view.patterns.find((r) => r.id === v.run) ?? { id: v.run }) }, v.run) },
+    { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => (["clustering", "anomaly"].includes(v.task) ? "no target" : score(v.test, v)) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
   ], m.versions.toReversed()));
 }
 

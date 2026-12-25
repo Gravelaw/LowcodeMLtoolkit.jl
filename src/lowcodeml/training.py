@@ -630,7 +630,7 @@ def train(
                         "seconds": round(seconds, 3),
                     }
                 )
-                rank = core.loss(metric, summary[metric]["mean"], spec)
+                rank = core.mean_loss(metric, summary, spec)
                 if best is None or rank < best["rank"]:
                     best = {
                         "rank": rank,
@@ -903,9 +903,7 @@ def _own_settings(trials: list[dict]) -> list[dict]:
 def _beats(summary: dict, baseline: dict, metric: str, spec: dict) -> bool:
     if metric not in baseline:
         return True
-    return core.loss(metric, summary[metric]["mean"], spec) < core.loss(
-        metric, baseline[metric]["mean"], spec
-    )
+    return core.mean_loss(metric, summary, spec) < core.mean_loss(metric, baseline, spec)
 
 
 def _best_f1(actual: np.ndarray, predicted: np.ndarray) -> float:
@@ -1141,6 +1139,12 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
         raise PipelineError("Choose at least two runs to compare.")
     metric = metric or runs[0]["metric"]
     first, rows = runs[0], []
+    if not any(metric in r["summary"] for r in runs):
+        scores.check_metric(metric, first["task"], first["spec"].get("classes"), scores.own_metrics(store))
+        raise PipelineError(
+            f"These runs do not have the score '{metric}' yet. Work it out with: ithax-ml metric score",
+            "not_scored",
+        )
     if not scores.same_meaning(metric, *(r for r in runs if metric in r["summary"])):
         raise PipelineError(
             f"'{metric}' was worked out with different definitions for these runs. Score them again first: open the "

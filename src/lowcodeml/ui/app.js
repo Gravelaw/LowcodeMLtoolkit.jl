@@ -27,8 +27,11 @@ app.go = (page, query) => {
 app.reload = () => show(false);
 /** Show new tables in the menu and leave the page alone, because somebody may be typing there. */
 app.menu = async () => {
-  const id = app.id, { tables } = await get(app.home());
+  const id = app.id, { tables, revision } = await get(app.home());
   if (app.id !== id) return;
+  // What is typed on the page can still be saved, unless the table it belongs to is not the same any more.
+  const shown = app.query.table, same = (one) => JSON.stringify(one[shown]);
+  if (!shown || same(tables) === same(app.view.tables)) app.view.revision = revision;
   app.view.tables = tables;
   bar();
 };

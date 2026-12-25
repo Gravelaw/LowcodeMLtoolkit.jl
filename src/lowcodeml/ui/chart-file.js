@@ -119,6 +119,7 @@ export function drawn(markup, title) {
  * not use anything from outside itself.
  */
 export function enliven(svg) {
+  if (!svg.getAttribute("viewBox")) return; // a damaged drawing is shown as it is
   const doc = svg.ownerDocument, whole = svg.getAttribute("viewBox").split(" ").map(Number), tip = doc.createElement("div");
   let part = [...whole], drag = null;
   tip.className = "kept-tip";

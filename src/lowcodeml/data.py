@@ -68,7 +68,7 @@ def import_table(
     `like` reuses the types, roles and steps of another table, for next month's file or a scoring file.
     """
     path = Path(path)
-    name = name or path.stem.replace(".", "_").replace("*", "")[:64] or "table"
+    name = name or table_name(path)
     if header_row < 1:
         raise PipelineError("header_row counts from 1.")
     options = {
@@ -86,6 +86,11 @@ def import_table(
         options=options,
         progress=progress,
     )
+
+
+def table_name(path: str | Path) -> str:
+    """What a table is called when nobody names it."""
+    return Path(path).stem.replace(".", "_").replace("*", "")[:64] or "table"
 
 
 def add_table(
@@ -198,7 +203,7 @@ def _name_table(
     (store.path / "data").mkdir(exist_ok=True)
     fill_folder(work, store.path / "data" / snapshot, meta["file"])
     entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
-    old = manifest["tables"].get(like or name)
+    old, before = manifest["tables"].get(like or name), manifest["tables"].get(name)
     if old:
         present = set(meta["columns"])
         entry["types"] = {c: t for c, t in old["types"].items() if c in present}
@@ -214,7 +219,7 @@ def _name_table(
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
     manifest["tables"][name] = entry
-    if manifest.get("active_split", {}).get("table") == name and old and old["snapshot"] != snapshot:
+    if manifest.get("active_split", {}).get("table") == name and before and before["snapshot"] != snapshot:
         manifest.pop("active_split")  # a split belongs to the exact data it was made from
 
 
@@ -941,6 +946,7 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
 def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> list[dict]:
     """Replace the table steps after proving that they run. Returns row counts before and after each."""
     entry = store.table_entry(table)
+    steps = [{k: v for k, v in step.items() if v is not None} for step in steps]  # TOML has no empty value
     check_steps(steps, entry["roles"], store.manifest()["task"])
     path = _view(store, table, steps)
     store.update(lambda m: m["tables"][table].update(steps=steps), revision)

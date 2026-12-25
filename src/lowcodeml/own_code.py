@@ -38,13 +38,19 @@ def allow(store: Store, file: Path, sha256: str) -> None:
     store.audit("code allowed", file=file.name, sha256=sha256)
 
 
+def _project_of(file: Path) -> Path | None:
+    return next((f for f in file.resolve().parents if (f / "project.toml").is_file()), None)
+
+
 def require(file: Path) -> Path:
     """The file, when it may run here. The refusal names it, so that the workbench can show it and ask."""
     sha256 = sha256_file(file)
     if sha256 not in allowed():
+        home = _project_of(file.absolute().parent / "x")
+        inside = f'-p "{home}" ' if home else ""
         raise PipelineError(
             f"{file} is Python code that you have not allowed on this computer yet, or it changed since. Read it, "
-            f'then allow it with: ithax-ml code allow "{file}"',
+            f'then allow it with: ithax-ml code allow {inside}"{file}"',
             "code",
             [{"file": str(file), "sha256": sha256}],
         )
@@ -54,11 +60,20 @@ def require(file: Path) -> Path:
 def _find(store: Store, file: str | Path) -> Path:
     """A steps.py or metrics.py of this project, also one that a run or a model version keeps."""
     home, path = store.path.resolve(), (store.path / file).resolve()
+    if (store.path / file).is_symlink():
+        raise PipelineError(
+            f"{store.path / file} is a link to a file outside the project's care. Put the file itself there."
+        )
     if path.name not in FILES or not path.is_relative_to(home):
         raise PipelineError(f"Only {' and '.join(FILES)} of this project can be shown or allowed.")
     if not path.is_file():
         raise PipelineError(f"There is no {path}.", "not_found")
     return path
+
+
+def visible(text: str) -> str:
+    """The text for a terminal. Control characters are written out, because a line could hide itself with them."""
+    return "".join(c if c.isprintable() or c in "\n\t" else repr(c)[1:-1] for c in text)
 
 
 def show_file(store: Store, file: str) -> dict:

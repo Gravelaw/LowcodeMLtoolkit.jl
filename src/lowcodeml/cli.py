@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import Project, __version__
+from .data import table_name
 from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, size_words
@@ -637,12 +638,15 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             result["saved"] = project.save_result(result, args.save)
         return result, 0
     if name == "code":
-        from .own_code import show_file
+        from .own_code import show_file, visible
 
         if args.action == "allow":
             return f"{project.allow_code(args.file)['path']} may run on this computer until it changes.", 0
         code = show_file(project.store, args.file)
-        return f"{code['text']}\n# {'allowed' if code['allowed'] else 'not allowed'} on this computer", 0
+        return (
+            f"{visible(code['text'])}\n# {'allowed' if code['allowed'] else 'not allowed'} on this computer",
+            0,
+        )
     if name == "metric":
         return _run_metric(project, args), 0
     if name == "runs":
@@ -753,13 +757,17 @@ def _run_metric(project: Project, args: argparse.Namespace) -> Any:
         found = scores.score_runs(store, progress=lambda stage, share=None: print(stage, file=sys.stderr))
         return f"Scored: {', '.join(found['runs'])}." if found["runs"] else "Every run has all its scores."
     if args.action in ("code", "allow"):
+        from .own_code import visible
+
         code = scores.metric_code(store, text=True)
         if not code["exists"]:
             raise PipelineError(f"There is no metrics.py in {store.path}.", "not_found")
         if args.action == "allow":
             scores.allow_code(store, code["sha256"])
             return f"{code['path']} may run on this computer until it changes."
-        return f"{code['text']}\n# {'allowed' if code['allowed'] else 'not allowed'} on this computer"
+        return (
+            f"{visible(code['text'])}\n# {'allowed' if code['allowed'] else 'not allowed'} on this computer"
+        )
     costs = {k: v for k in COSTS if (v := getattr(args, k)) is not None}
     for place, cost in args.classes:
         real, pair, said = place.partition(":")
@@ -896,7 +904,7 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
         return project.add(args.files[0], args.name, **options)
     if args.name:
         raise PipelineError("--name is for one file. Several files are named after their files.")
-    stems = [Path(f).stem.lower() for f in args.files]
+    stems = [table_name(f).strip().lower() for f in args.files]
     if twice := next((s for s in stems if stems.count(s) > 1), None):
         raise PipelineError(f"Two files would both become the table '{twice}'. Add one of them with --name.")
     added = []

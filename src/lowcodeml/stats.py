@@ -108,14 +108,14 @@ def _finite(value: float) -> float | None:
 def _groups(df: pl.DataFrame, value: str, group: str, only: list[str] | None) -> dict[str, np.ndarray]:
     text, numbers = df[group].cast(pl.String), _numeric(df, value)
     names = [str(g) for g in only] if only else sorted(text.unique().to_list())
+    if len(names) > 20:
+        raise PipelineError(f"'{group}' has {len(names)} values. Choose at most 20 groups.")
     out = {g: numbers[(text == g).to_numpy()] for g in names}
     small = [g for g, v in out.items() if len(v) < 2]
     if small:
         raise PipelineError(f"Group(s) with fewer than 2 values: {', '.join(small)}.")
     if len(out) < 2:
         raise PipelineError(f"'{group}' has only one value, so there is nothing to compare.")
-    if len(out) > 20:
-        raise PipelineError(f"'{group}' has {len(out)} values. Choose at most 20 groups.")
     return out
 
 

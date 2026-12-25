@@ -12,6 +12,7 @@ once a split exists. Three things keep it that way:
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -120,9 +121,12 @@ def keep_result(
         result, notes, _, names = _run(store, sql, work)
         if name in names:
             raise PipelineError(f"The query reads '{name}' itself. Choose another name.", "exists")
+        inputs = {n: tables.fingerprint(store, n) for n in names}
+        if name in known and (same := _same_rows(store, name, inputs, result)):
+            shutil.copyfile(same, result)
         sha, size = core.sha256_file(result), result.stat().st_size
         meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
-        meta["source"]["inputs"] = {n: tables.fingerprint(store, n) for n in names}
+        meta["source"]["inputs"] = inputs
         meta["source"]["origins"] = _origins(store, names)
         kept = pl.scan_parquet(result, glob=False).collect_schema().names()
         if mine := _still_found(store, names, kept, came_from or {}):
@@ -134,6 +138,33 @@ def keep_result(
     return tables.add_table(
         store, name, fetch, like=like, options={"sql": sql.strip(), **(options or {})}, defaults=defaults
     )
+
+
+def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) -> Path | None:
+    """The stored rows of this table, when the new result only differs from them in the last digits.
+
+    Threads add decimals in another order each time, so an average differs after about 15 digits. That is the same
+    table: a new one would throw away the test rows that were set aside, and show them."""
+    meta = tables.table_meta(store, name)
+    old = store.path / "data" / meta["id"] / meta["file"]
+    if meta["source"]["inputs"] != inputs or not old.is_file():
+        return None
+    before, after = (pl.scan_parquet(p, glob=False) for p in (old, result))
+    schema = after.collect_schema()
+    if before.collect_schema() != schema:
+        return None
+    counts = [f.select(pl.len()).collect(engine="streaming").item() for f in (before, after)]
+    if counts[0] != counts[1]:
+        return None
+    both = pl.concat([before, after.rename({c: f"__new {c}" for c in schema})], how="horizontal")
+    checks = []
+    for column, kind in schema.items():
+        a, b = pl.col(column), pl.col(f"__new {column}")
+        same = a.eq_missing(b)
+        if kind.is_float():
+            same = same | ((a - b).abs() <= 1e-9 * pl.max_horizontal(a.abs(), b.abs())).fill_null(False)
+        checks.append(same.all().alias(column))
+    return old if all(both.select(checks).collect(engine="streaming").row(0)) else None
 
 
 def _still_found(
