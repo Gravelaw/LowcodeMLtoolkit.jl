@@ -1,5 +1,6 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
 import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, range, section, select, split, table, tick, toast, when } from "./core.js";
+import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, line, padded, rangeMark, scatterPlot } from "./charts.js";
 
 const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro"]);
@@ -8,6 +9,7 @@ const METRIC = {
   brier: ["Brier score", "average squared error of the chances"], accuracy: ["Accuracy", "share of right answers"], f1: ["F1", "balance of precision and recall"], precision: ["Precision", "share of predicted yes that is right"], recall: ["Recall", "share of real yes that is found"],
   roc_auc_macro: ["ROC AUC, average of classes", "how often a row of a class is ranked above the others"], balanced_accuracy: ["Balanced accuracy", "share of right answers, every class counts the same"], f1_macro: ["F1, average of classes", "balance of precision and recall, every class counts the same"],
   rmse: ["RMSE", "typical error, large errors count more"], mae: ["MAE", "average error"], r2: ["R²", "share of variation explained"], rmsle: ["RMSLE", "typical relative error"],
+  wape: ["Error share", "all errors as a share of all real values"], mase: ["Error against usual change", "average error divided by how much the series usually changes"],
 };
 export const metricName = (m) => METRIC[m]?.[0] ?? m;
 export const person = () => input(localStorage.getItem("person") ?? "", { required: true });
@@ -22,13 +24,14 @@ export async function modelPage(app) {
   const chosen = app.query.run && runs.some((r) => r.id === app.query.run) ? await get(`${app.home()}/runs/${app.query.run}`) : null;
   const left = !now || now.stale || !view.tables[now.table]
     ? [h("h2", null, now ? "Make a new split" : "Set test rows aside"), now && h("p", null, "The table changed after the split was made. Runs below stay valid for the rows they used."), splitForm(app, name, view.tables[name], app.reload)]
-    : trainForm(app, now, view.tables[now.table], app.query.reuse ? chosen : null);
-  return { ...page, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : h("p", null, now ? "No runs yet. Start with the simplest model; the average is always scored next to it." : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`)) };
+    : now.settings.strategy === "horizon" ? forecastTrainForm(app, now, app.query.reuse ? chosen : null) : trainForm(app, now, view.tables[now.table], app.query.reuse ? chosen : null);
+  return { ...page, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : h("p", null, now ? `No runs yet. Start with the simplest model; ${view.task === "forecasting" ? "repeating the last season" : "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`)) };
 }
 
 // ---- splitting, also used on the Data page
 
 export function splitForm(app, name, info, done) {
+  if (app.view.task === "forecasting") return forecastSplitForm(app, name, info, done);
   const { task } = app.view, has = (role) => Object.values(info.roles).includes(role);
   const strategy = select([
     ["", "Recommended for these columns"], ["random", "Random rows"], ...(task === "classification" ? [["stratified", "Same share of each outcome in every fold"]] : []),
@@ -118,7 +121,8 @@ async function ranking(app, runs, now, chosen) {
     if (!c.clear) return "could be chance";
     return (c.difference > 0) === (sign > 0) ? "clearly worse" : "clearly better";
   };
-  const rows = [...ranked, { id: "–", label: "Always the average", baseline: true, summary: ranked[0].baseline }];
+  const ahead = here[0].strategy === "horizon", simple = ahead ? "repeating the last season" : "always the average";
+  const rows = [...ranked, { id: "–", label: simple[0].toUpperCase() + simple.slice(1), baseline: true, summary: ranked[0].baseline }];
   return [
     section("Runs on the same rows", [
       h("label", null, "Score ", select(metrics.map((m) => [m, metricName(m)]), metric, (by) => change({ by }), { style: { width: "auto" } })),
@@ -133,12 +137,12 @@ async function ranking(app, runs, now, chosen) {
         if (r === against) return h("i", null, "compared with this one");
         return c?.interval ? h("span", { class: "row", title: `${num(c.difference, 3)} (${range(c.interval)}), better in ${c.better_folds} folds` }, rangeMark(c.difference, c.interval, ends), verdict(c)) : c?.difference != null ? num(c.difference, 3) : "";
       } },
-      { key: "gain", label: "Against the average", num: true, render: (r) => (r.baseline === true || base == null ? "" : sign > 0 && base ? `${(100 * (score(r) / base - 1)).toFixed(1)}%` : `${score(r) >= base ? "+" : ""}${num(score(r) - base, 3)}`) },
+      { key: "gain", label: ahead ? "Against the last season" : "Against the average", num: true, render: (r) => (r.baseline === true || base == null ? "" : sign > 0 && base ? `${(100 * (score(r) / base - 1)).toFixed(1)}%` : `${score(r) >= base ? "+" : ""}${num(score(r) - base, 3)}`) },
       tested.size > 0 && { key: "test", label: "Test rows", num: true, render: (r) => num(tested.get(r.id)) },
       { key: "seconds", label: "Time", num: true, render: (r) => (r.seconds == null ? "" : `${num(r.seconds, 3)} s`) },
     ], rows, { label: "Runs", picked: (r) => r.id === current.id }),
-    h("p", null, h("small", null, `${metricName(metric)}: ${METRIC[metric]?.[1]}; ${sign > 0 ? "lower" : "higher"} is better. Measured on validation rows. When two runs cannot be told apart, prefer the simpler one.`))),
-    detail(app, current, metric),
+    h("p", null, h("small", null, `${metricName(metric)}: ${METRIC[metric]?.[1]}; ${sign > 0 ? "lower" : "higher"} is better. Measured on validation ${ahead ? "windows" : "rows"}. When two runs cannot be told apart, prefer the simpler one.`))),
+    current.task === "forecasting" ? forecastDetail(app, current, metric) : detail(app, current, metric),
     other.length > 0 && fold(`${plural(other.length, "run")} on other rows, not comparable with these`, table([{ key: "id", label: "Run", render: (r) => h("a", { href: app.address("model", { run: r.id }) }, r.id) }, { key: "label", label: "Model" }, { key: "score", label: "Validation", render: (r) => `${metricName(r.metric)} ${num(r.summary[r.metric].mean)}` }], other)),
   ].filter(Boolean);
 }
@@ -267,7 +271,7 @@ function classParts(run, keep) {
   ];
 }
 
-function scoreTest(app, run, rows) {
+export function scoreTest(app, run, rows) {
   const by = person(), sure = checkbox(false, { required: true }), looks = rows.evaluations.length;
   const { close } = dialog("Score the test rows?", [
     looks > 0 && notice("warn", `Test rows of this file were already used ${looks === 1 ? "once" : `${looks} times`}. Another look makes the score too optimistic.`),
@@ -280,7 +284,7 @@ function scoreTest(app, run, rows) {
   ], [closer("Cancel")]);
 }
 
-function register(app, run) {
+export function register(app, run) {
   const name = input(app.view.models[0]?.name ?? app.id.replace(/[^A-Za-z0-9 _-]/g, ""), { required: true });
   const { close } = dialog(`Register run ${run.id}`, form("Register", async (say) => {
     const made = await app.run("register", { run_id: run.id, name: name.value }, `Register ${name.value}`, { say, at: app.address("deploy") });
@@ -291,8 +295,8 @@ function register(app, run) {
   }, h("p", null, "Makes a numbered version that never changes, with checksums, known answers and a model card."), field("Model name", name)), [closer("Cancel")]);
 }
 
-function exportRun(app, run) {
-  const others = Object.keys(app.view.tables).filter((t) => t !== run.table), made = h("div");
+export function exportRun(app, run) {
+  const others = Object.keys(app.view.tables).filter((t) => t !== run.table || run.task === "forecasting"), made = h("div");
   const scored = select([["", "Only the validation scores"], ...others.map((t) => [t, `Also predictions for "${t}"`])], "");
   dialog(`Export run ${run.id} as Python`, [form("Export", async (say) => {
     const result = await app.run("export", { run_id: run.id, score_table: scored.value || null }, `Export run ${run.id}`, { say, always: true });

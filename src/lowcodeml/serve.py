@@ -96,6 +96,7 @@ def create_app(path: str | Path, *, api_key: str | None = None, allow_code: bool
     @app.get("/v1/schema")
     def schema() -> dict:
         keys = ("inputs", "target", "classes", "threshold", "task")
+        keys += ("forecast",) if manifest.get("forecast") else ()  # its rows are a history, not questions
         return {"model": model, **{k: manifest[k] for k in keys}}
 
     @app.get("/health")

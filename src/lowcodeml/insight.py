@@ -93,7 +93,7 @@ def explain_row(
 
 def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dict]:
     """Validation rows the model got most wrong while they were held out: the first ones worth explaining."""
-    run = get_run(store, run_id)
+    run = _table_run(store, run_id)
     spec = run["spec"]
     folder = store.path / "runs" / run["id"]
     oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
@@ -204,8 +204,18 @@ def _grid(present: pl.Series, points: int) -> pl.Series:
 # ---- shared
 
 
-def _open(store: Store, run_id: str | int) -> tuple[dict, Scorer]:
+def _table_run(store: Store, run_id: str | int) -> dict:
     run = get_run(store, run_id)
+    if run["task"] == "forecasting":
+        raise PipelineError(
+            "A forecast comes from a whole history, not from one row. Look at its backtest and at what it relies on.",
+            "usage",
+        )
+    return run
+
+
+def _open(store: Store, run_id: str | int) -> tuple[dict, Scorer]:
+    run = _table_run(store, run_id)
     scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
     if run["model"] == "baseline" or not core.prep_names(scorer.fitted["prep"]):
         raise PipelineError("This model gives every row the same answer, so there is nothing to explain.")

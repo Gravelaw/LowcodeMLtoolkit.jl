@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import check, data, explore, export, insight, registry, sql, stats, training
+from . import check, data, explore, export, forecasting, insight, registry, sql, stats, training
 from .portable import PipelineError
 from .profile import profile
 from .project import TASKS, Store
@@ -153,6 +153,9 @@ IMMEDIATE: dict[str, Callable] = {
     "explain_row": insight.explain_row,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,
+    "time_pattern": forecasting.time_pattern,
+    "backtest_view": forecasting.backtest_view,
+    "forecast_view": forecasting.forecast_view,
     "gates": registry.gates,
     "promote": registry.promote,
     "rollback": registry.rollback,

@@ -8,7 +8,7 @@ import { deployPage } from "./pages-deploy.js";
 import { reportPage } from "./pages-report.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
-const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number" };
+const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months" };
 const app = { info: null, id: null, view: null, query: {}, page: null };
 
 // ---- moving around

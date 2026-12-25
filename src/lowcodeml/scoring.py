@@ -5,10 +5,12 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import portable_forecast as pf
 from .portable import ROW, PipelineError
 from .project import now, read_json, replace, write_json
 
@@ -38,12 +40,28 @@ class Scorer:
     def needs_code(self) -> bool:
         return any(s["op"] == "python" for s in self.spec["steps"])
 
+    @property
+    def forecasts(self) -> bool:
+        """A forecaster takes a history and answers with the periods after it, not with one row per row."""
+        return self.spec["task"] == "forecasting"
+
+    def values(self, frame: pl.DataFrame) -> np.ndarray:
+        """Plain predictions, to compare with known answers."""
+        if self.forecasts:
+            return pf.forecast_rows(self.fitted, frame)[0][self.spec["target"]].to_numpy()
+        return core.predict_pipeline(self.fitted, frame)[0]
+
     def frame(self, lf: pl.LazyFrame) -> pl.DataFrame:
+        if self.forecasts:
+            return pf.prepare_history(lf, self.spec, self.code)
         return core.prepare_for_scoring(lf, self.spec, self.code)
 
     def table(self, frame: pl.DataFrame, output: str = "label") -> tuple[pl.DataFrame, list[str]]:
         if output not in ("label", "probability", "both"):
             raise PipelineError("output must be label, probability or both.")
+        if self.forecasts:
+            result, _, notes = pf.forecast_rows(self.fitted, frame)
+            return result, notes
         result, unseen = core.predictions_table(self.fitted, frame, output)
         notes = [
             f"{c}: {n:,} value(s) never seen in training were treated as unknown."
@@ -142,6 +160,8 @@ def score_file(
     if id_column:
         _check_ids(result[id_column])
     renamed: dict[str, str] = {}
+    if contract and scorer.forecasts:
+        raise PipelineError("A forecast has its own columns, so it cannot follow an example file.", "usage")
     if contract:
         result, renamed = apply_contract(result, contract, id_column, scorer.spec)
     out.parent.mkdir(parents=True, exist_ok=True)

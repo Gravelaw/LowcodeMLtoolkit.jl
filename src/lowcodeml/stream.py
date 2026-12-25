@@ -200,6 +200,11 @@ def run_stream(
 
     `unfinished_bytes` counts a last line without a line end. It is not scored, as it may still be growing.
     """
+    if scorer.forecasts:
+        raise PipelineError(
+            "A forecast needs a whole history, not one row at a time. Use batch scoring or the HTTP service.",
+            "usage",
+        )
     stop = stop or threading.Event()
     totals = {"scored": 0, "rejected": 0, "batches": 0}
     while not stop.is_set():

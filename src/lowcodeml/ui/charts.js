@@ -249,3 +249,54 @@ export function rangeMark(estimate, interval, ends) {
     s("path", { d: `M${x(interval[0])},9H${x(interval[1])}`, style: { stroke: "var(--c1)" }, "stroke-width": 2 }),
     s("circle", { cx: x(estimate), cy: 9, r: 4, style: color("--c1") }));
 }
+
+/**
+ * Lines over ordered times, with shaded ranges. `times` are the labels of the horizontal axis.
+ * lines: [{name, tone, points: [[place, value]], dashed}]; bands: [{points: [[place, low, high]]}]; marks: places of
+ * dashed vertical lines, as [place, text]. A place is a position in `times`.
+ */
+export function timeline(title, { times, lines, bands = [], marks = [] }, labels, { zero = false } = {}) {
+  const height = 300, all = [...lines.flatMap((l) => l.points.map((p) => p[1])), ...bands.flatMap((b) => b.points.flatMap((p) => [p[1], p[2]]))].filter((v) => v != null);
+  const ys = padded(zero ? [0, ...all] : all, 0.08);
+  if (all.length && Math.min(...all) >= 0 && ys[0] < (ys[1] - ys[0]) * 0.6) ys[0] = 0;
+  const every = Math.ceil(times.length / 7), xTicks = times.map((t, i) => [i, t]).filter((_, i) => i % every === 0);
+  const { x, y, parts } = frame([0, Math.max(times.length - 1, 1)], ys, height, { ...labels, xTicks });
+  const path = (points) => {
+    let d = "", last = null;
+    for (const [i, v] of points) {
+      if (v != null) d += `${last === i - 1 ? "L" : "M"}${x(i)},${y(v)}`;
+      last = v == null ? null : i;
+    }
+    return d;
+  };
+  const alone = (points) => points.filter(([i, v], n) => v != null && !(points[n - 1]?.[0] === i - 1 && points[n - 1][1] != null) && !(points[n + 1]?.[0] === i + 1 && points[n + 1][1] != null));
+  const tips = times.map((t) => [t]);
+  for (const l of lines) for (const [i, v] of l.points) if (v != null) tips[i].push(`${l.name} ${num(v)}`);
+  for (const b of bands) for (const [i, low, high] of b.points) if (low != null) tips[i].push(`range ${num(low)} to ${num(high)}`);
+  const wide = (W - 74) / Math.max(times.length - 1, 1);
+  return drawing(height, title, parts,
+    bands.map((b) => {
+      const known = b.points.filter((p) => p[1] != null);
+      if (!known.length) return null;
+      const edge = known.length === 1 ? 4 : 0; // one period alone still needs a visible range
+      return s("path", { d: `M${known.map(([i, , high]) => `${x(i) - edge},${y(high)}`).join("L")}${edge ? `h${2 * edge}` : ""}L${known.toReversed().map(([i, low]) => `${x(i) + edge},${y(low)}`).join("L")}${edge ? `h${-2 * edge}` : ""}z`, style: color(b.tone ?? "--c1"), "fill-opacity": 0.18 });
+    }),
+    marks.map(([i, text]) => [s("path", { class: "ref", d: `M${x(i)},24V${height - 44}` }), text && s("text", { x: x(i) + 4, y: 34 }, text)]),
+    lines.map((l) => [
+      s("path", { d: path(l.points), fill: "none", style: { stroke: `var(${l.tone})` }, "stroke-width": 2, "stroke-linejoin": "round", ...(l.dashed ? { "stroke-dasharray": "5 4" } : {}) }),
+      alone(l.points).map(([i, v]) => s("circle", { cx: x(i), cy: y(v), r: 3.5, style: color(l.tone) })),
+    ]),
+    tips.map((words, i) => words.length > 1 && s("rect", { ...(times.length <= 60 ? mark(words.join("\n")) : { "data-tip": words.join("\n") }), x: x(i) - wide / 2, y: 24, width: wide, height: height - 68, fill: "transparent" })));
+}
+
+/** Thin upright bars around zero, such as correlations per lag, with dashed lines at what chance alone can give. */
+export function spikes(title, rows, limit, labels) {
+  const height = 260, top = Math.max(1, ...rows.map((r) => Math.abs(r.value))), n = rows.length;
+  const low = Math.min(-0.25, -limit * 1.3, ...rows.map((r) => r.value * 1.08));
+  const { x, y, parts } = frame([0, n + 1], [low, top], height, { ...labels, xTicks: ticks(0, n, 8).filter((t) => t > 0 && t <= n && Number.isInteger(t)).map((t) => [t, String(t)]) });
+  const wide = Math.max(2, Math.min(14, ((W - 74) / (n + 1)) * 0.6));
+  return drawing(height, title, parts,
+    [limit, -limit].map((v) => s("path", { class: "ref", d: `M58,${y(v)}H${W - 16}` })),
+    s("path", { class: "axis", d: `M58,${y(0)}H${W - 16}` }),
+    rows.map((r) => s("rect", { ...(n <= 60 ? mark(r.tip) : { "data-tip": r.tip }), x: x(r.lag) - wide / 2, y: Math.min(y(0), y(r.value)), width: wide, height: Math.max(Math.abs(y(r.value) - y(0)), 1), style: color("--c1"), "fill-opacity": Math.abs(r.value) > limit ? 1 : 0.45 })));
+}

@@ -1,5 +1,6 @@
 // Deploy: use a model on new rows, watch for drift, and move versions in and out of production.
 import { blob, button, checkbox, closer, copyText, dialog, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
+import { accuracyResult, futureChart } from "./pages-forecast.js";
 import { metricName, person, remember } from "./pages-model.js";
 
 export async function deployPage(app) {
@@ -8,46 +9,53 @@ export async function deployPage(app) {
   const options = [...versions, ...runs.toReversed().map((r) => [`run:${r.id}`, `Run ${r.id}, ${r.label} (not registered)`])];
   if (!options.length) return { ...page, body: h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), " first. Then it can predict here, on a schedule, as a service or in a stream.") };
   const model = options.some(([k]) => k === app.query.model) ? app.query.model : options[0][0];
+  const ahead = model.startsWith("run:") ? runs.find((r) => `run:${r.id}` === model).strategy === "horizon" : versionOf(models, model)?.forecast != null;
   const result = h("div", { class: "says" });
-  return { ...page, body: split(useForm(app, options, model, result), [
+  return { ...page, body: split(useForm(app, options, model, result, ahead), [
     models.length ? models.map((m) => versionTable(app, m)) : h("p", null, "No registered model yet. A registered version never changes, can be promoted to production, and can be rolled back. Register one from a run on the ", h("a", { href: app.address("model") }, "Model page"), "."),
-    result, elsewhere(app, model),
+    result, elsewhere(app, model, ahead),
   ]) };
+}
+
+function versionOf(models, reference) {
+  const [name, version] = reference.split("@"), found = models.find((m) => m.name === name);
+  return found?.versions.find((v) => (version ? String(v.version) === version : v.production));
 }
 
 // ---- left: predict or check
 
-function useForm(app, options, model, result) {
+function useForm(app, options, model, result, ahead) {
   const names = Object.keys(app.view.tables), isRun = model.startsWith("run:"), learned = app.view.split?.table;
-  const rows = select(names, names.findLast((n) => n !== learned) ?? names[0]);
+  const rows = select(names, (ahead && learned) || (names.findLast((n) => n !== learned) ?? names[0]));
   const jobs = { predict: predictForm, drift: driftForm };
   const holder = h("div");
-  const show = (job) => holder.replaceChildren(jobs[job](app, model, rows, result));
+  const show = (job) => holder.replaceChildren(jobs[job](app, model, rows, result, ahead));
   const job = (key, text, off) => tick(text, h("input", { type: "radio", name: "job", checked: key === "predict", disabled: off, onchange: () => show(key) }));
   show("predict");
-  return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m }))), field("Rows", rows, names.length < 2 && "Add the file with new rows on the Data page."),
-    h("fieldset", { "aria-label": "What to do" }, job("predict", "Predict"), job("drift", isRun ? "Compare with the training rows (register the run first)" : "Compare with the training rows (drift)", isRun)), holder];
+  return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m }))), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : names.length < 2 && "Add the file with new rows on the Data page."),
+    h("fieldset", { "aria-label": "What to do" }, job("predict", ahead ? "Forecast" : "Predict"), job("drift", `${ahead ? "Check the accuracy on newer rows" : "Compare with the training rows"}${isRun ? " (register the run first)" : ahead ? "" : " (drift)"}`, isRun)), holder];
 }
 
-function predictForm(app, model, rows, result) {
+function predictForm(app, model, rows, result, ahead) {
   const names = Object.keys(app.view.tables), contract = select([["", "Standard columns"], ...names.map((n) => [n, `Same as "${n}"`])], ""), file = input("predictions.csv", { required: true });
   const output = select([["label", "The answer"], ["probability", "The chance"], ["both", "Both"]], "label");
-  return form("Predict", async (say) => {
+  return form(ahead ? "Forecast" : "Predict", async (say) => {
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
-    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(app.view.task === "classification" ? { output: output.value } : {}) }, `Predict ${rows.value}`, { say });
+    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(app.view.task === "classification" ? { output: output.value } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
     if (!r) return;
-    const name = file.value;
-    result.replaceChildren(section(`${num(r.rows)} predictions for ${rows.value}`, button("Download", async () => save(await blob(`${app.home()}/exports/${url(name)}`), name), "main"),
-      h("p", null, "Written to ", h("code", null, r.path), ", in the original order, with a manifest beside it."), r.warnings?.length > 0 && notice("warn", "Read before you use them:", list(r.warnings))));
-  }, app.view.task === "classification" && field("Write", output), fold("Layout and file name", field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
+    const name = file.value, chart = ahead ? await futureChart(app, source, rows.value) : null;
+    result.replaceChildren(section(ahead ? `${num(r.rows)} forecast values from ${rows.value}` : `${num(r.rows)} predictions for ${rows.value}`, button("Download", async () => save(await blob(`${app.home()}/exports/${url(name)}`), name), "main"),
+      h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it."), chart, r.warnings?.length > 0 && notice("warn", "Read before you use them:", list(r.warnings))));
+  }, app.view.task === "classification" && field("Write", output), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
 }
 
-function driftForm(app, model, rows, result) {
+function driftForm(app, model, rows, result, ahead) {
   const minimum = input(1000, { type: "number", min: 50 });
-  return form("Compare", async (say) => {
+  return form(ahead ? "Check" : "Compare", async (say) => {
     const r = await app.run("drift", { model, source: rows.value, min_rows: Number(minimum.value) }, "Compare with the training rows", { say });
     if (!r) return;
     if (r.status === "too few rows") return result.replaceChildren(notice("warn", r.message));
+    if (r.kind === "forecast") return result.replaceChildren(accuracyResult(app, r, model, rows.value));
     const title = `${rows.value} compared with the training rows of ${model}`, all = [r.prediction, ...r.columns], said = { ok: "No clear change.", warning: "Some columns changed.", alert: "Clear change. Check before you trust the predictions." }[r.status];
     const tone = { warning: "warn", alert: "bad" };
     const columns = [{ key: "column", label: "Column" }, { key: "status", label: "Result", render: (c) => h("span", { class: tone[c.status] }, c.status) }, { key: "psi", label: "Shift", num: true, sort: true, render: (c) => (c.psi == null ? "–" : c.psi.toFixed(3)) }, { key: "missing_before", label: "Missing then", num: true, render: (c) => pct(c.missing_before) }, { key: "missing_now", label: "Missing now", num: true, sort: true, render: (c) => pct(c.missing_now) }, { key: "news", label: "New values", wrap: true, render: (c) => c.news }];
@@ -56,7 +64,7 @@ function driftForm(app, model, rows, result) {
       h("p", null, `${scope}. Drift is not accuracy: when outcomes are known, score them too.`), table(columns, lines),
       h("p", null, h("small", null, `Shift is the population stability index: a warning from ${r.limits.warning}, an alert from ${r.limits.alert}.`))));
     return undefined;
-  }, fold("Options", field("Fewest rows needed", minimum, "Few rows look different by chance.")));
+  }, ahead ? h("small", null, "The last periods of these rows are forecast from the rows before them, then compared with what happened.") : fold("Options", field("Fewest rows needed", minimum, "Few rows look different by chance.")));
 }
 
 // ---- right: versions
@@ -98,15 +106,15 @@ function rollBack(app, model) {
 
 // ---- right: commands for other places
 
-function elsewhere(app, model) {
+function elsewhere(app, model, ahead) {
   const inside = `-p "${app.view.folder}"`, isRun = model.startsWith("run:"), which = isRun ? `--run ${model.slice(4)}` : `--model "${model}"`, today = new Date().toISOString().slice(0, 10);
   const ways = {
     schedule: ["On a schedule", `lowcodeml score ${inside} ${which} --in new.csv --out predictions.csv --run-key ${today}`, "Scores a file once per key, checks the model first and writes a manifest beside the output."],
     ...(isRun ? {} : {
       service: ["As a web service", `lowcodeml serve ${inside} --model "${model}" --port 8080`, "Other computers can only reach it with an API key."],
-      stream: ["On a stream", `lowcodeml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl`, "Reads JSON lines as they arrive. After a restart, a row can be scored twice but never skipped."],
+      ...(ahead ? {} : { stream: ["On a stream", `lowcodeml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl`, "Reads JSON lines as they arrive. After a restart, a row can be scored twice but never skipped."] }),
       package: ["On another computer", `lowcodeml model package ${inside} "${model}" --out model.lcml\nlowcodeml model verify model.lcml`, "One file with the model, checksums and known answers. The other side checks that it predicts the same."],
-      drift: ["As a nightly drift check", `lowcodeml drift ${inside} --model "${model}" --in new.csv`, "Ends with code 5 when the rows clearly changed."],
+      drift: [ahead ? "As a regular accuracy check" : "As a nightly drift check", `lowcodeml drift ${inside} --model "${model}" --in new.csv`, ahead ? "Ends with code 5 when the forecast became much less accurate." : "Ends with code 5 when the rows clearly changed."],
     }),
   };
   const text = h("pre"), about = h("p");
