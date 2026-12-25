@@ -62,7 +62,8 @@ class Project:
 
         `on` is a column, a list of columns, or {column of base: column of the other}. Left out, it is suggested.
         Options: keep ("all", "matching"), repeats ("summary", "each"), measures, columns, loose, and alike=True
-        for tables of one kind whose columns differ. Without `save`, sample chooses the rows of the preview:
+        for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
+        sets those one by one, see `combine.check`. Without `save`, sample chooses the rows of the preview:
         {"rows": 500}, {"rows": 500, "how": "random"} or {"column": "name", "values": ["Ann", "Bo"]}.
         """
         from . import combine

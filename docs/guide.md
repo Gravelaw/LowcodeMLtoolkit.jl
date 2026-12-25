@@ -459,15 +459,17 @@ For anyone with more than one file. Open Data and then "Combine tables".
 
 | You want | Choose | Example |
 | --- | --- | --- |
-| more facts about the same people or things | Add columns from another table | results next to players |
+| more facts about the same people or things | Add columns from other tables | results next to players |
 | more rows of the same kind | Put tables under each other | a file per year |
 
 1. Choose the table to start from. Its rows are the rows of the result.
-2. Tick the table to add. Tick several only if they are of one kind, such as a table per year. They are put under each other first. If they hold different things, the page says so and lets you add them one after another.
-3. Check the suggested match. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
-4. Read the sentence and the picture on the right: how many rows match, and examples of those that do not.
+2. Tick the tables to add. Each one appears as a box on the diagram, with a line to the table it belongs to. Tables of one kind, such as a table per year, share a box, because they are put under each other first.
+3. Check the suggested lines. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
+4. Click a box to see how many rows match, examples of those that do not, and what the table adds.
 5. Under "Try it on a sample", choose rows that you know. See below.
 6. Save. This always makes a new table with all rows; your other tables stay as they are. The new table remembers its sources. When one of them changes, it shows "Update this table".
+
+**The diagram.** Drag from a column to the one that holds the same thing in another table. Or click one and then the other, which also works with Tab and Enter. The × takes a line away. A table can be linked to an added one: games have no player number, but plays do, so games hang on the plays and pass their week on to the players. A second line between the same two tables means that both must match. A table without a line is left out, and the page says so. In step 3 you can do the same with lists instead of lines.
 
 **Try it on a sample.** The preview shows the first rows, random rows, or rows with certain values, such as `Ann` and `Bo` in `name`. Choose 100 to 10,000 rows. Averages and totals in the preview use all rows that belong to them, so they are the ones that will be saved. With "Keep them all", a sample shows several matches of each row. In Python:
 
@@ -485,6 +487,15 @@ On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 **Values written differently.** A number and a text are compared as numbers, so 7 and 007 are the same. For names, tick "Ignore capitals and spaces".
 
 On the command line, `--on nfl_id` or `--on nfl_id=player` sets the match, `--measure s=average,highest` the summaries, `--every-row` keeps all rows, and `--matching` leaves out rows without a match. Without `--save` you only see the result.
+
+Several kinds of tables work there too: `ithax-ml combine players plays games` finds a link for each. To set each link yourself, use Python:
+
+```python
+p.combine("players", [], save="wide", links=[
+    {"tables": ["plays"], "on": [["nfl_id", "nfl_id"]], "repeats": "summary"},
+    {"tables": ["games"], "to": "plays", "on": [["game_id", "game_id"]]},
+])
+```
 
 The query behind it is under "For experts: the SQL behind this". Use it as a start for your own.
 

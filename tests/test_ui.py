@@ -601,8 +601,72 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     assert not problems
 
 
+def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
+    """Several kinds of tables at once: suggested lines, lines drawn with the mouse and the keyboard, and saving."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "league")
+    for name, text in {
+        "players": "nfl_id,name,coach\n9,Ann,1\n7,Bo,2\n6,Di,2\n",
+        "plays": "play,nfl_id,game_id,yards\n1,7,1,5\n2,7,2,7\n3,9,2,2\n",
+        "games": "game_id,week\n1,3\n2,4\n",
+        "trainers": "person,years\n1,10\n2,20\n",
+    }.items():
+        (tmp_path / f"{name}.csv").write_text(text)
+        p.add(tmp_path / f"{name}.csv")
+
+    def column(table, name):
+        return page.get_by_role("group", name=table, exact=True).get_by_role("button", name=name, exact=True)
+
+    page.goto(workbench)
+    page.get_by_role("link", name="league").first.click()
+    page.get_by_role("link", name="players").first.click()
+    page.get_by_role("link", name="Combine tables").click()
+    for name in ("plays", "games", "trainers"):
+        page.get_by_role("checkbox", name=re.compile(f"^{name}")).check()
+    line = page.get_by_role("button", name=re.compile("^Remove the line"))
+    expect(page.get_by_text("trainers is not linked to the other tables, so it is left out.")).to_be_visible()
+    expect(line).to_have_count(2)  # plays to players, and games to plays
+    expect(page.get_by_text("66% match")).to_be_visible()
+
+    # With the mouse.
+    column("players", "coach").scroll_into_view_if_needed()
+    start, end = column("trainers", "person").bounding_box(), column("players", "coach").bounding_box()
+    page.mouse.move(start["x"] + 20, start["y"] + 8)
+    page.mouse.down()
+    page.mouse.move(start["x"] - 30, start["y"] - 10, steps=3)
+    page.mouse.move(end["x"] + 20, end["y"] + 8, steps=5)
+    page.mouse.up()
+    expect(page.locator(".lead")).to_contain_text("one row for each row of players")
+    expect(line).to_have_count(3)
+    expect(page.get_by_label("Column of players, match 1")).to_have_value("coach")
+
+    # Take a line away, and draw it again with the keyboard.
+    page.get_by_role("button", name="Remove the line between nfl_id and nfl_id").click()
+    expect(page.get_by_text("plays and games are not linked")).to_be_visible()
+    column("players", "nfl_id").press("Enter")
+    expect(page.get_by_text("Now choose the column of another table")).to_be_visible()
+    column("plays", "nfl_id").press("Enter")
+    expect(line).to_have_count(3)
+    expect(page.get_by_label("average of week", exact=True)).to_be_checked()  # passed on by games
+    page.get_by_label("highest of week", exact=True).check()
+    preview = page.get_by_role("region", name="Preview of the result")
+    expect(preview.get_by_role("columnheader", name="highest_week")).to_be_visible()
+    page.get_by_role(
+        "button", name=re.compile("^trainers")
+    ).click()  # the settings are those of the chosen table
+    expect(page.get_by_role("group", name="Columns to add from trainers")).to_be_visible()
+    page.get_by_role("button", name="Save as a new table").click()
+    page.get_by_role("link", name="Change the combination").click()
+    expect(line).to_have_count(3)
+    wide = p.query("SELECT name, number_of_plays, highest_week, years FROM players_combined")
+    assert wide.rows() == [("Ann", 1, 4, 10), ("Bo", 2, 4, 20), ("Di", 0, None, 20)]
+    assert not problems
+
+
 def test_a_combination_is_tried_on_rows_that_the_user_chooses(page, workbench, tmp_path):
-    """First, random and certain rows of the result, before anything is saved; and no mixing of other kinds."""
+    """First, random and certain rows of the result, before anything is saved."""
     problems = []
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: problems.append(str(e)))
@@ -610,7 +674,6 @@ def test_a_combination_is_tried_on_rows_that_the_user_chooses(page, workbench, t
     for name, text in {
         "players": "nfl_id,name\n" + "".join(f"{i},Player {i}\n" for i in range(300)),
         "plays": "nfl_id,yards\n" + "".join(f"{i % 300},{i}\n" for i in range(900)),
-        "games": "game_id,week,home\n1,1,A\n2,1,B\n",
     }.items():
         (tmp_path / f"{name}.csv").write_text(text)
         p.add(tmp_path / f"{name}.csv")
@@ -620,10 +683,6 @@ def test_a_combination_is_tried_on_rows_that_the_user_chooses(page, workbench, t
     page.get_by_role("link", name="players").first.click()
     page.get_by_role("link", name="Combine tables").click()
     page.get_by_role("checkbox", name=re.compile("^plays")).check()
-    page.get_by_role("checkbox", name=re.compile("^games")).check()
-    expect(page.locator(".lead")).to_contain_text("hold different things")
-    page.get_by_role("button", name="Add plays", exact=True).click()
-
     preview = page.get_by_role("region", name="Preview of the result")
     expect(page.get_by_text("The first 100 rows of players.")).to_be_visible()
     expect(preview.locator("tbody tr")).to_have_count(100)

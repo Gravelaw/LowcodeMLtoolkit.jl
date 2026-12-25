@@ -356,6 +356,13 @@ async def test_tables_are_combined_without_sql(home):
         assert "with Rome in city" in some["preview"]["about"]
         saved = await call("save_combine", project="demo", recipe=found["recipe"], table="wide")
         assert saved["rows"] == found["rows"]
+        away = 'SELECT DISTINCT "left", 1 AS gone FROM people'
+        await call("save_query", project="demo", sql=away, table="reasons")
+        both = {"base": "people", "tables": ["cities", "reasons"]}
+        found = await call("try_combine", project="demo", recipe=both)
+        assert [x["tables"] for x in found["recipe"]["links"]] == [["cities"], ["reasons"]]
+        again = await call("try_combine", project="demo", recipe=found["recipe"])
+        assert again["recipe"] == found["recipe"] and again["preview"] == found["preview"]
         assert "no column named" in await call.refused(
             "try_combine", project="demo", recipe={**recipe, "on": [["town", "city"]]}
         )

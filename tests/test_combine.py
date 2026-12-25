@@ -320,17 +320,31 @@ def test_a_sample_that_cannot_be_shown(league):
         league.combine("players", YEARS, save="t", sample={"rows": 5})
 
 
-def test_tables_of_different_kinds_are_not_mixed(league, monkeypatch):
+def test_tables_of_different_kinds_get_their_own_link(league):
     found = league.combine("players", [*YEARS, "results"])
-    assert (found["ready"], found["kinds"]) == (False, [YEARS, ["results"]])
-    with pytest.raises(PipelineError, match="hold different things"):
-        league.combine("players", [*YEARS, "results"], save="mixed")
-    assert league.combine("players", [*YEARS, "results"], on="nfl_id", alike=True, save="mixed")["rows"] == 4
-    # One that was saved before this rule can still be updated.
+    links = found["recipe"]["links"]
+    assert [(x["tables"], x["to"], x["repeats"]) for x in links] == [
+        (YEARS, "players", "summary"),
+        (["results"], "players", "each"),
+    ]
+    assert found["sentence"] == "The result has 4 rows and 7 columns: one row for each row of players."
+    league.combine("players", [*YEARS, "results"], save="all")
+    rows = league.query('SELECT name, number_of_track, average_s, jump FROM "all"').rows()
+    assert rows == [("Ann", 1, 2.0, 3.5), ("Bo", 3, 4.0, 1.5), ("Cy", 1, 5.0, 2.5), ("Di", 0, None, None)]
+    mixed = league.combine("players", [*YEARS, "results"], on={"nfl_id": "nfl_id"}, alike=True)
+    assert "links" not in mixed["recipe"] and mixed["rows"] == 4
+    with pytest.raises(PipelineError, match="None of the added tables has a column named 'height'"):
+        league.combine("players", [*YEARS, "results"], columns=["height"])
+
+
+def test_a_mixed_table_from_before_can_be_updated(league, monkeypatch):
+    options = {"on": [["nfl_id", "nfl_id"]], "tables": [*YEARS, "results"], "base": "players"}
+    combine.save(league.store, "mixed", **options, alike=True)
     recipe = data.table_meta(league.store, "mixed")["options"]["combine"]
     old = {k: v for k, v in recipe.items() if k != "alike"}
     monkeypatch.setattr(data, "table_meta", _without(data.table_meta, "alike"))
-    assert combine.save(league.store, "mixed", **old)["rows"] == 4
+    combine.save(league.store, "mixed", **old)
+    assert "links" not in data.table_meta(league.store, "mixed")["options"]["combine"]
 
 
 def _without(read, key):
@@ -342,6 +356,95 @@ def _without(read, key):
     return reading
 
 
+@pytest.fixture
+def season(league, tmp_path):
+    """The league, with facts about each game. Players have no game number, so games only fit the tracking."""
+    games = {"game_id": [1, 2, 3], "week": [1, 2, 5], "home": ["Oslo", "Rome", "Oslo"]}
+    pl.DataFrame(games).write_csv(tmp_path / "games.csv")
+    league.add(tmp_path / "games.csv")
+    return league
+
+
+def test_a_table_can_hang_on_an_added_one(season):
+    found = season.combine("players", ["games", *YEARS])
+    assert [(x["tables"], x["to"]) for x in found["recipe"]["links"]] == [
+        (["games"], "track_2023"),
+        (YEARS, "players"),
+    ]
+    season.combine("players", ["games", *YEARS], save="wide")
+    rows = season.query("SELECT name, number_of_track, average_week FROM wide").rows()
+    assert rows == [("Ann", 1, 5.0), ("Bo", 3, 7 / 3), ("Cy", 1, 2.0), ("Di", 0, None)]
+    assert data.outdated(season.store, "wide") == []
+
+
+def test_choices_follow_the_columns_that_a_far_table_passes_on(season):
+    recipe = season.combine("players", ["games", *YEARS])["recipe"]
+    games, track = recipe["links"]
+    track["measures"] = {"s": ["highest"], "week": ["highest"]}
+    away = [{**games, "on": []}, track]
+    with pytest.raises(PipelineError, match="track has no column named 'week'"):
+        season.combine("players", [], links=away)
+    renewed = season.combine("players", [], links=[away[0], {**track, "renew": True}])
+    assert renewed["recipe"]["links"][1]["measures"] == {"s": ["highest"]}
+    late = season.combine(
+        "players", [], links=[{"tables": ["games"]}, track | {"measures": {"s": ["total"]}}]
+    )
+    assert late["recipe"]["links"][1]["measures"] == {"s": ["total"], "week": ["average"]}
+    back = season.combine(
+        "players", [], links=[games, {**track, "measures": {"s": ["highest"]}, "renew": True}]
+    )
+    assert back["recipe"]["links"][1]["measures"] == {"s": ["highest"], "week": ["average"]}
+
+
+@pytest.mark.parametrize("keep", ["all", "matching"])
+@pytest.mark.parametrize("far", ["all", "matching"])
+def test_links_that_repeat_rows_agree_with_a_plain_join(season, keep, far):
+    links = [
+        {"tables": ["track_2023"], "on": [["nfl_id", "nfl_id"]], "repeats": "each", "keep": keep},
+        {"tables": ["track_2024"], "on": [["nfl_id", "nfl_id"]], "repeats": "each"},
+        {"tables": ["games"], "to": "track_2024", "on": [["game_id", "game_id"]], "keep": far},
+    ]
+    links[2] |= {"repeats": "each"}
+    found = season.combine("players", [], links=links)
+    season.combine("players", [], links=links, save="wide")
+    join = {"all": "LEFT JOIN", "matching": "JOIN"}
+    expected = season.query(
+        f"""SELECT p.*, a.s AS s1, b.s AS s2, b.week FROM players p {join[keep]} track_2023 a USING (nfl_id)
+        LEFT JOIN (SELECT * FROM track_2024 {join[far]} games USING (game_id)) b USING (nfl_id)"""
+    )
+    got = season.query("SELECT nfl_id, name, team, s_track_2023 AS s1, s_track_2024 AS s2, week FROM wide")
+    assert found["rows"] == got.height
+    assert sorted(got.rows(), key=str) == sorted(expected.rows(), key=str)
+    for sample in ({"rows": 2, "how": "random"}, {"rows": 9, "column": "name", "values": ["Bo"]}):
+        shown = combine.try_sample(season.store, sample, **found["recipe"])
+        assert {str(r) for r in shown["rows"]} <= {str(r) for r in data.json_rows(season.query("FROM wide"))}
+
+
+def test_a_table_without_a_link_is_left_out(season):
+    links = [{"tables": ["results"]}, {"tables": ["track_2023"], "on": []}, {"tables": ["games"]}]
+    found = season.combine("players", [], links=links)
+    assert [x["linked"] for x in found["links"]] == [True, False, False]
+    assert "track_2023 and games are not linked" in found["warnings"][0]
+    season.combine("players", [], links=links, save="some")
+    meta = data.table_meta(season.store, "some")
+    assert [x["tables"] for x in meta["options"]["combine"]["links"]] == [["results"]]
+    assert set(meta["source"]["inputs"]) == {"players", "results"}
+
+
+def test_links_that_go_in_a_circle_are_left_out(season):
+    links = [
+        {"tables": ["games"], "to": "track_2023", "on": [["game_id", "game_id"]]},
+        {"tables": ["track_2023"], "to": "games", "on": [["game_id", "game_id"]]},
+    ]
+    assert season.combine("players", [], links=links)["ready"] is False
+    for wrong, words in (
+        ([{"tables": ["games"], "to": "nobody"}], "not one of the tables"),
+        ([{"tables": ["games"]}, {"tables": ["games"]}], "more than once"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            season.combine("players", [], links=wrong)
+
+
 def test_a_sample_on_the_command_line(league, monkeypatch, capsys):
     monkeypatch.chdir(league.store.path)
     assert main(["combine", "players", *YEARS, "--where", "name=Bo,Cy"]) == 0
@@ -349,5 +452,6 @@ def test_a_sample_on_the_command_line(league, monkeypatch, capsys):
     assert main(["combine", "players", *YEARS, "--rows", "2", "--random"]) == 0
     assert "2 random rows of players." in capsys.readouterr().out
     assert main(["combine", "players", *YEARS, "results"]) == 0
-    assert "use --alike" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Matched on: nfl_id = nflId" in out and "3 of the 4 rows of players find a match in track." in out
     assert main(["combine", "players", *YEARS, "--rows", "2", "--save", "t"]) == 2

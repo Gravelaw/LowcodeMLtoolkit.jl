@@ -135,7 +135,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--ignore-case", action="store_true", help="ignore capitals and spaces when matching")
     p.add_argument(
-        "--alike", action="store_true", help="the added tables are of one kind, though columns differ"
+        "--alike",
+        action="store_true",
+        help="put all added tables under each other first, though columns differ",
     )
     p.add_argument("--rows", type=int, help="rows of the preview, up to 10000 (default: 20)")
     p.add_argument("--random", action="store_true", help="preview random rows, not the first ones")
@@ -1006,16 +1008,16 @@ def show_clustermap(result: dict) -> str:
 def show_combined(result: dict) -> str:
     """What a combination would give: how rows match, what to watch and the first rows."""
     recipe, lines = result["recipe"], [result["sentence"]]
-    if recipe["on"]:
-        lines.append(f"Matched on: {', '.join(a if a == b else f'{a} = {b}' for a, b in recipe['on'])}")
-    for side in filter(None, (result.get("left"), result.get("right"))):
-        if side["examples"]:
-            lines.append(f"Only in {side['table']}, for example: {', '.join(side['examples'])}")
+    several = "links" in recipe
+    for link, facts in zip(recipe.get("links", [recipe]), result.get("links", []), strict=False):
+        if several and "sentence" in facts:
+            lines += ["", facts["sentence"]]
+        if link["on"]:
+            lines.append(f"Matched on: {', '.join(a if a == b else f'{a} = {b}' for a, b in link['on'])}")
+        for side in filter(None, (facts.get("left"), facts.get("right"))):
+            if side["examples"]:
+                lines.append(f"Only in {side['table']}, for example: {', '.join(side['examples'])}")
     lines += [f"note: {w}" for w in result["warnings"]]
-    if kinds := result.get("kinds"):
-        lines += [f"  {', '.join(k)}" for k in kinds]
-        lines.append("Combine and save the first line, then add the next one to the saved table.")
-        lines.append("If they do hold the same kind of rows, use --alike.")
     if result["ready"]:
         shown = {
             **result["preview"],

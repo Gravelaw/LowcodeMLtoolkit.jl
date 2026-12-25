@@ -67,35 +67,39 @@ def check(
     columns: list[str] | None = None,
     loose: bool = False,
     alike: bool | None = None,
+    links: list[dict] | None = None,
     sample: dict | None = None,
     progress: Progress | None = None,
 ) -> dict:
     """What a combination would give, before anything is stored. Settings left out are suggested.
 
     how="columns" adds columns of `tables` to the rows of `base`. how="rows" puts `tables` under each other.
-    Tables of different kinds are not added at once, because their rows would be mixed up. `alike` says that
-    they are of one kind after all. The answer holds the finished recipe, how many rows match, warnings, the
+    Tables of different kinds are matched one by one, and tables of one kind, such as a file per year, are put
+    under each other first. `alike` says that all of them are of one kind.
+
+    `links` says the same for each table on its own, and replaces the settings above: a list of {"tables": [...],
+    "to": ..., "on", "keep", "repeats", "measures", "columns", "loose"}. `to` is the table that it is linked to,
+    which can be one of another link. An empty list for `on` means that it is not linked yet. The answer holds the finished recipe, how many rows match, warnings, the
     SQL and a preview. `sample` chooses the rows of the preview, see `_sample`.
     """
     say = progress or (lambda *_: None)
-    recipe = _recipe(store, tables, base, how, on, keep, repeats, measures, columns, loose, alike)
+    recipe = _recipe(store, tables, base, how, on, keep, repeats, measures, columns, loose, alike, links)
     sample = _sample(sample)
     say("Reading the tables", None)
     with sql.workspace(store) as folder:
-        names = [n for n in (recipe["base"], *recipe["tables"]) if n]
+        names = _names(recipe)
         with sql.session(store, names, Path(folder)) as (connection, notes, scope):
-            kinds = [] if how == "rows" or alike else _kinds(connection, recipe["tables"])
-            if len(kinds) > 1:
-                return {"recipe": recipe, "scope": {"note": scope}, **_one_at_a_time(recipe, kinds)}
+            if how == "columns" and not links and not alike:
+                recipe = _apart(connection, recipe)
             plan = (_Rows if how == "rows" else _Columns)(connection, recipe, set(store.manifest()["tables"]))
             found = plan.look(say)
-            found["warnings"] += notes + _twice(store, recipe["tables"])
+            found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
             if found["ready"]:
                 say("Making a preview", None)
                 found["sql"] = plan.sql()
                 found["preview"] = _shown(connection, plan, sample, Path(folder))
     if how == "columns" and store.manifest()["task"] != "analysis":
-        found["warnings"] += _split_notes(store, plan.recipe, found)
+        found["warnings"] += _split_notes(store, plan, found)
     return {"recipe": plan.recipe, "scope": {"note": scope}, **found}
 
 
@@ -103,12 +107,15 @@ def try_sample(store: Store, sample: dict, progress: Progress | None = None, **r
     """Only the preview of a finished recipe, for other rows. Nothing is counted again, so it is quick."""
     recipe = _recipe(store, **{**dict.fromkeys(_SETTINGS), "how": "columns", "keep": "all", **recipe})
     sample = _sample(sample)
-    if recipe["how"] == "columns" and not (recipe["on"] and recipe["repeats"]):
+    specs = recipe.get("links", [recipe])
+    if recipe["how"] == "columns" and not all(
+        s["repeats"] for s in specs if s["on"] or "links" not in recipe
+    ):
         raise PipelineError("Work out the combination first, then try it on other rows.")
     if progress:
         progress("Working out the sample", None)
     with sql.workspace(store) as folder:
-        names = [n for n in (recipe["base"], *recipe["tables"]) if n]
+        names = _names(recipe)
         with sql.session(store, names, Path(folder)) as (connection, _, _):
             plan = _Rows if recipe["how"] == "rows" else _Columns
             plan = plan(connection, recipe, set(store.manifest()["tables"]))
@@ -135,7 +142,7 @@ def save(store: Store, name: str, progress: Progress | None = None, **recipe) ->
     before = (
         data.table_meta(store, name)["options"].get("combine") if name in store.manifest()["tables"] else None
     )
-    if before and "alike" not in before and before["tables"] == recipe.get("tables"):
+    if before and not {"alike", "links"} & before.keys() and before["tables"] == recipe.get("tables"):
         recipe["alike"] = True  # made when tables of different kinds could still be added at once
     found = check(store, **recipe, progress=progress)
     if not found["ready"]:
@@ -149,9 +156,14 @@ def save(store: Store, name: str, progress: Progress | None = None, **recipe) ->
     if progress:
         progress("Saving the table", None)
     recipe = found["recipe"]
-    parts = recipe["tables"]
+    if "links" in recipe:  # what is not linked is no part of the table
+        recipe = {
+            **recipe,
+            "links": [s for s, f in zip(recipe["links"], found["links"], strict=True) if f["linked"]],
+        }
+    parts = [n for tables in _added_tables(recipe) for n in tables]
     label = f"{recipe['base']} with {_and(parts)}" if recipe["base"] else f"{_and(parts)}, under each other"
-    summary = recipe["repeats"] == "summary"
+    summary = any(s["repeats"] == "summary" for s in recipe.get("links", [recipe]))
     return sql.keep_result(
         store,
         found["sql"],
@@ -176,18 +188,35 @@ def pairs(on: str | list | dict | None) -> list[list[str]] | None:
 # ---- the recipe
 
 
-_SETTINGS = ("tables", "base", "on", "repeats", "measures", "columns", "loose", "alike")
+_SETTINGS = ("tables", "base", "on", "repeats", "measures", "columns", "loose", "alike", "links")
+_LINK = ("tables", "on", "keep", "repeats", "measures", "columns", "loose")
 
 
-def _recipe(store: Store, tables, base, how, on, keep, repeats, measures, columns, loose, alike) -> dict:
-    for value, allowed, what in ((how, HOW, "how"), (keep, KEEP, "keep")):
-        if value not in allowed:
-            raise PipelineError(f"{what} must be one of: {', '.join(allowed)}.")
-    if repeats not in (None, *REPEATS):
-        raise PipelineError(f"repeats must be one of: {', '.join(REPEATS)}.")
-    others = list(dict.fromkeys(tables or []))
-    for name in filter(None, [base, *others]):
-        store.table_entry(name)
+def _recipe(
+    store: Store, tables, base, how, on, keep, repeats, measures, columns, loose, alike, links
+) -> dict:
+    if how not in HOW:
+        raise PipelineError(f"how must be one of: {', '.join(HOW)}.")
+    if links:
+        if how == "rows" or tables or on or measures or columns or repeats:
+            raise PipelineError(
+                "With links, every link has its own tables and settings. Only base goes beside it."
+            )
+        links = [_link(store, **link) for link in links]
+        names = [n for link in links for n in link["tables"]]
+        if not base or not names:
+            raise PipelineError("Choose the table to start from and at least one table to add.")
+        store.table_entry(base)
+        if twice := [n for n in dict.fromkeys(names) if names.count(n) > 1 or n == base]:
+            raise PipelineError(f"'{twice[0]}' is there more than once. Every table can be added once.")
+        for link in links:
+            if link["to"] not in (None, base, *names):
+                raise PipelineError(f"'{link['to']}' is not one of the tables here.")
+        return {"how": how, "base": base, "links": links}
+    link = _link(store, tables, None, on, keep, repeats, measures, columns, loose)
+    others = link["tables"]
+    if base:
+        store.table_entry(base)
     if how == "rows":
         if base:
             raise PipelineError("Tables under each other have no first table. List all of them in tables.")
@@ -197,6 +226,32 @@ def _recipe(store: Store, tables, base, how, on, keep, repeats, measures, column
         raise PipelineError("Choose the table to start from and at least one table to add.")
     elif base in others:
         raise PipelineError(f"'{base}' cannot be added to itself. Choose another table.")
+    return {"how": how, "base": base, **{k: link[k] for k in _LINK}, "on": link["on"] or None, "alike": alike}
+
+
+def _link(
+    store: Store,
+    tables=None,
+    to=None,
+    on=None,
+    keep="all",
+    repeats=None,
+    measures=None,
+    columns=None,
+    loose=False,
+    renew=False,
+) -> dict:
+    """One checked link with all its settings. An `on` that is empty stays so: somebody took the lines away.
+
+    `renew`: the tables behind this one changed, so what to do with the columns they pass on is suggested again.
+    """
+    if keep not in KEEP:
+        raise PipelineError(f"keep must be one of: {', '.join(KEEP)}.")
+    if repeats not in (None, *REPEATS):
+        raise PipelineError(f"repeats must be one of: {', '.join(REPEATS)}.")
+    tables = list(dict.fromkeys(tables or []))
+    for name in tables:
+        store.table_entry(name)
     for column, asked in (measures or {}).items():
         wrong = [m for m in asked if m not in MEASURES]
         if wrong:
@@ -204,17 +259,47 @@ def _recipe(store: Store, tables, base, how, on, keep, repeats, measures, column
     if on is not None and any(len(pair) != 2 for pair in on):
         raise PipelineError("Each match needs two columns: one of the first table and one of the other.")
     return {
-        "how": how,
-        "base": base,
-        "tables": others,
-        "on": [list(pair) for pair in on] if on else None,
+        "tables": tables,
+        "to": to,
+        "on": [list(pair) for pair in on] if on is not None else None,
         "keep": keep,
         "repeats": repeats,
         "measures": measures,
         "columns": columns,
         "loose": bool(loose),
-        "alike": alike,
+        "renew": bool(renew),
     }
+
+
+def _added_tables(recipe: dict) -> list[list[str]]:
+    """The tables besides the first one. Those in one list are put under each other."""
+    return [link["tables"] for link in recipe["links"]] if "links" in recipe else [recipe["tables"]]
+
+
+def _names(recipe: dict) -> list[str]:
+    return [n for n in (recipe["base"], *(n for tables in _added_tables(recipe) for n in tables)) if n]
+
+
+def _apart(connection: duckdb.DuckDBPyConnection, recipe: dict) -> dict:
+    """A link for each kind of table. Settings for a column go to the tables that have it."""
+    kinds = _kinds(connection, recipe["tables"])
+    if len(kinds) == 1:
+        return recipe
+    links = []
+    asked = [*(recipe["measures"] or {}), *(recipe["columns"] or [])]
+    for names in kinds:
+        there = {c for n in names for c in connection.table(quoted(n)).columns}
+        asked = [c for c in asked if c not in there]
+        own = {
+            "measures": {c: m for c, m in (recipe["measures"] or {}).items() if c in there} or None,
+            "columns": [c for c in recipe["columns"] if c in there]
+            if recipe["columns"] is not None
+            else None,
+        }
+        links.append({"to": None, **{k: recipe[k] for k in _LINK}, "tables": names, **own, "renew": False})
+    if asked:
+        raise PipelineError(f"None of the added tables has a column named '{asked[0]}'.", "column_missing")
+    return {"how": "columns", "base": recipe["base"], "links": links}
 
 
 def _sample(asked: dict | None) -> dict:
@@ -263,16 +348,6 @@ def _kinds(connection: duckdb.DuckDBPyConnection, names: list[str]) -> list[list
     return groups
 
 
-def _one_at_a_time(recipe: dict, kinds: list[list[str]]) -> dict:
-    return {
-        "ready": False,
-        "sentence": f"{_and(recipe['tables'])} hold different things, so their rows cannot be added to "
-        f"{recipe['base']} at once. Add them one after another.",
-        "warnings": [],
-        "kinds": kinds,
-    }
-
-
 def _defaults(store: Store, found: dict) -> dict:
     """Types and roles that the new table takes over from its sources.
 
@@ -306,10 +381,10 @@ def _twice(store: Store, names: list[str]) -> list[str]:
     return notes + same
 
 
-def _split_notes(store: Store, recipe: dict, found: dict) -> list[str]:
+def _split_notes(store: Store, plan: _Columns, found: dict) -> list[str]:
     if not found["ready"] or not found["multiplied"]:
         return []
-    key = recipe["on"][0][0]
+    key = next(link.recipe["on"][0][0] for link in plan.root.links if link.repeated)
     if store.table_entry(found["main"])["roles"].get(key) == "group":
         return []
     return [
@@ -521,38 +596,138 @@ def _words(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
-# ---- columns from another table
+# ---- columns from other tables
 
 
-class _Columns:
-    def __init__(self, connection: duckdb.DuckDBPyConnection, recipe: dict, known: set[str]):
-        self.db, self.recipe = connection, recipe
-        self.base, self.others = recipe["base"], recipe["tables"]
-        self.other = _label(self.others) or _and(self.others)
-        self.ending = _label(self.others) or "other"  # for the names of new columns
-        self.from_other = _under(self.others)
-        left, right = connection.table(quoted(self.base)), connection.sql(self.from_other)
-        self.left = dict(zip(left.columns, map(_kind, left.types), strict=True))
-        self.right = dict(zip(right.columns, map(_kind, right.types), strict=True))
-        self.decimals = [
-            {c for c, t in zip(side.columns, side.types, strict=True) if t.id in ("double", "float")}
-            for side in (left, right)
-        ]
+class _Table:
+    """A table, or several of one kind under each other, with the links that hang from it."""
+
+    def __init__(self, connection: duckdb.DuckDBPyConnection, names: list[str]):
+        self.db, self.names = connection, names
+        self.label = _label(names) or _and(names)
+        self.ending = _label(names) or "other"  # for the names of new columns
+        self.source = quoted(names[0]) if len(names) == 1 else f"({_under(names)})"
+        self.own = connection.sql(f"SELECT * FROM {self.source}")
+        self.kinds = dict(zip(self.own.columns, map(_kind, self.own.types), strict=True))
+        self.decimals = {
+            c for c, t in zip(self.own.columns, self.own.types, strict=True) if t.id in ("double", "float")
+        }
+        self.wide = self.kinds  # also with the columns that its links add
+        self.origin = {c: (names[0], c) for c in self.kinds}
+        self.links: list[_Link] = []
+        self.steady = True  # its links neither repeat rows nor leave some out
+
+    def count(self) -> int:
+        return self.db.execute(f"SELECT count(*) FROM {self.source}").fetchall()[0][0]
+
+    def finish(self, known: set[str]) -> None:
+        """Give the new columns their names, once all links of this table are worked out."""
+        self.known = known
+        wanted = [name.lower() for link in self.links for name, *_ in link.wanted()]
+        taken = {c.lower() for c in self.kinds}
+        twice = {n for n in wanted if n in taken or wanted.count(n) > 1}
+        for link in self.links:
+            link.added = []
+            for name, column, how in link.wanted():
+                name = _free(f"{name}_{link.other.ending}" if name.lower() in twice else name, taken)
+                taken.add(name.lower())
+                link.added.append((name, column, how))
+                if column in link.other.origin and how in (None, "most_common"):
+                    self.origin[name] = link.other.origin[column]
+        if self.links:
+            result = self.db.sql(self.query())
+            self.wide = dict(zip(result.columns, map(_kind, result.types), strict=True))
+        self.steady = not any(link.repeated or link.recipe["keep"] == "matching" for link in self.links)
+
+    def rows(self) -> str:
+        """A query for all rows, with the columns that the links add."""
+        if self.links:
+            return self.query()
+        return "\n  UNION ALL BY NAME\n  ".join(f"SELECT * FROM {quoted(n)}" for n in self.names)
+
+    def numbered(self) -> str:
+        if self.links:
+            return self.query(numbered=True)
+        rows = self.source if len(self.names) == 1 else f"(\n  {self.rows()}\n  )"
+        return f"SELECT row_number() OVER () AS {_NR}, * FROM {rows}"
+
+    def query(
+        self,
+        ordered: bool = False,
+        numbered: bool = False,
+        start: str | None = None,
+        only: dict[_Link, str] | None = None,
+    ) -> str:
+        """One readable query. `start` and `only` replace the rows of this table and of the others."""
+        parts: dict[str, str] = {}
+
+        def part(wanted: str, at: int, text: str) -> str:
+            name = quoted(_free(wanted if at == 0 else f"{wanted}_{at + 1}", self.known))
+            parts[name] = text
+            return name
+
+        first = part("first", 0, start or f"SELECT row_number() OVER () AS {_NR}, * FROM {self.source}")
+        chosen, joins, order = [f"{first}.* EXCLUDE ({_NR})"], [], [f"{first}.{_NR}"]
+        for at, link in enumerate(self.links):
+            some = (only or {}).get(link)
+            on = range(1, len(link.recipe["on"]) + 1)
+            if link.recipe["repeats"] == "each":
+                rows = f"SELECT row_number() OVER () AS {_NR}, * FROM (\n  {some}\n  )" if some else None
+                joined = part("other", at, rows or link.other.numbered())
+                order.append(f"{joined}.{_NR}")
+                right = link.keys(1, f"{joined}.")
+                chosen += [f"{joined}.{quoted(c)} AS {quoted(n)}" for n, c, _ in link.added]
+            else:
+                source = part("other", at, some or link.other.rows())
+                joined = part("summary", at, link.summary(source))
+                right = [f"{joined}.key{i}" for i in on]
+                chosen += [
+                    f"{f'coalesce({joined}.v0, 0)' if c is None else f'{joined}.v{i}'} AS {quoted(n)}"
+                    for i, (n, c, _) in enumerate(link.added)
+                ]
+            same = " AND ".join(f"{a} = {b}" for a, b in zip(link.keys(0, f"{first}."), right, strict=True))
+            joins.append(f"{'LEFT JOIN' if link.recipe['keep'] == 'all' else 'JOIN'} {joined} ON {same}")
+        by = ", ".join(order)
+        if numbered:
+            chosen.insert(0, f"row_number() OVER (ORDER BY {by}) AS {_NR}")
+        head = ", ".join(f"{name} AS (\n  {text}\n)" for name, text in parts.items())
+        body = f"WITH {head}\nSELECT\n  " + ",\n  ".join(chosen) + "\n" + "\n".join([f"FROM {first}", *joins])
+        return body + (f"\nORDER BY {by}" if ordered else "")
+
+
+class _Link:
+    """How the rows of one table find theirs in another one, and which columns that adds."""
+
+    def __init__(self, recipe: dict, table: _Table, other: _Table):
+        self.db, self.recipe, self.table, self.other = table.db, recipe, table, other
+        self.base = table.label
         self.copies: list[str] = []
-        # Names for parts of the query that no table has.
-        self.parts = {p: _free(p, known) for p in ("first", "other", "summary")}
+        self.added: list[tuple[str, str | None, str | None]] = []
+        self.suggested = self.repeated = False
+        self.facts: dict = {}
         for a, b in recipe["on"] or []:
-            for column, kinds, where in ((a, self.left, self.base), (b, self.right, self.other)):
-                if column not in kinds:
-                    raise PipelineError(f"{where} has no column named '{column}'.", "column_missing")
+            for column, side in ((a, table), (b, other)):
+                if column not in side.kinds:
+                    raise PipelineError(f"{side.label} has no column named '{column}'.", "column_missing")
+
+    @property
+    def left(self) -> dict[str, str]:
+        return self.table.kinds
+
+    @property
+    def right(self) -> dict[str, str]:
+        return self.other.wide
+
+    def _from_other(self) -> str:
+        return f"({self.other.rows()})"
 
     # -- how two columns are compared
 
-    def _keys(self, side: int, alias: str = "") -> list[str]:
+    def keys(self, side: int, alias: str = "") -> list[str]:
         """The columns to match on, in a form that is equal on both sides."""
         out = []
         for pair in self.recipe["on"]:
-            kinds = (self.left[pair[0]], self.right[pair[1]])
+            kinds = (self.left[pair[0]], self.other.kinds[pair[1]])
             out.append(self._comparable(f"{alias}{quoted(pair[side])}", kinds))
         return out
 
@@ -587,7 +762,7 @@ class _Columns:
         for a in self.left:
             for b in self.right:
                 same = plain(a) == plain(b)
-                if same or names(a, self.base) & names(b, self.other):
+                if same or names(a, self.base) & names(b, self.other.label):
                     pairs.append((a, b))
         fits = [(a, b) for a, b in pairs if not self._measured(a, b)]
         # A column called only "id" counts the rows of its own table, so it is the last choice.
@@ -597,7 +772,7 @@ class _Columns:
 
     def _measured(self, a: str, b: str) -> bool:
         """Prices and weights with decimals can be equal by chance. They do not say which rows belong together."""
-        return (a in self.decimals[0] or b in self.decimals[1]) and not (_is_id(a) and _is_id(b))
+        return (a in self.table.decimals or b in self.other.decimals) and not (_is_id(a) and _is_id(b))
 
     def suggest(self) -> list[list[str]]:
         """One column that names the rows of a table if there is one, otherwise the columns that do so together.
@@ -608,10 +783,10 @@ class _Columns:
         self.recipe["loose"] = True
         for pair in self._candidates():
             self.recipe["on"] = [pair]
-            left, right = self._keys(0)[0], self._keys(1)[0]
+            left, right = self.keys(0)[0], self.keys(1)[0]
             a, a_rows, b, b_rows, both = self.db.execute(
-                f"WITH l AS (SELECT {left} AS k, count(*) AS n FROM {quoted(self.base)} WHERE k IS NOT NULL GROUP BY k), "
-                f"r AS (SELECT {right} AS k, count(*) AS n FROM ({self.from_other}) WHERE k IS NOT NULL GROUP BY k) "
+                f"WITH l AS (SELECT {left} AS k, count(*) AS n FROM {self.table.source} WHERE k IS NOT NULL GROUP BY k), "
+                f"r AS (SELECT {right} AS k, count(*) AS n FROM {self._from_other()} WHERE k IS NOT NULL GROUP BY k) "
                 "SELECT (SELECT count(*) FROM l), (SELECT sum(n) FROM l), (SELECT count(*) FROM r), "
                 "(SELECT sum(n) FROM r), (SELECT count(*) FROM l SEMI JOIN r USING (k))"
             ).fetchall()[0]
@@ -633,7 +808,7 @@ class _Columns:
         if ids:
             counts = ", ".join(f"approx_count_distinct({quoted(c)})" for c in ids)
             rows, *different = self.db.execute(
-                f"SELECT count(*), {counts} FROM ({self.from_other})"
+                f"SELECT count(*), {counts} FROM {self._from_other()}"
             ).fetchall()[0]
             own = {c for c, n in zip(ids, different, strict=True) if n > 0.8 * rows}
         out: dict[str, list[str]] = {}
@@ -648,94 +823,72 @@ class _Columns:
 
     # -- the facts
 
-    def look(self, say: Progress) -> dict:
+    def work(self, say: Progress) -> None:
+        """Count what matches and fill in what the recipe leaves open."""
         recipe = self.recipe
-        suggested = not recipe["on"]
-        if suggested:
-            say("Finding columns that match", None)
-            recipe["on"] = self.suggest()
-        options = {
-            "left": self.left,
-            "right": self.right,
-            "other": self.other,
-            "fits": {c: _FITS[k] for c, k in self.right.items()},
-        }
-        if not recipe["on"]:
-            sentence = (
-                f"No column with a similar name and the same values was found in {self.base} and {self.other}. "
-                "Choose the columns that hold the same thing, such as a customer number."
-            )
-            return {"ready": False, "sentence": sentence, "warnings": [], "options": options}
-        say(f"Matching on {_and([a for a, _ in recipe['on']])}", None)
-        facts = self._facts()
+        say(f"Matching {self.base} and {self.other.label} on {_and([a for a, _ in recipe['on']])}", None)
+        self.facts = facts = self._facts()
         if recipe["repeats"] is None:
             recipe["repeats"] = "summary" if facts["most_per_key"] > 1 else "each"
-        if recipe["repeats"] == "summary":
-            recipe["measures"] = self._valid_measures(recipe["measures"])
-            facts["rows"] = facts["left"]["matched"]
-        else:
-            recipe["measures"] = None
-            if recipe["columns"] is None and facts["right"]["most"] == 1:
-                self._leave_out_copies()
-        if recipe["keep"] == "all":
-            facts["rows"] += facts["left"]["rows"] - facts["left"]["matched"]
-        self.added = self._added()
-        multiplied = recipe["repeats"] == "each" and facts["rows"] > facts["left"]["rows"]
-        warnings = self._warnings(facts, multiplied)
-        ready = facts["left"]["matched"] > 0
-        width = len(self.left) + len(self.added)
-        key = _and([a for a, _ in recipe["on"]])
-        if ready:
-            left = facts["left"]
-            alone, one = left["rows"] - left["matched"], left["matched"] == 1
-            who = (
-                f"All {_count(left['rows'])}"
-                if not alone
-                else f"{left['matched']:,} of the {_count(left['rows'])}"
-            )
-            rest = "The other one" if alone == 1 else f"The other {alone:,}"
-            stays, are = ("stays", "is") if alone == 1 else ("stay", "are")
-            then = {
-                "all": f" {rest} {stays} in, "
-                + (
-                    "with a count of 0 and blanks in the other new columns."
-                    if recipe["repeats"] == "summary"
-                    else "with blanks in the new columns."
-                ),
-                "matching": f" {rest} {are} left out.",
-            }[recipe["keep"]]
-            sentence = (
-                f"{who} of {self.base} find{'s' if one else ''} a match in {self.other}.{then if alone else ''} "
-                f"The result has {_count(facts['rows'])} and {_count(width, 'column')}."
-            )
-        else:
-            sentence = (
-                f"No row matches: {self.base} and {self.other} have no {key} in common. Choose other columns."
-            )
-        return {
-            "ready": ready,
-            "sentence": sentence,
-            "warnings": warnings,
-            "largest": max(facts["left"]["rows"], facts["right"]["rows"]),
-            "came_from": {c: (self.base, c) for c in self.left}
-            | {
-                new: (self.others[0], old)
-                for new, old, how in self.added
-                if old and how in (None, "most_common")
-            },
-            "main": self.base,
-            "multiplied": multiplied,
-            "options": options,
-            "suggested": suggested,
-            **facts,
+        if recipe["repeats"] == "each" and recipe["columns"] is None and facts["right"]["most"] == 1:
+            self._leave_out_copies()
+        self.settle()
+        self.repeated = recipe["repeats"] == "each" and facts["most_matched"] > 1
+
+    def settle(self) -> None:
+        summary = self.recipe["repeats"] == "summary"
+        if self.recipe.get("renew"):
+            self._renew()
+        self.recipe["measures"] = self._valid_measures(self.recipe["measures"]) if summary else None
+
+    def _renew(self) -> None:
+        recipe, own = self.recipe, self.other.kinds
+        recipe["renew"] = False
+        if recipe["measures"] is not None:
+            passed = {c: m for c, m in self._suggest_measures().items() if c not in own}
+            recipe["measures"] = {c: m for c, m in recipe["measures"].items() if c in own} | passed
+        if recipe["columns"] is not None:
+            passed = [c for c in self.right if c not in own]
+            recipe["columns"] = [c for c in recipe["columns"] if c in own] + passed
+
+    def sentence(self) -> str:
+        left, recipe = self.facts["left"], self.recipe
+        if not left["matched"]:
+            key = _and([a for a, _ in recipe["on"]])
+            return f"No row matches: {self.base} and {self.other.label} have no {key} in common. Choose other columns."
+        alone, one = left["rows"] - left["matched"], left["matched"] == 1
+        who = f"{left['matched']:,} of the {_count(left['rows'])}" if alone else f"All {_count(left['rows'])}"
+        rest = "The other one" if alone == 1 else f"The other {alone:,}"
+        stays, are = ("stays", "is") if alone == 1 else ("stay", "are")
+        blanks = (
+            "with a count of 0 and blanks in the other new columns."
+            if recipe["repeats"] == "summary"
+            else "with blanks in the new columns."
+        )
+        then = f" {rest} {stays} in, {blanks}" if recipe["keep"] == "all" else f" {rest} {are} left out."
+        return f"{who} of {self.base} find{'s' if one else ''} a match in {self.other.label}.{then if alone else ''}"
+
+    def about(self) -> dict:
+        """What the page needs to draw this link and its settings."""
+        fits = {c: _FITS[k] for c, k in self.right.items()}
+        out = {
+            "tables": self.other.names,
+            "to": self.table.names[0],
+            "other": self.other.label,
+            "options": {"left": self.left, "right": self.right, "other": self.other.label, "fits": fits},
+            "own": list(self.other.kinds),
+            "suggested": self.suggested,
+            "linked": bool(self.facts),
         }
+        return out | self.facts | ({"sentence": self.sentence()} if self.facts else {})
 
     def _facts(self) -> dict:
         """Rows with and without a match on both sides, counted per key, so nothing large is built."""
         width = len(self.recipe["on"])
         ks = ", ".join(f"k{i}" for i in range(width))
-        for name, side, source in (("l", 0, quoted(self.base)), ("r", 1, f"({self.from_other})")):
-            keys = self._keys(side)
+        other = self.other.source if self.other.steady else self._from_other()
+        for name, side, source in (("l", 0, self.table.source), ("r", 1, other)):
+            keys = self.keys(side)
             chosen = ", ".join(f"{k} AS k{i}" for i, k in enumerate(keys))
             shown = ", ".join(
                 f"any_value({quoted(p[side])}) AS s{i}" for i, p in enumerate(self.recipe["on"])
@@ -761,7 +914,7 @@ class _Columns:
                 f"ORDER BY n DESC, {ks} LIMIT {EXAMPLES}"
             ).fetchall()
             out["left" if name == "l" else "right"] = {
-                "table": self.base if name == "l" else self.other,
+                "table": self.base if name == "l" else self.other.label,
                 "rows": rows,
                 "blank": blank,
                 "matched": matched,
@@ -772,12 +925,17 @@ class _Columns:
                 "usual": median,
                 "examples": [" / ".join(e) for e in examples],
             }
-        out["rows"] = self.db.execute(
-            f"SELECT coalesce(sum(l.n::HUGEINT * r.n), 0)::BIGINT FROM __l l JOIN __r r USING ({ks})"
-        ).fetchall()[0][0]
         out["most_per_key"] = out["right"]["most"]
+        out["most_matched"] = self.db.execute(
+            f"SELECT coalesce(max(n), 0) FROM __r SEMI JOIN __l USING ({ks})"
+        ).fetchall()[0][0]
+        self.db.execute(f"CREATE TEMP TABLE {self.counts()} AS SELECT {ks}, n FROM __r WHERE {known}")
         out["would_match"] = self._would_match()
         return out
+
+    def counts(self) -> str:
+        """The table that holds the number of rows per key."""
+        return f"__n{id(self)}"
 
     def _leave_out_copies(self) -> None:
         """Do not add a second display_name when it says the same in every row that matches."""
@@ -785,9 +943,7 @@ class _Columns:
         twice = [c for c in self.right if c not in used and c.lower() in mine]
         if not twice:
             return
-        same = " AND ".join(
-            f"{a} = {b}" for a, b in zip(self._keys(0, "l."), self._keys(1, "r."), strict=True)
-        )
+        same = " AND ".join(f"{a} = {b}" for a, b in zip(self.keys(0, "l."), self.keys(1, "r."), strict=True))
         # As text, because the two columns may be of different kinds. The worst case is a second column.
         differs = ", ".join(
             f"coalesce(bool_or(CAST(l.{quoted(mine[c.lower()])} AS VARCHAR) "
@@ -795,7 +951,7 @@ class _Columns:
             for c in twice
         )
         found = self.db.execute(
-            f"SELECT {differs} FROM {quoted(self.base)} l JOIN ({self.from_other}) r ON {same}"
+            f"SELECT {differs} FROM {self.table.source} l JOIN {self._from_other()} r ON {same}"
         ).fetchall()[0]
         self.copies = [c for c, other in zip(twice, found, strict=True) if not other]
         self.recipe["columns"] = [c for c in self.right if c not in used and c not in self.copies]
@@ -813,13 +969,14 @@ class _Columns:
             f"SEMI JOIN (SELECT {eased} FROM __r) USING ({ks})"
         ).fetchall()[0][0]
 
-    def _warnings(self, facts: dict, multiplied: bool) -> list[str]:
-        recipe, left, right = self.recipe, facts["left"], facts["right"]
+    def warnings(self) -> list[str]:
+        recipe, facts, other = self.recipe, self.facts, self.other.label
+        left, right = facts["left"], facts["right"]
         key = _and([a for a, _ in recipe["on"]])
         out = []
-        if multiplied:
+        if self.repeated:
             out.append(
-                f"Rows of {self.base} are repeated: one {key} has up to {right['most']:,} rows in {self.other}. "
+                f"Rows of {self.base} are repeated: one {key} has up to {right['most']:,} rows in {other}. "
                 f"Totals and averages of {self.base} columns would count the same row more than once."
             )
         for a, b in recipe["on"]:
@@ -829,7 +986,7 @@ class _Columns:
                     frozenset(("date", "text")): "They are compared as dates.",
                 }.get(frozenset((self.left[a], self.right[b])), "They are compared as text.")
                 out.append(
-                    f"{a} is {self.left[a]} in {self.base}, and {b} is {self.right[b]} in {self.other}. {compared}"
+                    f"{a} is {self.left[a]} in {self.base}, and {b} is {self.right[b]} in {other}. {compared}"
                 )
         if facts["would_match"]:
             out.append(
@@ -844,7 +1001,7 @@ class _Columns:
             out.append(f"{_count(left['blank'])} of {self.base} have no {key}, so they cannot match.")
         return out
 
-    # -- the query
+    # -- the new columns
 
     def _valid_measures(self, asked: dict[str, list[str]] | None) -> dict[str, list[str]]:
         if asked is None:
@@ -852,7 +1009,7 @@ class _Columns:
         out = {}
         for column, wanted in asked.items():
             if column not in self.right:
-                raise PipelineError(f"{self.other} has no column named '{column}'.", "column_missing")
+                raise PipelineError(f"{self.other.label} has no column named '{column}'.", "column_missing")
             wrong = [m for m in wanted if m not in _FITS[self.right[column]]]
             if wrong:
                 raise PipelineError(
@@ -863,152 +1020,291 @@ class _Columns:
                 out[column] = list(dict.fromkeys(wanted))
         return out
 
-    def _added(self) -> list[tuple[str, str | None, str | None]]:
+    def wanted(self) -> list[tuple[str, str | None, str | None]]:
         """New columns: their name, the column they come from and the summary. No column means the row count."""
-        taken, out = set(self.left), []
-
-        def add(wanted: str, column: str | None, how: str | None) -> None:
-            name = _free(wanted, taken)
-            taken.add(name)
-            out.append((name, column, how))
-
         if self.recipe["repeats"] == "summary":
-            add(f"number_of_{self.ending}", None, None)
-            for column, measures in self.recipe["measures"].items():
-                for measure in measures:
-                    add(f"{measure}_{column}", column, measure)
-            return out
-        keys = {b for _, b in self.recipe["on"]}
-        chosen = self.recipe["columns"]
-        for column in chosen if chosen is not None else [c for c in self.right if c not in keys]:
+            return [(f"number_of_{self.other.ending}", None, None)] + [
+                (f"{measure}_{column}", column, measure)
+                for column, measures in self.recipe["measures"].items()
+                for measure in measures
+            ]
+        keys, chosen = {b for _, b in self.recipe["on"]}, self.recipe["columns"]
+        chosen = chosen if chosen is not None else [c for c in self.right if c not in keys]
+        for column in chosen:
             if column not in self.right:
-                raise PipelineError(f"{self.other} has no column named '{column}'.", "column_missing")
-            clash = column.lower() in {t.lower() for t in taken}
-            add(f"{column}_{self.ending}" if clash else column, column, None)
-        return out
+                raise PipelineError(f"{self.other.label} has no column named '{column}'.", "column_missing")
+        return [(column, column, None) for column in chosen]
+
+    def summary(self, source: str) -> str:
+        lines = [f"{k} AS key{i}" for i, k in enumerate(self.keys(1), 1)]
+        for i, (_, column, measure) in enumerate(self.added):
+            if column is None:
+                lines.append("count(*) AS v0")
+                continue
+            value = quoted(column)
+            if self.right[column] == "yes/no" and measure == "average":
+                value = f"CAST({value} AS INTEGER)"
+            lines.append(f"{MEASURES[measure].format(value)} AS v{i}")
+        grouped = ", ".join(str(i + 1) for i in range(len(self.recipe["on"])))
+        return "SELECT\n    " + ",\n    ".join(lines) + f"\n  FROM {source}\n  GROUP BY {grouped}"
+
+
+class _Columns:
+    """One table, and others that are linked to it or to each other."""
+
+    def __init__(self, connection: duckdb.DuckDBPyConnection, recipe: dict, known: set[str]):
+        self.db, self.asked, self.known = connection, recipe, known
+        self.root = _Table(connection, [recipe["base"]])
+        # A short recipe describes its only link itself.
+        self.specs = recipe["links"] if "links" in recipe else [{"to": None} | {k: recipe[k] for k in _LINK}]
+        self.others = [_Table(connection, spec["tables"]) for spec in self.specs]
+        self.found: dict[int, _Link] = {}  # the links by their place in the recipe
+
+    @property
+    def recipe(self) -> dict:
+        if "links" in self.asked:
+            return self.asked
+        spec = {k: v for k, v in self.specs[0].items() if k != "to"}
+        return {**self.asked, **spec, "on": spec["on"] or []}
+
+    def _target(self, name: str | None) -> _Table | None:
+        """The table that a link starts from, if that one is linked itself."""
+        reached = [self.root, *(self.others[i] for i in self.found)]
+        return next((t for t in reached if (name or self.asked["base"]) in t.names), None)
+
+    def attach(self, suggest: bool = True) -> None:
+        """Hang every table on the one it is linked to, beginning with the first table."""
+        tried: set[tuple[int, int]] = set()
+        sizes: dict[int, int] = {}
+        more, far = True, False
+        while more:
+            more = False
+            for i, spec in enumerate(self.specs):
+                if i in self.found or spec["on"] == [] or (spec["on"] is None and not suggest):
+                    continue
+                if spec["on"] or spec["to"]:
+                    targets = [self._target(spec["to"])]
+                elif far:
+                    for at in self.found:
+                        sizes.setdefault(at, self.others[at].count())
+                    targets = [self.others[at] for at in sorted(self.found, key=sizes.get)]
+                else:
+                    targets = [self.root]
+                for table in targets:
+                    if table is None or (i, id(table)) in tried:
+                        continue
+                    tried.add((i, id(table)))
+                    link = _Link(spec, table, self.others[i])
+                    if not spec["on"]:
+                        if not (pairs := link.suggest()):
+                            continue
+                        spec["on"], link.suggested = pairs, True
+                        self._renew_up_to(table)
+                    spec["to"] = table.names[0]
+                    table.links.append(link)
+                    self.found[i] = link
+                    more = True
+                    break
+            if not more and not far:  # what does not fit the first table may fit one of the others
+                more = far = True
+
+    def _renew_up_to(self, table: _Table) -> None:
+        """A table got new columns to pass on. Those between it and the first table have to know."""
+        while table is not self.root:
+            link = next(link for link in self.found.values() if link.other is table)
+            link.recipe["renew"], table = True, link.table
+
+    def _settle(self, table: _Table, say: Progress | None) -> None:
+        """Work out the far tables first, because the near ones pass their columns on."""
+        table.links.sort(key=self._place)
+        for link in table.links:
+            self._settle(link.other, say)
+            link.work(say) if say else link.settle()
+        table.finish(self.known)
+
+    def _place(self, link: _Link) -> int:
+        return next(i for i, other in self.found.items() if other is link)
+
+    def look(self, say: Progress) -> dict:
+        say("Finding columns that match", None)
+        self.attach()
+        self._settle(self.root, say)
+        links = [self._link_info(i) for i in range(len(self.specs))]
+        base, alone = self.asked["base"], len(links) == 1
+        found: dict = {"links": links, "columns": list(self.root.kinds)} | (links[0] if alone else {})
+        found |= {"ready": False, "warnings": []}
+        lost = [i for i in range(len(self.specs)) if i not in self.found]
+        if not self.found:
+            other = _and([self.others[i].label for i in lost])
+            sentence = (
+                f"No column with a similar name and the same values was found in {base} and {other}. "
+                "Choose the columns that hold the same thing, such as a customer number."
+            )
+            return found | {"sentence": sentence}
+        rows, own = self._rows(), self.root.links[0].facts["left"]["rows"]
+        size = f"{_count(rows)} and {_count(len(self.root.wide), 'column')}"
+        if alone:
+            sentence = links[0]["sentence"]
+            if links[0]["left"]["matched"]:
+                sentence += f" The result has {size}."
+        elif rows == own and self.root.steady:
+            sentence = f"The result has {size}: one row for each row of {base}."
+        else:
+            sentence = f"The result has {size}. {base} has {_count(own)}."
+        warnings = [w for i in sorted(self.found) for w in self.found[i].warnings()]
+        if lost:
+            names = _and([self.others[i].label for i in lost])
+            one = len(lost) == 1
+            warnings.insert(
+                0,
+                f"{names} {'is' if one else 'are'} not linked to the other tables, so {'it is' if one else 'they are'} "
+                "left out.",
+            )
+        matched = [x["left"]["matched"] for x in links if x["linked"]]
+        return found | {
+            "ready": rows > 0 and any(matched),
+            "sentence": sentence,
+            "warnings": warnings,
+            "rows": rows,
+            "largest": max(x[side]["rows"] for x in links if x["linked"] for side in ("left", "right")),
+            "came_from": {c: self.root.origin[c] for c in self.root.wide if c in self.root.origin},
+            "main": base,
+            "multiplied": any(link.repeated for link in self.root.links),
+        }
+
+    def _link_info(self, i: int) -> dict:
+        link = self.found.get(i) or _Link({**self.specs[i], "on": None}, self.root, self.others[i])
+        return link.about()
+
+    def _rows(self) -> int:
+        """The rows of the result, from the counts per key, so that a result that explodes is never built."""
+        counted, joins = [], []
+        for i, link in enumerate(self.root.links):
+            if link.repeated or link.recipe["keep"] == "matching":
+                same = " AND ".join(f"{k} = c{i}.k{j}" for j, k in enumerate(link.keys(0, "l.")))
+                join = "JOIN" if link.recipe["keep"] == "matching" else "LEFT JOIN"
+                joins.append(f"{join} {link.counts()} c{i} ON {same}")
+                if link.repeated:
+                    counted.append(f"coalesce(c{i}.n, 1)")
+        total = " * ".join(["1::HUGEINT", *counted])
+        return self.db.execute(
+            f"SELECT coalesce(sum({total}), 0)::BIGINT FROM {self.root.source} l {' '.join(joins)}"
+        ).fetchall()[0][0]
+
+    def sql(self) -> str:
+        """The rows stay in the order of the first table."""
+        return self.root.query(ordered=True)
 
     def sample(self, sample: dict) -> tuple[str, str, list[str]]:
         """The result for a few rows of the first table. Summaries still use every row that belongs to them."""
-        recipe = self.recipe
-        if not hasattr(self, "added"):  # a finished recipe, tried on other rows
-            if recipe["repeats"] == "summary":
-                recipe["measures"] = self._valid_measures(recipe["measures"])
-            self.added = self._added()
-        width = range(len(recipe["on"]))
-        ks = ", ".join(f"k{i}" for i in width)
-        base, column, wanted = quoted(self.base), sample["column"], sample["values"]
-        if column and column not in self.left:
-            raise PipelineError(f"{self.base} has no column named '{column}'.", "column_missing")
-        which = _which(quoted(column), self.left[column], wanted) if column else "0"
-        mine = ", ".join(f"{k} AS k{i}" for i, k in enumerate(self._keys(0)))
-        theirs = ", ".join(f"{k} AS k{i}" for i, k in enumerate(self._keys(1)))
-        other = f"SELECT {theirs} FROM ({self.from_other})"
-        rows = f"(SELECT row_number() OVER () AS nr, {mine}, {which} AS which FROM {base})"
-        only = f" SEMI JOIN ({other}) USING ({ks})" if recipe["keep"] == "matching" else ""
+        if not self.found:  # a finished recipe, tried on other rows
+            self.attach(suggest=False)
+            self._settle(self.root, None)
+        root, links = self.root, self.root.links
+        if not links:
+            raise PipelineError("Link at least one table first.")
+        column, wanted = sample["column"], sample["values"]
+        if column and column not in root.kinds:
+            raise PipelineError(f"{root.label} has no column named '{column}'.", "column_missing")
+        names = [[f"k{j}_{i}" for i in range(len(x.recipe["on"]))] for j, x in enumerate(links)]
+        mine, theirs = (
+            [
+                ", ".join(f"{k} AS {n}" for k, n in zip(link.keys(side), own, strict=True))
+                for link, own in zip(links, names, strict=True)
+            ]
+            for side in (0, 1)
+        )
+        which = _which(quoted(column), root.kinds[column], wanted) if column else "0"
+        rows = f"(SELECT row_number() OVER () AS nr, {', '.join(mine)}, {which} AS which FROM {root.source})"
+        matching = [j for j, link in enumerate(links) if link.recipe["keep"] == "matching"]
+        plain = [
+            link.other.source if link.other.steady and link.facts else link._from_other() for link in links
+        ]
+        only = "".join(
+            f" SEMI JOIN (SELECT {theirs[j]} FROM {plain[j]}) USING ({', '.join(names[j])})" for j in matching
+        )
         if column:
-            rows = f"({_TURNS} FROM {rows}{only} WHERE which IS NOT NULL)"
+            rows, limited = f"({_TURNS} FROM {rows}{only} WHERE which IS NOT NULL)", ""
+        else:
+            limited = only
         self.db.execute(
             f"CREATE OR REPLACE TEMP TABLE __picked AS SELECT *, row_number() OVER (ORDER BY {_order(sample)}) AS place "
-            f"FROM {rows}{'' if column else only} ORDER BY place LIMIT {sample['rows']}"
+            f"FROM {rows}{limited} ORDER BY place LIMIT {sample['rows']}"
         )
-        # Which of the wanted values were found, and which only have no match.
-        notes = self._not_found(sample, bool(only)) if column else []
+        notes = self._not_found(sample, [links[j].other.label for j in matching]) if column else []
         shown = {w for (w,) in self.db.execute("SELECT DISTINCT which FROM __picked").fetchall()}
         wanted = [v for i, v in enumerate(wanted or []) if i in shown]
-        each = None
-        if recipe["repeats"] == "each":
-            picked, results = self.db.execute(
-                f"SELECT count(*), coalesce(sum(greatest(coalesce(n, 0), 1)), 0) FROM __picked LEFT JOIN "
-                f"(SELECT {ks}, count(*) AS n FROM ({other}) GROUP BY {ks}) USING ({ks})"
-            ).fetchall()[0]
-            if results > sample["rows"]:
-                usual = min(EACH, float(results) / picked)
-                picked = min(picked, math.ceil(sample["rows"] / usual))
-                each = math.ceil(sample["rows"] / picked)
-                self.db.execute(f"DELETE FROM __picked WHERE place > {picked}")
+        each, repeated = self._thin_out(sample["rows"], names, theirs, plain)
         picks = self.db.execute("SELECT count(*) FROM __picked").fetchall()[0][0]
         first = (
-            f"SELECT nr AS {_NR}, * EXCLUDE (nr) FROM (SELECT row_number() OVER () AS nr, * FROM {base}) "
+            f"SELECT nr AS {_NR}, * EXCLUDE (nr) FROM (SELECT row_number() OVER () AS nr, * FROM {root.source}) "
             "SEMI JOIN __picked USING (nr)"
         )
-        same = " AND ".join(f"{k} = p.k{i}" for i, k in enumerate(self._keys(1, "o.")))
-        some = f"SELECT o.* FROM ({self.from_other}) o SEMI JOIN __picked p ON {same}"
-        if each:  # the first few of each, in the order of the table
-            numbered = f"SELECT row_number() OVER () AS {_NR}, * FROM ({self.from_other})"
-            by = ", ".join(self._keys(1, "o."))
-            some = (
-                f"SELECT o.* EXCLUDE ({_NR}) FROM ({numbered}) o SEMI JOIN __picked p ON {same} "
-                f"QUALIFY row_number() OVER (PARTITION BY {by} ORDER BY o.{_NR}) <= {each} ORDER BY o.{_NR}"
-            )
+        some = {}
+        for j, link in enumerate(links):
+            same = " AND ".join(f"{k} = p.{n}" for k, n in zip(link.keys(1, "o."), names[j], strict=True))
+            some[link] = f"SELECT o.* FROM {link._from_other()} o SEMI JOIN __picked p ON {same}"
+            if j in repeated:  # the first few of each, in the order of the table
+                by, most = ", ".join(link.keys(1, "o.")), math.ceil(each ** (1 / len(repeated)) - 1e-9)
+                some[link] = (
+                    f"SELECT o.* EXCLUDE ({_NR}) FROM ({link.other.numbered()}) o SEMI JOIN __picked p ON {same} "
+                    f"QUALIFY row_number() OVER (PARTITION BY {by} ORDER BY o.{_NR}) <= {most} ORDER BY o.{_NR}"
+                )
         about = {
-            "first": f"The first {_count(picks)} of {self.base}",
-            "random": f"{_count(picks, 'random row')} of {self.base}",
-            "chosen": f"{_count(picks)} of {self.base}{_with(wanted, column)}",
+            "first": f"The first {_count(picks)} of {root.label}",
+            "random": f"{_count(picks, 'random row')} of {root.label}",
+            "chosen": f"{_count(picks)} of {root.label}{_with(wanted, column)}",
         }[sample["how"]]
         if sample["how"] != "chosen" and picks < sample["rows"] and not each:
-            about = f"All {_count(picks)} of {self.base}{' that find a match' if only else ''}"
-        if recipe["repeats"] == "summary":
-            about += f". The summaries use every row of {self.other} that belongs to them."
-        else:
-            most = "1 match" if each == 1 else f"up to {each} matches"
-            about += f", each with {most}." if each else "."
-        return self._query(first, some), about, notes
+            about = f"All {_count(picks)} of {root.label}{' that find a match' if only else ''}"
+        if each:
+            about += f", each with up to {_count(each, 'matching row')}"
+        about += "."
+        if summed := [link.other.label for link in links if link.recipe["repeats"] == "summary"]:
+            about += f" The summaries use every row of {_and(summed)} that belongs to them."
+        return root.query(ordered=True, start=first, only=some), about, notes
 
-    def _not_found(self, sample: dict, only: bool) -> list[str]:
+    def _thin_out(self, most: int, names: list, theirs: list, plain: list) -> tuple[int | None, list[int]]:
+        """With repeated rows, take fewer rows of the first table, so that several of each can be seen.
+
+        Returns how many of each to show, and the links that repeat rows.
+        """
+        links = [j for j, link in enumerate(self.root.links) if link.recipe["repeats"] == "each"]
+        if not links:
+            return None, []
+        joins = " ".join(
+            f"LEFT JOIN (SELECT {', '.join(names[j])}, count(*) AS n{j} FROM (SELECT {theirs[j]} FROM {plain[j]}) "
+            f"GROUP BY ALL) USING ({', '.join(names[j])})"
+            for j in links
+        )
+        product = " * ".join(["1::DOUBLE", *(f"coalesce(n{j}, 1)" for j in links)])
+        largest = ", ".join(f"coalesce(max(n{j}), 0)" for j in links)
+        picked, results, *tops = self.db.execute(
+            f"SELECT count(*), coalesce(sum({product}), 0), {largest} FROM __picked {joins}"
+        ).fetchall()[0]
+        if results <= most:
+            return None, []
+        fewer = min(picked, math.ceil(most / min(EACH, results / picked)))
+        self.db.execute(f"DELETE FROM __picked WHERE place > {fewer}")
+        return math.ceil(most / fewer), [j for j, top in zip(links, tops, strict=True) if top > 1]
+
+    def _not_found(self, sample: dict, only: list[str]) -> list[str]:
+        """Which of the wanted values are not there, and which only have no match."""
         seen = {w for (w,) in self.db.execute("SELECT DISTINCT which FROM __picked").fetchall()}
         gone = [v for i, v in enumerate(sample["values"]) if i not in seen]
         if not gone:
             return []
-        column, kind = sample["column"], self.left[sample["column"]]
-        there = ", ".join(f"coalesce(bool_or({_equals(quoted(column), kind, v)}), false)" for v in gone)
-        found = self.db.execute(f"SELECT {there} FROM {quoted(self.base)}").fetchall()[0]
+        column, table = sample["column"], self.root
+        there = ", ".join(
+            f"coalesce(bool_or({_equals(quoted(column), table.kinds[column], v)}), false)" for v in gone
+        )
+        found = self.db.execute(f"SELECT {there} FROM {table.source}").fetchall()[0]
         missing = [v for v, is_there in zip(gone, found, strict=True) if not is_there]
         alone = [v for v, is_there in zip(gone, found, strict=True) if is_there]
-        out = [f"{self.base} has no {_or(missing)} in {column}."] if missing else []
+        out = [f"{table.label} has no {_or(missing)} in {column}."] if missing else []
         if alone and only:
-            out.append(f"Left out, because there is no match in {self.other}: {_and(alone)}.")
+            out.append(f"Left out, because there is no match in {_or(only)}: {_and(alone)}.")
         return out
-
-    def sql(self) -> str:
-        """One readable query. The rows stay in the order of the first table."""
-        first = f"SELECT row_number() OVER () AS {_NR}, * FROM {quoted(self.base)}"
-        return self._query(
-            first, "\n  UNION ALL BY NAME\n  ".join(f"SELECT * FROM {quoted(n)}" for n in self.others)
-        )
-
-    def _query(self, start: str, rows: str) -> str:
-        first, other, summary = (quoted(self.parts[p]) for p in ("first", "other", "summary"))
-        join = "LEFT JOIN" if self.recipe["keep"] == "all" else "JOIN"
-        head = f"WITH {first} AS (\n  {start}\n), {other} AS (\n  "
-        if self.recipe["repeats"] == "each":
-            plain = f"SELECT * FROM {quoted(self.others[0])}"
-            source = quoted(self.others[0]) if rows == plain else f"(\n  {rows}\n  )"
-            body = f"{head}SELECT row_number() OVER () AS {_NR}, * FROM {source}\n)"
-            joined, order = other, f"{first}.{_NR}, {other}.{_NR}"
-            right = self._keys(1, f"{other}.")
-            new = [f"{other}.{quoted(c)} AS {quoted(n)}" for n, c, _ in self.added]
-        else:
-            lines = [f"{k} AS key{i}" for i, k in enumerate(self._keys(1), 1)]
-            for i, (_, column, measure) in enumerate(self.added):
-                if column is None:
-                    lines.append("count(*) AS v0")
-                    continue
-                value = quoted(column)
-                if self.right[column] == "yes/no" and measure == "average":
-                    value = f"CAST({value} AS INTEGER)"
-                lines.append(f"{MEASURES[measure].format(value)} AS v{i}")
-            grouped = ", ".join(str(i + 1) for i in range(len(self.recipe["on"])))
-            body = f"{head}{rows}\n), {summary} AS (\n  SELECT\n    " + ",\n    ".join(lines)
-            body += f"\n  FROM {other}\n  GROUP BY {grouped}\n)"
-            joined, order = summary, f"{first}.{_NR}"
-            right = [f"{summary}.key{i}" for i in range(1, len(self.recipe["on"]) + 1)]
-            new = [
-                f"{f'coalesce({summary}.v0, 0)' if c is None else f'{summary}.v{i}'} AS {quoted(n)}"
-                for i, (n, c, _) in enumerate(self.added)
-            ]
-        chosen = ",\n  ".join([f"{first}.* EXCLUDE ({_NR})", *new])
-        match = " AND ".join(f"{a} = {b}" for a, b in zip(self._keys(0, f"{first}."), right, strict=True))
-        return f"{body}\nSELECT\n  {chosen}\nFROM {first}\n{join} {joined} ON {match}\nORDER BY {order}"
 
 
 def _plain_id(pair: list[str] | tuple[str, str]) -> bool:
