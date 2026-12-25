@@ -35,15 +35,17 @@ export class ApiError extends Error {
   }
 }
 
+const OFFLINE = { title: "The app is not answering. Check that 'lowcodeml ui' is still running.", code: "offline" };
+const signedIn = () => ({ Authorization: `Bearer ${sessionStorage.getItem("token") ?? ""}` });
 async function send(method, path, body) {
-  const headers = { Authorization: `Bearer ${sessionStorage.getItem("token") ?? ""}` };
+  const headers = signedIn();
   const raw = body instanceof Blob;
   if (body !== undefined && !raw) headers["Content-Type"] = "application/json";
   let response;
   try {
     response = await fetch(`/api/${path}`, { method, headers, body: raw || body === undefined ? body : JSON.stringify(body) });
   } catch {
-    throw new ApiError({ title: "The app is not answering. Check that 'lowcodeml ui' is still running.", code: "offline" });
+    throw new ApiError(OFFLINE);
   }
   if (response.ok) return response;
   let problem = { title: `The request failed (${response.status}).` };
@@ -53,6 +55,28 @@ async function send(method, path, body) {
     // Not every failure has a JSON body; the status line above is enough.
   }
   throw new ApiError(problem);
+}
+/** Send a file. Only XMLHttpRequest tells how much has left. Resolves with undefined when it was cancelled. */
+function sendFile(path, file, report) {
+  return new Promise((done, fail) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `/api/${path}`);
+    for (const [name, value] of Object.entries(signedIn())) request.setRequestHeader(name, value);
+    request.upload.onprogress = (e) => report(e.loaded / Math.max(e.total, 1), () => request.abort());
+    request.onabort = () => done(undefined);
+    request.onerror = () => fail(new ApiError(OFFLINE));
+    request.onload = () => {
+      let answer = {};
+      try {
+        answer = JSON.parse(request.responseText);
+      } catch {
+        // Not every failure has a JSON body; the status says enough.
+      }
+      request.status < 300 ? done(answer) : fail(new ApiError({ title: `The request failed (${request.status}).`, ...answer }));
+    };
+    report(0, () => request.abort());
+    request.send(file);
+  });
 }
 export const get = async (path) => (await send("GET", path)).json();
 export const post = async (path, body = {}) => (await send("POST", path, body)).json();
@@ -133,12 +157,31 @@ export function checks(legend, options, chosen, hint) {
   Object.defineProperty(node, "chosen", { get: () => boxes.filter((b) => b.checked).map((b) => b.value) });
   return node;
 }
-/** `submit(say)` may call say(text, cancel) to report on a job while the form waits. */
+/**
+ * Shows that work is going on. say(text, cancel, share) updates it, and an empty text hides it. Without a share
+ * (0 to 1) the bar only moves, because nobody knows how long that step takes.
+ */
+export function progress() {
+  let stop;
+  const words = h("span", { role: "status" }), part = h("span", { class: "part" }), bar = h("progress", { max: 1, "aria-label": "Progress" });
+  // One button for the whole time: a new one at every update would lose clicks and the keyboard focus.
+  const cancelling = button("Cancel", () => stop(), "text");
+  const node = h("div", { class: "stage", hidden: true }, words, bar, part, cancelling);
+  const say = (text, cancel, share) => {
+    stop = cancel;
+    node.hidden = !text;
+    cancelling.hidden = !cancel;
+    if (words.textContent !== text) words.textContent = text;
+    part.textContent = share == null ? "" : pct(share, 0);
+    share == null ? bar.removeAttribute("value") : (bar.value = share);
+  };
+  return { node, say };
+}
+/** `submit(say)` may call say(text, cancel, share) to report on a job while the form waits. */
 export function form(label, submit, ...body) {
   const go = h("button", { class: "main" }, label);
   const said = h("div", { role: "alert" });
-  const stage = h("div", { class: "stage", role: "status" });
-  const say = (text, cancel) => stage.replaceChildren(...[text, cancel && button("Cancel", cancel, "text")].filter(Boolean));
+  const { node: stage, say } = progress();
   return h("form", {
     onsubmit: async (event) => {
       event.preventDefault();
@@ -273,7 +316,7 @@ export async function follow(project, job, title, say = () => {}) {
     while (!FINISHED.has(state.state)) {
       const words = state.stage ?? "Waiting";
       Object.assign(entry, { stage: words, share: state.share });
-      say(words, cancel);
+      say(words, cancel, state.share);
       jobs.changed();
       await new Promise((done) => setTimeout(done, 300));
       try {
@@ -290,6 +333,23 @@ export async function follow(project, job, title, say = () => {}) {
   if (state.state === "succeeded") return { result: state.result };
   if (state.state === "cancelled") return {};
   throw new ApiError({ title: state.error?.message ?? "The job stopped before it was done.", code: state.error?.code, details: state.error?.details });
+}
+/** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. */
+export async function upload(project, file, say) {
+  const id = crypto.randomUUID(), entry = { title: `Upload ${file.name}`, stage: "", share: 0, project };
+  jobs.going.set(id, entry); // the top bar shows it too, for when the dialog is closed
+  try {
+    return await sendFile(`projects/${url(project)}/uploads?name=${url(file.name)}`, file, (share, cancel) => {
+      // Everything has left, but the app is still writing it down.
+      const stage = share < 1 ? `Uploading ${file.name} (${size(file.size)})` : `Saving ${file.name}`;
+      Object.assign(entry, { stage: size(file.size), share, cancel });
+      say(stage, cancel, share < 1 ? share : null);
+      jobs.changed();
+    });
+  } finally {
+    jobs.going.delete(id);
+    jobs.changed();
+  }
 }
 export async function start(project, kind, params, title, say) {
   // A profile only fills in numbers for reading, so it makes way for work the person asked for.

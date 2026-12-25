@@ -381,3 +381,19 @@ def test_dates_in_filters_and_filters_that_make_no_sense(add):
 def test_a_role_can_be_taken_away(project):
     assert project.roles("people", city="ignore")["city"] == "ignore"
     assert "city" not in project.roles("people", city=None)
+
+
+def test_import_and_profile_say_how_far_they_are(project, tmp_path):
+    path = tmp_path / "steps.csv"
+    path.write_text("a,b\n1,x\n2,y\n")
+    told = []
+
+    def progress(stage, share=None):
+        told.append((stage, share))
+
+    project.add(path, "steps", progress=progress)
+    assert told[0] == ("Copying the file into the project", 1)
+    assert told[-1] == ("Working out the types from 2 rows", None)
+    told.clear()
+    project.profile("steps", progress=progress)
+    assert told == [("Reading the table", None), ("Column 1 of 2: a", 0), ("Column 2 of 2: b", 0.5)]
