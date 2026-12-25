@@ -1,0 +1,658 @@
+"""Groups of similar rows and unusual rows: patterns in a table that has nothing to predict.
+
+A result is stored as a run, next to the trained models, so it can score new rows, be registered, served
+and exported in the same way. Any table can be searched, in any kind of project. Rows set aside for a final
+test stay out, as everywhere else.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from . import data as tables
+from . import portable as core
+from . import sql
+from .portable import ROW, PipelineError
+from .project import Store, now, write_json
+from .training import (
+    SMALL_TABLE,
+    PeakMemory,
+    Progress,
+    _check_scoring,
+    _code_sha,
+    environment,
+    get_run,
+    get_split,
+    scoring_plan,
+    silent,
+)
+
+FEWEST_ROWS = 20
+MOST_TRIED = 10  # groups, when the number is chosen from the data
+TRIAL_ROWS = 20_000
+MAP_ROWS = 1_500
+LISTED = 50  # unusual rows kept with their reasons
+SHUFFLES = 3
+STABLE = {"clustering": 0.6, "anomaly": 0.5}  # below this, a warning and a failed promotion gate
+
+
+def find_groups(
+    store: Store,
+    table: str,
+    groups: int | None = None,
+    *,
+    method: str = "kmeans",
+    features: list[str] | None = None,
+    prep: dict | None = None,
+    seed: int = 42,
+    threads: int | None = None,
+    label: str = "",
+    progress: Progress = silent,
+) -> dict:
+    """Put similar rows together. Without `groups`, 2 to 10 are tried and the clearest number is used."""
+    params = {} if groups is None else {"groups": groups}
+    settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
+    return _find(store, table, "clustering", method, params, progress=progress, **settings)
+
+
+def find_unusual(
+    store: Store,
+    table: str,
+    share: float = 0.01,
+    *,
+    method: str = "distance",
+    params: dict | None = None,
+    features: list[str] | None = None,
+    prep: dict | None = None,
+    seed: int = 42,
+    threads: int | None = None,
+    label: str = "",
+    progress: Progress = silent,
+) -> dict:
+    """Rank rows by how unusual they are and flag the top `share`. The share is a choice, not a finding."""
+    if isinstance(share, bool) or not isinstance(share, int | float) or not 0 < share < 0.5:
+        raise PipelineError("The share of unusual rows must be above 0 and below 0.5, such as 0.01 for 1%.")
+    settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
+    return _find(store, table, "anomaly", method, params or {}, share=share, progress=progress, **settings)
+
+
+# ---- what the search works on
+
+
+def _columns(
+    store: Store, table: str, schema: pl.Schema, features: list[str] | None
+) -> tuple[list[str], list[str]]:
+    """Columns to compare rows by, and notes on the ones that were left out."""
+    names = [c for c in schema if c != ROW]
+    roles, types = store.table_entry(table)["roles"], tables.table_types(store, table)
+    if features:
+        if unknown := [f for f in features if f not in names]:
+            raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
+        return list(dict.fromkeys(features)), []
+    chosen, notes = [], []
+    for name in names:
+        role = roles.get(name)
+        if role == "target":
+            notes.append(
+                f"'{name}' is the column to predict and was left out. Name the inputs to include it."
+            )
+        elif role in ("id", "ignore", "group", "time"):
+            continue
+        elif role is None and types.get(name) == "text":
+            notes.append(f"'{name}' is free text and was left out. Give it the role 'feature' to use it.")
+        else:
+            chosen.append(name)
+    if not chosen:
+        raise PipelineError("There are no columns left to compare rows by.", "no_features")
+    return chosen, notes
+
+
+def _source(store: Store, table: str) -> dict:
+    """Where the rows come from, in the form that scoring, export and lineage need."""
+    active = store.manifest().get("active_split")
+    if active and active["table"] == table:
+        split = get_split(store, active["id"])
+        if split["stale"]:
+            raise PipelineError(
+                "The table changed after its test rows were set aside. Create a new split first.",
+                "stale_split",
+            )
+        keys = ("snapshot", "source_sha256", "types", "steps", "code_sha256", "settings", "target")
+        return {**{k: split[k] for k in keys}, "split": split["id"], "split_checksum": split["checksum"]}
+    entry = store.table_entry(table)
+    return {
+        "snapshot": entry["snapshot"],
+        "source_sha256": tables.table_meta(store, table)["source"]["sha256"],
+        "types": tables.table_types(store, table),
+        "steps": entry["steps"],
+        "code_sha256": _code_sha(store, entry["steps"]),
+        "settings": None,
+        "target": next((c for c, r in entry["roles"].items() if r == "target"), None),
+        "split": None,
+        "split_checksum": None,
+    }
+
+
+# ---- the search
+
+
+def _find(
+    store: Store,
+    table: str,
+    task: str,
+    method: str,
+    params: dict,
+    *,
+    share: float | None = None,
+    features: list[str] | None,
+    prep: dict | None,
+    seed: int,
+    threads: int | None,
+    label: str,
+    progress: Progress,
+) -> dict:
+    from . import insight  # it explains unusual rows, so it imports this module
+
+    started, clock = now(), time.perf_counter()
+    params = core.check_pattern(method, task, params)
+    if unknown := set(prep or {}) - set(core.DEFAULT_PREP):
+        raise PipelineError(f"Unknown preparation setting: {', '.join(sorted(unknown))}.")
+    if (prep or {}).get("numeric_missing") == "keep":
+        raise PipelineError(
+            "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
+        )
+    source = _source(store, table)
+    lf, scope = tables.scoped_scan(store, table)
+    chosen, notes = _columns(store, table, lf.collect_schema(), features)
+    id_column = next((c for c, r in store.table_entry(table)["roles"].items() if r == "id"), None)
+    inputs, steps = scoring_plan(
+        source["steps"], {*chosen, *filter(None, [id_column])}, source["types"], source["target"] or ""
+    )
+    progress("Loading rows", None)
+    df = lf.select(list(dict.fromkeys([ROW, *filter(None, [id_column]), *chosen]))).collect()
+    if df.height < FEWEST_ROWS:
+        raise PipelineError(f"{df.height} rows are too few. At least {FEWEST_ROWS} are needed.")
+    if (params.get("groups") or 2) * 5 > df.height:
+        raise PipelineError(f"{df.height} rows are too few for {params['groups']} groups. Use fewer groups.")
+    if threads is None:
+        threads = 1 if df.height < SMALL_TABLE else min(8, os.cpu_count() or 1)
+    name = "group" if task == "clustering" else "unusual"
+    spec = {
+        "task": task,
+        "target": f"{name}_found" if id_column and id_column.startswith(name) else name,
+        "target_type": "integer" if task == "clustering" else "boolean",
+        "classes": None,
+        "labels": None,
+        "id": id_column,
+        "features": chosen,
+        "inputs": inputs,
+        "steps": steps,
+        "prep": {**core.DEFAULT_PREP, **(prep or {})},
+        "model": method,
+        "params": params,
+        "share": share,
+        "log_target": False,
+        "threshold": None,
+        "split": source["settings"],
+        "seed": seed,
+        "threads": threads,
+    }
+    code = (store.path / "steps.py").read_bytes() if source["code_sha256"] else None
+    with PeakMemory() as memory:
+        trials, usual = [], None
+        if task == "clustering" and params["groups"] is None:
+            trials = _try_numbers(df, spec, progress)
+            spec["params"] = {"groups": next(t["groups"] for t in trials if t["chosen"])}
+        progress("Learning from all rows", None)
+        fitted = core.fit_pipeline(df, spec)
+        if steps:
+            progress("Checking that raw rows can be scored", None)
+            _check_scoring(store, source, df, fitted, code)
+        progress("Answering every row", None)
+        values, _ = core.predict_pipeline(fitted, df)
+        rounds = core.check_patterns(
+            df,
+            spec,
+            fitted,
+            lambda done, of: progress(f"Check {done} of {of} on half of the rows", done / of),
+        )
+        summary = core.summarize(rounds)
+        progress("Describing the result", None)
+        view = _view(df, fitted, values)
+        if task == "clustering":
+            answers = core.group_numbers(values)
+            view |= _describe_groups(df, chosen, answers, values, fitted)
+            view["shuffled_silhouette"] = _shuffled(df, spec)
+            notes += _group_notes(view, summary, trials)
+        else:
+            answers = values
+            usual = _usual(df, fitted)
+            view |= _describe_unusual(df, fitted, values, usual)
+            notes += _unusual_notes(view, summary, share)
+    notes += fitted["model"]["notes"]
+
+    with store.new_folder("runs") as work:
+        engine = Path(core.__file__).read_bytes()
+        (work / "portable.py").write_bytes(engine)
+        if code is not None:
+            (work / "steps.py").write_bytes(code)
+        write_json(work / "model.json", fitted)
+        if usual:
+            write_json(work / insight.CENTER, {"usual": usual})
+        pl.DataFrame({ROW: df[ROW], "answer": answers}).write_parquet(work / "rows.parquet")
+        run = {
+            "created": started,
+            "label": label or core.PATTERNS[method]["label"],
+            "task": task,
+            "model": method,
+            "metric": "silhouette" if task == "clustering" else "stability",
+            "table": table,
+            "scope": scope["note"],
+            **{k: source[k] for k in ("snapshot", "source_sha256", "split", "split_checksum", "types")},
+            "steps": source["steps"],
+            "origins": sql._origins(store, [table]),
+            "target": source["target"],
+            "strategy": None,
+            "spec": fitted["spec"],
+            "summary": summary,
+            "folds": rounds,
+            "baseline": None,
+            "trials": trials,
+            "best_trial": None,
+            "result": view,
+            "rows": df.height,
+            "rows_checksum": core.folds_checksum(df[ROW].to_numpy(), np.zeros(df.height)),
+            "test_exposed": False,
+            "device": {"requested": "cpu", "actual": "cpu", "reason": None},
+            "seconds": round(time.perf_counter() - clock, 2),
+            "peak_memory_mb": round(memory.peak / 2**20),
+            "environment": environment(),
+            "portable_sha256": core.hashlib.sha256(engine).hexdigest(),
+            "notes": notes,
+        }
+        write_json(work / "run.json", run)
+    return get_run(store, store.last_folder)
+
+
+def _try_numbers(df: pl.DataFrame, spec: dict, progress: Progress) -> list[dict]:
+    """Fit 2 to 10 groups on a sample. k-means takes the best silhouette, a mixture the lowest BIC."""
+    from sklearn.metrics import silhouette_score
+
+    sample = df[core.some_rows(df.height, TRIAL_ROWS, spec["seed"])]
+    few = core.some_rows(sample.height, core.CHECK_ROWS, spec["seed"])
+    numbers = range(2, min(MOST_TRIED, sample.height // 10) + 1)
+    trials = []
+    for k in numbers:
+        progress(f"Trying {k} groups", (k - 2) / len(numbers))
+        try:
+            fitted = core.fit_patterns(sample, {**spec, "params": {"groups": k}})
+        except PipelineError:
+            if trials:  # fewer different rows than groups
+                break
+            raise
+        x, _ = core.apply_prep(sample[few], fitted["prep"])
+        found = core.group_numbers(core.predict_patterns(fitted["model"], x))
+        several = 1 < len(np.unique(found)) < len(found)
+        score = float(silhouette_score(x, found)) if several else 0.0
+        trials.append({"groups": k, "silhouette": score, "bic": fitted["model"].get("bic")})
+    by_bic = trials[0]["bic"] is not None
+    best = min(trials, key=lambda t: t["bic"] if by_bic else -t["silhouette"])
+    return [{**t, "chosen": t is best} for t in trials]
+
+
+def _shuffled(df: pl.DataFrame, spec: dict) -> float:
+    """The silhouette after each column was shuffled on its own. That breaks every link between columns, so
+    groups that are no clearer than these come from single columns or from nothing."""
+    from sklearn.metrics import silhouette_score
+
+    sample = df[core.some_rows(df.height, core.CHECK_ROWS, spec["seed"])]
+    scores = []
+    for number in range(SHUFFLES):
+        rng = np.random.default_rng([spec["seed"], 1000 + number])
+        mixed = sample.with_columns(sample[c][rng.permutation(sample.height)] for c in spec["features"])
+        fitted = core.fit_patterns(mixed, spec)
+        x, _ = core.apply_prep(mixed, fitted["prep"])
+        found = core.group_numbers(core.predict_patterns(fitted["model"], x))
+        several = 1 < len(np.unique(found)) < len(found)
+        scores.append(float(silhouette_score(x, found)) if several else 0.0)
+    return float(np.mean(scores))
+
+
+# ---- describing the result
+
+
+def _view(df: pl.DataFrame, fitted: dict, values: np.ndarray) -> dict:
+    """The rows on a flat map: the two directions in which they differ most (principal components)."""
+    rows = core.some_rows(df.height, MAP_ROWS, fitted["spec"]["seed"])
+    many = fitted["spec"]["task"] == "clustering"
+    if not many:  # a random sample would miss most of the flagged rows
+        rows = np.union1d(rows, np.argsort(-values, kind="stable")[:LISTED])
+    learn = core.apply_prep(df[core.some_rows(df.height, TRIAL_ROWS, 0)], fitted["prep"])[0].astype(float)
+    x = core.apply_prep(df[rows], fitted["prep"])[0].astype(float)
+    middle = learn.mean(axis=0)
+    _, sizes, ways = np.linalg.svd(learn - middle, full_matrices=False)
+    ways = ways[:2] * np.sign(ways[:2][np.arange(len(ways[:2])), np.abs(ways[:2]).argmax(axis=1)])[:, None]
+    places, names = (x - middle) @ ways.T, core.prep_names(fitted["prep"])
+    if places.shape[1] < 2:
+        places = np.column_stack([places, np.zeros(len(places))])
+    share = (sizes**2 / np.sum(sizes**2))[:2].tolist()
+    answers = core.group_numbers(values)[rows] if many else values[rows] >= fitted["spec"]["threshold"]
+    return {
+        "map": {
+            "row": (df[ROW].to_numpy()[rows] + 1).tolist(),
+            "x": np.round(places[:, 0], 4).tolist(),
+            "y": np.round(places[:, 1], 4).tolist(),
+            "answer": answers.tolist(),
+            "share": [*share, 0.0][:2],
+            "axes": [[names[i] for i in np.argsort(-np.abs(w), kind="stable")[:2]] for w in ways],
+        }
+    }
+
+
+def _plain(value: Any, dtype: pl.DataType) -> Any:
+    """One value in a form that JSON can hold."""
+    return tables.json_rows(pl.DataFrame({"v": pl.Series([value], dtype=dtype)}))[0]["v"]
+
+
+def _describe_groups(
+    df: pl.DataFrame, features: list[str], answers: np.ndarray, values: np.ndarray, fitted: dict
+) -> dict:
+    """Size of each group and how each column differs in it from all rows, in standard deviations."""
+    k, columns = values.shape[1], []
+    sizes = np.bincount(answers, minlength=k + 1)[1:]
+    inside = [pl.Series(answers == g + 1) for g in range(k)]
+    for name in features:
+        column = df[name]
+        if column.null_count() == column.len():
+            continue
+        if core._is_numeric(column.dtype):
+            numbers = pl.Series(core._as_float(column)).fill_nan(None)
+            spread, overall = numbers.std(ddof=0) or 0.0, numbers.mean()
+            entry = {"column": name, "kind": "yes" if column.dtype == pl.Boolean else "number"}
+            entry["overall"] = _average(column)
+            entry["groups"] = []
+            for rows in inside:
+                mean = numbers.filter(rows).mean()
+                shift = (mean - overall) / spread if spread and mean is not None else 0.0
+                entry["groups"].append({"value": _average(column.filter(rows)), "difference": shift})
+        else:
+            text = column.cast(pl.String).fill_null(core.MISSING)
+            shares = dict(text.value_counts(normalize=True).iter_rows())
+            top = max(shares, key=lambda v: (shares[v], v))
+            entry = {"column": name, "kind": "label", "overall": {"label": top, "share": shares[top]}}
+            entry["groups"] = []
+            for rows in inside:
+                mine = dict(text.filter(rows).value_counts(normalize=True).iter_rows()) or {top: 0.0}
+
+                common = max(mine, key=lambda v: (mine[v], v))
+                usual = shares[common]
+                shift = (mine[common] - usual) / max((usual * (1 - usual)) ** 0.5, 1e-9)
+                telling = {"label": common, "share": mine[common], "usual": usual}
+                entry["groups"].append({"value": telling, "difference": shift})
+        columns.append(entry)
+    groups = []
+    for g in range(k):
+        ranked = sorted(columns, key=lambda c: -abs(c["groups"][g]["difference"]))
+        close = np.abs(values[answers == g + 1, g])
+        groups.append(
+            {
+                "group": g + 1,
+                "rows": int(sizes[g]),
+                "share": float(sizes[g] / df.height),
+                "sure": float(close.mean()) if len(close) and fitted["model"]["kind"] == "mixture" else None,
+                "traits": [_trait(c, g) for c in ranked[:3] if abs(c["groups"][g]["difference"]) >= 0.2],
+            }
+        )
+    return {"groups": groups, "columns": columns}
+
+
+def _average(column: pl.Series) -> Any:
+    if column.null_count() == column.len():
+        return None
+    if column.dtype.is_temporal():
+        return str(column.cast(pl.Datetime("us")).mean())[:10]
+    return float(column.cast(pl.Float64).mean())
+
+
+def _trait(entry: dict, g: int) -> str:
+    """What sets a group apart in one column, in words."""
+    mine = entry["groups"][g]
+    if entry["kind"] == "label":
+        v = mine["value"]
+        return f"{entry['column']} is {v['label']} in {v['share']:.0%} (all rows: {v['usual']:.0%})"
+    if entry["kind"] == "yes":
+        return f"{entry['column']} is yes in {mine['value']:.0%} (all rows: {entry['overall']:.0%})"
+    if isinstance(mine["value"], str) or isinstance(entry["overall"], str) or mine["value"] is None:
+        side = "later" if mine["difference"] > 0 else "earlier"
+        return f"{entry['column']} is {side}: {mine['value']} on average (all rows: {entry['overall']})"
+    side = "high" if mine["difference"] > 0 else "low"
+    return f"{entry['column']} is {side}: {mine['value']:.4g} on average (all rows: {entry['overall']:.4g})"
+
+
+def _group_notes(view: dict, summary: dict, trials: list[dict]) -> list[str]:
+    notes, clear, mixed = [], summary["silhouette"]["mean"], view["shuffled_silhouette"]
+    if clear <= mixed:
+        notes.append(
+            f"These groups are no clearer than in shuffled data (silhouette {clear:.2f} against {mixed:.2f}), where "
+            "every link between the columns is broken. They may not be real kinds of rows."
+        )
+    if summary["stability"]["mean"] < STABLE["clustering"]:
+        notes.append(
+            f"The groups change when other rows are used (stability {summary['stability']['mean']:.2f}; 1 is "
+            "identical). Do not build on them before trying fewer groups or other inputs."
+        )
+    if trials and trials[-1]["chosen"] and len(trials) == MOST_TRIED - 1:
+        notes.append(f"The largest number tried, {MOST_TRIED}, was the best. Try more groups yourself.")
+    small = [str(g["group"]) for g in view["groups"] if g["share"] < 0.01]
+    if small:
+        notes.append(f"Fewer than 1% of the rows are in group {', '.join(small)}. These may be unusual rows.")
+    return notes
+
+
+# ---- reasons
+
+
+def _usual(df: pl.DataFrame, fitted: dict) -> dict:
+    """A usual row: the middle number and the most common label of every column, as matrix and in words."""
+    x, _ = core.apply_prep(df[core.some_rows(df.height, TRIAL_ROWS, 0)], fitted["prep"])
+    blocks, words, place = [], {}, 0
+    for state in fitted["prep"]:
+        width = len(core.prep_names([state]))
+        part, place, name = x[:, place : place + width], place + width, state["name"]
+        if state["kind"] == "onehot":
+            blocks += np.eye(width)[int(part.mean(axis=0).argmax())].tolist()
+            words[name] = core.prep_names([state])[blocks[-width:].index(1.0)].removeprefix(f"{name} = ")
+        elif width:
+            blocks += np.median(part, axis=0).tolist()
+            present = df[name].drop_nulls().sort()
+            words[name] = _plain(present[(present.len() - 1) // 2], present.dtype)
+    return {"matrix": blocks, "values": words}
+
+
+def _falls(fitted: dict, rows: pl.DataFrame, usual: dict) -> tuple[list[str], np.ndarray]:
+    """How much the score of each row falls when one column gets its usual value: rows by columns."""
+    x, _ = core.apply_prep(rows, fitted["prep"])
+    before = core.predict_patterns(fitted["model"], x)
+    names, falls, place = [], [], 0
+    for state in fitted["prep"]:
+        width = len(core.prep_names([state]))
+        if not width:
+            continue
+        kept = x[:, place : place + width].copy()
+        x[:, place : place + width] = usual["matrix"][place : place + width]
+        falls.append(before - core.predict_patterns(fitted["model"], x))
+        x[:, place : place + width] = kept
+        names.append(state["name"])
+        place += width
+    return names, np.column_stack(falls)
+
+
+def reasons(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[list[dict]]:
+    """For each row, how much its score falls when one column gets its usual value. Largest first."""
+    names, falls = _falls(fitted, rows, usual)
+    values = tables.json_rows(rows.select(names))
+    return [
+        [
+            {
+                "column": names[j],
+                "value": values[i][names[j]],
+                "usual": usual["values"][names[j]],
+                "contribution": float(falls[i, j]),
+            }
+            for j in np.argsort(-falls[i], kind="stable")
+        ]
+        for i in range(rows.height)
+    ]
+
+
+def reason_columns(fitted: dict, rows: pl.DataFrame, usual: dict, count: int) -> list[pl.Series]:
+    """The strongest reasons of every row as text columns. Empty where no column makes the row stand out."""
+    names, falls = _falls(fitted, rows, usual)
+    words = [rows[c].cast(pl.String).fill_null("missing").to_list() for c in names]
+    known = [_short(usual["values"][c]) for c in names]
+    top = np.argsort(-falls, axis=1, kind="stable")[:, :count]
+    return [
+        pl.Series(
+            f"reason_{k + 1}",
+            [
+                f"{names[j]} = {words[j][i]} (usual: {known[j]})" if falls[i, j] > 0 else None
+                for i, j in enumerate(top[:, k].tolist())
+            ],
+            dtype=pl.String,
+        )
+        for k in range(top.shape[1])
+    ]
+
+
+def _short(value: Any) -> str:
+    return f"{value:.4g}" if isinstance(value, float) else str(value)
+
+
+def _describe_unusual(df: pl.DataFrame, fitted: dict, scores: np.ndarray, usual: dict) -> dict:
+    spec = fitted["spec"]
+    flagged = np.flatnonzero(scores >= spec["threshold"])
+    top = flagged[np.argsort(-scores[flagged], kind="stable")][:200]
+    why = reasons(fitted, df[top], usual)
+    totals = {
+        c: float(np.mean([next(r["contribution"] for r in w if r["column"] == c) for w in why]))
+        for c in usual["values"]
+    }
+    ids = tables.json_rows(df[top[:LISTED]].select(spec["id"])) if spec["id"] else [{}] * len(top)
+    listed = [
+        {
+            "row": int(df[ROW][int(i)]) + 1,
+            "id": ids[n].get(spec["id"]),
+            "score": float(scores[i]),
+            "reasons": [r for r in why[n][:3] if r["contribution"] > 0],
+        }
+        for n, i in enumerate(top[:LISTED])
+    ]
+    # The limit is the edge of a bar, so no bar mixes flagged and other rows.
+    limit, low, high = spec["threshold"], float(scores.min()), float(scores.max())
+    width = (high - low) / 40 or 1.0
+    below, above = math.ceil((limit - low) / width), max(1, math.ceil((high - limit) / width))
+    edges = limit + width * np.arange(-below, above + 1)
+    edges[0], edges[-1] = min(edges[0], low), max(edges[-1], high)
+    counts, _ = np.histogram(scores, bins=edges)
+    return {
+        "flagged": len(flagged),
+        "flagged_share": len(flagged) / df.height,
+        "threshold": spec["threshold"],
+        "scores": {"counts": counts.tolist(), "edges": edges.tolist()},
+        "columns": sorted(
+            ({"column": c, "contribution": v} for c, v in totals.items()), key=lambda r: -r["contribution"]
+        ),
+        "top": listed,
+    }
+
+
+def _unusual_notes(view: dict, summary: dict, share: float) -> list[str]:
+    notes = [
+        f"You asked for the {100 * share:.3g}% most unusual rows, so some are flagged even when nothing is wrong. "
+        "Unusual does not mean faulty."
+    ]
+    if view["flagged_share"] > 1.5 * share and view["flagged"] > 1:
+        notes.append(
+            f"{view['flagged']:,} rows are flagged, more than asked for, because their scores are equal."
+        )
+    if summary["stability"]["mean"] < STABLE["anomaly"]:
+        notes.append(
+            f"Which rows are flagged depends on the rows used to learn (stability "
+            f"{summary['stability']['mean']:.2f}; 1 is identical). Trust the top of the list more than its end."
+        )
+    return notes
+
+
+# ---- using a finished result
+
+
+def explain_unusual(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[dict]:
+    """Why rows got their score. The falls do not add up: a row can be unusual by a combination."""
+    spec, scores = fitted["spec"], core.predict_pipeline(fitted, rows)[0]
+    own = tables.json_rows(rows.select(spec["id"])) if spec["id"] else [{}] * rows.height
+    return [
+        {
+            "id": own[i].get(spec["id"]),
+            "score": float(score),
+            "threshold": spec["threshold"],
+            "unusual": bool(score >= spec["threshold"]),
+            "reasons": why,
+        }
+        for i, (score, why) in enumerate(zip(scores, reasons(fitted, rows, usual), strict=True))
+    ]
+
+
+def learned_rows(store: Store, run: dict) -> pl.DataFrame:
+    """Number and answer of every row the run learned from."""
+    return pl.read_parquet(store.path / "runs" / run["id"] / "rows.parquet", glob=False)
+
+
+def save_result(store: Store, run_id: str | int, name: str) -> dict:
+    """Keep the rows with their group or score as a new table, to chart, test and query like any other."""
+    from .scoring import Scorer
+    from .training import raw_inputs
+
+    run = get_run(store, run_id)
+    if run["task"] not in core.PATTERN_TASKS:
+        raise PipelineError("Only groups and unusual rows can be kept as a table.", "usage")
+    if name in store.manifest()["tables"]:
+        raise PipelineError(f"There is already a table named '{name}'. Choose another name.", "exists")
+    scorer, rows = Scorer(store.path / "runs" / run["id"]), learned_rows(store, run)
+    raw = raw_inputs(store, run, run["types"], rows[ROW])
+    df, _ = core.apply_steps(raw, run["steps"], scoring=True, code=scorer.code)
+    answers, _ = core.predictions_table(scorer.fitted, df, "both")
+    taken, added = set(df.columns), []
+    for column in answers.drop(scorer.spec["id"] or [], strict=False):
+        fresh = column.name
+        while fresh in taken:
+            fresh += "_found"
+        taken.add(fresh)
+        added.append(column.alias(fresh))
+    kept = df.drop(ROW).with_columns(added)
+
+    def fetch(work: Path) -> tuple[Path, dict]:
+        file = work / "source.parquet"
+        kept.write_parquet(file)
+        title = f"run {run['id']} on {run['table']}"
+        meta = tables.new_meta(title, core.sha256_file(file), file.stat().st_size, {}, [])
+        meta["source"]["origins"] = run["origins"]
+        return file, meta
+
+    roles = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
+    made = tables.add_table(store, name, fetch, options={})
+    # Labels stay labels, also when they are written as numbers. A group number is a name, not an amount.
+    types = {c: t for c, t in run["types"].items() if t in ("category", "text", "boolean")}
+    if run["task"] == "clustering":
+        types[added[0].name] = "category"
+    if types:
+        tables.set_types(store, name, types)
+    if present := {c: r for c, r in roles.items() if c in made["columns"]}:
+        tables.set_roles(store, name, present)
+    return {"table": name, "rows": made["rows"], "added": [c.name for c in added]}
