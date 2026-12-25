@@ -263,6 +263,9 @@ const CHANGED = { class: "changed", "aria-description": "changed, not saved" };
 const KINDS = { category: "Ab", text: "T", boolean: "Y/N" };
 const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith("date") ? "31" : "12"));
 
+/** The findings of a column under its name. Two of one kind, such as sure and likely spellings, are said once. */
+const findingWords = (findings) => [...new Set(findings.map(FINDING))].map((words, i, all) => h("small", { class: "warn", title: findings.filter((w) => FINDING(w) === words).map((w) => w.evidence).join("\n") }, words, i < all.length - 1 && ", "));
+
 function columnsView(app, name, info, measured, tabs, redrawn) {
   const model = app.view.task !== "analysis";
   const all = [...Object.entries(info.types).map(([column, type]) => ({ column, type })), ...info.derived.map((column) => ({ column, type: null }))];
@@ -335,7 +338,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       { key: "column", label: "Column", sort: true, head: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
-      }, "text", { "aria-expanded": String(open.has(c.column)) })), (found.get(c.column) ?? []).map((w) => h("small", { class: "warn", title: w.evidence }, FINDING(w)))] },
+      }, "text", { "aria-expanded": String(open.has(c.column)) })), findingWords(found.get(c.column) ?? [])] },
       { key: "type", label: "Type", render: (c) => c.type ? [select(typeOptions, now(c).type, (type) => { edit(c, { type }); again(c); }, { "aria-label": `Type of ${c.column}`, ...(edits.get(c.column)?.type ? CHANGED : {}) }), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },
       { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { const target = () => all.find((o) => now(o).role === "target"), before = target(); edit(c, { role }); target() === before ? again(c) : draw(); }, { "aria-label": `${c.column} is used as`, ...(edits.get(c.column)?.role != null ? CHANGED : {}), class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (f.histogram ? [histogram("", f.histogram, "", true), h("span", { class: "unseen" }, `${num(f.min ?? f.histogram.edges[0])} to ${num(f.max ?? f.histogram.edges.at(-1))}`)] : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
