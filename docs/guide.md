@@ -279,7 +279,7 @@ Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the ot
 
 Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
 
-**Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
+**Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, numbers that alone tell a yes from a no, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
 **Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same query, so import them and run it on those tables.
 

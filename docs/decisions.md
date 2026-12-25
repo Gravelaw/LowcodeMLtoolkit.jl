@@ -141,6 +141,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 136 | Unsaved changes stay in the tab, not on disk, and the browser asks before closing | Nothing is lost by visiting another page, and a project never holds half a decision | Saving every change at once: each makes a new state of the table, and results become outdated; storing drafts in the browser, where values of the data would remain | Design review |
 | 137 | The next step names the test rows only when a model beats a simple guess | The test rows are for one look. Spending it on a model that is no use cannot be undone | Always offering the best run | Design review |
 | 138 | A list with more than 30 names opens a dialog with a search | A menu of 295 names cannot be read, and the browser's own menu has no search | A search field above every list; a library for menus | Design review |
+| 139 | With two outcomes, a number is reported as perhaps the answer when it is right for more than 98% of pairs of rows, with at least 10 rows of each outcome | The old limit was a rank correlation of 0.95, which two outcomes can never reach. On the breast cancer data the best real measurement is right for 97.5% of pairs and stays silent, as do 200 random columns with 1% yes | A lower limit, which calls good inputs a leak; leaving the column out by itself | Found while building decision 133 |
 
 ## Dropped from the old project
 
