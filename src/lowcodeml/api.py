@@ -169,11 +169,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "roles": ROLES,
             "functions": sorted(FUNCTIONS),
             "metrics": training.METRICS,
+            "models": {
+                name: {"choices": {}} | {k: m[k] for k in ("label", "tasks", "params", "choices") if k in m}
+                for name, m in MODELS.items()
+            },
             "forecasters": FORECASTERS,
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
             "prep": {"standard": DEFAULT_PREP, "automatic": AUTO_PREP},
-            "models": {name: {k: m[k] for k in ("label", "tasks", "params")} for name, m in MODELS.items()},
             "patterns": {
                 name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()
             },

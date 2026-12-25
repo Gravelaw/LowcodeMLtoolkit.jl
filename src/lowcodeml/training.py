@@ -434,7 +434,8 @@ def train(
         return forecasting.train(
             store, split, model, trials=trials_params, label=label, progress=progress, **options
         )
-    core.check_model(model, task, trials_params[0])
+    for one in trials_params:
+        core.check_model(model, task, one)
     if log_target and task != "regression":
         raise PipelineError("A log target only makes sense for regression.")
     if not (threshold == "best_f1" or (isinstance(threshold, int | float) and 0 < threshold < 1)):
@@ -472,7 +473,9 @@ def train(
     folder = store.path / "splits" / split["id"]
     code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     progress("Loading rows", None)
-    wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *chosen])
+    # Models that split their training rows again also need the column that puts rows in order of time.
+    moment = [split["settings"]["time"]] if "time" in split["settings"] and core.checks_itself(model) else []
+    wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *moment, *chosen])
     df = pl.read_parquet(folder / "dev.parquet", columns=list(wanted), glob=False)
     k, total = split["settings"]["folds"], len(trials_params)
 
@@ -490,7 +493,8 @@ def train(
                 )
                 progress(stage, (number * k + done) / (total * k + 1))
 
-            scores, oof, actual, last = core.cross_validate(df, trial_spec, on_fold, learned)
+            members = _Members(df, trial_spec)
+            scores, oof, actual, last = core.cross_validate(df, trial_spec, on_fold, learned, members.add)
             summary = core.summarize(scores)
             if metric not in summary:
                 raise PipelineError(
@@ -515,6 +519,7 @@ def train(
                     "oof": oof,
                     "actual": actual,
                     "last": last,
+                    "members": members,
                 }
         spec = best["spec"]
         # A time split never validates its first block.
@@ -532,7 +537,10 @@ def train(
         explanation = explain(df, best["last"], best["actual"], metric)
         progress("Refitting on all development rows", None)
         fitted = core.fit_pipeline(df, spec)
-        preparation = None if model == "baseline" else features_used(df, fitted, list(learned.values()))
+        parts = core.members_of(fitted)
+        preparation = (
+            None if model == "baseline" or parts else features_used(df, fitted, list(learned.values()))
+        )
     if spec["steps"]:
         progress("Checking that raw rows can be scored", None)
         _check_scoring(store, split, df, fitted, code)
@@ -575,6 +583,8 @@ def train(
                 "best_trial": best["number"],
                 "suggested_threshold": suggestion,
                 "explanation": explanation,
+                "members": best["members"].report(best["actual"], used, threshold == "best_f1", parts),
+                "learning": fitted["model"].get("learning"),
                 "preparation": preparation,
                 "curves": _curves(best["actual"][used], best["oof"][used], spec),
                 "rows": df.height,
@@ -590,6 +600,39 @@ def train(
             },
         )
     return get_run(store, store.last_folder)
+
+
+class _Members:
+    """What each model in a stack says on validation rows, so that it can be scored next to the stack."""
+
+    def __init__(self, df: pl.DataFrame, spec: dict):
+        self.df, self.spec = df, spec
+        self.names = spec["params"]["models"] if spec["model"] == "stack" else []
+        self.oof: dict[int, np.ndarray] = {}
+        self.shares: dict[int, list[float]] = {}
+
+    def add(self, fold: int, number: int, rows: np.ndarray, share: float, predicted: np.ndarray) -> None:
+        if number not in self.oof:
+            self.oof[number] = np.full((self.df.height, *predicted.shape[1:]), np.nan)
+        self.oof[number][rows] = predicted
+        self.shares.setdefault(number, []).append(share)
+
+    def report(
+        self, actual: np.ndarray, used: np.ndarray, best_f1: bool, parts: list[dict]
+    ) -> list[dict] | None:
+        """The share of each member and its own scores: the ones it gets when it is trained alone."""
+        out = []
+        for i, name in enumerate(self.names):
+            spec = self.spec
+            if best_f1:  # each gets its own best threshold, as the stack did
+                spec = {**spec, "threshold": _best_f1(actual[used], self.oof[i][used])}
+            scores = _rescore(self.df, spec, actual, self.oof[i])
+            entry = {"model": name, "label": core.MODELS[name]["label"], "shares": self.shares[i]}
+            entry["share"] = float(np.mean(self.shares[i]))
+            entry["preparation"] = features_used(self.df, parts[i])
+            entry["learning"] = parts[i]["model"].get("learning")
+            out.append({**entry, "summary": core.summarize(scores), "folds": scores})
+        return out or None
 
 
 def _oof_table(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray, used: np.ndarray):
@@ -614,7 +657,7 @@ def _rescore(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray) 
 
 def _baseline_scores(df: pl.DataFrame, spec: dict, best_f1: bool) -> list[dict]:
     """The plain average on the same folds. It gets its own best threshold when the model got one."""
-    spec = {**spec, "model": "baseline", "params": {}, "log_target": False}
+    spec = {**spec, "model": "baseline", "params": {}, "prep": {}, "log_target": False}
     scores, oof, actual, _ = core.cross_validate(df, spec)
     if best_f1:
         used = ~np.isnan(oof)
@@ -771,7 +814,9 @@ def explain(
         for name, value in zip(names, model["gain"], strict=True):
             gain[name] = gain.get(name, 0.0) + value / total
         out["gain"] = [{"feature": n, "share": v} for n, v in sorted(gain.items(), key=lambda i: -i[1])]
-    elif spec["model"] != "baseline" and core.is_multiclass(spec):
+    elif spec["model"] == "baseline" or model["kind"] != "linear":
+        pass  # no weights that a person could read
+    elif core.is_multiclass(spec):
         # Only differences between classes matter here, so each term is shown against its average class.
         weights = np.array(model["coef"]) - np.mean(model["coef"], axis=0)
         found = [
@@ -781,7 +826,7 @@ def explain(
         ]
         out["coefficients"] = sorted(found, key=lambda r: -abs(r["coefficient"]))[:200]
         out["scaled"] = spec["prep"]["scale"]
-    elif spec["model"] != "baseline":
+    else:
         pairs = sorted(zip(names, model["coef"], strict=True), key=lambda i: -abs(i[1]))
         out["coefficients"] = [{"term": n, "coefficient": c} for n, c in pairs[:200]]
         out["intercept"] = model["intercept"]

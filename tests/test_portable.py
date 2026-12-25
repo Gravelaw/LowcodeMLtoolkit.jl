@@ -31,6 +31,14 @@ def test_only_allowed_packages_are_imported():
     assert imported_modules(core.__file__) - set(sys.stdlib_module_names) <= ALLOWED
 
 
+def test_no_name_is_defined_twice():
+    """In a file this long, a second function with the same name would silently replace the first."""
+    names = [
+        n.name for n in ast.parse(Path(core.__file__).read_text(encoding="utf-8")).body if hasattr(n, "name")
+    ]
+    assert len(names) == len(set(names))
+
+
 def test_it_works_as_a_loose_file(tmp_path):
     (tmp_path / "portable.py").write_bytes(Path(core.__file__).read_bytes())
     code = "import sys, portable; sys.exit(any(m.startswith('lowcodeml') for m in sys.modules))"

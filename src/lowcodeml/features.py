@@ -36,6 +36,9 @@ def preview(
     if model == "baseline":
         raise PipelineError("The average uses no columns, so there is nothing to prepare.")
     chosen, notes = training.feature_choice(store, split, features)
+    if model == "stack":
+        notes.append("In a stack every model prepares the columns in its own way. This is what an SVM gets.")
+        model = "svm"
     spec = {
         "task": task,
         "target": split["target"],

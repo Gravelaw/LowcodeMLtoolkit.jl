@@ -328,8 +328,10 @@ def score_table_file(
 def _pyproject(run: dict) -> str:
     wanted = ["polars", "numpy", "scikit-learn", "scipy", "threadpoolctl"]
     chooses = run["model"] != "baseline" and run["spec"]["prep"].get("select", "all") != "all"
-    wanted += ["lightgbm"] if chooses or run["model"] == "lightgbm" else []  # it also ranks the columns
-    wanted += ["xgboost"] if run["model"] == "xgboost" else []
+    needed = set(core.packages(run["spec"])) | (
+        {"lightgbm"} if chooses else set()
+    )  # it also ranks the columns
+    wanted += sorted(needed)
     packages = run["environment"]["packages"]
     pins = "".join(f'  "{name}=={packages[name]}",\n' for name in wanted if name in packages)
     python = ".".join(run["environment"]["python"].split(".")[:2])

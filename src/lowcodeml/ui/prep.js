@@ -18,7 +18,7 @@ export function prepForm(info, old, columns, preview) {
   const prep = { ...info.standard, ...old }, own = structuredClone(prep.columns ?? {});
   const choice = (options, key) => select(known(options, prep[key]), String(prep[key]));
   const boxes = {
-    numeric_missing: select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"], ["keep", "Leave missing (trees only)"]], prep.numeric_missing), missing_flag: checkbox(prep.missing_flag), scale: checkbox(prep.scale), max_categories: input(prep.max_categories, { type: "number", min: 1 }),
+    numeric_missing: select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"], ["keep", "Leave missing (tree models only)"]], prep.numeric_missing), missing_flag: checkbox(prep.missing_flag), scale: checkbox(prep.scale), max_categories: input(prep.max_categories, { type: "number", min: 1 }),
     outliers: choice(OUTLIERS, "outliers"), transform: choice(TRANSFORM, "transform"), bins: choice(BINS, "bins"), categories: choice(CATEGORIES, "categories"), text: choice(TEXT, "text"), max_words: input(prep.max_words, { type: "number", min: 1 }),
     interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"),
   };
@@ -45,8 +45,8 @@ export function prepForm(info, old, columns, preview) {
   const node = fold("Preparation",
     h("div", { class: "row" }, button("Automatic", () => set({ ...info.standard, ...info.automatic }), "", { title: "Sets everything below so that the training rows decide per column" }), button("Basic", () => set(info.standard))),
     h("small", null, "Automatic lets the training rows decide for each column. You can still change every setting."),
-    field("Fill missing numbers with", boxes.numeric_missing), tick("Also mark where a value was missing", boxes.missing_flag), tick("Scale numbers (linear models)", boxes.scale),
-    field("Extreme numbers", boxes.outliers), field("Pull in long tails", boxes.transform, "Helps linear models. Trees do not need it."), field("Put numbers in groups", boxes.bins),
+    field("Fill missing numbers with", boxes.numeric_missing), tick("Also mark where a value was missing", boxes.missing_flag), tick("Scale numbers (tree models ignore this)", boxes.scale),
+    field("Extreme numbers", boxes.outliers), field("Pull in long tails", boxes.transform, "Helps linear models, SVMs and neural networks. Trees do not need it."), field("Put numbers in groups", boxes.bins),
     field("Labels", boxes.categories, "The average is taken over other rows, so a row never sees its own answer."), field("Labels kept per column", boxes.max_categories, "Rarer labels are grouped together."),
     field("Text", boxes.text), field("Words kept per column", boxes.max_words),
     field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), field("Mix numbers into components (PCA)", boxes.pca),

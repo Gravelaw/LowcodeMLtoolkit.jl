@@ -193,6 +193,29 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 
+**Pick a model.**
+
+| Name | Good for | Know this |
+| --- | --- | --- |
+| `ridge`, `linear`, `logistic` | a first model that can be read | only sees curves and combinations that you add |
+| `random_forest` | a sturdy model that needs little tuning | averages many trees, so it cannot go beyond the values it saw |
+| `svm` | smooth curves with a few thousand rows | at most 20,000 training rows; `kernel=linear` has no limit |
+| `neural_network` | smooth curves and combinations with many rows | stops by itself when left-out rows stop improving; another machine can give slightly different numbers |
+| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model, once tuned |
+| `stack` | the last bit of accuracy | slow, and harder to explain |
+
+**Combine models.** A stack trains the models you choose and averages their answers. How much each one counts is learned from training rows that the models had not seen.
+
+```python
+s = p.train(
+    "stack", params={"models": ["logistic", "random_forest", "svm"], "random_forest.n_estimators": 500}
+)
+s["members"]  # each model: its share in the stack and its score alone
+p.tune("stack", {"models": ["logistic+svm", "logistic+random_forest"]})  # which mix is best?
+```
+
+`"combine": "average"` counts all models equally and is about six times as fast. Models of different kinds help each other most. On the Model page, "Is the stack better than its models?" shows if the extra work pays; when the gain is within noise, use the best single model. On the command line: `lowcodeml train stack --param models=logistic+random_forest+svm`.
+
 **Look closer.**
 
 ```python
@@ -209,7 +232,7 @@ p.explain_row(a, id=12)  # or row=12, or table="new" for new rows
 p.partial_dependence(a, "Age")  # the average prediction as one column changes
 ```
 
-For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Tree models use the values that LightGBM or XGBoost compute. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `lowcodeml explain 1 --id 12` and `lowcodeml effect 1 Age`.
+For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Boosted trees use the values that LightGBM or XGBoost compute. A random forest for two classes is explained in chances instead of log-odds. For an SVM with curves, a neural network, a stack and a random forest with three or more classes the values are estimated against 24 typical rows: they still add up exactly, but the credit of one column is approximate. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `lowcodeml explain 1 --id 12` and `lowcodeml effect 1 Age`.
 
 **Explain the whole model.**
 

@@ -169,6 +169,52 @@ def test_a_target_with_three_classes(page, workbench, tmp_path):
     assert not problems
 
 
+def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
+    """Choose the models of a stack and their settings in the browser, and read the charts of both runs."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "demo", task="classification")
+    p.add(csv)
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people", folds=3)
+
+    def field(label):
+        return page.locator(f'label.field:has(> span:text-is("{label}")) > :nth-child(2):visible').first
+
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    field("Model").select_option("neural_network")
+    field("units").fill("8")
+    field("max_epochs").fill("20")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
+
+    field("Model").select_option("stack")
+    page.get_by_label("Gradient-boosted trees (LightGBM)", exact=True).uncheck()
+    page.get_by_label("Support vector machine", exact=True).check()
+    page.get_by_text("Settings: Random forest", exact=True).click()
+    field("n_estimators").fill("20")
+    page.get_by_text("Settings: Support vector machine", exact=True).click()
+    field("kernel").select_option("linear")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=90_000)
+    params = p.runs()[1]["spec"]["params"]
+    assert params["models"] == ["logistic", "random_forest", "svm"]
+    assert params["random_forest.n_estimators"] == 20 and params["svm.kernel"] == "linear"
+    expect(page.get_by_role("figure", name="How much each model counts")).to_contain_text("Random forest")
+    scores = page.get_by_role("figure", name="Is the stack better than its models?")
+    expect(scores).to_contain_text("The stack")
+    expect(page.get_by_role("figure", name="How each column pushes predictions")).to_be_visible(
+        timeout=60_000
+    )
+    if shots := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=shots, full_page=True)
+    assert not problems
+
+
 def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_path):
     """Look at trend and season, set windows, train, test, forecast and check, all in the browser."""
     problems = []
