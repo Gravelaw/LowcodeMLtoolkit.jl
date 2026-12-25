@@ -18,6 +18,7 @@ import itertools
 import json
 import math
 import re
+import threading
 import warnings
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -2200,6 +2201,7 @@ def _fit_xgboost(params, objective, x, y, categorical, seed, threads):
 # Read and checked models, by their text. Those that were trained here are put in directly: the check is for text
 # that comes from a file.
 _BOOSTERS: dict[tuple, list[Any]] = {}
+_FOREST_TURN = threading.Lock()
 _LGB_HEADER = {
     *("version", "num_class", "num_tree_per_iteration", "label_index", "max_feature_idx", "objective"),
     *("feature_names", "monotone_constraints", "feature_infos", "tree_sizes"),
@@ -2321,7 +2323,8 @@ def load_boosters(model: dict, features: int) -> list[Any]:
     if len(texts) != (classes if forest else 1):
         raise PipelineError("The forest does not fit the classes of this pipeline.", "integrity")
     key = (tuple(texts), features, classes, model["kind"])
-    if key not in _BOOSTERS:
+    loaded = _BOOSTERS.get(key)
+    if loaded is None:
         if model["kind"] == "xgboost":
             import xgboost as xgb
 
@@ -2337,7 +2340,7 @@ def load_boosters(model: dict, features: int) -> list[Any]:
                 check_lightgbm_text(text, features, 1 if forest else classes, forest)
             loaded = [lgb.Booster(model_str=text) for text in texts]
         _keep_boosters(key, loaded)
-    return _BOOSTERS[key]
+    return loaded
 
 
 def _keep_boosters(key: tuple, boosters: list[Any]) -> None:
@@ -2439,8 +2442,15 @@ def _average_tree(forest: Any, x: np.ndarray, at_once: int = 32) -> np.ndarray:
     """All rows go through a few trees, then through the next few: so few trees stay in the processor's cache."""
     trees, total = forest.num_trees(), np.zeros(len(x))
     for i in range(0, trees, at_once):
-        total += forest.predict(x, start_iteration=i, num_iteration=min(at_once, trees - i), raw_score=True)
+        some = {"start_iteration": i, "num_iteration": min(at_once, trees - i)}
+        total += ask_forest(forest, x, raw_score=True, **some)
     return total / trees
+
+
+def ask_forest(forest: Any, x: np.ndarray, **what: Any) -> np.ndarray:
+    """LightGBM notes inside the model which trees it was asked for, so two threads must not ask at once."""
+    with _FOREST_TURN:
+        return forest.predict(x, **what)
 
 
 def matrix_columns(state: list[dict]) -> list[range]:

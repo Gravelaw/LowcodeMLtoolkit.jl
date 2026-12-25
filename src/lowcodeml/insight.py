@@ -738,7 +738,7 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         model["kind"] == "random_forest"
     ):  # the trees are averaged, and the overall average counts as one more tree
         [booster], trees = core.load_boosters(model, x.shape[1]), model["trees"]
-        raw = np.asarray(booster.predict(x, pred_contrib=True), dtype=np.float64)
+        raw = np.asarray(core.ask_forest(booster, x, pred_contrib=True), dtype=np.float64)
         raw[:, -1] += trees * model.get("center", [0.0])[0] + (model["prior"][0] if model["prior"] else 0.0)
         return raw[:, None, :] / (trees + bool(model["prior"]))
     if model["kind"] == "linear":

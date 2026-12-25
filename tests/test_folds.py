@@ -1,6 +1,7 @@
 """Folds side by side, and importance without repeated work: faster, and the same numbers."""
 
 import pickle
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import polars as pl
@@ -10,7 +11,7 @@ from test_jobs import helpers_of
 from test_models import SMALL, spec_for, table
 from test_prep import EVERYTHING, shop
 
-from lowcodeml import PipelineError, folds
+from lowcodeml import PipelineError, folds, insight
 from lowcodeml import portable as core
 from lowcodeml.answers import Answers
 from lowcodeml.project import read_json
@@ -163,6 +164,22 @@ def test_logistic_regression_in_blocks_is_that_of_scikit_learn(classes):
     np.testing.assert_allclose(weights[-len(plain.coef_) :], plain.coef_, atol=1e-6)
     np.testing.assert_allclose(start[-len(plain.coef_) :], plain.intercept_, atol=1e-5)
     assert not core._fit_logistic(x, y, classes, 0.5, 2, 1)[2]
+
+
+@pytest.mark.parametrize("model", ["random_forest", "lightgbm"])
+def test_many_threads_may_ask_one_model(model):
+    """The server answers predictions and explanations at the same time, from the same loaded model."""
+    fitted = core.fit_pipeline(table(300), spec_for(model, params={"n_estimators": 70}))
+    x = core.apply_prep(table(200, seed=1), fitted["prep"])[0]
+    questions = [
+        lambda: core.predict_model(fitted["model"], x),
+        lambda: insight._contributions(fitted, x, None),
+    ] * 4
+    expected = [ask() for ask in questions]
+    with ThreadPoolExecutor(8) as threads:
+        for _ in range(25):
+            found = [threads.submit(ask) for ask in questions]
+            assert all(np.array_equal(f.result(), e) for f, e in zip(found, expected, strict=True))
 
 
 # ---- importance
