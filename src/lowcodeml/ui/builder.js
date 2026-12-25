@@ -108,6 +108,7 @@ export function builder(app, on) {
         Object.assign(join, { to, on: [], half: null });
         change();
         const found = await on.link(join.table, [to]);
+        if (!q.joins.includes(join)) return;
         if (join.to === to && !join.on.length) join.on = found.on;
         change();
       })),
@@ -330,6 +331,7 @@ export function builder(app, on) {
     rest(why, again = true) {
       resting.hidden = why === null;
       for (const part of steps) part.hidden = why !== null;
+      if (why !== null) q = fresh(q.table); // so that an answer that comes late finds nothing to change
       if (why !== null) resting.replaceChildren(h("h2", null, "Written by hand"), h("p", null, why), ...(again ? [h("div", null, button("Start again with choices", on.restart))] : []));
     },
     get resting() { return !resting.hidden; },

@@ -828,6 +828,8 @@ def test_the_pad_suggests_and_explains(clinic):
     expect(pad).to_have_value("SELECT city FROM patients WHERE city = 'Rome'")
     expect(page.get_by_role("heading", name="2 rows", exact=True)).to_be_visible()
 
+    late = []
+    page.route("**/actions/suggest_link", late.append)
     page.get_by_label("Add another table").select_option("visits")
     expect(page.get_by_role("heading", name="How the tables belong together")).to_be_visible()
     pad.fill("SELECT agee FROM patients")
@@ -835,6 +837,10 @@ def test_the_pad_suggests_and_explains(clinic):
     # Run right after typing: the choices must not stay at the query before, or the next click would bring it back.
     expect(page.get_by_role("heading", name="How the tables belong together")).to_have_count(0)
     expect(page.get_by_text('There is no column "agee". Did you mean "age"?')).to_be_visible()
+    with page.expect_response("**/actions/suggest_link"):
+        late[0].continue_()  # the link is known only now, and must not write the query again
+    page.wait_for_timeout(300)
+    expect(pad).to_have_value("SELECT agee FROM patients")
     page.get_by_role("button", name="Write age", exact=True).click()
     expect(pad).to_have_value("SELECT age FROM patients")
     expect(page.get_by_role("heading", name="4 rows", exact=True)).to_be_visible()
