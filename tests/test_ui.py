@@ -2534,6 +2534,30 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     assert not page.evaluate("performance.getEntriesByType('resource').filter((r) => /^http/.test(r.name))")
 
 
+def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, workbench, tmp_path):
+    scores = pl.Series([20.0 + i % 9 for i in range(200)] + [999.0] * 8)
+    frame = pl.DataFrame({"yr": [2022 + i % 3 for i in range(208)], "score": scores})
+    frame.write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "years").add(tmp_path / "t.parquet")
+    page.goto(workbench)
+    home = f"{page.url.split('#')[0]}#/years"
+    page.goto(f"{home}/explore?table=t")
+    page.locator(".panel select").nth(1).select_option("mean")
+    expect(page.locator(".says .notice")).to_contain_text("score is 999 in 8 rows")
+    page.locator(".chart-box").get_by_role("button", name="Add to report").click()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+    page.goto(f"{home}/report")
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Save as HTML").click()
+    saved.value.save_as(tmp_path / "report.html")
+    page.goto((tmp_path / "report.html").as_uri())
+    care = page.locator(".care")
+    expect(care).to_contain_text("score is 999 in 8 rows")
+    assert "Clean this table" not in page.content()
+    assert care.bounding_box()["y"] < page.locator("svg.kept").bounding_box()["y"]
+    expect(page.locator("section").first.locator("tbody td").first).to_have_text(re.compile(r"^202\d$"))
+
+
 def test_a_query_and_a_combination_are_not_lost_without_a_question(page, workbench, tmp_path):
     p = lc.create(tmp_path / "projects" / "ask")
     for name in ("one", "two"):

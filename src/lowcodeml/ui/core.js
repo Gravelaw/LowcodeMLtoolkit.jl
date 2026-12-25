@@ -610,8 +610,8 @@ export function dialog(title, body, actions = [closer()]) {
     if (e.target.type !== "search") filled.add(e.target);
     warned = false;
   });
-  box.mayClose = (words) => {
-    if (warned || ![...filled].some((n) => n.isConnected)) return true;
+  box.mayClose = (words, counts = (n) => n.isConnected) => {
+    if (warned || ![...filled].some(counts)) return true;
     warned = true;
     toast(words);
     return false;
@@ -631,7 +631,7 @@ export function dialog(title, body, actions = [closer()]) {
   (short ? first : name).focus({ preventScroll: true });
   return { box, close };
 }
-export const closer = (label = "Close") => (close, box) => button(label, () => (label !== "Close" || box.mayClose("What you filled in here is not saved. Press Close again to leave without it.")) && close());
+export const closer = (label = "Close") => (close, box) => button(label, () => (label !== "Close" || box.mayClose("What you filled in here is not saved. Press Close again to leave without it.", (n) => n.isConnected && n.closest("form"))) && close()); // outside a form a list only changes what is shown
 export const copyText = (text) => navigator.clipboard.writeText(text).then(() => toast("Copied."));
 
 // ---- tables
