@@ -432,7 +432,11 @@ def test_the_way_to_a_summary_of_all_lines_that_the_warning_names(shop):
     assert not any("average" in c or "common" in c for c in found["preview"]["columns"])
     assert "combine lines with orders first, starting from lines" in found["warnings"][-1]
     shop.combine("lines", ["orders"], save="lines_orders")
-    link = {"tables": ["lines_orders"], "on": [["customer_id", "customer_id"]], "measures": {"price": ["average"]}}
+    link = {
+        "tables": ["lines_orders"],
+        "on": [["customer_id", "customer_id"]],
+        "measures": {"price": ["average"]},
+    }
     shop.combine("customers", [], links=[link], save="per_customer")
     assert shop.query("SELECT average_price FROM per_customer").rows() == [(3.5,), (5.5,)]
 

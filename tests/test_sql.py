@@ -268,7 +268,9 @@ def test_percent_goes_along_with_a_column_that_came_through_unchanged(tmp_path):
 
 
 def test_rows_left_out_and_older_rows_are_named_beside_the_count(split, shop, tmp_path):
-    assert sql.query(split.store, "FROM people")["apart"].startswith("80 rows of people are left out: 80 locked")
+    assert sql.query(split.store, "FROM people")["apart"].startswith(
+        "80 rows of people are left out: 80 locked"
+    )
     shop.save_query("SELECT customer, total FROM orders", "spend")
     shop.save_query("SELECT sum(total) AS s FROM spend", "all_spend")
     assert sql.query(shop.store, "FROM all_spend")["notes"] == []

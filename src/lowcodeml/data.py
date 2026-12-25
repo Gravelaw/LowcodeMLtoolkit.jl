@@ -822,7 +822,9 @@ def found_columns(meta: dict) -> dict[str, list[str]]:
 
 
 _NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$")  # the last ones: clinical data
-_AMOUNTS = re.compile(r"^(number_of|different|average|total|median|spread)_")  # what "Combine tables" worked out
+_AMOUNTS = re.compile(
+    r"^(number_of|different|average|total|median|spread)_"
+)  # what "Combine tables" worked out
 
 
 def names_rows(column: str) -> bool:
@@ -1326,7 +1328,9 @@ def rows_apart(store: Store, tables: list[str]) -> str:
         return ""
     split = get_split(store, active["id"])
     test, bare = split["rows"]["test"], 0 if split["stale"] else split.get("excluded", 0)
-    parts = [f"{test:,} locked test rows"] * (test > 0) + [f"{bare:,} without a {split['target']}"] * (bare > 0)
+    parts = [f"{test:,} locked test rows"] * (test > 0) + [f"{bare:,} without a {split['target']}"] * (
+        bare > 0
+    )
     if not parts:
         return ""
     return f"{test + bare:,} rows of {active['table']} are left out: {' and '.join(parts)}."

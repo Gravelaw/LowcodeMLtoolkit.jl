@@ -251,7 +251,11 @@ def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) ->
 
 
 def _percent_notes(
-    store: Store, names: list[str], result: Path, kept: list[str], came_from: dict[str, tuple[str, str]] | None
+    store: Store,
+    names: list[str],
+    result: Path,
+    kept: list[str],
+    came_from: dict[str, tuple[str, str]] | None,
 ) -> list[str]:
     """What the import said about columns in percent, for those that came through unchanged. Without `came_from`, a
     column of the same name counts as unchanged when it holds no value that the table has not."""

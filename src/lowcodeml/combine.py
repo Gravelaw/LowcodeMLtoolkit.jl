@@ -1159,7 +1159,9 @@ class _Link:
                 continue
             names, tables = [n for n, _ in some], _and(list(dict.fromkeys(t for _, t in some)))
             few = names if len(names) < 6 else [*names[:4], f"{len(names) - 4} more"]
-            out.append(f"{_and(few)} of {tables} {'is' if len(names) == 1 else 'are'} not in the result, because ")
+            out.append(
+                f"{_and(few)} of {tables} {'is' if len(names) == 1 else 'are'} not in the result, because "
+            )
             out[-1] += (
                 f"a summary of summaries would not be the figure for all rows of {tables}. To get that, combine {tables} "
                 f"with {other} first, starting from {tables}, and add the new table to {self.base}."
