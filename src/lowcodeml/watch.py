@@ -1,0 +1,591 @@
+"""Watching a model in use: what it is asked, what it answers, and how right it was once outcomes are known.
+
+Every program that answers with a model (the HTTP service, a stream, a scored file) can keep a record in one
+folder per model version. Each program writes its own files, so they never wait for each other:
+
+- `counts-<day>-<writer>.json`: per input column and for the answer, how many values fell into each part of
+  the training shape. No values of new rows are stored.
+- `answers-<day>-<writer>.jsonl`: the answer per row, under a checksum of the row's id.
+- `outcomes-<writer>.jsonl`: what really happened, under the same checksums.
+
+Days are in UTC.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+import shutil
+import sys
+import threading
+import time
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from . import portable as core
+from . import portable_forecast as pf
+from . import registry
+from .portable import ROW, PipelineError
+from .project import Store, now, read_json, write_json
+from .scoring import Scorer
+
+FLUSH_SECONDS = 10.0
+FLUSH_ROWS = 5000
+MOST_WAITING = 500_000  # rows held in memory when the disk cannot keep up
+MIN_KNOWN = 30  # outcomes needed before a period gets a score
+MOST_PERIODS = 60
+SCORED_ROWS = 20_000  # rows per period behind a score; more would not change what the chart shows
+BLOCKS = 20
+EVERY = ("day", "week", "month")
+FILES = re.compile(r"(counts-\d{4}-\d\d-\d\d-\w+\.json|(answers-\d{4}-\d\d-\d\d|outcomes)-\w+\.jsonl)")
+LINE = {"k": pl.String, "at": pl.String, "t": pl.Float64, "a": pl.String}
+
+
+def clock() -> float:
+    return time.time()
+
+
+def live_folder(model: Path, folder: str | Path | None = None) -> Path:
+    """Where the record of a model lives: in its project, or in `folder` for a model without a project."""
+    if folder:
+        return Path(folder)
+    model = model.resolve()
+    if model.is_dir() and model.parent.parent.name == "models" and model.name.isdigit():
+        return model.parents[2] / "live" / model.parent.name / model.name
+    raise PipelineError(
+        "This model is not in a project, so say where to keep the record of its use: --watch FOLDER.", "usage"
+    )
+
+
+def _open_folder(folder: Path, scorer: Scorer) -> None:
+    """One folder holds the record of one model. Mixing two would compare rows with the wrong training data."""
+    folder.mkdir(parents=True, exist_ok=True)
+    mark = folder / "model.json"
+    if not mark.is_file():
+        write_json(mark, {"model": scorer.manifest.get("name", scorer.name), "sha256": scorer.sha256})
+    elif read_json(mark)["sha256"] != scorer.sha256:
+        raise PipelineError(f"{folder} holds the record of another model. Choose another folder.", "usage")
+
+
+def _digests(keys: pl.Series) -> list[str]:
+    """Ids can be names or addresses, so only a checksum is stored. The same id still finds its outcome."""
+    return [hashlib.sha256(k.encode()).hexdigest()[:16] for k in keys.cast(pl.String).to_list()]
+
+
+class Recorder:
+    """Keeps the record while a model is in use. `add` only sets rows aside; a thread of its own counts and
+    writes them, so answers do not wait. A crash loses the last seconds of the record."""
+
+    def __init__(self, scorer: Scorer, baseline: dict, folder: str | Path):
+        self.folder, self.scorer, self.baseline = Path(folder), scorer, baseline
+        _open_folder(self.folder, scorer)
+        self.id = scorer.spec.get("id")
+        self.writer, self.errors = uuid.uuid4().hex[:12], 0
+        self._waiting: list[tuple] = []
+        self._rows = self._missed = 0
+        self._days: dict[str, dict] = {}
+        self._lock, self._writing = threading.Lock(), threading.Lock()
+        self._wake, self._ended = threading.Event(), False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    @property
+    def needs_keys(self) -> bool:
+        """Without an id column, each answer needs a key of its own to find its outcome later."""
+        return self.id is None and self.scorer.spec["task"] not in {*core.PATTERN_TASKS, "forecasting"}
+
+    def add(self, rows: pl.DataFrame, result: pl.DataFrame, keys: list[str] | None = None) -> None:
+        """`rows` as they came, and the predictions with `output="both"`."""
+        with self._lock:
+            if self._rows and self._rows + rows.height > MOST_WAITING:
+                self._missed += rows.height
+                return
+            self._waiting.append((clock(), rows, result, keys))
+            self._rows += rows.height
+            full = self._rows >= FLUSH_ROWS
+        if full:
+            self._wake.set()
+
+    def _run(self) -> None:
+        while not self._ended:
+            self._wake.wait(FLUSH_SECONDS)
+            self._wake.clear()
+            self.flush()
+
+    def flush(self) -> None:
+        """Write what is waiting. A full disk must not stop the model from answering."""
+        with self._writing:
+            with self._lock:
+                waiting, self._waiting, self._rows = self._waiting, [], 0
+                missed, self._missed = self._missed, 0
+            by_day: dict[str, list] = {}
+            for item in waiting:
+                by_day.setdefault(datetime.fromtimestamp(item[0], UTC).date().isoformat(), []).append(item)
+            if missed:
+                by_day.setdefault(datetime.now(UTC).date().isoformat(), [])
+            try:
+                for day, items in by_day.items():
+                    self._write(day, items, missed)
+                    missed = 0
+            except Exception as error:
+                self.errors += 1
+                if self.errors == 1:
+                    print(f"The record of live use could not be written: {error}", file=sys.stderr)
+
+    def close(self) -> None:
+        self._ended = True
+        self._wake.set()
+        self._thread.join()
+        self.flush()
+
+    def __enter__(self) -> Recorder:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def _write(self, day: str, items: list, missed: int) -> None:
+        _open_folder(self.folder, self.scorer)  # it may have been deleted to free up space
+        self._days = {k: v for k, v in self._days.items() if k >= day}  # earlier days are complete
+        total = self._days.setdefault(day, {"rows": 0, "missed": 0, "columns": {}, "answer": {}})
+        total["missed"] += missed
+        lines = []
+        for stamp, rows, result, keys in items:
+            total["rows"] += rows.height
+            lines.append(self._answers(day, stamp, result, keys))
+        if items and not self.scorer.forecasts:  # dates and values of a history always move on
+            raw = pl.concat(
+                [core.cast_table(i[1].lazy(), self.scorer.spec["inputs"]).collect() for i in items]
+            )
+            for column, shape in self.baseline["columns"].items():
+                if column != self.id:
+                    _add_up(total["columns"], column, registry.count_shape(shape, raw[column]))
+            answers = pl.concat([self._answer(i[2]) for i in items])
+            for name in ("prediction", "prediction_final"):
+                if name in self.baseline:
+                    _add_up(total["answer"], name, registry.count_shape(self.baseline[name], answers))
+        kept = [part for part in lines if part is not None]
+        if kept:
+            with open(self.folder / f"answers-{day}-{self.writer}.jsonl", "ab") as handle:
+                handle.write(pl.concat(kept).write_ndjson().encode())
+        write_json(self.folder / f"counts-{day}-{self.writer}.json", total)
+
+    def _answer(self, result: pl.DataFrame) -> pl.Series:
+        """The answer in the form that drift counts: a number, or a label for three or more classes and groups."""
+        spec = self.scorer.spec
+        target = spec["target"]
+        if spec["task"] == "clustering":
+            return result[target].cast(pl.String).alias("a")
+        if spec["task"] == "anomaly":
+            return result[:, -1].cast(pl.Float64).alias("a")
+        if spec["task"] == "classification":
+            if core.is_multiclass(spec):
+                return result[target].cast(pl.String).alias("a")
+            return result[f"{target}_probability"].alias("a")
+        return result[target].cast(pl.Float64).alias("a")
+
+    def _answers(self, day: str, stamp: float, result: pl.DataFrame, keys: list[str] | None):
+        spec = self.scorer.spec
+        if spec["task"] in core.PATTERN_TASKS:  # there is no outcome to wait for
+            return None
+        at = pl.Series("at", [day] * result.height, dtype=pl.String)
+        if self.scorer.forecasts:
+            settings = spec["split"]
+            when = result[settings["time"]]
+            group = result[settings["group"]] if settings.get("group") else None
+            names = _forecast_keys(pf.period_numbers(when, settings), group, spec["target"])
+            if when.dtype.is_temporal():
+                at = when.dt.date().cast(pl.String).alias("at")
+        elif self.id:
+            names = result[self.id]
+        elif keys:
+            names = pl.Series(keys)
+        else:
+            return None
+        found = pl.DataFrame(
+            {"a": self._answer(result).cast(pl.String), "at": at, "k": names.cast(pl.String)}
+        )
+        found = found.filter(pl.col("k").is_not_null())
+        return found.select(
+            pl.Series("k", _digests(found["k"]), dtype=pl.String), "at", pl.lit(stamp).alias("t"), "a"
+        )
+
+
+def _forecast_keys(numbers: np.ndarray, group: pl.Series | None, target: str) -> pl.Series:
+    names = group.to_list() if group is not None else [target] * len(numbers)
+    return pl.Series([f"{n}|{name}" for n, name in zip(numbers, names, strict=True)], dtype=pl.String)
+
+
+def _add_up(total: dict, name: str, new: dict) -> None:
+    new.pop("others", None)  # values of new rows stay out of the record
+    old = total.get(name)
+    if old is None:
+        total[name] = new
+        return
+    old["rows"] += new["rows"]
+    old["missing"] += new["missing"]
+    if "counts" in new:
+        old["counts"] = [a + b for a, b in zip(old["counts"], new["counts"], strict=True)]
+
+
+# ---- outcomes
+
+
+def outcomes_of(
+    scorer: Scorer, lf: pl.LazyFrame, key: str | None = None, actual: str | None = None
+) -> pl.DataFrame:
+    """Rows with what really happened, as checksums of their ids and outcomes in the form of the answers."""
+    spec = scorer.spec
+    if scorer.forecasts:
+        panel = pf.build_panel(scorer.frame(lf), spec["split"], spec["target"])
+        row, step = np.nonzero(np.isfinite(panel["y"]))
+        names = pl.Series(np.array(panel["names"], dtype=object)[row], dtype=pl.String)
+        keys = _forecast_keys(
+            step + panel["first"], names if spec["split"].get("group") else None, spec["target"]
+        )
+        return _outcome_lines(keys, pl.Series("a", panel["y"][row, step]))
+    key, actual = key or spec.get("id") or "prediction_id", actual or spec["target"]
+    schema = lf.collect_schema()
+    missing = [c for c in (key, actual) if c not in schema]
+    if missing:
+        raise PipelineError(
+            f"The outcomes have no column '{missing[0]}'. They need the id of each row and what really happened. "
+            f"Name the columns with key and actual. Found: {', '.join(c for c in schema if c != ROW)}.",
+            "column_missing",
+        )
+    kind = spec["inputs"][spec["id"]] if spec.get("id") else "text"
+    frame = lf.select(
+        core.cast_expr(key, kind, schema[key]).alias("key"),
+        core.clean_text(actual).alias("text"),
+        (
+            core.cast_expr(actual, spec["target_type"], schema[actual])
+            if spec["task"] == "regression"
+            else pl.lit(None)
+        ).alias("a"),
+    ).collect()
+    frame = frame.filter(pl.col("key").is_not_null() & pl.col("text").is_not_null())
+    if spec["task"] == "classification":
+        frame = frame.with_columns(_class_numbers(frame["text"], spec).alias("a"))
+    wrong = frame.filter(pl.col("a").is_null())["text"]
+    if wrong.len():
+        examples = ", ".join(wrong.unique(maintain_order=True).head(3))
+        expected = ", ".join(spec.get("labels") or spec["classes"] or []) or "numbers"
+        raise PipelineError(
+            f"'{actual}' has {wrong.len():,} value(s) that are not an outcome of this model, such as {examples}. "
+            f"Expected: {expected}.",
+            "type_mismatch",
+        )
+    return _outcome_lines(frame["key"], frame["a"])
+
+
+def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:
+    """Class numbers for outcomes written as in the training file, as its classes, or as whole decimals."""
+    numbers: dict[str, float] = {}
+    for names in (spec["classes"], spec.get("labels") or []):
+        for i, name in enumerate(names):
+            numbers.setdefault(name.strip().lower(), float(i))
+    plain = text.str.strip_chars().str.to_lowercase().str.replace(r"^(-?\d+)\.0+$", "$1")
+    return plain.replace_strict(numbers, default=None, return_dtype=pl.Float64)
+
+
+def _outcome_lines(keys: pl.Series, actual: pl.Series) -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "k": pl.Series(_digests(keys), dtype=pl.String),
+            "at": pl.Series([now()[:10]] * len(keys), dtype=pl.String),
+            "t": pl.Series([time.time()] * len(keys), dtype=pl.Float64),
+            "a": actual.cast(pl.String),
+        }
+    ).unique("k", keep="last", maintain_order=True)
+
+
+def write_outcomes(folder: Path, lines: pl.DataFrame) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"outcomes-{uuid.uuid4().hex[:12]}.jsonl").write_bytes(lines.write_ndjson().encode())
+
+
+def add_outcomes(
+    store: Store, model: str, source: str, key: str | None = None, actual: str | None = None, options=None
+) -> dict:
+    """Tell what really happened to rows that a watched model answered, from a table or a file.
+
+    `key` is the column with the id of each row, `actual` the column with the outcome. Left out, they are the id
+    and the target of the training table. For a forecaster, send the history with the new periods."""
+    path = registry.resolve(store, model)
+    scorer, folder = Scorer(path, model), live_folder(path)
+    if scorer.spec["task"] in core.PATTERN_TASKS:
+        raise PipelineError("Groups and unusual rows have no real outcome to compare with.", "usage")
+    answers = _lines(folder, "answers")
+    if not answers.height:
+        raise PipelineError(
+            f"No answers of {model} were recorded yet, so there is nothing to compare.", "empty"
+        )
+    with registry.open_rows(store, source, options) as lf:
+        lines = outcomes_of(scorer, lf, key, actual)
+    known = lines.join(answers.select("k").unique(), on="k", how="semi")
+    if not known.height:
+        raise PipelineError(
+            "None of these rows was answered by this model version while it was watched. Check that the ids are the "
+            "same as in the scored rows.",
+            "not_found",
+        )
+    write_outcomes(folder, known)
+    store.audit("outcomes added", model=model, version=scorer.version, rows=known.height)
+    return {"added": known.height, "not_answered": lines.height - known.height, "model": model}
+
+
+def collect(store: Store, model: str, source: str | Path) -> dict:
+    """Bring the record of a model that was used on another computer into the project. Doing it again is safe."""
+    path, source = registry.resolve(store, model), Path(source)
+    files = [p for p in sorted(source.glob("*")) if FILES.fullmatch(p.name)] if source.is_dir() else []
+    if not files or not (source / "model.json").is_file():
+        raise PipelineError(f"There is no record of live use in {source}.", "not_found")
+    scorer = Scorer(path, model)
+    if read_json(source / "model.json")["sha256"] != scorer.sha256:
+        raise PipelineError(f"The record in {source} belongs to another model than {model}.", "usage")
+    folder = live_folder(path)
+    _open_folder(folder, scorer)
+    for file in files:
+        shutil.copyfile(file, folder / file.name)
+    store.audit("live use collected", model=model, version=scorer.version, files=len(files))
+    return {"collected": len(files), "model": model}
+
+
+# ---- the view
+
+
+def live_use(
+    store: Store,
+    model: str,
+    every: str | None = None,
+    min_rows: int = registry.MIN_DRIFT_ROWS,
+    warn: float = 0.1,
+    alert: float = 0.25,
+) -> dict:
+    """How a registered model did in use, per day, week or month: rows, drift, and accuracy where outcomes are
+    known. `every` is chosen so that most periods have enough rows to judge."""
+    if every not in (None, *EVERY):
+        raise PipelineError(f"every must be one of: {', '.join(EVERY)}.", "usage")
+    path = registry.resolve(store, model)
+    folder, scorer, baseline = live_folder(path), Scorer(path, model), read_json(path / "baseline.json")
+    days = _days(folder)
+    answers = _matched(folder)
+    forecasts, task = scorer.forecasts, scorer.spec["task"]
+    if forecasts:  # a forecast counts for the period it is about, not for the day it was made
+        sizes = dict(answers.group_by("at").len().iter_rows())
+    else:
+        sizes = {day: total["rows"] for day, total in days.items()}
+    metric = _metric(scorer)
+    out = {
+        "model": model,
+        "version": scorer.version,
+        "task": task,
+        "rows": sum(sizes.values()),
+        "missed": sum(d["missed"] for d in days.values()),
+        "known": int(answers["real"].is_not_null().sum()),
+        "outcome": None
+        if task in core.PATTERN_TASKS
+        else {"key": scorer.spec.get("id"), "actual": scorer.spec["target"]},
+        "metric": metric,
+        "higher_is_better": metric in core.HIGHER_IS_BETTER,
+        "expected": scorer.manifest["validation"].get(metric) if metric else None,
+        "every": every,
+        "limits": {"warning": warn, "alert": alert, "rows": min_rows, "known": MIN_KNOWN},
+        "periods": [],
+        "left_out": 0,
+        "drift": None,
+        "accuracy": None,
+        "columns": [],
+        "checked": now(),
+    }
+    if not sizes:
+        return out
+    out["every"] = every = every or _usual_period(sizes, 1 if forecasts else min_rows)
+    starts = sorted({_start(day, every) for day in sizes})
+    out["left_out"] = max(0, len(starts) - MOST_PERIODS)
+    answers = answers.with_columns(
+        pl.col("at").replace_strict(
+            {d: _start(d, every) for d in answers["at"].unique()}, return_dtype=pl.String
+        )
+    )
+    for start in starts[-MOST_PERIODS:]:
+        mine = [d for d in sizes if _start(d, every) == start]
+        period = {"from": start, "rows": sum(sizes[d] for d in mine)}
+        if not forecasts:
+            period |= _drift(baseline, [days[d] for d in mine], period["rows"], min_rows, warn, alert)
+        if metric:
+            known = answers.filter((pl.col("at") == start) & pl.col("real").is_not_null())
+            period |= _accuracy(scorer, known, metric, out["expected"])
+        out["periods"].append(period)
+    judged = [p for p in out["periods"] if p.get("shift")]
+    if judged:
+        last = judged[-1]
+        out["drift"] = {"status": last["status"], "from": last["from"], "rows": last["rows"]}
+        out["columns"] = last["details"]
+    for period in out["periods"]:
+        period.pop("details", None)
+    out["accuracy"] = _accuracy_verdict([p for p in out["periods"] if p.get("low") is not None])
+    return out
+
+
+def _files(folder: Path, kind: str) -> list[Path]:
+    return [p for p in sorted(folder.glob(f"{kind}-*")) if FILES.fullmatch(p.name)]
+
+
+def _days(folder: Path) -> dict[str, dict]:
+    days: dict[str, dict] = {}
+    for path in _files(folder, "counts"):
+        new = read_json(path)
+        total = days.setdefault(path.name[7:17], {"rows": 0, "missed": 0, "columns": {}, "answer": {}})
+        total["rows"] += new["rows"]
+        total["missed"] += new["missed"]
+        for part in ("columns", "answer"):
+            for name, counts in new[part].items():
+                _add_up(total[part], name, counts)
+    return days
+
+
+def _lines(folder: Path, kind: str) -> pl.DataFrame:
+    """All lines of a kind, the last one per key. A line that is still being written does not count."""
+    parts = []
+    for path in _files(folder, kind):
+        data = path.read_bytes()
+        if data := data[: data.rfind(b"\n") + 1]:
+            parts.append(pl.read_ndjson(io.BytesIO(data), schema=LINE))
+    lines = pl.concat(parts) if parts else pl.DataFrame(schema=LINE)
+    return lines.sort("t", maintain_order=True).unique("k", keep="last", maintain_order=True)
+
+
+def _matched(folder: Path) -> pl.DataFrame:
+    real = _lines(folder, "outcomes").select("k", real="a")
+    return _lines(folder, "answers").join(real, on="k", how="left")
+
+
+def _start(day: str, every: str) -> str:
+    if every == "month":
+        return day[:7] + "-01"
+    if every == "week":
+        moment = date.fromisoformat(day)
+        return (moment - timedelta(days=moment.weekday())).isoformat()
+    return day
+
+
+def _usual_period(sizes: dict[str, int], min_rows: int) -> str:
+    for every in EVERY[:-1]:
+        total: dict[str, int] = {}
+        for day, rows in sizes.items():
+            total[_start(day, every)] = total.get(_start(day, every), 0) + rows
+        if len(total) <= MOST_PERIODS and (np.median(list(total.values())) >= min_rows or len(total) == 1):
+            return every
+    return EVERY[-1]
+
+
+def _drift(baseline: dict, days: list[dict], rows: int, min_rows: int, warn: float, alert: float) -> dict:
+    """Shift of the answers and of every column, or nothing when there are too few rows to tell."""
+    if rows < min_rows:
+        return {"shift": None}
+    columns: dict[str, dict] = {}
+    answer: dict[str, dict] = {}
+    for day in days:
+        for total, part in ((columns, "columns"), (answer, "answer")):
+            for name, counts in day[part].items():
+                _add_up(total, name, dict(counts))
+    # As in a drift check: a real shift of the answers shows against both training shapes.
+    found = [registry.judge_shape("(prediction)", baseline[n], c, warn, alert) for n, c in answer.items()]
+    prediction = min(found, key=lambda row: row["psi"] or 0)
+    details = [registry.judge_shape(n, baseline["columns"][n], c, warn, alert) for n, c in columns.items()]
+    details.sort(key=lambda c: -(c["psi"] or 0))
+    return {
+        "shift": {c["column"]: c["psi"] for c in [prediction, *details]},
+        "status": registry.worst(c["status"] for c in [prediction, *details]),
+        "details": [prediction, *details],
+    }
+
+
+def _metric(scorer: Scorer) -> str | None:
+    """The score to follow: the one the model was chosen by, where single answers are enough to work it out."""
+    spec, chosen = scorer.spec, scorer.manifest["metric"]
+    if spec["task"] in core.PATTERN_TASKS:
+        return None
+    if scorer.forecasts:
+        return "wape" if "wape" in scorer.manifest["validation"] else "mae"
+    if core.is_multiclass(spec) and chosen not in ("accuracy", "balanced_accuracy", "f1_macro"):
+        return "accuracy"  # only the chosen class is kept, not the probability of each
+    return chosen
+
+
+def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float | None) -> dict:
+    out: dict = {"known": known.height, "score": None}
+    spec, forecasts = scorer.spec, scorer.forecasts
+    if known.height < (
+        1 if forecasts else MIN_KNOWN
+    ):  # a forecast has few values per period, so each one counts
+        return out
+    known = known[core.some_rows(known.height, SCORED_ROWS, 0)]
+    real = known["real"].cast(pl.Float64).to_numpy()
+    if core.is_multiclass(spec):
+        said = np.eye(len(spec["classes"]))[core.encode_target(known["a"], _by_label(spec)).astype(int)]
+    else:
+        said = known["a"].cast(pl.Float64).to_numpy()
+        out |= {"average_answer": float(said.mean()), "average_real": float(real.mean())}
+
+    def score(use: np.ndarray) -> float | None:
+        if forecasts:
+            gap, size = np.abs(said[use] - real[use]), float(np.abs(real[use]).sum())
+            return float(gap.mean()) if metric == "mae" else float(gap.sum()) / size if size else None
+        return core.score_metrics(real[use], said[use], spec["task"], spec["threshold"]).get(metric)
+
+    out["score"] = score(np.arange(len(real)))
+    if out["score"] is None or len(real) < MIN_KNOWN:
+        return out
+    # How far off the score can be by chance: leave out one block of rows after the other (jackknife).
+    block = np.random.default_rng(0).permutation(len(real)) % BLOCKS
+    left = [v for b in range(BLOCKS) if (v := score(np.flatnonzero(block != b))) is not None]
+    spread = 1.96 * float(
+        np.sqrt((len(left) - 1) / len(left) * np.sum((np.array(left) - np.mean(left)) ** 2))
+    )
+    out |= {"low": out["score"] - spread, "high": out["score"] + spread}
+    if expected is not None:
+        out["worse"] = bool(
+            out["high"] < expected if metric in core.HIGHER_IS_BETTER else out["low"] > expected
+        )
+    return out
+
+
+def _by_label(spec: dict) -> dict:
+    return {**spec, "classes": spec.get("labels") or spec["classes"]}
+
+
+def _accuracy_verdict(scored: list[dict]) -> dict | None:
+    """One period clearly worse than validation is a warning, two in a row are an alert."""
+    if not scored:
+        return None
+    worse = [p.get("worse", False) for p in scored[-2:]]
+    status = "ok" if not worse[-1] else "alert" if len(worse) == 2 and all(worse) else "warning"
+    last = scored[-1]
+    return {"status": status, **{k: last[k] for k in ("from", "known", "score", "low", "high")}}
+
+
+def records(store: Store) -> list[dict]:
+    """The stored records of live use, one per model version."""
+    found = []
+    for folder in sorted((store.path / "live").glob("*/*")):
+        files = [p for p in sorted(folder.iterdir()) if p.is_file()] if folder.is_dir() else []
+        if files:
+            found.append({"model": f"{folder.parent.name}@{int(folder.name)}", "files": files})
+    return found
+
+
+def recorder_for(
+    path: Path, folder: str | Path | None = None, bundle: registry.OpenBundle | None = None
+) -> Recorder:
+    """A recorder for a registered version or a bundle, at its place in the project unless `folder` is given."""
+    where = live_folder(Path(path), folder)
+    if bundle:
+        return Recorder(bundle.scorer, bundle.baseline, where)
+    return Recorder(Scorer(path), read_json(Path(path) / "baseline.json"), where)

@@ -6,7 +6,6 @@ import functools
 import inspect
 import json
 import shutil
-import tempfile
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -30,11 +29,12 @@ from . import (
     sql,
     stats,
     training,
+    watch,
 )
 from .portable import PipelineError
 from .profile import profile
 from .project import TASKS, Store
-from .scoring import Scorer, open_source
+from .scoring import Scorer
 
 Progress = Callable[[str, float | None], None]
 
@@ -106,8 +106,9 @@ def score(
     contract: str | None = None,
     name: str = "predictions.csv",
     reasons: int = 0,
+    live: bool = False,
 ) -> dict:
-    """Score a table of the project into its exports folder."""
+    """Score a table of the project into its exports folder. `live` counts its rows as use of the model."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -115,6 +116,9 @@ def score(
     if contract:
         meta = data.table_meta(store, contract)
         example = store.path / "data" / meta["id"] / meta["file"]
+    recorder = None
+    if live and (run or not model):
+        raise PipelineError("Only a registered model has a record of its use.", "usage")
     if run:
         run_id = training.get_run(store, run)["id"]
         scorer = Scorer(store.path / "runs" / run_id, f"run {run_id}")
@@ -124,9 +128,15 @@ def score(
         scorer = Scorer(folder, model)
     else:
         raise PipelineError("Choose a run or a registered model.")
-    return export.score_table_file(
-        store, scorer, source, out, output=output, contract=example, reasons=reasons
-    )
+    if live:
+        recorder = watch.recorder_for(folder)
+    try:
+        return export.score_table_file(
+            store, scorer, source, out, output=output, contract=example, reasons=reasons, recorder=recorder
+        )
+    finally:
+        if recorder:
+            recorder.close()
 
 
 def drift_check(
@@ -138,14 +148,10 @@ def drift_check(
     min_rows: int = 1000,
     options: dict | None = None,
 ) -> dict:
-    """`source` is a table of the project or a file; `options` say how to read a file, as in an import."""
     folder = registry.resolve(store, model)
     scorer, baseline = Scorer(folder, model), registry.read_json(folder / "baseline.json")
     limits = {"warn": warn, "alert": alert, "min_rows": min_rows}
-    if source in store.manifest()["tables"]:
-        return registry.drift(scorer, baseline, data.source_scan(store, source), **limits)
-    with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
-        lf, _ = open_source(Path(source), Path(work), options or {})
+    with registry.open_rows(store, source, options) as lf:
         return registry.drift(scorer, baseline, lf, **limits)
 
 
@@ -169,6 +175,7 @@ BACKGROUND: dict[str, Callable] = {
     "register": registry.register,
     "score": score,
     "drift": drift_check,
+    "add_outcomes": watch.add_outcomes,
     "free_space": space.free_space,
 }
 IMMEDIATE: dict[str, Callable] = {
@@ -200,6 +207,7 @@ IMMEDIATE: dict[str, Callable] = {
     "time_pattern": forecasting.time_pattern,
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,
+    "live_use": watch.live_use,
     "gates": registry.gates,
     "promote": registry.promote,
     "rollback": registry.rollback,

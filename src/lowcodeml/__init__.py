@@ -367,6 +367,24 @@ class Project:
 
         return drift_check(self.store, model=model, source=str(source), **options)
 
+    def live_use(self, model: str, **options: Any) -> dict:
+        """How a model that is watched did in use, over time. Options: every, min_rows, warn, alert."""
+        from .watch import live_use
+
+        return live_use(self.store, model, **options)
+
+    def add_outcomes(self, model: str, source: str | Path, **options: Any) -> dict:
+        """What really happened to rows a watched model answered. Options: key, actual, options."""
+        from .watch import add_outcomes
+
+        return add_outcomes(self.store, model, str(source), **options)
+
+    def collect_live_use(self, model: str, folder: str | Path) -> dict:
+        """Bring the record of a model that was used on another computer into the project."""
+        from .watch import collect
+
+        return collect(self.store, model, folder)
+
 
 def _run_id(run: dict | str | int) -> str | int:
     return run["id"] if isinstance(run, dict) else run

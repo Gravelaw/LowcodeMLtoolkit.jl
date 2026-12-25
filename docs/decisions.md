@@ -85,6 +85,11 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 79 | Estimated SHAP values use the same fixed orders for every row | A row now gets the same reasons alone, in a file and over HTTP | Orders drawn per batch | Council review |
 | 80 | A registered name keeps its task, target and classes | Whoever calls the name would not notice that it answers another question | A warning | Council review |
 | 81 | On a phone a wide chart moves sideways | Squeezed to the screen its words were 7 pixels high | A second layout for every chart | Council review |
+| 82 | A model in use is watched only when asked, with `--watch` or a tick | Test runs would count as real use, and a record of what people were asked is not made behind their back | Always on | Council |
+| 83 | The record holds counts per part of the training shape, and answers under a checksum of the id | Drift over any period follows from added counts, and no value of a new row is stored. A short id can still be guessed from its checksum, so the folder deserves the same care as the project | Keeping all rows, which grows without end and copies personal data | Council |
+| 84 | Each program writes its own files, counted by a thread of its own | Several services and a stream can run at once without locks, answers do not wait, and a full disk never stops them. A crash loses up to ten seconds of the record | One database file | Council |
+| 85 | Accuracy in use has a 95% range from leaving out blocks of rows. One period clearly worse than validation is a warning, two in a row are an alert | A score from 40 outcomes swings by chance, and a fixed limit would raise false alarms | A fixed limit per score | Council |
+| 86 | For three or more classes only the chosen class is kept, so accuracy is followed when the model was chosen by log loss | Probabilities per class would multiply the size of the record | Storing every probability | Council |
 
 ## Dropped from the old project
 

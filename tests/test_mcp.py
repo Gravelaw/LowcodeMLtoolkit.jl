@@ -138,6 +138,10 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         assert "already exists" in await call.refused("score_table", **again)
         drift = await call("check_drift", project="demo", model="churn@1", table="people")
         assert drift["rows"] == 400
+        await call("score_table", project="demo", table="people", out="live.csv", model="churn@1", live=True)
+        added = await call("add_outcomes", project="demo", model="churn@1", table="people")
+        assert added["added"] == 400
+        assert (await call("model_in_use", project="demo", model="churn@1"))["accuracy"]["known"] == 400
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 2

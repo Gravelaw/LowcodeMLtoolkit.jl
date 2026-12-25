@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import data, registry, training
+from . import data, registry, training, watch
 from . import portable as core
 from .jobs import busy_elsewhere
 from .portable import PipelineError
@@ -26,8 +26,8 @@ RECORDS = {"meta.json", "split.json"}
 def disk_space(store: Store) -> dict:
     """What the project takes up, and which parts of it no table uses any more, largest first.
 
-    `safe` items can be made again. The others hold the only copy in the project of an imported file, or rows
-    that a run still needs; `loses` says what would stop working."""
+    `safe` items can be made again. The others hold the only copy in the project of an imported file, rows
+    that a run still needs, or the record of a model in use; `loses` says what would stop working."""
     found = [{k: v for k, v in item.items() if k != "paths"} for item in _unused(store)]
     return {
         "items": found,
@@ -60,7 +60,7 @@ def free_space(store: Store, items: list[str], accept_losses: bool = False) -> d
         if needed and not accept_losses:
             _drop(trash)
             raise PipelineError(
-                "Runs still need some of this. " + " ".join(f"{i['title']}: {i['loses']}" for i in needed),
+                "Some of this is still needed. " + " ".join(f"{i['title']}: {i['loses']}" for i in needed),
                 "needed",
             )
         moved, blocked = 0, []
@@ -164,12 +164,25 @@ def _unused(store: Store) -> list[dict]:
             "runs": [],
         }
     )
+    for record in watch.records(store):
+        found.append(
+            {
+                "id": f"live:{record['model']}",
+                "kind": "live",
+                "title": f"Record of live use of {record['model']}",
+                "about": "What the model was asked and answered while it was watched, and the outcomes added later",
+                "paths": record["files"],
+                "runs": [],
+                "loses": f"The drift and accuracy over time of {record['model']} on the Deploy page start again. "
+                "The model keeps working.",
+            }
+        )
     for item in found:
         item["bytes"] = sum(map(_size, item["paths"]))
         item["models"] = _models(store, item["runs"]) if item["runs"] else []
-        item["loses"] = _losses(item, item.pop("exports", True))
-        # Everything but an import can be made again from the import and the settings.
-        item["safe"] = item["kind"] != "table" and not item["runs"]
+        item["loses"] = item.get("loses") or _losses(item, item.pop("exports", True))
+        # Everything else can be made again from the import and the settings.
+        item["safe"] = item["kind"] not in ("table", "live") and not item["runs"]
     return sorted((i for i in found if i["paths"]), key=lambda i: -i["bytes"])
 
 

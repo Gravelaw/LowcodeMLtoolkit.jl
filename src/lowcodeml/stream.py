@@ -15,14 +15,16 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator
 from pathlib import Path
-from typing import NamedTuple, Protocol
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from . import portable as core
 from .portable import PipelineError
 from .project import read_json, write_json
 from .scoring import Scorer
+
+if TYPE_CHECKING:
+    from .watch import Recorder
 
 
 class Record(NamedTuple):
@@ -163,11 +165,16 @@ class JsonlSink:
 
 
 def score_batch(
-    scorer: Scorer, source: str, batch: list[Record], unseen: Counter | None = None
+    scorer: Scorer,
+    source: str,
+    batch: list[Record],
+    unseen: Counter | None = None,
+    recorder: Recorder | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Predictions for the good records, and rejected records with the reason and the original bytes.
 
-    `unseen` adds up the values that were never seen in training, by column."""
+    `unseen` adds up the values that were never seen in training, by column. A `recorder`
+    counts the answered rows as live use of the model."""
     good: list[tuple[Record, dict]] = []
     rejected: list[dict] = []
 
@@ -186,35 +193,37 @@ def score_batch(
         except ValueError as error:
             reject(record, f"not valid JSON: {error}")
 
-    def answer(part: list[tuple[Record, dict]]) -> Iterator[dict]:
+    def answer(part: list[tuple[Record, dict]]) -> list[dict]:
         new: Counter = Counter()
-        rows, _ = scorer.records([row for _, row in part], unseen_total=new)
+        keys = [f"{source}:{record.offset}" for record, _ in part]
+        seen = recorder and (lambda frame, result: recorder.add(frame, result, keys))
+        rows, _ = scorer.records([row for _, row in part], unseen_total=new, seen=seen)
         if unseen is not None:
             unseen.update(new)
-        for (record, _), row in zip(part, rows, strict=True):
-            yield {"source": source, "offset": record.offset, "model": scorer.sha256[:16], **row}
+        named = [{"prediction_id": k} for k in keys] if recorder and recorder.needs_keys else [{}] * len(part)
+        return [
+            {"source": source, "offset": record.offset, "model": scorer.sha256[:16], **name, **row}
+            for (record, _), name, row in zip(part, named, rows, strict=True)
+        ]
 
-    if not good:
-        return [], rejected
-    try:
-        return list(answer(good)), rejected
-    except MemoryError:
-        raise
-    except Exception:  # find the bad rows by scoring one at a time
-        results = []
-        for item in good:
-            try:
-                results += answer([item])
-            except PipelineError as error:
-                reject(
-                    item[0],
-                    f"{error} {'; '.join(d['column'] for d in error.details if 'column' in d)}".strip(),
-                )
-            except MemoryError:
-                raise
-            except Exception as error:  # one strange record must not stop the stream for good
-                reject(item[0], f"{type(error).__name__}: {error}")
-        return results, rejected
+    def score(part: list[tuple[Record, dict]]) -> list[dict]:
+        """One bad row fails its whole batch, so a failed batch is halved until the bad rows stand alone."""
+        try:
+            return answer(part)
+        except MemoryError:
+            raise
+        except Exception as error:  # one strange record must not stop the stream for good
+            if len(part) > 1:
+                half = len(part) // 2
+                return score(part[:half]) + score(part[half:])
+            if isinstance(error, PipelineError):
+                columns = "; ".join(d["column"] for d in error.details if "column" in d)
+                reject(part[0][0], f"{error} {columns}".strip())
+            else:
+                reject(part[0][0], f"{type(error).__name__}: {error}")
+            return []
+
+    return score(good) if good else [], rejected
 
 
 def run_stream(
@@ -227,6 +236,7 @@ def run_stream(
     max_wait: float = 1.0,
     follow: bool = True,
     stop: threading.Event | None = None,
+    recorder: Recorder | None = None,
 ) -> dict:
     """Write results first, then save the position. The order is what makes the guarantee true.
 
@@ -245,7 +255,7 @@ def run_stream(
             if not follow or getattr(source, "ended", False):
                 break
             continue
-        good, bad = score_batch(scorer, source.name, batch, unseen)
+        good, bad = score_batch(scorer, source.name, batch, unseen, recorder)
         out.write(good)
         rejects.write(bad)
         source.commit(batch[-1].next)
