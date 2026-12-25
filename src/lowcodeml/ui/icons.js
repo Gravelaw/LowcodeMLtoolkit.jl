@@ -19,6 +19,8 @@ const PATHS = {
   search: "M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5",
   jobs: "M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2",
   bin: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
+  menu: "M4 5h16v14H4zM10 5v14M16 10l-2 2 2 2",
+  table: "M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14",
   disk: "M4 14h16v5H4zM6 5h12l2 9H4z",
 };
 

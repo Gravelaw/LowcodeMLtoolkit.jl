@@ -420,6 +420,82 @@ fieldset {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+/* One out of many: the button shows the chosen one, and opens all of them. */
+.of-many {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.of-many > span {
+  font-weight: 600;
+}
+.choice {
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  background: var(--tint);
+  border-color: var(--accent);
+  text-align: left;
+}
+.choice::after {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: -4px 4px 0 0;
+  border: solid currentcolor;
+  border-width: 0 2px 2px 0;
+  content: "";
+  rotate: 45deg;
+}
+.options {
+  position: fixed;
+  inset: auto;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 6px;
+  width: min(660px, calc(100vw - 24px));
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  box-shadow: 0 12px 36px rgb(4 20 26 / 28%);
+}
+.options:popover-open {
+  display: grid;
+}
+.option-card {
+  display: grid;
+  gap: 1px;
+  align-content: start;
+  justify-content: stretch;
+  padding: 9px 12px;
+  border-color: var(--line);
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+}
+.option-card:hover {
+  background: var(--panel);
+}
+.option-card[aria-current] {
+  background: var(--tint);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.beside {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  font-weight: 600;
+}
+.beside select {
+  max-width: 260px;
+  font-weight: 400;
+}
 form,
 .form,
 .folded {
@@ -557,6 +633,18 @@ summary::marker {
 }
 #top :focus-visible {
   outline-color: var(--gold);
+}
+.first {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+#fold-menu {
+  justify-content: center;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
 }
 .brand {
   display: flex;
@@ -860,6 +948,11 @@ section,
   background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
+.says > .jumps {
+  padding-left: 8px;
+  margin-bottom: -10px;
+  background: var(--page);
+}
 .jumps ~ * {
   scroll-margin-top: 60px;
 }
@@ -901,15 +994,194 @@ section,
 }
 .split {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
-  gap: 20px;
+  grid-template-columns: 300px 24px minmax(0, 1fr);
   align-items: start;
 }
-.panel hr {
-  width: 100%;
-  margin: 0;
+/* The line between the panel and the answer. It folds the panel, and is all that is left of it then. */
+.pane-line,
+.folder {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  padding: 0;
+  background: none;
   border: 0;
+  color: var(--soft);
+}
+.pane-line {
+  position: sticky;
+  top: 16px;
+  gap: 10px;
+  align-content: center;
+  width: 16px;
+  height: 56px;
+  margin-inline: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.pane-line:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pane-line::before,
+.folder::before {
+  width: 7px;
+  height: 7px;
+  border: solid currentcolor;
+  border-width: 0 2px 2px 0;
+  content: "";
+  rotate: 135deg;
+}
+.pane-line[aria-expanded="false"] {
+  width: 40px;
+  height: 160px;
+  margin: 0 16px 0 0;
+  border-radius: 12px;
+  color: var(--ink);
+}
+.pane-line[aria-expanded="false"]::before {
+  rotate: -45deg;
+}
+.pane-line > span {
+  writing-mode: vertical-rl;
+}
+.split:has(> .pane-line[aria-expanded="false"]) {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.split:has(> .pane-line[aria-expanded="false"]) > .panel {
+  display: none;
+}
+/* A part of a page folds to its heading. The button carries the state, so a part that is drawn again stays folded. */
+.folder {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.folder::before {
+  margin-top: 4px;
+  rotate: 225deg;
+}
+.folder[aria-expanded="false"]::before {
+  margin-top: -4px;
+  rotate: 45deg;
+}
+section > header > .tools {
+  margin-left: auto;
+}
+:is(section section, dialog, .menu, .panel section, .steps, .pair) .folder {
+  display: none;
+}
+#main section:not(section section, .panel section, .pair section):has(> header > .folder:not([aria-expanded="true"])) > :not(header),
+#main section:not(section section, .panel section, .pair section) > header:has(> .folder:not([aria-expanded="true"])) > .tools,
+.panel > .part:has(> .step > .folder:not([aria-expanded="true"])) > :not(.step) {
+  display: none;
+}
+.chosen {
+  display: none;
+}
+.step:has(> .folder:not([aria-expanded="true"])) > .chosen {
+  display: block;
+  order: 1;
+  flex-basis: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panel > .part:empty {
+  display: none;
+}
+/* What to save stays at the lower edge, like the button of a form. */
+.panel > .stay {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0 -20px;
+  padding: 12px 20px 0;
+  background: var(--bg);
   border-top: 1px solid var(--line);
+}
+.panel > .stay > form {
+  gap: 8px;
+}
+.panel > .stay form > .go {
+  position: static;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.panel > .stay form > [role="alert"]:empty {
+  margin-top: -8px;
+}
+.save-as {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.save-as > small {
+  font-weight: 400;
+  white-space: normal;
+}
+.save-as > input {
+  min-width: 0;
+}
+.more-on-match {
+  display: grid;
+  gap: 5px;
+  margin-top: 8px;
+}
+.pictured {
+  gap: 6px;
+}
+.pictured .pick {
+  grid-template-columns: minmax(0, 1fr) 72px;
+  column-gap: 10px;
+}
+.pictured .pick svg {
+  grid-area: 1 / 2 / 3 / 3;
+  align-self: center;
+  width: 72px;
+}
+.sample {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 48px;
+  align-items: flex-start;
+}
+/* The button of the panel stays in sight below its settings. --below is the part of the panel under the edge of the
+   screen (`split` in core.js), so the button stands above it. */
+.panel form > .go {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-inline: -20px;
+  padding: 12px 20px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+.panel form > [role="alert"]:empty {
+  margin-top: -14px; /* there is no gap for a message that is not there */
+}
+@media (width >= 1000px) and (height >= 480px) {
+  .split > .panel {
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 32px);
+    overflow: hidden auto;
+    scroll-padding-bottom: calc(var(--below, 0px) + 76px);
+    scrollbar-color: var(--control) transparent;
+    scrollbar-width: thin;
+  }
+  .panel form > .go {
+    bottom: calc(var(--below, 0px) - 18px); /* over the padding of the panel */
+  }
+  .panel > .stay {
+    bottom: calc(var(--below, 0px) - 18px);
+    padding-bottom: 14px;
+  }
 }
 .panel > .part,
 .steps > .part {
@@ -946,6 +1218,13 @@ section,
   color: inherit;
 }
 .step {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 9px;
+  align-items: center;
+  justify-content: space-between;
+}
+.step > h2 {
   display: flex;
   gap: 9px;
   align-items: center;
@@ -1503,6 +1782,67 @@ dialog.large {
   gap: 4px;
 }
 
+/* The folded menu: icons only. Their words stay for screen readers and as a note at the pointer. */
+@media (width >= 1000px) {
+  [data-menu="folded"] body {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+  [data-menu="folded"] #top {
+    padding: 20px 10px 14px;
+  }
+  [data-menu="folded"] .first {
+    flex-direction: column;
+    gap: 14px;
+  }
+  [data-menu="folded"] .brand {
+    padding: 0;
+  }
+  [data-menu="folded"] #top .side {
+    justify-content: center;
+    padding: 0;
+  }
+  [data-menu="folded"] #top .brand > :last-child,
+  [data-menu="folded"] #top .side > span,
+  [data-menu="folded"] #top kbd {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  [data-menu="folded"] .project > .side {
+    gap: 0;
+    font-size: 0; /* the arrow behind the name */
+  }
+  [data-menu="folded"] .tables {
+    display: none;
+  }
+  [data-menu="folded"] .menu {
+    left: 72px;
+  }
+  [data-menu="folded"] #tables {
+    top: 200px;
+    max-height: calc(100vh - 220px);
+  }
+  [data-menu="folded"] #jobs:has(.going) {
+    padding: 6px 2px;
+    font-size: 12px;
+  }
+  [data-menu="folded"] .going {
+    max-height: 5.8em;
+    overflow: hidden;
+    font-size: 11.5px;
+  }
+}
+.menu > b {
+  display: block;
+  padding: 4px 10px;
+}
+.menu > button.text {
+  display: flex;
+  min-height: 36px;
+  padding: 4px 10px;
+}
 /* The menu becomes a bar at the top. Its tables show on the Data page only, as one line that moves sideways. */
 @media (width < 1000px) {
   .jumps {
@@ -1608,8 +1948,18 @@ dialog.large {
   #main {
     padding: 20px 16px 48px;
   }
-  .split {
+  .rail,
+  #fold-menu,
+  .pane-line {
+    display: none;
+  }
+  .split,
+  .split:has(> .pane-line[aria-expanded="false"]) {
     grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .split:has(> .pane-line[aria-expanded="false"]) > .panel {
+    display: grid;
   }
   .steps {
     grid-template-columns: 1fr 1fr;
@@ -1667,6 +2017,7 @@ dialog.large {
 /* With the contrast themes of Windows all fills go, so what is chosen gets a line instead. */
 @media (forced-colors: active) {
   .pick:has(:checked),
+  .option-card[aria-current],
   .side[aria-current],
   .tabs a[aria-current],
   .files [aria-current] {
@@ -1700,6 +2051,7 @@ dialog.large {
   }
   dialog[open],
   .menu:popover-open,
+  .options:popover-open,
   #lost:popover-open,
   .toast {
     animation: rise 0.16s ease-out;
