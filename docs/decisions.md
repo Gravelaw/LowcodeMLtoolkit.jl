@@ -116,6 +116,8 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 118 | Blanks are shown per group of columns that belong together, sorted by how much is blank, with a picture of the rows | A table of 295 columns listed every name, and the share of blanks came last | One line per column; names in bold with buttons | Owner found it unclear |
 | 119 | Leaving blanks alone is suggested first and typing a value comes last. Removing rows says what it costs before the click. | "Fill" and "Remove rows" were equal buttons, also where 86% of the rows would go. A typed guess looks like a measured value | Two equal buttons | Owner: filling by hand must be the last option |
 | 120 | One column picker for the whole app, in which numbered columns are one line and the choice stays in view | Nobody remembers what they ticked in a list of 295 boxes | A longer list; a picker per page | Owner |
+| 121 | Blanks are filled by the preparation, with a way per column that is chosen by hiding known values. The estimate is a small ridge regression on up to 10 other columns, kept in the model as weights with names | The figures say why a way was chosen, and a reader can see what an estimate is made of. It is learned from training rows in every fold | Typing values; one way for all columns; writing averages into the table, where the test rows would have a say | Owner: use statistical methods |
+| 122 | Nearest similar rows (KNN) and several random draws (multiple imputation) are left out as ways to fill | KNN would store real rows, such as patients, inside every model and export. A prediction needs one value, not a set of them | scikit-learn's KNNImputer and IterativeImputer | Follows decision 43 |
 
 ## Dropped from the old project
 

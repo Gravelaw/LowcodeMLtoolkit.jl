@@ -165,6 +165,8 @@ BACKGROUND: dict[str, Callable] = {
     "suggest_cleaning": clean.suggest,
     "preview_step": clean.preview_step,
     "blank_map": clean.blank_map,
+    "suggest_fills": clean.suggest_fills,
+    "fill_effect": clean.fill_effect,
     "split": training.make_split,
     "preview_prep": features.preview,
     "train": training.train,

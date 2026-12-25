@@ -125,6 +125,91 @@ def kinds(store: Store, table: str) -> dict[str, str]:
     return {c: _kind(schema[c]) for c in schema if c != ROW}
 
 
+FILL_SAMPLE = 20_000  # rows that a suggestion for the blanks looks at
+
+
+def _inputs(store: Store, table: str, schema: pl.Schema) -> list[str]:
+    """The columns a model would learn from. An id is never filled, and the target never helps to fill."""
+    roles = store.table_entry(table)["roles"]
+    return [c for c in schema if c != ROW and roles.get(c) in (None, "feature")]
+
+
+def _some(lf: pl.LazyFrame, columns: list[str]) -> pl.DataFrame:
+    total = lf.select(pl.len()).collect().item()
+    places = pl.int_range(pl.len()) * FILL_SAMPLE // max(total, 1)  # rows at even distances
+    picked = (
+        lf.select(columns)
+        if total <= FILL_SAMPLE
+        else lf.select(columns).filter(places != places.shift(1, fill_value=-1))
+    )
+    return picked.collect(engine="streaming")
+
+
+def suggest_fills(store: Store, table: str) -> dict:
+    """For each column with blanks, how a model should fill them, and why. The figures come from hiding known
+    values and guessing them. Nothing is changed: the preparation settings `numeric_missing` and `label_missing`
+    do the filling, learned again from the training rows of each run."""
+    lf, note = _rows(store, table)
+    schema = lf.collect_schema()
+    names = _inputs(store, table, schema)
+    counted = count_blanks(store, table, names)
+    blank = {c: n for c, n in counted["each"].items() if n and n < counted["rows"]}
+    df = _some(lf, names) if blank else pl.DataFrame()
+    numbers = {c: "auto" for c in blank if core._is_numeric(schema[c])}
+    plans = core.plan_fills(df, names, numbers, tree=False) if numbers else {}
+    out = []
+    for name, count in blank.items():
+        row = {"column": name, "kind": _kind(schema[name]), "rows": count, "share": count / counted["rows"]}
+        if plan := plans.get(name):
+            sources = [s["name"] for s in plan["estimate"]["from"]] if plan["estimate"] else []
+            row |= {"method": plan["how"], "reason": plan["why"], "miss": plan["miss"], "from": sources}
+        else:
+            row |= {"method": "own", "reason": "label", "miss": {}, "from": []}
+        out.append(row)
+    return {"table": table, "rows": counted["rows"], "note": note, "columns": out}
+
+
+def fill_effect(store: Store, table: str, column: str, method: str) -> dict:
+    """The values of one column before and after its blanks are filled, as counts for a chart."""
+    lf, note = _rows(store, table)
+    schema = lf.collect_schema()
+    names = _inputs(store, table, schema)
+    _known([column], names)
+    df = _some(lf, names)
+    values, missing = df[column], df[column].is_null().to_numpy()
+    out = {"column": column, "rows": df.height, "blank": int(missing.sum()), "note": note}
+    if missing.all():
+        raise PipelineError(f"{column} is empty, so there is nothing to learn a value from.")
+    if not core._is_numeric(schema[column]):
+        if method not in core.PREP_CHOICES["label_missing"]:
+            raise PipelineError(f"{column} holds labels. Use own or common.")
+        counts = values.drop_nulls().cast(pl.String).alias("value").value_counts(name="rows")
+        counts = counts.sort(["rows", "value"], descending=[True, False])
+        rows = counts.head(12).rows()
+        return out | {
+            "labels": [{"label": v, "rows": n} for v, n in rows],
+            "others": int(counts["rows"].sum()) - sum(n for _, n in rows),
+            "filled": rows[0][0] if method == "common" else None,
+        }
+    settings = {"columns": {column: {"numeric_missing": method}}, "missing_flag": False}
+    state = next(s for s in core.fit_prep(df, names, settings, "ridge") if s["name"] == column)
+    after = core._numbers(values, state, df.__getitem__)
+    before = after[~missing]
+    edges = np.histogram_bin_edges(after, bins=min(24, max(5, int(np.sqrt(len(after))))))
+    guesses = after[missing]
+    return out | {
+        "method": state["how"] or method,
+        "from": [s["name"] for s in state["estimate"]["from"]] if state["estimate"] else [],
+        "value": None if state["estimate"] else state["fill"],
+        "low": float(guesses.min()) if len(guesses) else None,
+        "high": float(guesses.max()) if len(guesses) else None,
+        "spread": [float(before.std()), float(after.std())],
+        "edges": edges.tolist(),
+        "known": np.histogram(before, edges)[0].tolist(),
+        "all": np.histogram(after, edges)[0].tolist(),
+    }
+
+
 def _leave_out(kind: str, columns: list[str], rows: int) -> dict:
     """One finding for all such columns: a wide table can have hundreds."""
     one = len(columns) == 1

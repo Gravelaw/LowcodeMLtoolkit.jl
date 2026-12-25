@@ -839,6 +839,7 @@ def test_blanks_in_a_wide_table_are_decided_per_group(page, workbench, tmp_path)
     click("Do not use these columns")
     expect(dialog).to_contain_text("40 columns that you do not use are not counted.")
     click("What to do about blanks in lab1, lab2, lab3 and lab4")
+    dialog.get_by_role("radio", name="Leave them blank").check()
     click("Leave as it is")
     click("Fill in one value by hand…")
     expect(dialog.get_by_label("Only columns with blanks")).to_be_checked()
@@ -849,7 +850,23 @@ def test_blanks_in_a_wide_table_are_decided_per_group(page, workbench, tmp_path)
     expect(dialog.locator(".lead")).to_have_text(
         "50 values in lab1, lab2, lab3 and lab4 would change. No row is lost."
     )
-    click("Close")
+    click("← All fixes")
+
+    # Statistics come before typing: a suggestion per column with its reason, and what it does to the values.
+    click("What to do about blanks in lab1, lab2, lab3 and lab4")
+    expect(dialog.get_by_role("radio", name="Fill them by statistics (suggested)")).to_be_checked()
+    click("See the suggestions")
+    expect(dialog.get_by_role("figure", name="with its blanks filled")).to_be_visible()
+    click(re.compile("^Change how lab1"))
+    dialog.get_by_role("radio", name="Zero").check()
+    click("None")
+    dialog.get_by_label("lab1", exact=True).check()
+    click("Choose this")
+    expect(dialog.get_by_role("region", name="Zero: lab1")).to_contain_text("You chose this")
+    click("Use this for new models")
+    expect(dialog).to_have_count(0)
+    prep = p.store.table_entry("train")["prep"]
+    assert prep == {"numeric_missing": "auto", "columns": {"lab1": {"numeric_missing": "zero"}}}
     roles = p.store.table_entry("train")["roles"]
     assert sum(r == "ignore" for r in roles.values()) == 43
     assert not problems

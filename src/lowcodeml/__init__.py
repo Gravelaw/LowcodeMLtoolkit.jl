@@ -101,6 +101,12 @@ class Project:
 
         return suggest(self.store, table)
 
+    def suggest_fills(self, table: str) -> dict:
+        """How a model should fill the blanks of each column, and why. Nothing is changed."""
+        from .clean import suggest_fills
+
+        return suggest_fills(self.store, table)
+
     def preview_step(self, table: str, step: dict) -> dict:
         """What one more table step would change. Nothing is saved."""
         from .clean import preview_step

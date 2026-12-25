@@ -4,7 +4,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml.clean import blank_map, count_blanks
+from lowcodeml.clean import blank_map, count_blanks, fill_effect
 from lowcodeml.forecasting import history_plan
 from lowcodeml.portable import PipelineError, formula_columns
 
@@ -239,3 +239,17 @@ def test_blanks_are_counted_and_drawn_as_they_are(wide):
     assert sum(drawn["alike"][1]) == pytest.approx(sum(both), abs=0.01)
     with pytest.raises(PipelineError, match="No column named nope"):
         blank_map(wide.store, "t", [["nope"]])
+
+
+def test_filling_is_suggested_with_a_reason_and_never_for_an_id(wide):
+    found = wide.suggest_fills("t")
+    by = {c["column"]: c for c in found["columns"]}
+    assert "id" not in by and "made" not in by and len(by) == 24
+    assert (by["SAE_1"]["method"], by["SAE_1"]["reason"]) == ("median", "mostly blank")
+    before = wide.frame("t")["lab1"]
+    seen = fill_effect(wide.store, "t", "lab1", "mean")
+    assert seen["blank"] == 4 and seen["value"] == pytest.approx(before.mean())
+    assert sum(seen["known"]) == 36 and sum(seen["all"]) == 40
+    assert wide.frame("t")["lab1"].equals(before)
+    with pytest.raises(PipelineError, match="No column named id"):
+        fill_effect(wide.store, "t", "id", "mean")
