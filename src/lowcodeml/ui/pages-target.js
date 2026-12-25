@@ -46,10 +46,10 @@ export function targetDialog(app, name, at = "target") {
   const leaving = h("div", { class: "row leaving" });
   const { box: frame, close } = dialog(`Choose what to predict from ${name}`, box, []);
   /** Say once what is not saved, for the button, for Escape and for a step back. Nothing is asked when nothing is lost. */
-  frame.mayClose = () => {
+  frame.mayClose = (words) => {
     const what = pending();
     if (!what || leaving.children.length) return true;
-    leaving.replaceChildren(h("p", null, `${what} not saved. Close again to drop ${what.endsWith(" are") ? "them" : "it"}.`), ...(!keep ? [] : [button("Save and close", async () => {
+    leaving.replaceChildren(h("p", null, `${what} not saved. ${words?.startsWith("Press Escape") ? "Press Escape" : "Close"} again to drop ${what.endsWith(" are") ? "them" : "it"}.`), ...(!keep ? [] : [button("Save and close", async () => {
       await (finish ?? keep)();
       close();
     })]));
