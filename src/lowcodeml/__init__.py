@@ -99,6 +99,18 @@ class Project:
 
         return scoped_scan(self.store, table, scope)[0].collect()
 
+    def disk_space(self) -> dict:
+        """What the project takes up, and what no table uses any more."""
+        from .space import disk_space
+
+        return disk_space(self.store)
+
+    def free_space(self, items: list[str], accept_losses: bool = False) -> dict:
+        """Delete items of `disk_space()` for good, by their id."""
+        from .space import free_space
+
+        return free_space(self.store, items, accept_losses)
+
     def profile(self, table: str, **options: Any) -> dict:
         from .profile import profile
 

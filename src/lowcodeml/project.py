@@ -2,7 +2,7 @@
 
 project.toml      what the user decided: types, roles, table steps, active split. The only mutable file.
 steps.py          optional: the user's own table steps
-data/<id>/        imported data, never changed after import
+data/<id>/        imported data, never changed after import; space.py may delete the rows, not meta.json
 splits/<id>/      dev.parquet and test.parquet, so training can never open the test rows by accident
 runs/<id>/        one folder per training run, never changed
 models/<name>/    registered versions and which one is in production
@@ -57,6 +57,13 @@ def check_name(name: str, what: str = "name") -> str:
 
 def digest(value: Any, length: int = 12) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:length]
+
+
+def size_words(size: int) -> str:
+    """Like `size` in ui/core.js, so every door says the same."""
+    if size >= 1e9:
+        return f"{size / 1e9:.1f} GB"
+    return f"{size / 1e6:.1f} MB" if size >= 1e6 else f"{max(1, round(size / 1e3))} KB"
 
 
 def write_atomic(path: Path, data: str | bytes) -> None:
@@ -145,6 +152,18 @@ def _move_folder(source: Path, target: Path) -> bool:
         raise
 
 
+def fill_folder(source: Path, target: Path, key: str) -> None:
+    """Put a finished folder in place, or give one back the files that were deleted to free disk space.
+
+    `key` is the file whose presence says that the folder is complete. It goes last."""
+    if (target / key).exists():
+        return
+    if not target.exists() and _move_folder(source, target):
+        return
+    for file in sorted(source.iterdir(), key=lambda p: p.name == key):
+        replace(file, target / file.name)
+
+
 class Store:
     """The project folder. `Project` in api terms is built on top of it in __init__.py."""
 
@@ -211,8 +230,10 @@ class Store:
     # ---- immutable folders
 
     @contextlib.contextmanager
-    def new_folder(self, parent: str, name: str | None = None) -> Iterator[Path]:
-        """Build a folder out of sight, then move it into place complete. Without a name, number it."""
+    def new_folder(self, parent: str, name: str | None = None, key: str = "") -> Iterator[Path]:
+        """Build a folder out of sight, then move it into place complete. Without a name, number it.
+
+        A named folder needs a `key`, see `fill_folder`."""
         work = self.path / ".tmp" / uuid.uuid4().hex
         work.mkdir(parents=True)
         try:
@@ -220,8 +241,7 @@ class Store:
             home = self.path / parent
             home.mkdir(exist_ok=True)
             if name is not None:
-                if not (home / name).exists():
-                    _move_folder(work, home / name)
+                fill_folder(work, home / name, key)
                 return
             number = max((int(p.name) for p in home.iterdir() if p.name.isdigit()), default=0) + 1
             while True:

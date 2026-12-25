@@ -3,17 +3,19 @@ import { button, checkbox, closer, dialog, facts, field, fold, form, get, h, inp
 import { bars, chart, histogram } from "./charts.js";
 import { cleanDialog, describeStep, prepDialog, prepWords } from "./pages-clean.js";
 import { splitForm } from "./pages-model.js";
+import { spacePage } from "./pages-space.js";
 import { sqlPage } from "./pages-sql.js";
 
 export async function dataPage(app) {
   const names = Object.keys(app.view.tables);
-  if (!names.length) return { title: "Data", body: h("div", { class: "says" }, h("p", null, "Add a CSV, Excel, Parquet, SQLite or DuckDB file. It is copied into the project, so the original is never changed."), h("p", null, button("Add data…", () => addData(app), "main"))) };
+  if (app.query.view === "space") return { title: "Disk space", body: await spacePage(app) };
+  if (!names.length) return { title: "Data", body: h("div", { class: "says" }, h("p", null, "Add a CSV, Excel, Parquet, SQLite or DuckDB file. It is copied into the project, so the original is never changed."), h("p", null, button("Add data…", () => addData(app), "main")), h("p", null, h("a", { href: app.address("data", { view: "space" }) }, "Disk space"))) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
   const asking = app.query.view === "sql";
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
   const places = h("nav", { class: "places", "aria-label": "Tables" }, names.map((n) => to({ table: n, view: view === "rows" ? "rows" : null }, n, !asking && n === name)),
-    button("+ Add data…", () => addData(app), "text"), to({ view: "sql" }, "Query with SQL", asking));
+    button("+ Add data…", () => addData(app), "text"), to({ view: "sql" }, "Query with SQL", asking), to({ view: "space" }, "Disk space"));
   if (asking) return { title: "Query with SQL", quiet: true, body: [places, sqlPage(app)] };
   return {
     title: name,
@@ -82,10 +84,11 @@ async function fileDetails(app, name, info) {
     info.source.inputs && [h("h3", null, "Query"), h("pre", null, info.options.sql)],
     info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes)],
     h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),
-    fold("Remove this table", h("p", null, "It disappears from the project. Its files stay on disk, because runs may refer to them."), h("p", null, button("Remove table", async () => {
+    fold("Remove this table", h("p", null, "It disappears from the project. Its files stay until you delete them under Disk space, because runs may need them."), h("p", null, button("Remove table", async () => {
       await app.act("remove_table", { table: name });
       close();
       app.go("data");
+      toast(`${name} is removed. Its files still take up disk space.`, false, app.address("data", { view: "space" }));
     }))),
   ]);
 }

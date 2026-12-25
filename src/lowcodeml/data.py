@@ -24,6 +24,7 @@ from .project import (
     Store,
     check_name,
     digest,
+    fill_folder,
     now,
     read_json,
     replace,
@@ -123,34 +124,8 @@ def add_table(
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
         meta["id"], meta["file"] = snapshot, source.name
         write_json(work / "meta.json", meta)
-        target = store.path / "data" / snapshot
-        if not target.exists():
-            target.parent.mkdir(exist_ok=True)
-            try:
-                replace(work, target)
-            except OSError:
-                if not target.exists():  # otherwise another process just imported the same file
-                    raise
-
-    def change(manifest: dict) -> None:
-        entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
-        old = manifest["tables"].get(like or name)
-        if old:
-            present = set(meta["columns"])
-            entry["types"] = {c: t for c, t in old["types"].items() if c in present}
-            # Same meaning as the reference table: its detected types win over this file's own detection.
-            reference = read_json(store.path / "data" / old["snapshot"] / "meta.json")["types"]
-            for column, kind in reference.items():
-                if column in present and kind != meta["types"][column]:
-                    entry["types"].setdefault(column, kind)
-            entry["roles"], entry["steps"] = old["roles"], old["steps"]
-            if old.get("prep"):
-                entry["prep"] = old["prep"]
-        manifest["tables"][name] = entry
-        if manifest.get("active_split", {}).get("table") == name and old and old["snapshot"] != snapshot:
-            manifest.pop("active_split")  # a split belongs to the exact data it was made from
-
-    store.update(change)
+        # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
+        store.update(lambda manifest: _name_table(store, manifest, name, like, meta, work))
     made = {"inputs": list(meta["source"]["inputs"])} if "inputs" in meta["source"] else {}
     store.audit(
         "table made with SQL" if made else "table imported",
@@ -160,6 +135,29 @@ def add_table(
         rows=meta["rows"],
     )
     return {"table": name, **meta}
+
+
+def _name_table(store: Store, manifest: dict, name: str, like: str | None, meta: dict, work: Path) -> None:
+    """Put the finished files in place and the table in the manifest."""
+    snapshot = meta["id"]
+    (store.path / "data").mkdir(exist_ok=True)
+    fill_folder(work, store.path / "data" / snapshot, meta["file"])
+    entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
+    old = manifest["tables"].get(like or name)
+    if old:
+        present = set(meta["columns"])
+        entry["types"] = {c: t for c, t in old["types"].items() if c in present}
+        # Same meaning as the reference table: its detected types win over this file's own detection.
+        reference = read_json(store.path / "data" / old["snapshot"] / "meta.json")["types"]
+        for column, kind in reference.items():
+            if column in present and kind != meta["types"][column]:
+                entry["types"].setdefault(column, kind)
+        entry["roles"], entry["steps"] = old["roles"], old["steps"]
+        if old.get("prep"):
+            entry["prep"] = old["prep"]
+    manifest["tables"][name] = entry
+    if manifest.get("active_split", {}).get("table") == name and old and old["snapshot"] != snapshot:
+        manifest.pop("active_split")  # a split belongs to the exact data it was made from
 
 
 def _title_rows(message: str, meta: dict) -> PipelineError | None:
@@ -595,7 +593,48 @@ def fingerprint(store: Store, table: str) -> str:
 
 def source_scan(store: Store, table: str) -> pl.LazyFrame:
     meta = table_meta(store, table)
-    return core.scan(store.path / "data" / meta["id"] / meta["file"], meta["dialect"])
+    return core.scan(source_file(store, meta["id"]), meta["dialect"])
+
+
+def source_file(store: Store, snapshot: str) -> Path:
+    """The imported rows of a snapshot."""
+    meta = read_json(store.path / "data" / snapshot / "meta.json")
+    path = store.path / "data" / snapshot / meta["file"]
+    if not path.is_file():
+        raise PipelineError(
+            f"The rows behind this were deleted to free up disk space. To get them back, import "
+            f"{meta['source']['name']} again in the same way.",
+            "deleted",
+        )
+    return path
+
+
+def split_file(store: Store, split_id: str, part: str) -> Path:
+    """The rows of a split: `dev` to learn from, or the locked `test`."""
+    folder = store.path / "splits" / split_id
+    path = folder / f"{part}.parquet"
+    if not path.is_file() and (folder / "split.json").is_file():
+        split = read_json(folder / "split.json")
+        source_file(store, split["snapshot"])  # says how to get everything back when the import is gone too
+        raise PipelineError(
+            "The rows of this split were deleted to free up disk space. To get them back, set test rows aside "
+            f"again with the same settings: {split['settings']['strategy']}, seed {split['settings']['seed']}, "
+            f"{split['settings']['folds']} folds.",
+            "deleted",
+        )
+    return path
+
+
+def rows_deleted(store: Store, run: dict) -> bool:
+    """Whether rows behind a run were deleted to free disk space. Groups and unusual rows are read from the
+    imported file, not from a split."""
+    try:
+        source_file(store, run["snapshot"])
+        if run["split"] and run["task"] not in core.PATTERN_TASKS:
+            split_file(store, run["split"], "dev")
+        return False
+    except PipelineError:
+        return True
 
 
 def set_types(
@@ -729,15 +768,21 @@ def _steps_file(store: Store) -> Path:
     return store.path / "steps.py"
 
 
-def _view(store: Store, table: str, steps: list[dict]) -> Path:
-    """Typed rows after the table steps, as Parquet. Built once and reused until something changes."""
+def view_file(store: Store, table: str, steps: list[dict]) -> Path:
+    """Where the typed rows of a table are kept. The name changes with everything that shapes them."""
     meta, types = table_meta(store, table), table_types(store, table)
     code = _steps_file(store)
     uses_code = any(s.get("op") == "python" for s in steps)
     key = digest(
         [types, steps, core.sha256_file(code) if uses_code and code.is_file() else "", pl.__version__]
     )
-    path = store.path / "data" / meta["id"] / f"view-{key}.parquet"
+    return store.path / "data" / meta["id"] / f"view-{key}.parquet"
+
+
+def _view(store: Store, table: str, steps: list[dict]) -> Path:
+    """Typed rows after the table steps, as Parquet. Built once and reused until something changes."""
+    path, types = view_file(store, table, steps), table_types(store, table)
+    code = _steps_file(store)
     if path.with_suffix(".json").exists():
         return path
     (store.path / ".tmp").mkdir(exist_ok=True)
@@ -770,11 +815,10 @@ def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, li
         raise PipelineError("scope must be auto or all.")
     active = store.manifest().get("active_split")
     if scope == "auto" and active and active["table"] == table:
-        folder = store.path / "splits" / active["id"]
-        split = read_json(folder / "split.json")
+        split = read_json(store.path / "splits" / active["id"] / "split.json")
         note = f"{split['rows']['dev']:,} rows; the {split['rows']['test']:,} test rows are left out"
         found = {"scope": "development rows", "total": split["rows"]["dev"], "note": note}
-        return folder / "dev.parquet", [ROW, core.FOLD], found
+        return split_file(store, active["id"], "dev"), [ROW, core.FOLD], found
     path = view_path(store, table)
     rows = pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
     return path, [ROW], {"scope": "all rows", "total": rows, "note": f"all {rows:,} rows"}

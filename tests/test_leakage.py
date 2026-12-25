@@ -8,6 +8,7 @@ import pytest
 
 from lowcodeml import portable as core
 from lowcodeml import training
+from lowcodeml.portable import PipelineError
 from lowcodeml.project import read_json
 
 
@@ -24,8 +25,9 @@ def test_everything_before_the_final_evaluation_works_without_the_test_rows(spli
     split.profile("people")
     split.summarize("people", "city")
     split.register(first, "m")
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(PipelineError, match="rows of this split were deleted"):
         split.final_evaluation(first)
+    assert not (split.store.path / "evaluations.json").exists()  # nobody saw them, so no look is counted
 
 
 def test_exploring_leaves_the_test_rows_out(split):

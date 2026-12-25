@@ -248,7 +248,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
     snapshot = store.path / "data" / split["snapshot"]
     meta = read_json(snapshot / "meta.json")
     train_name = "train" + Path(meta["file"]).suffix
-    shutil.copyfile(snapshot / meta["file"], out / "data" / train_name)
+    shutil.copyfile(tables.source_file(store, split["snapshot"]), out / "data" / train_name)
     plan = {
         "spec": spec,
         "types": split["types"],

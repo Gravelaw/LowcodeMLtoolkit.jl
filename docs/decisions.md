@@ -71,6 +71,9 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 65 | Four new steps: fill with a fixed value, make blank, tidy text, remove rows with blanks | As formulas they need one step per column and read badly. Each still works on one row alone. | Filling with an average as a step, which leaks | Cleaning work |
 | 66 | Preparation settings can be kept with a table, and new runs start from them | Scaling and filling can then be chosen where people look for them, on the Data page, while the learning stays inside training | A "scale this column" step, which would learn from the test rows | Cleaning work |
 | 67 | A calculated number that is not finite, such as 1 / 0, becomes a blank | It broke averages, charts and models | Keeping infinity | Found while testing "calculate with two columns" |
+| 68 | Removing a table and deleting its files are two steps. Deleting lists the size and what each run would lose, and asks. | Runs need the rows behind them, and a 700 MB file is not gone by accident | Deleting with the table; cleaning up on its own after some days | Owner asked to free disk space |
+| 69 | Copies that can be made again are listed apart from imports, and only the first are ticked | Nothing is lost with the first. The second may be the only copy the user still has. | One list | Owner asked how old and changed data is stored |
+| 70 | The small records of an import and a split are never deleted | The origin of a model and the count of looks at its test rows must survive. The same file and split bring the rows back. | Deleting whole folders | Disk space work |
 
 ## Dropped from the old project
 
