@@ -76,6 +76,18 @@ let visits = 0;
 history.scrollRestoration = "manual";
 addEventListener("scroll", () => history.state?.visit != null && !leaving && places.set(history.state.visit, scrollY), { passive: true });
 let leaving = false; // the address is the next page, and the old one is still shown
+/** Scroll to where the page was. Charts still make it longer for a while, so try again until it is long enough. */
+function back(place) {
+  scrollTo(0, place);
+  if (scrollY >= place - 1) return;
+  const longer = new ResizeObserver(() => {
+    scrollTo(0, place);
+    if (scrollY >= place - 1) stop();
+  }), stop = () => longer.disconnect();
+  longer.observe(document.getElementById("main"));
+  setTimeout(stop, 5000);
+  for (const kind of ["wheel", "pointerdown", "keydown", "hashchange"]) addEventListener(kind, stop, { once: true }); // from here on it is their page
+}
 async function show(moveFocus = true) {
   const mine = ++turn;
   const [path, search] = location.hash.slice(2).split("?");
@@ -104,7 +116,7 @@ async function show(moveFocus = true) {
     if (moveFocus) {
       title.focus({ preventScroll: true });
       const before = places.get(history.state?.visit); // known when somebody went back or forward to this page
-      scrollTo(0, before ?? 0);
+      back(before ?? 0);
       if (history.state?.visit == null) history.replaceState({ visit: (visits += 1) }, "");
       leaving = false;
     }
