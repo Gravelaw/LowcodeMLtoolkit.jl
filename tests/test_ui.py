@@ -11,6 +11,8 @@ import sys
 
 import pytest
 from playwright.sync_api import Error, expect, sync_playwright
+from test_forecasting import shops
+from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
 
 
@@ -146,4 +148,54 @@ def test_a_target_with_three_classes(page, workbench, tmp_path):
     expect(page.get_by_role("figure", name="How points changes the prediction")).to_contain_text("silver")
     if shots := os.environ.get("LOWCODEML_SHOTS"):
         page.screenshot(path=shots, full_page=True)
+    assert not problems
+
+
+def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_path):
+    """Look at trend and season, set windows, train, test, forecast and check, all in the browser."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+
+    def go(name):
+        page.get_by_role("navigation").get_by_role("link", name=name).click()
+
+    def field(label):
+        return page.locator(f'label.field:has(> span:text-is("{label}")) > :nth-child(2)').first
+
+    start_forecast(tmp_path / "projects", shops())
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    go("Explore")
+    page.get_by_label("Is there a trend or a season?").check()
+    expect(page.locator(".lead")).to_contain_text("highest at April")
+    expect(page.get_by_role("figure", name="How sales goes with its own past")).to_be_visible()
+    page.get_by_label("Series", exact=True).last.select_option("Oslo")
+    expect(page.get_by_role("figure", name="sales, Oslo over time")).to_be_visible()
+
+    go("Model")
+    field("Periods to forecast").fill("4")
+    page.get_by_role("button", name="Set aside").click()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    windows = page.get_by_role("figure", name="forecast against what happened")
+    expect(windows).to_contain_text("sales")
+    expect(page.get_by_role("figure", name="Error by how far ahead")).to_be_visible()
+    expect(page.get_by_role("region", name="Form per series")).to_contain_text("Lima")
+    page.get_by_role("button", name="Score test rows…").click()
+    field("Your name").fill("Sam")
+    page.get_by_label("I am done choosing between models").check()
+    page.get_by_role("dialog").get_by_role("button", name=re.compile("^Score")).click()
+    expect(page.get_by_text("Scored on the last 4 months")).to_be_visible(timeout=60_000)
+
+    page.get_by_role("button", name="Register…").click()
+    page.get_by_role("dialog").get_by_role("button", name="Register").click()
+    page.get_by_role("button", name="Forecast", exact=True).click(timeout=60_000)
+    expect(page.get_by_role("figure", name="Forecast of sales, Rome")).to_be_visible(timeout=60_000)
+    page.get_by_role("button", name="Add to report").first.click()
+    page.get_by_label("Check the accuracy on newer rows").check()
+    page.get_by_role("button", name="Check", exact=True).click()
+    expect(page.locator(".lead")).to_contain_text("accurate", timeout=60_000)
+    go("Report")
+    expect(page.get_by_text("Forecast of sales, Rome").first).to_be_visible()
     assert not problems

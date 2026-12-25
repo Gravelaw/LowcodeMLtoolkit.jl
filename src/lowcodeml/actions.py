@@ -6,6 +6,7 @@ import functools
 import inspect
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,8 @@ def set_task(store: Store, task: str) -> dict:
 
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
+            for entry in manifest["tables"].values():
+                data.check_steps(entry["steps"], entry["roles"], task)
             manifest["task"] = task
             manifest.pop("active_split", None)
 
@@ -163,6 +166,24 @@ IMMEDIATE: dict[str, Callable] = {
 }
 
 
+# The browser asks for several answers at once, each in its own thread. The modules of statsmodels import each
+# other, so two threads that load it for the first time together can lock each other out.
+_FIRST_USE = threading.Lock()
+_STATISTICS = {
+    "compare_groups",
+    "relate_categories",
+    "relate_numbers",
+    "regression",
+    "test_log",
+    "time_pattern",
+}
+
+
+def _load_statistics() -> None:
+    with _FIRST_USE:
+        import statsmodels.api  # noqa: F401
+
+
 def run_action(store: Store, name: str, params: dict, progress: Progress | None = None) -> Any:
     function = BACKGROUND.get(name) or IMMEDIATE.get(name)
     if function is None:
@@ -171,6 +192,8 @@ def run_action(store: Store, name: str, params: dict, progress: Progress | None 
         inspect.signature(function).bind(store, **params)
     except TypeError as error:
         raise PipelineError(f"{name}: {error}.", "usage") from error
+    if name in _STATISTICS:
+        _load_statistics()
     if name == "train":
         return function(store, progress=progress or training.silent, **params)
     if progress:

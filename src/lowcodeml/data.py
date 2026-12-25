@@ -610,7 +610,7 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         current.update(roles)
         for column in [c for c, r in current.items() if not r]:
             del current[column]
-        check_steps(manifest["tables"][table]["steps"], current)
+        check_steps(manifest["tables"][table]["steps"], current, manifest["task"])
 
     store.update(change, revision)
 
@@ -618,13 +618,14 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
 def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> list[dict]:
     """Replace the table steps after proving that they run. Returns row counts before and after each."""
     entry = store.table_entry(table)
-    check_steps(steps, entry["roles"])
+    check_steps(steps, entry["roles"], store.manifest()["task"])
     path = _view(store, table, steps)
     store.update(lambda m: m["tables"][table].update(steps=steps), revision)
     return read_json(path.with_suffix(".json"))
 
 
-def check_steps(steps: list[dict], roles: dict[str, str]) -> None:
+def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
+    """A forecast is made from a history that holds the target, so there steps may use it."""
     target = next((c for c, r in roles.items() if r == "target"), None)
     for number, step in enumerate(steps, 1):
         required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("column", "values")}
@@ -638,6 +639,7 @@ def check_steps(steps: list[dict], roles: dict[str, str]) -> None:
         changes = step.get("name") or step.get("column")
         if (
             target
+            and task != "forecasting"
             and step.get("op") in ("derive", "replace")
             and (target in (reads or ()) or changes == target)
         ):

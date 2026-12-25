@@ -67,9 +67,10 @@ const T = (key, label, more = {}) => ({ key, label, num: true, ...more });
 function axis(...parts) {
   const times = [...new Set(parts.flat().map((p) => String(p.time)))].sort((a, b) => (parts.flat().every((p) => typeof p.time === "number") ? a - b : a < b ? -1 : 1));
   const place = new Map(times.map((t, i) => [t, i]));
-  return [times.map((t) => t.replace(/[ T]00:00:00.*$/, "").replace(/:00(\.0+)?$/, "")), (p) => place.get(String(p.time))];
+  const days = times.map((t) => t.replace(/[ T]00:00:00.*$/, "").replace(/(:\d\d):00(\.0+)?$/, "$1")), months = days.every((t) => /^\d{4}-\d\d-01$/.test(t));
+  return [months ? days.map((t) => t.slice(0, 7)) : days, (p) => place.get(String(p.time))];
 }
-const picker = (r, change) => r.names.length > 1 && field("Series", select(r.names, r.series, change), r.series_total > r.names.length && `The ${r.names.length} largest of ${num(r.series_total)}.`);
+const picker = (r, change) => r.names.length > 1 && field("Series", select(r.names, r.series, change, { style: { width: "auto", "max-width": "100%" } }), r.series_total > r.names.length && `The ${r.names.length} largest of ${num(r.series_total)}.`);
 
 export function forecastDetail(app, run, metric) {
   const { split_info: rows, explanation: why, curves } = run, { settings } = rows, mine = rows.evaluations.find((e) => e.run === run.id && e.scores), unit = periodWords(settings.every);
@@ -94,7 +95,7 @@ export function forecastDetail(app, run, metric) {
   }
   if (curves.series_total > 1) {
     const title = "Which series are hard", hard = curves.series.toSorted((a, b) => b.mase - a.mase);
-    parts.push([title, chart({ title, tableFirst: hard.length > 25, keep: keep(title, "Average error per series, in units of its usual change."), svg: bars(title, hard.slice(0, 25).map((r) => ({ label: r.series, value: r.mase })), { format: (v) => num(v, 3) }), data: { columns: [{ key: "series", label: "Series", sort: true }, T("mase", metricName("mase"), { sort: true }), T("wape", metricName("wape"), { sort: true, render: (r) => pct(r.wape) }), T("mae", metricName("mae"), { sort: true }), T("rows", "Values")], rows: hard }, note: `Error divided by how much each series usually changes, so sizes can be compared. Below 1 is better than that.${curves.series_total > hard.length ? ` The ${hard.length} largest of ${num(curves.series_total)} series.` : ""}` })]);
+    parts.push([title, chart({ title, tableFirst: hard.length > 25, keep: keep(title, "Average error per series, in units of its usual change."), svg: bars(title, hard.slice(0, 25).map((r) => ({ label: r.series, value: r.mase })), { format: (v) => num(v, 3) }), data: { columns: [{ key: "series", label: "Series", sort: true }, T("mase", metricName("mase"), { sort: true }), T("wape", metricName("wape"), { sort: true, render: (r) => pct(r.wape) }), T("mae", metricName("mae"), { sort: true }), T("rows", "Values")], rows: hard }, note: `Error divided by how much each series usually changes, so sizes can be compared. Below 1 means smaller than that.${curves.series_total > hard.length ? ` The ${hard.length} largest of ${num(curves.series_total)} series.` : ""}` })]);
   }
   return h("section", null,
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
