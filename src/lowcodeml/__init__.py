@@ -266,6 +266,13 @@ class Project:
         allow = metric_code(self.store)["sha256"] if allow_code else None
         return add_metric(self.store, name, allow=allow, **definition)
 
+    def allow_code(self, file: str = "steps.py") -> dict:
+        """Let your own Python file run on this computer: steps.py or metrics.py. Read it first. A change to the
+        file asks again."""
+        from .own_code import allow_file, show_file
+
+        return allow_file(self.store, file, show_file(self.store, file)["sha256"])
+
     def remove_metric(self, name: str) -> dict:
         from .scores import remove_metric
 

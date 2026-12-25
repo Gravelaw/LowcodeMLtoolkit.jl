@@ -222,6 +222,7 @@ def test_python_step(add):
         "def twice(df):\n    return df.with_columns((pl.col('a') * 2).alias('b'))\n"
         "def shorter(df):\n    return df.head(1)\n"
     )
+    p.allow_code()
     p.steps("t", [{"op": "python", "function": "twice"}])
     assert p.frame("t")["b"].to_list() == [2, 4]
     with pytest.raises(PipelineError, match="same rows"):
@@ -367,6 +368,7 @@ def test_folders_with_brackets_work_from_import_to_prediction(tmp_path, csv):
 def test_a_failing_python_step_is_named(add):
     p, _ = add("a\n1\n")
     (p.store.path / "steps.py").write_text("def f(df):\n    return 1 / 0\n")
+    p.allow_code()
     with pytest.raises(PipelineError, match=r"Step 1: f in steps\.py failed: ZeroDivisionError"):
         p.steps("t", [{"op": "python", "function": "f"}])
 

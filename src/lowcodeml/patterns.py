@@ -16,8 +16,8 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import own_code, sql
 from . import portable as core
-from . import sql
 from .folds import usable_cores
 from .portable import ROW, PipelineError
 from .project import Store, now, write_json
@@ -235,7 +235,7 @@ def _find(
         "seed": seed,
         "threads": threads,
     }
-    code = (store.path / "steps.py").read_bytes() if source["code_sha256"] else None
+    code = own_code.require(store.path / "steps.py").read_bytes() if source["code_sha256"] else None
     with PeakMemory() as memory:
         trials, usual, chosen_by = [], None, None
         if task == "clustering" and params["groups"] is None:

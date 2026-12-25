@@ -407,7 +407,7 @@ Your own score works wherever a score does: choosing, tuning, comparing, stacks,
 
 **Python scores run on your computer.** `metrics.py` can do anything you can do, so it only runs after you allowed that exact file on this computer. A project from someone else, or a changed file, asks again. An assistant has to show you the code first. Registered models, the HTTP service and the stream never run it. An export contains a copy, because it repeats the scores: read it like any program you get.
 
-**Your own code.** Put functions in `steps.py` in the project folder and call them with `{"op": "python", "function": "my_step"}`. A function gets a polars table and must return the same rows in the same order.
+**Your own code.** Put functions in `steps.py` in the project folder and call them with `{"op": "python", "function": "my_step"}`. A function gets a polars table and must return the same rows in the same order. It is a program, so it only runs after you allowed that exact file on this computer: the browser shows it and asks, or use `ithax-ml code show` and `ithax-ml code allow`, or `p.allow_code()`. You are asked once. A changed file, or a project from someone else, asks again. Runs and models keep a copy of the file, and the copy needs no new yes as long as it is the same.
 
 **Hand it over.** `ithax-ml export 1 --out folder` writes a small Python project that repeats the run without Ithax-ML. With `--score-table new` it also repeats the prediction file byte for byte. That promise holds for the same package versions, operating system and processor type. Elsewhere, scores agree within 1e-9.
 

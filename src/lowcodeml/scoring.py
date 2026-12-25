@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import own_code
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
 class Scorer:
     """A fitted pipeline in a folder: a run folder or a registered model version."""
 
-    def __init__(self, folder: str | Path, name: str = ""):
+    def __init__(self, folder: str | Path, name: str = "", *, allow_code: bool = False):
         self.folder = Path(folder)
         if not (self.folder / "model.json").is_file():
             raise PipelineError(f"No model found in {self.folder}.", "not_found")
@@ -37,12 +38,18 @@ class Scorer:
         self.name = name or self.folder.name
         self.sha256 = core.sha256_file(self.folder / "model.json")
         code = self.folder / "steps.py"
-        self.code = code if code.is_file() else None
+        self._code = code if code.is_file() and self.needs_code else None
+        self._allow_code = allow_code
         manifest = self.folder / "manifest.json"  # only registered versions have one
         self.manifest = read_json(manifest) if manifest.is_file() else {}
         numbered = self.folder.name if self.folder.name.isdigit() else None
         self.run = self.manifest.get("run", numbered)
         self.version = int(numbered) if self.manifest and numbered else None
+
+    @property
+    def code(self) -> Path | None:
+        """The steps.py of this model, when its steps need one and it may run here."""
+        return self._code if self._code is None or self._allow_code else own_code.require(self._code)
 
     @property
     def needs_code(self) -> bool:
