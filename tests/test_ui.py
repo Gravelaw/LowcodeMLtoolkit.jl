@@ -836,7 +836,9 @@ def test_the_pad_suggests_and_explains(clinic):
     pad.press("Control+Enter")
     # Run right after typing: the choices must not stay at the query before, or the next click would bring it back.
     expect(page.get_by_role("heading", name="How the tables belong together")).to_have_count(0)
-    expect(page.locator("#main").get_by_text('There is no column "agee". Did you mean "age"?')).to_be_visible()
+    expect(
+        page.locator("#main").get_by_text('There is no column "agee". Did you mean "age"?')
+    ).to_be_visible()
     with page.expect_response("**/actions/suggest_link"):
         late[0].continue_()  # the link is known only now, and must not write the query again
     page.wait_for_timeout(300)
@@ -2002,3 +2004,182 @@ def test_the_words_for_the_report_stay_after_a_visit_to_another_page(page, workb
     expect(page.get_by_label("a is used as", exact=True)).to_be_visible()
     page.goto(f"{home}/report")
     expect(page.get_by_label("Summary")).to_have_value("What matters most")
+
+
+FOCUS = "document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent"
+
+
+def test_every_tab_gets_in_and_a_new_address_works_in_an_open_one(page, workbench, tmp_path):
+    lc.create(tmp_path / "projects" / "tabs")
+    base, key = workbench.split("#")
+    page = page.context.browser.new_context().new_page()  # one that can have a second tab
+    page.goto(f"{base}#/tabs/data")
+    lost = page.locator("#lost")
+    expect(lost).to_contain_text("needs the private key")
+    expect(lost).not_to_contain_text("started again")
+
+    page.evaluate("(key) => { location.hash = key }", key)
+    expect(page.get_by_role("link", name="tabs")).to_be_visible()
+    expect(lost).to_have_count(0)
+    assert "token" not in page.url
+    other = page.context.new_page()
+    other.goto(f"{base}#/tabs/data")
+    expect(other.get_by_role("heading", name="Add your first table")).to_be_visible()
+
+    # After a restart the old key is refused, until some tab was opened with the new address.
+    other.evaluate("localStorage.setItem('token', 'of an earlier start')")
+    page.reload()
+    expect(lost).to_contain_text("was started again")
+    other.evaluate("(key) => localStorage.setItem('token', key)", key.removeprefix("token="))
+    expect(lost).to_be_hidden()
+    assert not page.context.cookies()
+
+
+def test_unsaved_changes_are_told_marked_and_saved_from_the_keyboard(page, workbench, csv, tmp_path):
+    p = lc.create(tmp_path / "projects" / "keys", "classification")
+    p.add(csv, "people")
+    p.roles("people", left="target", id="id")
+    p.split("people")
+    page.goto(workbench)
+    page.get_by_role("link", name="keys").first.click()
+    use, spoken = page.get_by_label("city is used as", exact=True), page.locator("#spoken")
+    data = page.get_by_role("navigation", name="Pages").get_by_role("link", name="Data")
+    use.focus()
+    use.select_option("ignore")
+    expect(spoken).to_have_text("1 change not saved yet. Press Ctrl+S to save.")
+    expect(use).to_be_focused()
+    expect(use).to_have_attribute("aria-description", "changed, not saved")
+    expect(data).to_contain_text("not saved")
+    page.set_viewport_size({"width": 1360, "height": 700})
+    page.evaluate("scrollTo(0, 60)")
+    assert page.locator(".savebar").bounding_box()["y"] < 700
+    expect(page.locator(".wide tbody th[scope=row]").first).to_contain_text("id")
+
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Model").click()
+    expect(page.locator(".panel")).to_contain_text("1 change in people is not saved")
+    page.get_by_role("link", name="Go to the columns").click()
+    use.focus()
+    page.keyboard.press("Control+s")
+    expect(page.locator(".savebar")).to_have_count(0)
+    expect(data).not_to_contain_text("not saved")
+    expect(use).to_be_focused()
+    assert p.store.table_entry("people")["roles"]["city"] == "ignore"
+
+
+def test_the_end_of_work_is_told_in_one_sentence(page, workbench, csv, tmp_path):
+    p = lc.create(tmp_path / "projects" / "told", "classification")
+    p.add(csv, "people")
+    p.roles("people", left="target", id="id")
+    p.split("people")
+    page.goto(workbench)
+    base, spoken = page.url.split("#")[0], page.locator("#spoken")
+    page.goto(f"{base}#/told/model")
+    train = page.get_by_role("button", name="Train", exact=True)
+    train.press("Enter")
+    expect(train).to_be_focused()  # also while it is at work
+    expect(train).to_be_disabled()
+    expect(spoken).to_have_text(
+        re.compile(r"Logistic regression is trained\. Log loss 0\.\d+, (not )?better than"), timeout=60_000
+    )
+    assert page.locator("[aria-live] figure, [role=status] figure").count() == 0
+
+    page.goto(f"{base}#/told/data?view=sql")
+    pad = page.get_by_label("Query", exact=True)
+    expect(page.get_by_role("region", name="Result of the query")).to_be_visible()
+    pad.fill("SELECT agee FROM people")
+    pad.press("Control+Enter")
+    expect(spoken).to_contain_text("The query did not work. There is no column")
+    pad.fill("SELECT count(*) AS n FROM people")
+    pad.press("Control+Enter")
+    expect(spoken).to_contain_text("The query is done. 1 row.")
+
+    # The menu answers a click at once, also when the page takes a while.
+    held = []
+    page.route("**/api/projects/told/runs", lambda route: held.append(route))
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    current = page.locator('nav[aria-label="Pages"] [aria-current]')
+    expect(current).to_have_text("Explore")
+    expect(page.locator("#main")).to_have_attribute("aria-busy", "true")
+    expect(page.get_by_role("heading", level=1)).to_have_text("Query with SQL")
+    held[0].continue_()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Explore")
+    expect(page.locator("#main")).not_to_have_attribute("aria-busy", "true")
+
+
+def test_a_filled_dialog_is_not_lost_and_keeps_the_keyboard(page, workbench, csv, tmp_path):
+    p = lc.create(tmp_path / "projects" / "held", "classification")
+    p.add(csv, "people")
+    p.roles("people", left="target")
+    page.goto(workbench)
+    page.get_by_role("link", name="held").first.click()
+    dialog = page.get_by_role("dialog")
+
+    def click(name, place=dialog):
+        place.get_by_role("button", name=name, exact=True).first.click()
+
+    # Back asks once, like Escape, and stays on the page.
+    click("Clean this table…", page)
+    click("Write a formula…")
+    dialog.get_by_label("New column").fill("twice")
+    page.go_back()
+    expect(dialog.locator("#toasts")).to_contain_text("is not saved")
+    assert "/held/" in page.url
+    expect(dialog.get_by_label("New column")).to_have_value("twice")
+
+    # A formula with text says so. A save is busy at once, and afterwards the keyboard is on the title.
+    dialog.get_by_label("Formula", exact=True).fill("city * 2")
+    click("Show what changes")
+    expect(dialog.get_by_role("alert")).to_contain_text("number(city)")
+    dialog.get_by_label("Formula", exact=True).fill("age * 2")
+    click("Show what changes")
+    expect(dialog.locator(".spoken")).to_contain_text("The new column has a value in")
+    held = []
+    page.route("**/actions/steps", lambda route: held.append(route))
+    click("Save this fix")
+    expect(dialog.get_by_role("button", name="Save this fix")).to_be_disabled()
+    expect(dialog.locator(".saved")).to_contain_text("Saving…")
+    held[0].continue_()
+    expect(dialog.locator(".saved")).to_contain_text("Saved in people as fix 1")
+    expect(dialog.get_by_role("heading", name="Clean people")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+
+    # Each step of the target dialog begins at its name, and Close says what is not saved.
+    click("Change target or columns…", page)
+    expect(dialog.locator("[aria-current=step]")).to_be_focused()
+    click("Next")
+    expect(dialog.locator("[aria-current=step]")).to_contain_text("Step 2 of 3")
+    expect(dialog.locator("[aria-current=step]")).to_be_focused()
+    dialog.get_by_role("checkbox", name="city").uncheck()
+    click("Close")
+    expect(dialog.locator(".leaving")).to_contain_text("Your choice of columns is not saved")
+    click("Save and close")
+    expect(dialog).to_have_count(0)
+    assert p.store.table_entry("people")["roles"]["city"] == "ignore"
+
+
+def test_messages_come_back_after_files_were_added(page, workbench, csv, tmp_path):
+    lc.create(tmp_path / "projects" / "files")
+    (tmp_path / "small.csv").write_text("a,b\n1,x\n2,y\n")
+    page.goto(workbench)
+    page.get_by_role("link", name="files").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("heading", name="Add data")).to_be_focused()
+    page.set_input_files("input[type=file]", [csv, tmp_path / "small.csv"])
+    expect(dialog.locator(".spoken")).to_contain_text("2 files chosen")
+    name = dialog.get_by_label("Table name for small.csv")
+    first = dialog.locator("input[aria-label^='Table name for']").first
+    given = name.input_value()
+    name.fill(first.input_value())
+    dialog.get_by_role("button", name="Import", exact=False).last.click()
+    expect(name).to_have_attribute("aria-invalid", "true")
+    expect(name).to_be_focused()
+    name.fill(given)
+    page.keyboard.press("Escape")  # brings the message into the dialog, which then draws itself anew
+    dialog.get_by_role("button", name="Import", exact=False).last.click()
+    dialog.get_by_role("button", name="Close", exact=True).click(timeout=60_000)
+    page.get_by_role("navigation", name="Tables").get_by_role("link", name="small").click()
+    page.get_by_label("a is used as", exact=True).select_option("id")
+    page.keyboard.press("Control+s")
+    expect(page.locator("#toasts")).to_contain_text("Saved in small")

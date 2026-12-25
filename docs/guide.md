@@ -22,9 +22,9 @@ The strip on top shows the rows to learn from and the locked test rows. Its "Nex
 
 Add `--json` to any command to get the full result for a script.
 
-**What stays and what is saved.** Changes in the list of columns are saved with "Save changes". Until then they stay while you visit other pages, and the browser asks before you close the tab. A form for a new model, a chart or a query also stays as you left it until you reload the page. Escape closes a dialog; if you filled something in, press it twice.
+**What stays and what is saved.** Changes in the list of columns are saved with "Save" or Ctrl+S. Until then they stay while you visit other pages, Data has a dot in the menu, and the browser asks before you close the tab. A form for a new model, a chart or a query also stays as you left it until you reload the page. Escape closes a dialog, and going back leaves its page; if you filled something in, do it twice.
 
-**If the app stops**, a message at the top of every page says so. Work goes on when the app answers again. After a restart, use the new address that the app shows when it starts.
+**If the app stops**, a message at the top of every page says so. Work goes on when the app answers again. After a restart, open the new address that the app shows when it starts. It holds a private key. Your browser remembers the key, so links also work in other tabs, and it only goes to the app on your own computer.
 
 ## Working with charts
 

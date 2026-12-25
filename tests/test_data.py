@@ -205,6 +205,13 @@ def test_formulas_cannot_do_anything_else(add, formula):
     assert p.store.table_entry("t")["steps"] == []
 
 
+def test_a_formula_that_calculates_with_text_says_what_to_do(add):
+    p, _ = add("channel,n\nweb,1\nshop,2\n")
+    with pytest.raises(PipelineError, match=r"channel holds text\. .* number\(channel\)") as error:
+        p.steps("t", [{"op": "derive", "name": "out", "formula": "channel * n"}])
+    assert "dtype" not in str(error.value)
+
+
 def test_a_step_may_not_use_the_target(project):
     for step in (
         {"op": "derive", "name": "x", "formula": 'if_else(left == "yes", 1, 0)'},
