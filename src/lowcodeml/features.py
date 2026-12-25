@@ -218,17 +218,32 @@ def _words_for(s: dict, spec: dict) -> str:
         return f"{len(s['words'])} words counted"
     if kind in ("onehot", "codes"):
         count = len(s["levels"]) + (s["reference"] is not None)
-        return f"{count} label{'' if count == 1 else 's'}{', rarer ones grouped' if s['other'] else ''}"
+        blank = f", blanks count as {s['common']}" if s.get("common") is not None else ""
+        return (
+            f"{count} label{'' if count == 1 else 's'}{', rarer ones grouped' if s['other'] else ''}{blank}"
+        )
     parts = []
     if s["clip"]:
         parts.append(f"limited to {s['clip'][0]:.4g} to {s['clip'][1]:.4g}")
     if s["power"]:
         parts.append("long tail pulled in")
     if s["flag"]:
-        parts.append(f"missing filled with {s['fill']:.4g} and marked")
+        parts.append(f"{_filled(s)} and marked")
+    elif s.get("how") == "keep":
+        parts.append("blanks left as they are, for the trees to place")
+    elif s.get("how"):
+        parts.append(_filled(s))
     if s.get("hidden"):
         parts.append("mixed into the components")
     return ", ".join(parts) or "used as it is"
+
+
+def _filled(s: dict) -> str:
+    if s.get("estimate"):
+        names = [f["name"] for f in s["estimate"]["from"]]
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        return f"missing estimated from {', '.join(names[:3])}{more}"
+    return f"missing filled with {s['fill']:.4g}"
 
 
 def _histogram(values: np.ndarray) -> dict:

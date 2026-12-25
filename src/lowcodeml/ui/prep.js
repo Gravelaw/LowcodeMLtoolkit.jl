@@ -3,6 +3,8 @@ import { button, checkbox, checks, field, fold, h, input, notice, num, pct, plur
 import { bars, chart, heatmap, histogram } from "./charts.js";
 
 const OUTLIERS = [["keep", "Keep as they are"], ["iqr", "Limit outliers"], ["far", "Limit far outliers only"], ["percentile", "Limit the outer 1% on each side"]];
+export const NUMBER_FILLS = [["auto", "What suits each column"], ["median", "Middle value (median)"], ["mean", "Average"], ["common", "Most common value"], ["estimate", "Estimate from the other columns"], ["zero", "Zero"], ["keep", "Leave missing (tree models only)"]];
+export const LABEL_FILLS = [["own", "Count as an answer of their own"], ["common", "Most common label"]];
 const TRANSFORM = [["none", "No"], ["auto", "Only skewed columns"], ["power", "Every column"]];
 const CATEGORIES = [["labels", "One column per label"], ["target", "Average target per label"], ["auto", "Average target if over 20 labels"]];
 const TEXT = [["auto", "Count words in sentences"], ["words", "Always count words"], ["labels", "Treat as labels"]];
@@ -12,7 +14,7 @@ const PCA = [["0", "No"], ["0.8", "Keep 80% of the variation"], ["0.9", "Keep 90
 const GROUPS = [["0", "No"], ...[2, 3, 4, 5, 6, 8, 10, 15].map((n) => [String(n), `${n} groups`])];
 /** What can be tried next to the chosen setting: [setting, value, words]. */
 const TRIES = [["outliers", "far", "Limit far outliers"], ["transform", "auto", "Pull in long tails"], ["bins", 5, "Numbers in 5 groups"], ["categories", "target", "Average target per label"], ["interactions", 5, "Up to 5 products of two numbers"], ["select", "auto", "Only columns that help"], ["pca", 0.9, "Mix numbers into fewer (PCA)"], ["groups", 4, "4 groups of similar rows"], ["groups", 8, "8 groups of similar rows"], ["unusual", true, "How unusual each row is"]];
-const OWN = { outliers: ["Extreme numbers", OUTLIERS], transform: ["Pull in long tails", TRANSFORM], bins: ["Put numbers in groups", BINS], categories: ["Labels", CATEGORIES], text: ["Text", TEXT] };
+const OWN = { numeric_missing: ["Fill missing numbers with", NUMBER_FILLS], label_missing: ["Missing labels", LABEL_FILLS], outliers: ["Extreme numbers", OUTLIERS], transform: ["Pull in long tails", TRANSFORM], bins: ["Put numbers in groups", BINS], categories: ["Labels", CATEGORIES], text: ["Text", TEXT] };
 const known = (options, value) => (options.some(([k]) => k === String(value)) ? options : [...options, [String(value), String(value)]]);
 const plain = (value) => (value !== "" && !Number.isNaN(Number(value)) ? Number(value) : value);
 
@@ -21,7 +23,7 @@ export function prepForm(info, old, columns, preview) {
   const prep = { ...info.standard, ...old }, own = structuredClone(prep.columns ?? {});
   const choice = (options, key) => select(known(options, prep[key]), String(prep[key]));
   const boxes = {
-    numeric_missing: select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"], ["keep", "Leave missing (tree models only)"]], prep.numeric_missing), missing_flag: checkbox(prep.missing_flag), scale: checkbox(prep.scale), max_categories: input(prep.max_categories, { type: "number", min: 1 }),
+    numeric_missing: choice(NUMBER_FILLS, "numeric_missing"), label_missing: choice(LABEL_FILLS, "label_missing"), missing_flag: checkbox(prep.missing_flag), scale: checkbox(prep.scale), max_categories: input(prep.max_categories, { type: "number", min: 1 }),
     outliers: choice(OUTLIERS, "outliers"), transform: choice(TRANSFORM, "transform"), bins: choice(BINS, "bins"), categories: choice(CATEGORIES, "categories"), text: choice(TEXT, "text"), max_words: input(prep.max_words, { type: "number", min: 1 }),
     interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"), groups: choice(GROUPS, "groups"), unusual: checkbox(prep.unusual),
   };
@@ -48,7 +50,7 @@ export function prepForm(info, old, columns, preview) {
   const node = fold("Preparation",
     h("div", { class: "row" }, button("Automatic", () => set({ ...info.standard, ...info.automatic }), "", { title: "Sets everything below so that the training rows decide per column" }), button("Basic", () => set(info.standard))),
     h("small", null, "Automatic lets the training rows decide for each column. You can still change every setting."),
-    field("Fill missing numbers with", boxes.numeric_missing), tick("Also mark where a value was missing", boxes.missing_flag), tick("Scale numbers (tree models ignore this)", boxes.scale),
+    field("Fill missing numbers with", boxes.numeric_missing, "What suits each column: hides known values, and takes the way that guesses them best. Tree models then get the blanks as they are."), field("Missing labels", boxes.label_missing), tick("Also mark where a value was missing", boxes.missing_flag), tick("Scale numbers (tree models ignore this)", boxes.scale),
     field("Extreme numbers", boxes.outliers), field("Pull in long tails", boxes.transform, "Helps linear models, SVMs and neural networks. Trees do not need it."), field("Put numbers in groups", boxes.bins),
     field("Labels", boxes.categories, "The average is taken over other rows, so a row never sees its own answer."), field("Labels kept per column", boxes.max_categories, "Rarer labels are grouped together."),
     field("Text", boxes.text), field("Words kept per column", boxes.max_words),
