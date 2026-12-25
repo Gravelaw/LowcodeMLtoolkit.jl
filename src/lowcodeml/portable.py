@@ -5,7 +5,7 @@ every exported project, which is why the app and the exported script cannot give
 Only the standard library, numpy, polars, scikit-learn, lightgbm and (optionally) xgboost are allowed.
 
 Two kinds of step, never mixed:
-  table steps  (derive, filter, replace, dedupe, python) run before the split and learn nothing from data
+  table steps  (derive, filter, replace, fill, blank, tidy, drop_missing, dedupe, python) run before the split and learn nothing from data
   preparation  (impute, limit, bend, encode, select, combine, scale) learns from training rows only
 """
 
@@ -312,13 +312,14 @@ def _parse_formula(formula: str) -> ast.expr:
 
 def formula_columns(formula: str) -> set[str]:
     """Names of the columns a formula reads."""
-    found = set()
-    for node in ast.walk(_parse_formula(formula)):
+    found, nodes = set(), list(ast.walk(_parse_formula(formula)))
+    called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}  # `round` may also be a column
+    for node in nodes:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "col":
             if len(node.args) != 1 or not isinstance(node.args[0], ast.Constant):
                 raise PipelineError('col(...) takes one column name in quotes, such as col("Total due").')
             found.add(str(node.args[0].value))
-        elif isinstance(node, ast.Name) and node.id not in FUNCTIONS and node.id != "col":
+        elif isinstance(node, ast.Name) and id(node) not in called:
             found.add(node.id)
     return found
 
@@ -426,8 +427,13 @@ def filter_rows(lf: pl.LazyFrame, formula: str) -> pl.LazyFrame:
     return lf.filter(test)
 
 
-STEPS = {"derive", "filter", "replace", "dedupe", "python"}
-ROW_REMOVING = {"filter", "dedupe"}  # applied to training data only: scoring must answer every row
+STEPS = {"derive", "filter", "replace", "fill", "blank", "tidy", "drop_missing", "dedupe", "python"}
+VALUE_STEPS = {"fill", "blank", "tidy"}  # change values in `columns`, each on its own, and keep their type
+ROW_REMOVING = {
+    "filter",
+    "drop_missing",
+    "dedupe",
+}  # applied to training data only: scoring must answer every row
 
 
 def step_columns(step: dict) -> set[str] | None:
@@ -437,7 +443,60 @@ def step_columns(step: dict) -> set[str] | None:
         return formula_columns(step["formula"])
     if op == "replace":
         return {step["column"]}
-    return set(step.get("columns", [])) if op == "dedupe" else None
+    return set(step.get("columns", [])) if op != "python" else None
+
+
+def only_for(step: dict, needed: set[str]) -> dict:
+    """The part of a value step that concerns these columns, so that others need not be there."""
+    if step["op"] not in VALUE_STEPS:
+        return step
+    return {**step, "columns": [c for c in step["columns"] if c in needed]}
+
+
+def _typed(value: Any, dtype: pl.DataType, column: str) -> pl.Expr:
+    """A value the user typed, as a value of the column."""
+    if dtype.is_temporal():
+        return _date(str(value)).cast(dtype)
+    try:
+        if dtype == pl.Boolean:
+            return pl.lit({"true": True, "yes": True, "false": False, "no": False}[str(value).lower()])
+        if dtype.is_integer() and float(value) == int(float(value)):
+            return pl.lit(value if isinstance(value, int) else int(float(value)), dtype=dtype)
+        if dtype.is_float() and np.isfinite(float(value)):
+            return pl.lit(float(value), dtype=dtype)
+        if dtype == pl.String:
+            return pl.lit(str(value))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass
+    kind = "whole numbers" if dtype.is_integer() else "numbers" if dtype.is_float() else "yes or no"
+    raise PipelineError(f"'{value}' does not fit in '{column}', which holds {kind}.")
+
+
+def _new_values(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
+    """What `fill`, `blank` or `tidy` makes of one column."""
+    column, op = pl.col(name), step["op"]
+    if op == "fill":
+        return pl.coalesce(column, _typed(step["value"], dtype, name)).alias(name)
+    if op == "tidy":
+        if dtype != pl.String:
+            raise PipelineError(f"'{name}' does not hold text, so there is nothing to tidy.")
+        text = column.str.replace_all(r"\s+", " ").str.strip_chars()
+        cases = {"lower": "to_lowercase", "upper": "to_uppercase", "title": "to_titlecase"}
+        if case := step.get("case"):
+            if case not in cases:
+                raise PipelineError(f"case must be one of: {', '.join(cases)}. Got: {case!r}.")
+            text = getattr(text.str, cases[case])()
+        return pl.when(text != "").then(text).alias(name)
+    tests = [column == _typed(v, dtype, name) for v in step.get("values", [])]
+    if (step.get("below") is not None or step.get("above") is not None) and dtype in (pl.String, pl.Boolean):
+        raise PipelineError(f"'{name}' does not hold numbers or dates, so it has no lowest or highest value.")
+    # A limit may have decimals where the column has none.
+    limit = pl.Float64() if dtype.is_integer() else dtype
+    if step.get("below") is not None:
+        tests.append(column < _typed(step["below"], limit, name))
+    if step.get("above") is not None:
+        tests.append(column > _typed(step["above"], limit, name))
+    return pl.when(pl.any_horizontal(tests)).then(None).otherwise(column).alias(name)
 
 
 def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, code: Path | None = None):
@@ -453,12 +512,22 @@ def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, c
                 continue
             if op == "derive":
                 df = df.with_columns(compile_formula(step["formula"], df.schema).alias(step["name"]))
+                if df.schema[step["name"]].is_float():  # 1 / 0 has no answer, so it is a blank
+                    made = pl.col(step["name"])
+                    df = df.with_columns(pl.when(made.is_finite()).then(made).alias(step["name"]))
             elif op == "filter":
                 df = filter_rows(df.lazy(), step["formula"]).collect()
             elif op == "replace":
                 old, new = list(step["values"]), list(step["values"].values())
                 column = pl.col(step["column"]).cast(pl.String)
                 df = df.with_columns(column.replace(old, new).alias(step["column"]))
+            elif op in VALUE_STEPS:
+                absent = [c for c in step["columns"] if c not in df.columns]
+                if absent:
+                    raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
+                df = df.with_columns([_new_values(step, c, df.schema[c]) for c in step["columns"]])
+            elif op == "drop_missing":
+                df = df.drop_nulls(step["columns"])
             elif op == "dedupe":
                 subset = step.get("columns") or [c for c in df.columns if c != ROW]
                 df = df.unique(subset=subset, keep="first", maintain_order=True)

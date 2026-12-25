@@ -310,6 +310,13 @@ def feature_choice(
     return chosen, notes
 
 
+def saved_prep(store: Store, table: str, chosen: list[str]) -> dict:
+    """The preparation kept with the table. Settings for columns that are not inputs do not apply."""
+    prep = store.table_entry(table).get("prep", {})
+    own = {c: s for c, s in prep.get("columns", {}).items() if c in chosen}
+    return {**prep, "columns": own} if own else {k: v for k, v in prep.items() if k != "columns"}
+
+
 def prep_settings(prep: dict | str | None) -> dict:
     if prep == "auto":
         return dict(core.AUTO_PREP)
@@ -372,8 +379,8 @@ def scoring_plan(
         elif step["op"] == "derive" and step["name"] in needed:
             needed = (needed - {step["name"]}) | reads
             kept.append(step)
-        elif step["op"] == "replace" and step["column"] in needed:
-            kept.append(step)
+        elif step["op"] != "derive" and reads & needed:
+            kept.append(core.only_for(step, needed))
     inputs = {c: types[c] for c in types if c in needed}
     return inputs, kept[::-1]
 
@@ -439,6 +446,8 @@ def train(
             "A threshold only works with two classes. With more, the most likely class is the answer."
         )
     chosen, notes = feature_choice(store, split, features)
+    if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
+        notes.append(f"Used the preparation saved for '{split['table']}'.")
     prep = core.check_prep(prep_settings(prep), chosen)
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")

@@ -13,7 +13,7 @@ const OWN = { outliers: ["Extreme numbers", OUTLIERS], transform: ["Pull in long
 const known = (options, value) => (options.some(([k]) => k === String(value)) ? options : [...options, [String(value), String(value)]]);
 const plain = (value) => (value !== "" && !Number.isNaN(Number(value)) ? Number(value) : value);
 
-/** The settings. `read()` gives them as the engine wants them. `preview` is called with nothing and shows their effect. */
+/** The settings. `read()` gives them as the engine wants them. `preview` is called with nothing and shows their effect; without it there is no button for that. */
 export function prepForm(info, old, columns, preview) {
   const prep = { ...info.standard, ...old }, own = structuredClone(prep.columns ?? {});
   const choice = (options, key) => select(known(options, prep[key]), String(prep[key]));
@@ -51,7 +51,7 @@ export function prepForm(info, old, columns, preview) {
     field("Text", boxes.text), field("Words kept per column", boxes.max_words),
     field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), field("Mix numbers into components (PCA)", boxes.pca),
     fold("Other settings for one column", field("Which column", add), rows),
-    button("Show what this does", preview), h("small", null, "Learned from the training folds only."));
+    preview && [button("Show what this does", preview), h("small", null, "Learned from the training folds only.")]);
   return { node, read };
 }
 

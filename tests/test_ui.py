@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 
+import polars as pl
 import pytest
 from playwright.sync_api import Error, expect, sync_playwright
 from test_forecasting import shops
@@ -403,3 +404,84 @@ def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):
     page.get_by_role("button", name="Measure the columns").click()
     expect(page.get_by_role("table")).to_contain_text("999.5")
     expect(measuring).to_have_count(0)
+
+
+def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
+    """What a beginner does: open the table, see what is wrong, fix it, add a column, choose the preparation."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rows = range(80)
+    pl.DataFrame(
+        {
+            "round": [None if i % 4 == 0 else 1 + i % 7 for i in rows],  # also the name of a function
+            "college name": [["Ohio State", "Ohio State", "OHIO STATE", "Rome"][i % 4] for i in rows],
+            "height": [999 if i % 20 == 0 else 68 + i % 12 for i in rows],
+            "made": ["yes" if i % 5 else "no" for i in rows],
+        }
+    ).write_csv(tmp_path / "players.csv")
+    p = lc.create(tmp_path / "projects" / "nfl", task="classification")
+    p.add(tmp_path / "players.csv")
+    p.roles("players", made="target")
+
+    def click(name):
+        page.get_by_role("button", name=name).click()
+
+    def field(label):
+        return page.locator(f'dialog label.field:has(> span:text-is("{label}")) > :nth-child(2)').first
+
+    def save():
+        click("Save this fix")
+        expect(page.get_by_role("heading", name="Found in this table")).to_be_visible()
+
+    page.goto(workbench)
+    page.get_by_role("link", name="nfl").first.click()
+    click("Clean this table…")
+    click(re.compile("^Fix: college name spells"))
+    expect(page.locator("dialog .lead")).to_have_text(
+        "20 values in college name would change. No row is lost."
+    )
+    expect(page.get_by_role("figure", name="college name after")).to_be_visible()
+    save()
+    click(re.compile("^Fix: height is 999"))
+    save()
+
+    click("Put numbers into groups…")
+    field("Column").select_option("round")
+    field("Limits").fill("5, 3")
+    click("Show what changes")
+    expect(page.locator("dialog .notice")).to_contain_text("from low to high")
+    field("Limits").fill("3, 5")
+    click("Show what changes")
+    expect(page.locator("dialog .lead")).to_have_text("The new column has a value in 60 of 80 rows.")
+    save()
+
+    click("Keep or remove rows…")
+    field("What to do").select_option("remove")
+    page.get_by_label("Column", exact=True).select_option("round")
+    page.get_by_label("Test", exact=True).select_option(">")
+    page.get_by_label("Value", exact=True).fill("6")
+    click("+ Another condition")
+    page.get_by_label("Column", exact=True).nth(1).select_option("college name")
+    page.get_by_label("Value", exact=True).nth(1).fill("Rome")
+    click("Show what changes")
+    expect(page.locator("dialog .lead")).to_contain_text("of 80 go")
+    save()
+    page.get_by_role("dialog").get_by_role("button", name="Close").click()
+
+    df = p.frame("players")
+    assert set(df["college name"]) == {"Ohio State", "Rome"} and df["height"].max() == 79
+    assert set(df["round group"]) == {"under 3", "3 to under 5", "5 and over", None}
+    assert df.filter((pl.col("round") > 6) & (pl.col("college name") == "Rome")).is_empty()
+    assert df["round"].null_count() == 20  # a blank is not "more than 6", so its row stays
+
+    click("Scale, fill, encode…")
+    page.get_by_label("Automatic").check()
+    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(page.get_by_text("The training rows decide what each column needs.")).to_be_visible()
+    p.split("players")
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_text("Preparation", exact=True).click()
+    long_tails = page.locator('label.field:has(> span:text-is("Pull in long tails")) > select')
+    expect(long_tails).to_have_value("auto")
+    assert not problems

@@ -1,0 +1,188 @@
+"""What the workbench finds to clean, the fixes that need no formula, and the preparation kept with a table."""
+
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml.forecasting import history_plan
+from lowcodeml.portable import PipelineError, formula_columns
+
+
+@pytest.fixture
+def messy(tmp_path):
+    """60 different players, 2 of them twice, with every kind of problem in a column of its own."""
+    rows = range(60)
+    df = pl.DataFrame(
+        {
+            "id": rows,
+            "height": [999 if i % 20 == 0 else 68 + i % 12 for i in rows],
+            "college": [
+                ["Ohio State", "Ohio State", "OHIO STATE", "Ohio  State", "Rome"][i % 5] for i in rows
+            ],
+            "position": [["WR", "CB", "unknown"][i % 3] for i in rows],
+            "round": [None if i % 4 == 0 else 1 + i % 7 for i in rows],
+            "pick": [None if i % 4 == 0 else 10 + i for i in rows],
+            "speed": ["fast" if i == 7 else str(i / 10) for i in rows],
+            "league": ["NFL"] * 60,
+            "born": [f"2000-01-{1 + i % 28:02d}" for i in rows],
+            "made": ["yes" if i % 5 else "no" for i in rows],
+        }
+    )
+    pl.concat([df, df[:2]]).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", made="target")
+    return p
+
+
+def test_every_problem_is_found_and_its_step_fixes_it(messy):
+    found = {f["kind"]: f for f in messy.suggest_cleaning("t")["found"] if f["columns"] != ["position"]}
+    assert found["repeated rows"]["rows"] == 2
+    assert found["spelling"]["steps"][0]["values"] == {
+        "OHIO STATE": "Ohio State",
+        "Ohio  State": "Ohio State",
+    }
+    assert found["unknown"]["steps"] == [{"op": "blank", "columns": ["height"], "values": [999]}]
+    assert found["numbers as text"]["types"] == {"speed": "number"}
+    assert found["constant"]["roles"] == {"league": "ignore"}
+    assert [g["columns"] for g in found["blanks"]["groups"]] == [["round", "pick"]]
+
+    again = messy.suggest_cleaning("t")
+    messy.types("t", accept_blanks=True, **found["numbers as text"]["types"])
+    messy.roles("t", league="ignore")
+    messy.steps("t", [s for f in again["found"] for s in f.get("steps", [])])
+    assert [f["kind"] for f in messy.suggest_cleaning("t")["found"]] == ["blanks"]
+    df = messy.frame("t")
+    assert df.height == 60 and df["height"].max() == 79
+    assert set(df["college"]) == {"Ohio State", "Rome"} and set(df["position"]) == {"WR", "CB", None}
+
+
+def test_codes_and_ordinary_numbers_are_left_alone(tmp_path):
+    rows = range(200)
+    pl.DataFrame(
+        {
+            "zip": [f"{i:05d}" for i in rows],
+            "score": [i % 100 for i in rows],  # 99 is only the highest score
+            "city": [["Oslo", "Rome"][i % 2] for i in rows],
+        }
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "t.csv")
+    p.types("t", zip="text")
+    assert p.suggest_cleaning("t")["found"] == []
+
+
+def test_the_target_is_not_offered_and_locked_rows_stay_out(messy):
+    result = messy.suggest_cleaning("t")
+    assert result["target"] == "made" and all("made" not in f["columns"] for f in result["found"])
+    messy.split("t")
+    assert messy.suggest_cleaning("t")["rows"] == messy.frame("t").height < 62
+    # The split no longer describes the table, so its rows do not hide what the step made.
+    messy.steps("t", [{"op": "derive", "name": "twice", "formula": "pick * 2"}])
+    assert messy.preview_step("t", {"op": "fill", "columns": ["twice"], "value": 0})["rows_before"] == 62
+
+
+@pytest.mark.parametrize(
+    ("step", "column", "wanted"),
+    [
+        ({"op": "fill", "columns": ["round"], "value": "0"}, "round", 0),
+        ({"op": "blank", "columns": ["height"], "above": 80.5}, "height", None),
+        ({"op": "blank", "columns": ["born"], "below": "2000-01-05"}, "born", None),
+        ({"op": "tidy", "columns": ["college"], "case": "title"}, "college", "Ohio State"),
+    ],
+)
+def test_value_steps_keep_the_type_and_match_their_preview(messy, step, column, wanted):
+    before, seen = messy.frame("t"), messy.preview_step("t", step)
+    assert messy.frame("t").equals(before)
+    messy.steps("t", [step])
+    after = messy.frame("t")
+    assert after.schema == before.schema
+    changed = before[column].ne_missing(after[column])
+    assert seen["changed"] == [{"column": column, "rows": changed.sum()}] and changed.sum() > 0
+    assert after[column].filter(changed).unique().to_list() == [wanted]
+
+
+def test_previews_of_removed_rows_and_new_columns(messy):
+    gone = messy.preview_step("t", {"op": "drop_missing", "columns": ["pick"]})
+    assert (gone["rows_before"], gone["rows_after"]) == (62, 46)
+    assert all(e["pick"] is None for e in gone["examples"])
+    made = messy.preview_step("t", {"op": "derive", "name": "ratio", "formula": "id / (id - 1)"})
+    # 1 / 0 has no answer. It is a blank, not an endless number that breaks averages and models.
+    assert made["changed"] == [{"column": "ratio", "rows": 60}] and "before" not in made
+
+
+@pytest.mark.parametrize(
+    ("step", "words"),
+    [
+        ({"op": "fill", "columns": ["round"], "value": "none"}, "'none' does not fit in 'round'"),
+        ({"op": "fill", "columns": ["round"]}, "needs the value"),
+        ({"op": "fill", "columns": ["nope"], "value": 1}, "No column named nope"),
+        ({"op": "fill", "columns": ["made"], "value": "no"}, "uses the target"),
+        ({"op": "blank", "columns": ["round"]}, "what to turn into blanks"),
+        ({"op": "blank", "columns": ["college"], "above": 3}, "no lowest or highest"),
+        ({"op": "tidy", "columns": ["round"]}, "does not hold text"),
+        ({"op": "tidy", "columns": ["college"], "case": "Big"}, "case must be one of"),
+        ({"op": "drop_missing", "columns": []}, "needs: columns"),
+        ({"op": "drop_missing", "columns": "pick"}, "list of column names"),
+    ],
+)
+def test_wrong_steps_are_refused_in_words(messy, step, words):
+    for attempt in (lambda: messy.preview_step("t", step), lambda: messy.steps("t", [step])):
+        with pytest.raises(PipelineError, match=words):
+            attempt()
+
+
+def test_a_model_repeats_the_fixes_on_new_rows(messy, tmp_path):
+    """A step on several columns must not ask new rows for the ones the model does not use."""
+    messy.steps(
+        "t",
+        [
+            {"op": "fill", "columns": ["round", "pick"], "value": 0},
+            {"op": "blank", "columns": ["height"], "values": [999]},
+            {"op": "tidy", "columns": ["college", "position"], "case": "lower"},
+            {"op": "drop_missing", "columns": ["height"]},
+        ],
+    )
+    messy.split("t")
+    run = messy.train("logistic", features=["round", "height", "college"])
+    assert set(run["spec"]["inputs"]) == {"round", "height", "college"}
+    assert run["spec"]["steps"][0]["columns"] == ["round"]
+    new = pl.DataFrame({"round": [None, 0], "height": [999, None], "college": ["OHIO  state", "ohio state"]})
+    new.write_csv(tmp_path / "new.csv")
+    messy.predict(run, tmp_path / "new.csv", tmp_path / "out.csv", output="probability")
+    chance = pl.read_csv(tmp_path / "out.csv")
+    assert chance.height == 2 and chance.row(0)[-1] == pytest.approx(chance.row(1)[-1])
+
+
+def test_a_column_may_have_the_name_of_a_function():
+    assert formula_columns("round(round / 2) + log(x)") == {"round", "x"}
+
+
+def test_the_preparation_kept_with_a_table_is_used_by_new_runs(messy):
+    messy.split("t")
+    assert messy.prep("t", {"outliers": "iqr", "scale": True, "columns": {"height": {"bins": 3}}}) == {
+        "outliers": "iqr",
+        "columns": {"height": {"bins": 3}},
+    }
+    run = messy.train("logistic", features=["round", "height"])
+    assert run["spec"]["prep"]["outliers"] == "iqr" and run["spec"]["prep"]["columns"]["height"]["bins"] == 3
+    assert any("preparation saved" in n for n in run["notes"])
+    # Settings for a column that is no input do not matter, and a run may bring its own.
+    assert messy.train("logistic", features=["round"])["spec"]["prep"]["columns"] == {}
+    assert messy.train("logistic", features=["round"], prep={})["spec"]["prep"]["outliers"] == "keep"
+    with pytest.raises(PipelineError, match="No column named 'nope'"):
+        messy.prep("t", {"columns": {"nope": {"bins": 3}}})
+    assert messy.prep("t", "auto")["select"] == "auto" and messy.prep("t", None) == {}
+    assert "prep" not in messy.store.table_entry("t")
+
+
+def test_a_forecast_keeps_only_the_columns_it_needs():
+    steps = [
+        {"op": "fill", "columns": ["sales", "price"], "value": 0},
+        {"op": "drop_missing", "columns": ["shop"]},
+        {"op": "tidy", "columns": ["note"]},
+    ]
+    types = {"day": "date", "sales": "number", "price": "number", "shop": "category", "note": "text"}
+    inputs, kept = history_plan(steps, {"day", "sales"}, types)
+    assert set(inputs) == {"day", "sales", "shop"}
+    assert kept == [{"op": "fill", "columns": ["sales"], "value": 0}, steps[1]]
