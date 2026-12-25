@@ -12,8 +12,9 @@ import math
 import os
 import sys
 import time
+from collections import deque
 from collections.abc import Iterator
-from concurrent.futures import BrokenExecutor
+from concurrent.futures import FIRST_COMPLETED, BrokenExecutor, wait
 from pathlib import Path
 
 import polars as pl
@@ -57,27 +58,26 @@ def run_folds(
 
     inner = max(1, cores // workers)
     limits = dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS"), str(inner))
-    pool, jobs, done = ProcessPoolExecutor(workers, env=limits), [], 0
+    slim = [{**spec, "threads": min(inner, spec["threads"])} for spec in specs]
+    start = (str(path), df.columns, slim, folds)
+    pool, done = ProcessPoolExecutor(workers, env=limits, initializer=_begin, initargs=start), 0
+    # Each worker gets its next fold when it has finished one. With a queue of waiting folds, closing the pool
+    # early could hang on Windows: it waits until the queue is written, and nobody reads it any more.
+    waiting, running, ready = deque(range(1, len(todo))), {}, {}
     try:
-        jobs = [
-            pool.submit(
-                _in_worker,
-                str(path),
-                df.columns,
-                {**spec, "threads": min(inner, spec["threads"])},
-                number,
-                folds,
-            )
-            for spec, number in left
-        ]
-        jobs.reverse()
-        while jobs:  # a finished result is let go of as soon as it is used
-            result, seconds = jobs.pop().result()
+        for place in range(1, len(todo)):
+            while place not in ready:
+                while waiting and len(running) < workers:
+                    following = waiting.popleft()
+                    running[pool.submit(_in_worker, *divmod(following, folds))] = following
+                for job in wait(running, return_when=FIRST_COMPLETED).done:
+                    ready[running.pop(job)] = job
+            result, seconds = ready.pop(place).result()
             took.append(seconds)
             done += 1
             yield result
     except BrokenExecutor:  # the system stopped a worker, most likely because memory ran out
-        jobs.clear()
+        ready.clear()
     finally:
         pool.shutdown(wait=True, kill_workers=True)
     for spec, number in left[done:]:  # one at a time needs the least memory
@@ -116,16 +116,18 @@ def _on_gpu(spec: dict) -> bool:
 
 # ---- in a worker
 
-_rows: dict[str, pl.DataFrame] = {}
+_given: dict = {}
 _learned: dict[int, list[dict]] = {}  # the preparation of a fold is the same for every trial
 
 
-def _in_worker(path: str, columns: list[str], spec: dict, number: int, folds: int) -> tuple[dict, float]:
-    if path not in _rows:
-        _rows[path] = pl.read_parquet(path, columns=columns, glob=False)
+def _begin(path: str, columns: list[str], specs: list[dict], folds: int) -> None:
+    _given.update(rows=pl.read_parquet(path, columns=columns, glob=False), specs=specs, folds=folds)
+
+
+def _in_worker(trial: int, number: int) -> tuple[dict, float]:
     took: list[float] = []
-    found = _fit(_rows[path], spec, number, _learned.get(number), took)
+    found = _fit(_given["rows"], _given["specs"][trial], number, _learned.get(number), took)
     _learned[number] = found["prep"]
-    if number < folds - 1:  # only the last fold is explained, and a forest is large to send
+    if number < _given["folds"] - 1:  # only the last fold is explained, and a forest is large to send
         found["fitted"] = None
     return found, took[0]
