@@ -6,9 +6,7 @@ import warnings
 
 import numpy as np
 import polars as pl
-from scipy import stats as st
-from scipy.cluster import hierarchy
-from scipy.spatial.distance import pdist, squareform
+import scipy  # its parts load when they are first used
 
 from . import portable as core
 from .data import names_rows
@@ -103,7 +101,7 @@ def _pairs(lf: pl.LazyFrame, columns: list[str], method: str, total: int) -> dic
         values, rows = values[~empty][:, ~empty], rows[~empty][:, ~empty]
     if len(columns) < 2:
         raise PipelineError("A clustermap needs at least two columns with different values.")
-    order, tree = _tree(squareform(_distance(values), checks=False))
+    order, tree = _tree(scipy.spatial.distance.squareform(_distance(values), checks=False))
     pairs = [
         {"first": columns[i], "second": columns[j], "value": _plain(values[i, j]), "rows": int(rows[i, j])}
         for i in range(len(columns))
@@ -134,7 +132,7 @@ def associations(df: pl.DataFrame, method: str) -> tuple[np.ndarray, np.ndarray]
         values = core._as_float(df[c]) if number else words(df[c]).rank("dense").cast(pl.Float64).to_numpy()
         values = np.where(np.isfinite(values), values, np.nan)
         full = not np.isnan(values).any()
-        ranks = st.rankdata(values) if number and full and method != "pearson" else None
+        ranks = scipy.stats.rankdata(values) if number and full and method != "pearson" else None
         data.append((values, number, full, ranks))
     size = len(data)
     out, rows = np.full((size, size), np.nan), np.zeros((size, size), dtype=int)
@@ -150,8 +148,8 @@ def associations(df: pl.DataFrame, method: str) -> tuple[np.ndarray, np.ndarray]
             if not complete:
                 a, b, a_ranks, b_ranks = a[keep], b[keep], None, None
             if method != "pearson":
-                a = a_ranks if a_ranks is not None else st.rankdata(a) if a_number else a
-                b = b_ranks if b_ranks is not None else st.rankdata(b) if b_number else b
+                a = a_ranks if a_ranks is not None else scipy.stats.rankdata(a) if a_number else a
+                b = b_ranks if b_ranks is not None else scipy.stats.rankdata(b) if b_number else b
             if a_number and b_number:
                 value = _correlation(a, b)
                 value = abs(value) if method == "strength" else value
@@ -190,7 +188,7 @@ def _labels(a: np.ndarray, b: np.ndarray) -> float:
     if min(k, m) < 2 or max(k, m) > MAX_LABELS:
         return np.nan
     counts = np.bincount(a * m + b, minlength=k * m).reshape(k, m)
-    value = cramers_v(st.chi2_contingency(counts, correction=False).statistic, counts)
+    value = cramers_v(scipy.stats.chi2_contingency(counts, correction=False).statistic, counts)
     return np.nan if value is None else min(value, 1.0)
 
 
@@ -198,8 +196,10 @@ def linked(df: pl.DataFrame, limit: float = LINKED) -> list[list[str]]:
     """Groups of columns that largely say the same thing: on average, related at least as strongly as `limit`."""
     if df.width < 2:
         return []
-    distance = squareform(_distance(associations(df, "strength")[0]), checks=False)
-    group = hierarchy.fcluster(hierarchy.linkage(distance, "average"), 1 - limit, "distance")
+    distance = scipy.spatial.distance.squareform(_distance(associations(df, "strength")[0]), checks=False)
+    group = scipy.cluster.hierarchy.fcluster(
+        scipy.cluster.hierarchy.linkage(distance, "average"), 1 - limit, "distance"
+    )
     found = [[c for c, g in zip(df.columns, group, strict=True) if g == k] for k in np.unique(group)]
     return [names for names in found if len(names) > 1]
 
@@ -237,7 +237,7 @@ def _groups(lf: pl.LazyFrame, columns: list[str], by: str) -> dict:
         grouped = grouped.head(MAX_GROUPS)
     averages = grouped.select(columns).to_numpy().astype(float)
     values = (averages - mean) / sd
-    order, tree = _tree(pdist(np.nan_to_num(values)))
+    order, tree = _tree(scipy.spatial.distance.pdist(np.nan_to_num(values)))
     across, column_tree = _tree_of_columns(values)
     names, sizes = grouped["__group"].to_list(), grouped["__rows"].to_list()
     return {
@@ -269,8 +269,8 @@ def _tree(distance: np.ndarray) -> tuple[list[int], list[dict]]:
     """
     if not len(distance):
         return [0], []
-    links = hierarchy.linkage(np.maximum(distance, 0), "average", optimal_ordering=True)
-    drawn, top = hierarchy.dendrogram(links, no_plot=True), links[-1, 2] or 1.0
+    links = scipy.cluster.hierarchy.linkage(np.maximum(distance, 0), "average", optimal_ordering=True)
+    drawn, top = scipy.cluster.hierarchy.dendrogram(links, no_plot=True), links[-1, 2] or 1.0
     lines = [
         {"at": [(p - 5) / 10 for p in at], "height": [h / top for h in height]}
         for at, height in zip(drawn["icoord"], drawn["dcoord"], strict=True)
@@ -285,12 +285,14 @@ def _tree_of_columns(values: np.ndarray) -> tuple[list[int], list[dict]]:
         relation = np.atleast_2d(np.corrcoef(np.nan_to_num(values), rowvar=False))
     distance = 1 - np.clip(np.nan_to_num(relation), -1, 1)
     np.fill_diagonal(distance, 0)
-    return _tree((squareform(distance, checks=False)) if len(distance) > 1 else np.array([]))
+    return _tree(
+        (scipy.spatial.distance.squareform(distance, checks=False)) if len(distance) > 1 else np.array([])
+    )
 
 
 def cluster_rows(values: np.ndarray) -> dict:
     """Order and trees for a table where a row is a case and a column an input, such as SHAP values."""
-    rows, row_tree = _tree(pdist(values))
+    rows, row_tree = _tree(scipy.spatial.distance.pdist(values))
     columns, column_tree = _tree_of_columns(values)
     return {"rows": rows, "columns": columns, "row_tree": row_tree, "column_tree": column_tree}
 

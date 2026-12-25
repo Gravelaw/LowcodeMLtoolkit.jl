@@ -3,9 +3,10 @@
 import numpy as np
 import polars as pl
 import pytest
+import scipy.stats
 
 import lowcodeml as lc
-from lowcodeml import PipelineError
+from lowcodeml import PipelineError, stats
 
 
 def table(tmp_path, frame: pl.DataFrame, name: str = "t") -> lc.Project:
@@ -247,3 +248,16 @@ def test_a_cut_off_log_line_is_skipped(tmp_path):
         handle.write('{"number": 2, "ti')
     p.compare_groups("t", "extra", "group", pair="person")
     assert [e["number"] for e in p.test_log()] == [1, 2]
+
+
+def test_pairs_of_groups_are_those_of_scipy():
+    rng = np.random.default_rng(0)
+    values = [rng.normal(i / 5, 1 + i, 20 + 7 * i) for i in range(4)]
+    whole = scipy.stats.tukey_hsd(*values, equal_var=False)
+    interval = whole.confidence_interval(0.95)
+    pairs = stats._games_howell(values)
+    assert [p[:2] for p in pairs] == [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+    for i, j, difference, reach, p in pairs:
+        found = [difference, difference - reach, difference + reach, p]
+        expected = [m[i, j] for m in (whole.statistic, interval.low, interval.high, whole.pvalue)]
+        assert found == pytest.approx(expected, rel=1e-12)
