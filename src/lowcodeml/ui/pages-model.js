@@ -125,7 +125,7 @@ function trainForm(app, now, info, old) {
   const first = spec && app.info.models[spec.model] ? spec.model : task === "classification" ? "logistic" : "ridge";
   const model = select(models.map(([k, m]) => [k, m.label]), first, show);
   show(first);
-  const prep = prepForm(app.info.prep, spec?.prep, usable, async () => {
+  const prep = prepForm(app.info.prep, spec?.prep ?? info.prep, usable, async () => {
     const title = "Preparation preview", shown = h("p", { role: "status" }, "Looking at the training rows…"), { box } = dialog(title, h("div", { class: "form" }, shown));
     try {
       const seen = await app.run("preview_prep", { model: model.value, prep: prep.read(), features: features.chosen, seed: Number(seed.value), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }, title, { always: true });

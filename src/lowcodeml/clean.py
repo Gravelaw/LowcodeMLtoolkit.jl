@@ -1,0 +1,296 @@
+"""What may need cleaning in a table, with a ready step for each finding, and what a step would change.
+
+Nothing here changes a table. Fixes are ordinary table steps, so they work on each row alone and can be
+taken back. What must be learned from many rows, such as an average to fill in, belongs to the preparation.
+"""
+
+from __future__ import annotations
+
+import polars as pl
+
+from . import data as tables
+from . import portable as core
+from .portable import ROW, PipelineError
+from .profile import describe
+from .project import Store
+
+# Words and numbers that people type when they do not know a value. The import already blanks "NA" and "null".
+UNKNOWN_WORDS = {
+    *("unknown", "not known", "not available", "not applicable", "missing", "unspecified", "undefined"),
+    *("tbd", "tba", "n.a.", "n.a", "nil", "blank", "(blank)", "(missing)", "--", "---", ".", "..", "??"),
+    *("#value!", "#ref!", "#div/0!", "#name?", "#num!"),
+}
+UNKNOWN_NUMBERS = [s * n for n in (99, 999, 9999, 99999, 999999) for s in (-1, 1)]
+MANY_VALUES = 50_000  # a text column with more different values than this is not searched for spellings
+MOST_SPELLINGS = 200
+EXAMPLES = 6
+
+
+def _rows(store: Store, table: str) -> tuple[pl.LazyFrame, str]:
+    """The rows to look at. Locked test rows stay out; an outdated split no longer describes the table."""
+    from .training import get_split
+
+    active = store.manifest().get("active_split")
+    stale = bool(active) and active["table"] == table and get_split(store)["stale"]
+    lf, scope = tables.scoped_scan(store, table, "all" if stale else "auto")
+    return lf, scope["note"]
+
+
+def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -> dict:
+    """Look through a table for what usually needs cleaning. Every finding says what was seen. A finding with
+    `steps`, `types` or `roles` can be fixed with exactly those; the others need a choice."""
+    lf, note = _rows(store, table)
+    schema = lf.collect_schema()
+    names = [c for c in schema if c != ROW]
+    entry, imported = store.table_entry(table), tables.table_types(store, table)
+    roles, task = entry["roles"], store.manifest()["task"]
+    target = next((c for c, r in roles.items() if r == "target"), None)
+    fixed = target if task != "forecasting" else None  # table steps may not change this column
+    total = lf.select(pl.len()).collect().item()
+    found: list[dict] = []
+    blanks: dict[tuple[int, int], list[str]] = {}
+
+    progress("Looking for repeated rows", 0.0)
+    # A checksum per row keeps memory low, because the whole table is never held at once.
+    checksums = lf.select(pl.struct(names).hash().alias("h")).collect(engine="streaming")["h"]
+    if repeated := total - checksums.n_unique():
+        found.append(
+            {
+                "kind": "repeated rows",
+                "columns": [],
+                "rows": repeated,
+                "text": f"{repeated:,} rows are exact copies of another row",
+                "why": "Copies count twice in every total, and a model may be tested on rows it has seen.",
+                "steps": [{"op": "dedupe"}],
+            }
+        )
+    del checksums
+    for number, name in enumerate(names):
+        progress(f"Looking at {name}", (number + 1) / (len(names) + 1))
+        column = lf.select(name, ROW).collect()
+        missing = column[name].is_null()
+        count = int(missing.sum())
+        if count == total:
+            if task != "analysis" and roles.get(name) not in ("ignore", "target"):
+                found.append(_leave_out(name, "empty", total, f"{name} is empty"))
+            continue
+        if count:  # columns that are blank in the same rows belong together
+            place = int(column.filter(missing)[ROW].sum())
+            blanks.setdefault((count, place), []).append(name)
+        values = column[name].drop_nulls()
+        if not count and task != "analysis" and not roles.get(name) and values.n_unique() == 1:
+            text = f"{name} has the same value in every row"
+            found.append(_leave_out(name, "constant", total, text))
+            continue
+        if name == fixed:
+            continue
+        if values.dtype == pl.String:
+            found += _in_text(name, values, imported.get(name))
+        elif values.dtype.is_numeric():
+            found += _in_numbers(name, values)
+    if blanks:
+        groups = [
+            {"columns": columns, "rows": count, "share": count / total}
+            for (count, _), columns in sorted(blanks.items(), key=lambda b: -b[0][0])
+        ]
+        found.append(
+            {
+                "kind": "blanks",
+                "columns": [c for g in groups for c in g["columns"]],
+                "groups": groups,
+                "text": f"{sum(len(g['columns']) for g in groups):,} column(s) have blanks",
+                "why": "A blank can mean something, such as 'has not happened'. Decide per column. Models fill "
+                "blanks by themselves, from the rows they learn from.",
+            }
+        )
+    kinds = {c: _kind(schema[c]) for c in names}
+    return {"table": table, "rows": total, "note": note, "kinds": kinds, "target": fixed, "found": found}
+
+
+def _kind(dtype: pl.DataType) -> str:
+    if dtype == pl.Boolean:
+        return "yes/no"
+    return "number" if dtype.is_numeric() else "date" if dtype.is_temporal() else "text"
+
+
+def kinds(store: Store, table: str) -> dict[str, str]:
+    """Whether each column holds numbers, dates, text or yes/no, after the table steps."""
+    schema = _rows(store, table)[0].collect_schema()
+    return {c: _kind(schema[c]) for c in schema if c != ROW}
+
+
+def _leave_out(name: str, kind: str, rows: int, text: str) -> dict:
+    return {
+        "kind": kind,
+        "columns": [name],
+        "rows": rows,
+        "text": text,
+        "why": "A model cannot learn anything from it.",
+        "roles": {name: "ignore"},
+    }
+
+
+def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
+    counts = values.alias("value").value_counts(sort=True, name="rows")
+    if counts.height > MANY_VALUES:
+        return []
+    counts = counts.with_columns(
+        pl.col("value").str.strip_chars().str.replace_all(r"\s+", " ").str.to_lowercase().alias("same")
+    )
+    found = []
+    unknown = counts.filter(pl.col("same").is_in(list(UNKNOWN_WORDS)))
+    if unknown.height and unknown.height < counts.height:
+        rows, words = int(unknown["rows"].sum()), unknown["value"].to_list()
+        found.append(
+            {
+                "kind": "unknown",
+                "columns": [name],
+                "rows": rows,
+                "text": f"{name} says {_quoted(words)} in {rows:,} rows",
+                "why": "As a blank, it counts as missing instead of as an answer.",
+                "steps": [{"op": "blank", "columns": [name], "values": words}],
+            }
+        )
+    known = counts.filter(~pl.col("same").is_in(list(UNKNOWN_WORDS)))
+    if kind in ("text", "category") and (wrong := _nearly_numbers(known)):
+        found.append(
+            {
+                "kind": "numbers as text",
+                "columns": [name],
+                "rows": wrong["rows"],
+                "text": f"{name} holds numbers, except in {wrong['rows']:,} rows, such as {_quoted(wrong['examples'])}",
+                "why": "As text it has no average and cannot be compared. Those rows become blanks.",
+                "types": {name: wrong["type"]},
+            }
+        )
+        return found
+    # The most common spelling wins; ties go to the first in the alphabet, so the answer never varies.
+    known = known.sort(["rows", "value"], descending=[True, False]).with_columns(
+        pl.col("value").str.strip_chars().str.replace_all(r"\s+", " ").first().over("same").alias("best")
+    )
+    odd = known.filter(pl.col("value") != pl.col("best"))
+    if odd.height:
+        rows = int(odd["rows"].sum())
+        pairs = dict(zip(odd["value"].to_list(), odd["best"].to_list(), strict=True))
+        old, new = next(iter(pairs.items()))
+        few = odd.height <= MOST_SPELLINGS
+        found.append(
+            {
+                "kind": "spelling",
+                "columns": [name],
+                "rows": rows,
+                "text": f'{name} spells the same value in different ways, such as "{old}" and "{new}"',
+                "why": f"They count as different values now. This changes {rows:,} rows"
+                + (" to the most common spelling." if few else " to small letters."),
+                "steps": [
+                    {"op": "replace", "column": name, "values": pairs}
+                    if few
+                    else {"op": "tidy", "columns": [name], "case": "lower"}
+                ],
+            }
+        )
+    return found
+
+
+def _nearly_numbers(counts: pl.DataFrame) -> dict | None:
+    """A text column where a few entries keep it from being a number. Codes such as 007 stay text."""
+    if not counts.height or counts["value"].str.contains(r"^\s*0\d").any():
+        return None
+    plain = counts.select(
+        "value",
+        "rows",
+        pl.col("value").cast(pl.Float64, strict=False).is_finite().fill_null(False).alias("number"),
+        core._plain_number(pl.col("value"), comma=False)
+        .cast(pl.Float64, strict=False)
+        .is_not_null()
+        .alias("amount"),
+    )
+    total = int(plain["rows"].sum())
+    for kind in ("number", "amount"):
+        wrong = plain.filter(~pl.col(kind))
+        rows = int(wrong["rows"].sum())
+        if 0 < rows <= 0.1 * total and total - rows >= 10:
+            return {"type": kind, "rows": rows, "examples": wrong["value"].to_list()}
+    return None
+
+
+def _in_numbers(name: str, values: pl.Series) -> list[dict]:
+    """A number such as 999 that stands far from all others and occurs more than once."""
+    ends = {values.min(), values.max()} & set(UNKNOWN_NUMBERS)
+    found = []
+    for odd in sorted(ends):
+        rest = values.filter(values != odd)
+        rows = values.len() - rest.len()
+        if rest.len() < 10 or rows < 2:
+            continue
+        low, high = float(rest.min()), float(rest.max())
+        gap = low - odd if odd < low else odd - high
+        if gap <= max(high - low, 1):
+            continue
+        shown = int(odd) if float(odd).is_integer() else odd
+        found.append(
+            {
+                "kind": "unknown",
+                "columns": [name],
+                "rows": rows,
+                "text": f"{name} is {shown} in {rows:,} rows, while all others are {low:g} to {high:g}",
+                "why": "Such a number often means 'not known', and it pulls the average away.",
+                "steps": [{"op": "blank", "columns": [name], "values": [shown]}],
+            }
+        )
+    return found
+
+
+def _quoted(words: list[str], most: int = 3) -> str:
+    more = len(words) - most
+    return ", ".join(f'"{w}"' for w in words[:most]) + (f" and {more:,} more" if more > 0 else "")
+
+
+def preview_step(store: Store, table: str, step: dict) -> dict:
+    """What one more step would do: rows before and after, changed values, and a few examples. Nothing is
+    saved."""
+    entry = store.table_entry(table)
+    tables.check_steps([*entry["steps"], step], entry["roles"], store.manifest()["task"])
+    if step.get("op") == "python":
+        raise PipelineError("A step in Python can only be saved, not previewed.")
+    lf, note = _rows(store, table)
+    names = [c for c in lf.collect_schema() if c != ROW]
+    reads = core.step_columns(step) if step.get("op") in core.STEPS else set()
+    used = [c for c in names if c in reads or c == step.get("name")]
+    # An unknown column gets its message from the step itself.
+    before = lf.select(ROW, *(used if reads or step.get("op") != "dedupe" else names)).collect()
+    try:
+        after, _ = core.apply_steps(before, [step])
+    except PipelineError as error:
+        raise PipelineError(str(error).removeprefix("Step 1: "), error.code, error.details) from error
+    out = {"note": note, "rows_before": before.height, "rows_after": after.height, "changed": []}
+    if step["op"] in core.ROW_REMOVING:
+        gone = before.select(ROW).join(after.select(ROW), on=ROW, how="anti")[ROW].sort().head(EXAMPLES)
+        shown = [*used, *(c for c in names if c not in used)][:8]
+        examples = lf.filter(pl.col(ROW).is_in(gone.implode())).select(shown).collect()
+        return out | {"examples": tables.json_rows(examples), "examples_are": "rows that go"}
+    main, most, places = None, 0, None
+    for name in [step["name"]] if step["op"] == "derive" else [step.get("column"), *step.get("columns", [])]:
+        if name is None:
+            continue
+        if name not in before.columns:  # a new column: every row that gets a value
+            differs = after[name].is_not_null()
+        elif before.schema[name] == after.schema[name]:
+            differs = before[name].ne_missing(after[name])
+        else:
+            differs = before[name].cast(pl.String).ne_missing(after[name].cast(pl.String))
+        rows = int(differs.sum())
+        out["changed"].append({"column": name, "rows": rows})
+        if main is None or rows > most:
+            main, most, places = name, rows, differs
+    here = after.filter(places).select(*[c for c in used if c != main][:5], pl.col(main).alias("after"))
+    if main in before.columns:
+        here = here.with_columns(before.filter(places)[main].alias("before"))
+    different = here.unique(maintain_order=True).head(EXAMPLES)
+    order = [c for c in different.columns if c not in ("before", "after")]
+    order += [c for c in ("before", "after") if c in different.columns]
+    pictures = {"after": describe(after[main])}
+    if main in before.columns:
+        pictures["before"] = describe(before[main])
+    examples = tables.json_rows(different.select(order))
+    return out | {"examples": examples, "examples_are": "values that change", "column": main, **pictures}

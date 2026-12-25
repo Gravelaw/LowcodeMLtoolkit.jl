@@ -37,8 +37,9 @@ def _value(text: str) -> Any:
         return text
 
 
-def _prep(args: argparse.Namespace) -> dict:
-    """`--prep bins=5` for every column, `--prep age:bins=5` for one, on top of `--auto-prep`."""
+def _prep(args: argparse.Namespace) -> dict | None:
+    """`--prep bins=5` for every column, `--prep age:bins=5` for one, on top of `--auto-prep`. None of them:
+    the settings kept with the table."""
     prep: dict = dict(AUTO_PREP) if args.auto_prep else {}
     for key, text in args.prep:
         column, colon, name = key.rpartition(":")
@@ -46,7 +47,7 @@ def _prep(args: argparse.Namespace) -> dict:
             prep.setdefault("columns", {}).setdefault(column, {})[name] = _value(text)
         else:
             prep[name] = _value(text)
-    return prep
+    return prep or None
 
 
 def _pair(text: str) -> tuple[str, str]:
@@ -119,6 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
     p.add_argument("file", nargs="?")
+
+    p = command("clean", "Show what may need cleaning, with a ready step for each finding")
+    p.add_argument("table")
 
     p = command("profile", "Describe every column and warn about leakage")
     p.add_argument("table")
@@ -435,6 +439,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.delete or wanted:
             return project.free_space(wanted, args.accept_losses), 0
         return project.disk_space(), 0
+    if name == "clean":
+        return project.suggest_cleaning(args.table), 0
     if name == "profile":
         return project.profile(args.table, scoring_table=args.scoring_table), 0
     if name == "split":

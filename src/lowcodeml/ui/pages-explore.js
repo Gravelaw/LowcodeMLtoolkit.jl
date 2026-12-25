@@ -1,5 +1,6 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
 import { button, checks, copyTable, copyText, facts, field, fold, form, h, input, list, notice, num, pText, pct, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
+import { cleanDialog } from "./pages-clean.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, chart, heatmap, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
 import { patternForm } from "./pages-patterns.js";
@@ -32,6 +33,7 @@ export async function explorePage(app) {
     body: split([
       names.length > 1 && field("Table", select(names, name, (n) => app.go("explore", { q, table: n }))),
       h("fieldset", { "aria-label": "Question" }, radio), h("hr"), QUESTIONS[q][1](context),
+      h("hr"), h("p", null, h("small", null, "Blanks, odd values or mixed spellings? "), button("Clean this table…", () => cleanDialog(app, name), "text")),
     ], [holder, log]),
   };
 }

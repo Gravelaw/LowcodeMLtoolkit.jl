@@ -120,7 +120,21 @@ p.steps(
 )
 ```
 
+| Step | What it does |
+| --- | --- |
+| `filter`, `derive` | keeps rows, or makes a column, by a formula. A result such as 1 / 0 is a blank. |
+| `replace`, `tidy` | swaps values; removes extra spaces and, with `case`, makes letters `lower`, `upper` or `title` |
+| `fill` | puts a fixed `value` where `columns` are blank |
+| `blank` | turns `values`, or everything `below` or `above` a limit, into blanks |
+| `drop_missing`, `dedupe` | removes rows with a blank in `columns`; removes repeated rows |
+
 Write a column name with spaces as `[Total due]`.
+
+**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `lowcodeml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Each finding brings a ready step. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
+
+**Without a formula.** In the browser, open the Data page and press "Clean this table…". It lists what was found, and has a form for every common fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save. Every fix is a step in the panel on the left, where you can remove it again. The file itself never changes.
+
+Filling with an average, scaling (standardizing) and encoding are not steps, because they learn from many rows. They are under "4 Prepare for models" on the same page, and learn from the training rows only.
 
 **Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. Removing a table keeps its files, because runs may need them. On the Data page, *Disk space* lists what no table uses any more.
 
@@ -194,6 +208,8 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `numeric_missing`, `missing_flag`, `scale`, `max_categories`, `max_words` | | filling, marking, scaling, and how many labels and words to keep |
 
 `outliers`, `transform`, `bins`, `categories`, `text` and `numeric_missing` can differ per column. A free text column needs the role `feature`. On the command line: `lowcodeml prepare logistic --auto-prep`, then `lowcodeml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+
+**Keep the preparation with the table.** `p.prep("passengers", "auto")` stores the settings, and every new run that brings none of its own uses them. In the browser: Data page, "4 Prepare for models". `p.prep("passengers", None)` goes back to the standard ones, and `prep={}` uses the standard ones for one run.
 
 Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the other new settings need a target.
 

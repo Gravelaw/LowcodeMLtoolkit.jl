@@ -371,6 +371,7 @@ def _table(store: Store, name: str) -> dict:
         "types": data.table_types(store, name),
         "roles": entry["roles"],
         "steps": entry["steps"],
+        "prep": entry.get("prep", {}),
         "derived": data.derived_columns(store, name),
         "outdated": sql.outdated(store, name),
     }

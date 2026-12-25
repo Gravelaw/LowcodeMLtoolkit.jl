@@ -90,10 +90,18 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         assert (await call("list_files", folder="shared"))["entries"][0]["name"] == "people.csv"
         await load(call)
         assert (await call("profile_table", project="demo", table="people"))["target"] == "left"
+        found = await call("suggest_cleaning", project="demo", table="people")
+        assert [f["columns"] for f in found["found"]] == [["age"]]
+        fill = {"op": "fill", "columns": ["age"], "value": 0}
+        seen = await call("preview_table_step", project="demo", table="people", step=fill)
+        assert seen["changed"][0]["rows"] == found["found"][0]["groups"][0]["rows"]
+        kept = await call("set_preparation", project="demo", table="people", prep={"outliers": "iqr"})
+        assert kept["prep"] == {"outliers": "iqr"}
         split = await call("split_data", project="demo", table="people")
         assert split["rows"]["test"] == 80
         first = await call("train_model", project="demo", model="logistic")
         assert first["summary"]["roc_auc"]["mean"] > 0.6
+        assert first["settings"]["prep"]["outliers"] == "iqr"
         assert "curves" not in first
         grid = {"max_depth": [2, 3]}
         second = await call(
