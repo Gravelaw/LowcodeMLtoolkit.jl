@@ -15,6 +15,7 @@ from typing import Any
 
 from . import Project, __version__
 from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
+from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store
 
 EXIT = {
@@ -131,10 +132,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("split", "Set test rows aside and make validation folds")
     p.add_argument("table")
     p.add_argument("--strategy", choices=STRATEGIES)
-    p.add_argument("--folds", type=int, default=5)
+    p.add_argument("--folds", type=int, help="folds, or windows of a forecast (default: 5, or what fits)")
     p.add_argument("--test-size", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--positive", help="with two classes: the one to predict the probability of")
+    group = p.add_argument_group("forecasting projects")
+    group.add_argument("--horizon", type=int, help="how many periods to forecast")
+    group.add_argument("--every", choices=EVERY, help="length of a period (default: found from the dates)")
+    group.add_argument("--combine", choices=COMBINE, help="how to join several rows of one period")
+    group.add_argument("--gaps", choices=["missing", "zero"], default="missing", help="periods without rows")
+    group.add_argument(
+        "--season", type=int, help="periods in a season; 1 for none (default: from the period)"
+    )
 
     p = command("prepare", "Show what preparation settings would do to each column, without training")
     p.add_argument("model", choices=[m for m in MODELS if m != "baseline"])
@@ -145,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--feature", action="append", default=None, dest="features")
 
     p = command("train", "Train a model, or search a grid with --grid")
-    p.add_argument("model", choices=MODELS)
+    p.add_argument("model", choices=list(dict.fromkeys([*MODELS, *FORECASTERS])))
     p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
     p.add_argument("--grid", action="append", default=[], type=_pair, metavar="name=v1,v2")
     p.add_argument(
@@ -195,6 +204,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table", help="table with the row (default: the one the run learned from)")
     p.add_argument("--class", dest="outcome", help="class to explain, with three or more classes")
     p.add_argument("--out", help="write the SHAP values of all rows to this .csv or .parquet file")
+    p = command("backtest", "Show what a forecasting run said for each window beside what happened")
+    p.add_argument("run")
+    p.add_argument("--series")
+    p = command("pattern", "Show the trend, season and autocorrelation of a number over time")
+    p.add_argument("table")
+    p.add_argument("value")
+    p.add_argument("time")
+    p.add_argument("--group", help="column that names the series")
+    p.add_argument("--series", help="one series (default: all together)")
+    p.add_argument("--every", choices=EVERY)
+    p.add_argument("--combine", choices=COMBINE, default="sum")
+    p.add_argument("--gaps", choices=["missing", "zero"], default="missing")
+    p.add_argument("--where")
     p = command("importance", "Show what a run relies on, measured in several ways")
     p.add_argument("run")
     p = command("effect", "Show how the average prediction changes with one column")
@@ -243,7 +265,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("contract", "Print a starting data contract for a table")
     p.add_argument("table")
 
-    p = command("drift", "Compare new rows with a model's training data")
+    p = command("drift", "Compare new rows with a model's training data, or check a forecaster's accuracy")
     p.add_argument("--model", required=True)
     p.add_argument("--in", dest="source", required=True)
     p.add_argument("--warn", type=float, default=0.1)
@@ -395,7 +417,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "profile":
         return project.profile(args.table, scoring_table=args.scoring_table), 0
     if name == "split":
-        options = {k: getattr(args, k) for k in ("folds", "test_size", "seed", "positive")}
+        names = ("folds", "test_size", "seed", "positive", "horizon", "every", "combine", "gaps", "season")
+        options = {k: getattr(args, k) for k in names}
         return project.split(args.table, args.strategy, **options), 0
     if name == "prepare":
         return project.preview_prep(args.model, _prep(args), features=args.features), 0
@@ -447,6 +470,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "explain":
         return project.explain_row(
             args.run, id=args.id, row=args.row, table=args.table, outcome=args.outcome
+        ), 0
+    if name == "backtest":
+        return project.backtest(args.run, args.series), 0
+    if name == "pattern":
+        names = ("group", "series", "every", "combine", "gaps", "where")
+        return project.time_pattern(
+            args.table, args.value, args.time, **{k: getattr(args, k) for k in names}
         ), 0
     if name == "effect":
         return project.partial_dependence(args.run, args.column, outcome=args.outcome), 0
@@ -588,6 +618,38 @@ def show(result: Any) -> str:
             for r in result["reasons"]
         ]
         return "\n".join([head, "How much the score falls when one column gets its usual value:", *lines])
+    if "windows" in result:
+        lines = [f"{result['target']}, {result['series']}" if result["names"] else result["target"]]
+        parts = [(f"window {w['window']}", w["points"]) for w in result["windows"]]
+        for title, points in [*parts, *([("test", result["test"])] if result["test"] else [])]:
+            lines.append(title)
+            lines += [
+                f"  {p['time']!s:20} forecast {short(p['predicted']):>10}  range {short(p['low'])} to {short(p['high'])}"
+                f"  actual {short(p['actual'])}"
+                for p in points
+            ]
+        return "\n".join(lines)
+    if "autocorrelation" in result:
+        lines = [result["sentence"], *(f"  {e['place']:12} {e['effect']:+.4g}" for e in result["effects"])]
+        strong = [a for a in result["autocorrelation"] if abs(a["value"]) > result["chance_limit"]]
+        strong = sorted(strong, key=lambda a: -abs(a["value"]))[:5]
+        lines += [f"  {a['lag']} periods apart: correlation {a['value']:+.2f}" for a in strong]
+        return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
+    if result.get("kind") == "forecast":
+        if "scores" not in result:
+            return f"{result['status'].upper()}: {result['message']}"
+        held = result["in_range"]
+        lines = [
+            f"{result['status'].upper()}: {result['from']} to {result['to']}",
+            f"  error {result['scores']['mase']:.3g} times the usual change; in validation {result['usual']:.3g}, at worst "
+            f"{result['worst']:.3g}",
+        ]
+        lines += (
+            [f"  {held:.0%} of the values were in the {result['range_level']:.0%} range"]
+            if held is not None
+            else []
+        )
+        return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
     if "contributions" in result:
         what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
         lines = [

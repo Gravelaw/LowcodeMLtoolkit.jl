@@ -18,7 +18,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 
 ## Rules that protect the results
 
-- **`portable.py` imports nothing from lowcodeml.** It is copied into every run and every export. A change there must keep old exports meaningful, because each run keeps its own copy.
+- **`portable.py` and `portable_forecast.py` import nothing else from lowcodeml.** They are copied into every run and every export. A change there must keep old exports meaningful, because each run keeps its own copy.
 - **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
 - **Preparation learns from training rows only.** Table steps learn nothing from the data.
 - **SQL only reads.** Every query goes through `sql._check`. Add to its lists only what cannot write a file, open one or run hidden SQL.
@@ -32,11 +32,13 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 | File | What it does |
 | --- | --- |
 | `portable.py` | types, formulas, splits, preparation, models, metrics |
+| `portable_forecast.py` | regular periods, windows, forecasting models, ranges |
 | `project.py` | the project folder, its manifest and the audit log |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
 | `sql.py` | SQL over the project's tables, and what a query may do |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `training.py` | splits, training, comparison, final evaluation |
+| `forecasting.py` | forecasting runs, their charts, trend and season, the accuracy check |
 | `patterns.py` | groups of similar rows and unusual rows, without a target |
 | `cluster.py` | clustermaps, and which columns say much the same |
 | `insight.py` | why a model gives its answers: SHAP values, importance, partial dependence |

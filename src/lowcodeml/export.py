@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import data as tables
 from . import portable as core
+from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
 from .scoring import Scorer, score_file
@@ -117,6 +118,69 @@ print(f"answers.csv: {{answers.height}} rows")
     + SCORE_AGAIN
 )
 
+FORECAST_SCRIPT = '''\
+"""Reproduce {label} (run {run}) of project "{project}" from the data files.
+
+    uv run run.py        or: pip install . && python run.py
+
+Everything the forecast does is in portable_forecast.py and portable.py. The settings are in pipeline.json.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+plan = json.loads((HERE / "pipeline.json").read_text(encoding="utf-8"))
+for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):  # before numpy is loaded
+    os.environ[name] = str(plan["spec"]["threads"])
+
+import portable as pipeline  # noqa: E402
+import portable_forecast as forecasting  # noqa: E402
+
+spec, expected = plan["spec"], plan["expected"]
+code = HERE / "steps.py"
+
+# 1. The data must be the data the run was trained on.
+train_file = HERE / "data" / plan["train"]["file"]
+if pipeline.sha256_file(train_file) != plan["train"]["sha256"]:
+    sys.exit(f"{{train_file}} is not the file this run was trained on.")
+
+# 2. Read every row, apply the chosen types and the table steps.
+rows = pipeline.scan(train_file, plan["train"]["dialect"])
+table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], spec["target"], code)
+
+# 3. Recreate the windows: the last periods are set aside for the test.
+folds = forecasting.assign_windows(table, spec["split"])
+if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), folds) != expected["split_checksum"]:
+    sys.exit("The windows differ from the original run.")
+table = table.filter(pipeline.pl.Series(folds != pipeline.TEST))
+
+# 4. Forecast every window from the periods before it, then learn from all development periods.
+tested, fitted = forecasting.cross_validate_rows(table, spec)
+problems = 0
+for metric, value in pipeline.summarize(tested["scores"]).items():
+    before = expected["validation"][metric]["mean"]
+    same = abs(value["mean"] - before) <= 1e-9 * max(1.0, abs(before))
+    problems += not same
+    print(f"{{metric:10}} {{value['mean']:.6f}}  {{'matches the run' if same else f'DIFFERS from {{before:.6f}}'}}")
+
+# 5. Forecast the periods after the end of the chosen history.
+if plan["score"]:
+    source = pipeline.scan(HERE / "data" / plan["score"]["file"], plan["score"]["dialect"])
+    predictions, _, _ = forecasting.forecast_rows(fitted, forecasting.prepare_history(source, spec, code))
+    checksum = pipeline.write_csv(predictions, HERE / "predictions.csv")
+    same = checksum == expected["predictions_sha256"]
+    print(f"predictions.csv: {{predictions.height}} rows, {{'identical to the original' if same else 'NOT identical'}}")
+    problems += not same
+
+if problems:
+    print("Byte-identical results are promised for the same package versions, operating system and processor type:")
+    print(json.dumps(expected["environment"], indent=2))
+sys.exit(1 if problems else 0)
+'''
+
 README = """\
 # {label}
 
@@ -130,7 +194,7 @@ It ends with exit code 0 only if everything matches the original run.
 | File | What it is |
 | --- | --- |
 | `run.py` | the steps, in order |
-| `portable.py` | the functions they use, exactly as they were when the run was trained |
+| {engine} | the functions they use, exactly as they were when the run was trained |
 | `pipeline.json` | types, steps, features, settings and expected results |
 | `checksums.json` | SHA-256 of every file in this folder |
 """
@@ -224,13 +288,16 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
         plan["expected"]["predictions_sha256"] = result["output_sha256"]
         (out / "predictions.csv").replace(out / "expected-predictions.csv")
 
-    shutil.copyfile(source / "portable.py", out / "portable.py")
-    if (source / "steps.py").is_file():
-        shutil.copyfile(source / "steps.py", out / "steps.py")
+    forecasts = run["task"] == "forecasting"
+    engine = ["portable.py", *([Path(pf.__file__).name] if forecasts else [])]
+    for name in (*engine, "steps.py"):
+        if name in engine or (source / name).is_file():
+            shutil.copyfile(source / name, out / name)
     write_json(out / "pipeline.json", plan)
     names = {"label": run["label"], "run": run["id"], "project": store.manifest()["name"]}
     what = "writes the same `predictions.csv`" if score_table else "checks the validation scores"
-    script = PATTERN_SCRIPT if pattern else RUN_SCRIPT
+    names["engine"] = " and ".join(f"`{name}`" for name in engine)
+    script = PATTERN_SCRIPT if pattern else FORECAST_SCRIPT if forecasts else RUN_SCRIPT
     (out / "run.py").write_text(script.format(**names), encoding="utf-8", newline="\n")
     (out / "README.md").write_text(README.format(**names, what=what), encoding="utf-8", newline="\n")
     (out / "pyproject.toml").write_text(_pyproject(run), encoding="utf-8", newline="\n")

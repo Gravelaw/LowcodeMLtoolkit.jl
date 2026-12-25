@@ -8,7 +8,7 @@ import { deployPage } from "./pages-deploy.js";
 import { reportPage } from "./pages-report.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
-const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number" };
+const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months" };
 const app = { info: null, id: null, view: null, query: {}, page: null };
 
 // ---- moving around
@@ -63,7 +63,7 @@ async function show(moveFocus = true) {
     const [info, view, runs, models, findings] = await Promise.all([get("app"), ...(id ? [home, `${home}/runs`, `${home}/models`, `${home}/findings`].map(get) : [])]);
     if (mine !== turn) return;
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
-    const predicts = (r) => info.models[r.model] != null; // the other runs found groups or unusual rows, without a target
+    const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     bar();
     if (id) resume(id);

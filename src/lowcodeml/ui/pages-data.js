@@ -64,7 +64,7 @@ function made(app, name, info) {
       button("+ Add step…", () => addStep(app, info, (step) => save([...info.steps, step])), "text"), said),
     app.view.task !== "analysis" && h("div", { class: "part" }, h("h2", null, "3 Test rows"),
       mine ? [
-        h("p", null, `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`),
+        h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`),
         mine.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
         mine.warnings.length > 0 && notice("warn", mine.warnings.join(" ")),
       ] : h("small", null, target ? "None yet. They keep the final score honest." : "First choose the column to predict: set it to Target in the list."),
@@ -151,6 +151,7 @@ async function rowsView(app, name) {
 // ---- right: columns
 
 const ROLE_WORDS = { feature: "Input", target: "Target: predict this", id: "Identifier", ignore: "Not used", group: "Group: keep together", time: "Time: earlier predicts later" };
+const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date" };
 const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with the target", missing: "Not in the rows to score", "new values": "New values", empty: "Empty", constant: "Never changes", "repeated id": "Repeated identifier", identifier: "Almost all different" };
 const SHOWN = 300, QUICK = 2_000_000;
 // Profiles take time on large tables, so one is kept per table state while the page is open.
@@ -175,7 +176,7 @@ function columnsView(app, name, info) {
     if (change.role === "target") for (const o of all) if (o !== c && now(o).role === "target") edit(o, { role: "" });
   };
   const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : "Input (automatic)");
-  const roleOptions = (c) => [["", auto(c)], ...Object.entries(ROLE_WORDS)];
+  const roleOptions = (c) => [["", auto(c)], ...Object.entries(app.view.task === "forecasting" ? SERIES_WORDS : ROLE_WORDS)];
   const typeOptions = Object.keys(app.info.types).map((k) => [k, k.replaceAll("_", " ")]);
 
   function draw() {

@@ -25,6 +25,10 @@ def preview(
     from . import training
 
     split = training.get_split(store, split_id)
+    if split["settings"]["strategy"] == "horizon":
+        raise PipelineError(
+            "Forecasts learn from past values and the calendar, so there is no preparation to show.", "usage"
+        )
     if split["stale"]:
         raise PipelineError("The table changed after this split was made. Create a new split.", "stale_split")
     task = store.manifest()["task"]

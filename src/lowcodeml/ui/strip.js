@@ -9,6 +9,7 @@ export function nextStep(app) {
   if (view.task === "analysis") return null;
   const table = view.split?.table ?? names.find((t) => Object.values(view.tables[t].roles).includes("target"));
   if (!table) return ["Choose what to predict", app.address("data", { table: names[0] })];
+  if (view.task === "forecasting" && !Object.values(view.tables[table]?.roles ?? {}).includes("time")) return ["Choose the date column", app.address("data", { table })];
   if (!view.split || view.split.stale) return ["Set test rows aside", app.address("model")];
   const runs = view.runs.filter((r) => r.split === view.split.id && r.model !== "baseline");
   if (!runs.length) return ["Train a model", app.address("model")];
@@ -30,8 +31,8 @@ export function strip(app, table) {
   const { folds, test, dev } = split.rows, looks = split.evaluations;
   const by = [...new Set(looks.map((e) => e.run))].join(" and ");
   const locked = !test ? "no test rows set aside" : looks.length ? `${num(test)} test rows, opened ${looks.length === 1 ? "once" : `${looks.length} times`}, by run ${by}` : `${num(test)} test rows, locked`;
-  const first = dev - folds.reduce((a, b) => a + b, 0); // a time split never validates its earliest block
-  const parts = [...(first > 0 ? [first] : []), ...folds].map((n, i) => h("span", { class: "fold", style: { flex: String(n) } }, first > 0 ? (i ? `fold ${i}` : "") : `fold ${i + 1}`));
+  const early = ["time", "horizon"].includes(split.settings.strategy), word = split.settings.strategy === "horizon" ? "window" : "fold"; // these never validate their earliest block
+  const parts = folds.map((n, i) => h("span", { class: "fold", style: { flex: String(n) } }, early && !i ? "history" : `${word} ${early ? i : i + 1}`));
   const left = split.stale ? h("span", { class: "warn" }, "This split is out of date: the table changed after it was made") : `${plural(dev, "row")} to learn from${split.excluded ? `, ${num(split.excluded)} without a target left out` : ""}`;
   return bar(left, locked, parts, test > 0 && h("span", { class: `test ${looks.length ? "open" : ""}`, style: { flex: String(test) } }));
 }
