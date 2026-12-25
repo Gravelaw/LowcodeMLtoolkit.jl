@@ -126,6 +126,8 @@ def add_table(
                 if column in present and kind != meta["types"][column]:
                     entry["types"].setdefault(column, kind)
             entry["roles"], entry["steps"] = old["roles"], old["steps"]
+            if old.get("prep"):
+                entry["prep"] = old["prep"]
         elif defaults:
             entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
             entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
@@ -636,10 +638,18 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
     target = next((c for c, r in roles.items() if r == "target"), None)
     for number, step in enumerate(steps, 1):
         required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("column", "values")}
-        required["python"] = ("function",)
+        required |= {"python": ("function",), "drop_missing": ("columns",)}
+        required |= {op: ("columns",) for op in core.VALUE_STEPS}
         absent = [k for k in required.get(step.get("op"), ()) if not step.get(k)]
         if absent:
             raise PipelineError(f"Step {number} needs: {', '.join(absent)}.")
+        if step.get("op") == "fill" and step.get("value") in (None, ""):
+            raise PipelineError(f"Step {number} needs the value to fill in.")
+        if step.get("op") == "blank" and not (step.get("values") or {"below", "above"} & set(step)):
+            raise PipelineError(f"Step {number} needs values, below or above: what to turn into blanks.")
+        listed = step.get("columns", [])
+        if not isinstance(listed, list) or not all(isinstance(c, str) for c in listed):
+            raise PipelineError(f"Step {number}: columns must be a list of column names.")
         if step.get("op") == "derive" and step["name"].startswith("__"):
             raise PipelineError(f"Step {number}: names starting with __ are reserved.")
         reads = core.step_columns(step) if step.get("op") in core.STEPS else set()
@@ -647,13 +657,35 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
         if (
             target
             and task != "forecasting"
-            and step.get("op") in ("derive", "replace")
+            and step.get("op") in {"derive", "replace", *core.VALUE_STEPS}
             and (target in (reads or ()) or changes == target)
         ):
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",
             )
+
+
+def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -> dict:
+    """Keep preparation settings with a table: "auto", settings by name, or None for the standard ones. New
+    runs use them unless they bring their own. Nothing is learned here."""
+    if isinstance(prep, str) and prep != "auto":
+        raise PipelineError('prep must be settings by name, or "auto".')
+    settings = core.check_prep(core.AUTO_PREP if prep == "auto" else prep or {})
+    _check_columns(
+        settings["columns"],
+        {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")},
+    )
+    changed = {k: v for k, v in settings.items() if v != core.DEFAULT_PREP[k]}
+
+    def change(manifest: dict) -> None:
+        entry = manifest["tables"][table]
+        entry.pop("prep", None)
+        if changed:
+            entry["prep"] = changed
+
+    store.update(change, revision)
+    return changed
 
 
 def derived_columns(store: Store, table: str) -> list[str]:

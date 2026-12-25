@@ -1,6 +1,7 @@
 // Data: how a table is made (file, steps, test rows) on the left, its columns or rows on the right.
-import { button, checkbox, checks, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, post, problem, section, select, size, split, table, tick, toast, url, when } from "./core.js";
+import { button, checkbox, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, post, problem, section, select, size, split, table, tick, toast, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
+import { cleanDialog, describeStep, prepDialog, prepWords } from "./pages-clean.js";
 import { splitForm } from "./pages-model.js";
 import { combinePage } from "./pages-combine.js";
 import { sqlPage } from "./pages-sql.js";
@@ -63,13 +64,13 @@ function made(app, name, info) {
     h("div", { class: "part" }, h("h2", null, made ? "1 Combined tables" : info.source.inputs ? "1 SQL query" : "1 File"), h("p", null, info.source.name),
       info.outdated.length > 0 && notice("warn", made ? `Changed since this table was made: ${info.outdated.join(", ")}.` : `Changed since this query ran: ${info.outdated.join(", ")}. Run it again and save it to update this table.`, made && button("Update this table", update)),
       info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => fileDetails(app, name, info), "text")),
-    h("div", { class: "part" }, h("h2", null, "2 Steps"),
+    h("div", { class: "part" }, h("h2", null, "2 Clean"),
       info.steps.length ? h("ol", null, info.steps.map((step, i) => h("li", null, h("span", { class: "mono" }, describeStep(step)), h("div", { class: "tools" },
         i > 0 && button("Up", () => move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
         i < info.steps.length - 1 && button("Down", () => move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
         button("Remove", () => attempt(info.steps.filter((_, n) => n !== i)), "text", { "aria-label": `Remove step ${i + 1}` })))))
-        : h("small", null, "Used as it was imported."),
-      button("+ Add step…", () => addStep(app, info, (step) => save([...info.steps, step])), "text"), said),
+        : h("small", null, "Fill blanks, fix spellings, remove rows, add columns."),
+      button("Clean this table…", () => cleanDialog(app, name), info.steps.length ? "" : "main"), said),
     app.view.task !== "analysis" && h("div", { class: "part" }, h("h2", null, "3 Test rows"),
       mine ? [
         h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`),
@@ -77,6 +78,8 @@ function made(app, name, info) {
         mine.warnings.length > 0 && notice("warn", mine.warnings.join(" ")),
       ] : h("small", null, target ? "None yet. They keep the final score honest." : "First choose the column to predict: set it to Target in the list."),
       target && button(mine ? "Change split…" : "Set test rows aside…", change, mine ? "text" : "main")),
+    ["classification", "regression"].includes(app.view.task) && h("div", { class: "part" }, h("h2", null, "4 Prepare for models"), h("p", null, prepWords(app, info)[0]), h("small", null, prepWords(app, info)[1]),
+      button("Scale, fill, encode…", () => prepDialog(app, name), "text")),
   ];
 }
 
@@ -93,53 +96,6 @@ async function fileDetails(app, name, info) {
       app.go("data");
     }))),
   ]);
-}
-
-export const describeStep = (step) => ({
-  derive: () => `${step.name} = ${step.formula}`,
-  filter: () => `keep rows where ${step.formula}`,
-  replace: () => `in ${step.column}, replace ${Object.entries(step.values ?? {}).map(([a, b]) => `"${a}" with "${b}"`).join(", ")}`,
-  dedupe: () => `remove repeated rows${step.columns?.length ? ` (same ${step.columns.join(", ")})` : ""}`,
-  python: () => `run ${step.function}() from steps.py`,
-})[step.op]();
-
-const formulaHelp = (app) => fold("How formulas work", h("p", null, "Use column names as they are, or in square brackets when they contain spaces."),
-  h("pre", null, '[Total due] / items\nif_else(age < 18, "child", "adult")\nsignup >= "2024-01-01" and country == "NO"\nextract(Name, ", ([A-Za-z ]+)[.]")'), h("small", null, `Functions: ${app.info.functions.join(", ")}`));
-
-function addStep(app, info, add) {
-  const columns = [...Object.keys(info.types), ...info.derived], holder = h("div");
-  const kinds = {
-    derive: ["Calculate a new column", () => {
-      const name = input("", { required: true }), formula = h("textarea", { rows: 3, required: true, class: "mono" });
-      return [() => ({ op: "derive", name: name.value.trim(), formula: formula.value.trim() }), field("New column", name), field("Formula", formula), formulaHelp(app)];
-    }],
-    filter: ["Keep some rows", () => {
-      const formula = h("textarea", { rows: 3, required: true, class: "mono" });
-      return [() => ({ op: "filter", formula: formula.value.trim() }), field("Keep rows where", formula, "Only removes rows to learn from. New rows to predict are never dropped."), formulaHelp(app)];
-    }],
-    replace: ["Replace values", () => {
-      const column = select(columns, columns[0]), pairs = h("textarea", { rows: 4, required: true, class: "mono", placeholder: "N.Y. = New York\nNYC = New York" });
-      return [() => ({ op: "replace", column: column.value, values: Object.fromEntries(pairs.value.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()])) }), field("Column", column), field("Old = new, one per line", pairs)];
-    }],
-    dedupe: ["Remove repeated rows", () => {
-      const same = checks("Rows are the same when these match", columns, [], "None ticked means all columns.");
-      return [() => ({ op: "dedupe", ...(same.chosen.length ? { columns: same.chosen } : {}) }), same];
-    }],
-    ...(app.view.has_code ? { python: ["Run my Python function", () => {
-      const name = input("", { required: true });
-      return [() => ({ op: "python", function: name.value.trim() }), field("Function in steps.py", name)];
-    }] } : {}),
-  };
-  const show = (kind) => {
-    const [read, ...fields] = kinds[kind][1]();
-    holder.replaceChildren(form("Add step", async () => {
-      await add(read());
-      close();
-    }, fields));
-  };
-  show("derive");
-  const { close } = dialog("Add step", [field("Kind", select(Object.entries(kinds).map(([k, [words]]) => [k, words]), "derive", show)), holder,
-    h("p", null, h("small", null, "Steps run in order before any split and work row by row. Filling gaps and scaling happen in training, from training rows only."))], [closer("Cancel")]);
 }
 
 // ---- right: rows
@@ -224,7 +180,7 @@ function columnsView(app, name, info) {
     const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { for (const c of chosen) if (key === "role" || c.type) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
     if (document.activeElement !== find) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove();
-    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), ...(model ? [many("Set used as…", [["", "Automatic"], ...Object.entries(ROLE_WORDS).filter(([k]) => ["feature", "ignore"].includes(k))], "role")] : []), button("Clear", () => { ticked.clear(); draw(); }, "text")]
+    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), ...(model ? [many("Set used as…", [["", "Automatic"], ...Object.entries(ROLE_WORDS).filter(([k]) => ["feature", "ignore"].includes(k))], "role")] : []), button("Clean…", () => cleanDialog(app, name, { columns: chosen.map((c) => c.column) }), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
       : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
   }
   function drawBar() {
@@ -278,6 +234,7 @@ function detail(app, p, f, warnings = [], c, edit, draw, info) {
     : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
   return h("div", { class: "form" },
     warnings.map((w) => notice("warn", `${FINDINGS[w.kind] ?? w.kind}. ${w.evidence}`, app.view.task !== "analysis" && !unused && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
+    h("div", { class: "row" }, button(`Clean ${f.name}…`, () => cleanDialog(app, p.table, { columns: [f.name] }))),
     h("div", { class: "pair" },
       !rows.length ? h("p", null, "Every value is missing.") : f.histogram
         ? chart({ title, keep, svg: histogram(title, f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })

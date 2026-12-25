@@ -757,6 +757,53 @@ dialog::backdrop {
 dialog > * + * {
   margin-top: 16px;
 }
+dialog.large {
+  width: min(860px, calc(100vw - 24px));
+}
+.fixes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+}
+.fixes > div {
+  display: grid;
+  gap: 2px;
+  align-content: start;
+  justify-items: start;
+}
+h4 {
+  margin: 0;
+  color: var(--soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+.found {
+  max-width: none;
+  padding: 0;
+  list-style: none;
+}
+.found li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.found li > div:first-child {
+  display: grid;
+  flex: 1 1 320px;
+}
+.found .tools {
+  flex-wrap: nowrap;
+}
+.condition {
+  display: grid;
+  grid-template-columns: 2fr 1.4fr 2fr auto;
+  gap: 8px;
+  align-items: center;
+}
 .actions {
   display: flex;
   justify-content: flex-end;
@@ -814,6 +861,9 @@ dialog > * + * {
   }
   .lead {
     font-size: 17px;
+  }
+  .condition {
+    grid-template-columns: minmax(0, 1fr);
   }
   input:not([type="checkbox"], [type="radio"]),
   select,

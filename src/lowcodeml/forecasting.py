@@ -123,7 +123,7 @@ def history_plan(steps: list[dict], needed: set[str], types: dict[str, str]) -> 
             needed = (needed - {step["name"]}) | reads
         elif (not everything and not reads & needed) or step["op"] == "derive":
             continue
-        kept.append(step)
+        kept.append(step if everything else core.only_for(step, needed))
     return {c: types[c] for c in types if c in needed}, kept[::-1]
 
 

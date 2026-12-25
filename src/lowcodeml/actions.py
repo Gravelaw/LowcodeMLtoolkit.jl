@@ -13,6 +13,7 @@ from typing import Any
 
 from . import (
     check,
+    clean,
     cluster,
     combine,
     data,
@@ -73,6 +74,10 @@ def set_roles(store: Store, table: str, roles: dict, revision: int | None = None
 
 def set_steps(store: Store, table: str, steps: list, revision: int | None = None) -> dict:
     return {"steps": data.set_steps(store, table, steps, revision)}
+
+
+def set_prep(store: Store, table: str, prep: dict | str | None, revision: int | None = None) -> dict:
+    return {"prep": data.set_prep(store, table, prep, revision)}
 
 
 def remove_table(store: Store, table: str) -> dict:
@@ -148,6 +153,8 @@ BACKGROUND: dict[str, Callable] = {
     "combine": combine.check,
     "save_combine": combine.save,
     "profile": profile,
+    "suggest_cleaning": clean.suggest,
+    "preview_step": clean.preview_step,
     "split": training.make_split,
     "preview_prep": features.preview,
     "train": training.train,
@@ -165,6 +172,8 @@ IMMEDIATE: dict[str, Callable] = {
     "types": set_types,
     "roles": set_roles,
     "steps": set_steps,
+    "prep": set_prep,
+    "kinds": clean.kinds,
     "remove_table": remove_table,
     "summarize": explore.summarize,
     "scatter": explore.scatter,

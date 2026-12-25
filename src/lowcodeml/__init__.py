@@ -95,6 +95,25 @@ class Project:
 
         return set_steps(self.store, table, steps)
 
+    def suggest_cleaning(self, table: str) -> dict:
+        """What may need cleaning, with a ready step for each finding. Nothing is changed."""
+        from .clean import suggest
+
+        return suggest(self.store, table)
+
+    def preview_step(self, table: str, step: dict) -> dict:
+        """What one more table step would change. Nothing is saved."""
+        from .clean import preview_step
+
+        return preview_step(self.store, table, step)
+
+    def prep(self, table: str, prep: dict | str | None) -> dict:
+        """Keep preparation settings with a table, for every new run that brings none of its own: "auto",
+        settings by name, or None for the standard ones."""
+        from .data import set_prep
+
+        return set_prep(self.store, table, prep)
+
     def frame(self, table: str, scope: str = "auto") -> pl.DataFrame:
         """The typed table as a polars DataFrame. After a split the test rows are left out."""
         from .data import scoped_scan
