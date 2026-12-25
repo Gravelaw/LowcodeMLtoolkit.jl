@@ -25,6 +25,9 @@ USUAL_HORIZON = {
     **{"week": 8, "month": 6, "quarter": 4},
 }
 MAX_POINTS = 600  # periods in a chart
+MAX_PATTERN = 20_000  # periods in the charts of a pattern, which draw no more than the screen can show
+ENOUGH = 0.5  # share of the periods that need a value before a trend or a season is worked out
+LONGER = ("15 minutes", "30 minutes", "hour", "day", "week", "month", "quarter", "year")
 
 
 # ---- before training: windows
@@ -74,7 +77,7 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     if history < max(horizon, 4):
         most = min((periods - 4) // (folds + locked), periods // (folds + locked + 1))
         raise PipelineError(
-            f"{periods:,} periods of one {every} are too few for {folds} windows{' and a test' if locked else ''} of "
+            f"{periods:,} {_periods_of(every)} are too few for {folds} windows{' and a test' if locked else ''} of "
             f"{horizon} each. "
             + (f"Forecast at most {most} ahead" if most > 0 else "Add more history")
             + (", or use fewer windows." if folds > 2 and room > 2 else "."),
@@ -642,6 +645,38 @@ def forecast_view(
     }
 
 
+def _periods_of(every: str) -> str:
+    return "steps" if every == "number" else f"periods of {_one(every)}"
+
+
+def _one(every: str) -> str:
+    return every if every[0].isdigit() else f"one {every}"
+
+
+def _filled(moments: pl.Series, every: str) -> tuple[float, int]:
+    """The share of the periods, from the first to the last, that have rows. And how many periods there are."""
+    numbers = np.unique(pf.period_numbers(moments, pf.period_settings(moments, every)))
+    periods = int(numbers[-1] - numbers[0]) + 1
+    return len(numbers) / periods, periods
+
+
+def _longer_period(moments: pl.Series, every: str) -> tuple[str, float] | None:
+    """The shortest longer period in which most periods have rows, and the share that has them."""
+    if every not in (*LONGER, "weekday"):
+        return None
+    for longer in LONGER[LONGER.index("day" if every == "weekday" else every) + 1 :]:
+        share, periods = _filled(moments, longer)
+        if periods < 8:
+            return None
+        if share >= ENOUGH:
+            return longer, share
+    return None
+
+
+def _share(share: float) -> str:
+    return "under 1%" if share < 0.01 else f"{share:.0%}"
+
+
 def time_pattern(
     store: Store,
     table: str,
@@ -651,11 +686,15 @@ def time_pattern(
     group: str | None = None,
     series: str | None = None,
     every: str | None = None,
-    combine: str | None = "sum",
+    combine: str | None = "mean",
     gaps: str = "missing",
     where: str | None = None,
 ) -> dict:
-    """Trend, season and autocorrelation of a number over time, for all rows together or one series."""
+    """Trend, season and autocorrelation of a number over time, for all rows together or one series.
+
+    Data that comes in bursts leaves most short periods empty. Without `every`, a longer period is then chosen. With
+    it, the values are shown without a trend or a season, because those would describe the gaps.
+    """
     from statsmodels.tsa.seasonal import STL
     from statsmodels.tsa.stattools import acf
 
@@ -682,24 +721,82 @@ def time_pattern(
     df = df.drop_nulls([time, value])
     if not df.height:
         raise PipelineError("There are no rows with both a date and a value.", "empty")
-    settings = {**pf.period_settings(df[time], every), "time": time, "combine": combine, "gaps": gaps}
+    period = pf.period_settings(df[time], every)
+    notes, longer = [], None
+    if gaps == "missing" and period["every"] != "number":
+        moments = df[time]
+        if isinstance(moments.dtype, pl.Datetime):  # no period is shorter, and far fewer moments are left
+            moments = moments.dt.truncate("15m")
+        moments = moments.unique()
+        filled = _filled(moments, period["every"])[0]
+        if filled < ENOUGH:
+            longer = _longer_period(moments, period["every"])
+        if longer and not every:
+            notes.append(
+                f"The rows come in bursts: only {_share(filled)} of the {_periods_of(period['every'])} have any. So each "
+                f"period is {_one(longer[0])} here. You can choose another length."
+            )
+            period, longer = pf.period_settings(df[time], longer[0]), None
+    settings = {**period, "time": time, "combine": combine, "gaps": gaps}
     panel = pf.build_panel(df, settings, value)
-    y = panel["y"][0]
+    raw = panel["y"][0]
     season = pf.EVERY[settings["every"]][0]
-    notes, n = pf.partial_period(df, settings), len(y)
+    notes, n = notes + pf.partial_period(df, settings), len(raw)
     if n < 8:
-        raise PipelineError(
-            f"{n} periods of one {settings['every']} are too few to see a pattern.", "too_few"
-        )
-    known = ~np.isnan(y)
-    if not known.all():
+        raise PipelineError(f"{n} {_periods_of(settings['every'])} are too few to see a pattern.", "too_few")
+    known = ~np.isnan(raw)
+    share = float(known.mean())
+    # Each period has one row, or its rows were put together. Then the words must say how.
+    joined = df.height > int(known.sum()) and combine in _MEASURE
+    measure = f"{_MEASURE[combine]} {value}" if joined else value
+    times = pf.period_dates(panel["first"] + np.arange(n), settings)
+    show = slice(-MAX_PATTERN, None)
+    if n > MAX_PATTERN:
         notes.append(
-            f"{int((~known).sum()):,} of {n:,} periods have no value. A straight line fills them for this analysis."
+            f"The charts show the last {MAX_PATTERN:,} of {n:,} periods. The words above use all of them."
         )
-        y = np.interp(np.arange(n), np.flatnonzero(known), y[known])
+    out = {
+        "value": value,
+        "measure": measure,
+        "time": time,
+        "every": settings["every"],
+        "combine": combine,
+        "season": season,
+        "season_name": pf.EVERY[settings["every"]][1],
+        "series": series,
+        "names": names,
+        "periods": n,
+        "filled": share,
+        "enough": share >= ENOUGH,
+        "longer": longer[0] if longer else None,
+        "scope": scope,
+        "notes": notes,
+    }
+    if share < ENOUGH:
+        sentence = (
+            f"Only {_share(share)} of the {n:,} {_periods_of(settings['every'])} have a value. That is too few for a "
+            "trend or a season, so only the values are shown."
+        )
+        if longer:
+            sentence += f" With {_periods_of(longer[0])}, {_share(longer[1])} have one."
+        nothing = np.full(n, np.nan)[show]
+        return out | {
+            "points": _rows(times[show], value=raw[show], trend=nothing, season=nothing, rest=nothing),
+            "effects": [],
+            "autocorrelation": [],
+            "chance_limit": None,
+            "strength": {"trend": None, "season": None},
+            "season_p": None,
+            "sentence": sentence,
+        }
+    y = raw
+    if share < 1:
+        notes.append(
+            f"{int((~known).sum()):,} of {n:,} periods have no value. The trend and the season fill them with a straight "
+            "line. The charts leave them open."
+        )
+        y = np.interp(np.arange(n), np.flatnonzero(known), raw[known])
     seasonal = season > 1 and n >= 2 * season + 1
-    numbers = panel["first"] + np.arange(n)
-    times = pf.period_dates(numbers, settings)
     if seasonal:
         parts = STL(y, period=season, robust=True).fit()
         trend, cycle, rest = parts.trend, parts.seasonal, parts.resid
@@ -712,45 +809,35 @@ def time_pattern(
             notes.append(f"{n:,} periods are less than two full seasons of {season}, so no season is shown.")
 
     def strength(part: np.ndarray) -> float:
-        whole = float(np.var(part + rest))
-        return max(0.0, 1 - float(np.var(rest)) / whole) if whole > 0 else 0.0
+        whole = float(np.var((part + rest)[known]))
+        return max(0.0, 1 - float(np.var(rest[known])) / whole) if whole > 0 else 0.0
 
     places = _places(times, settings["every"], season)
     effects = [
         {"place": p, "effect": float(cycle[[i for i, q in enumerate(places) if q == p]].mean())}
-        for p in dict.fromkeys(sorted(places, key=_place_order))
+        for p in sorted({p for p, there in zip(places, known, strict=True) if there}, key=_place_order)
     ]
     varies = float(np.ptp(y)) > 0
     lags = min(max(2 * season + 1, 12), n // 2, 200)
-    related = acf(y, nlags=lags, fft=True)[1:] if varies else np.zeros(0)
+    # Only pairs of periods that both have a value count, so filled gaps cannot look like a memory.
+    related = acf(raw, nlags=lags, fft=True, missing="conservative")[1:] if varies else np.zeros(0)
     found = {"trend": strength(trend), "season": strength(cycle) if seasonal else None}
     chance = _season_p(y, season) if seasonal and varies else None
-    show = slice(-MAX_POINTS, None)
-    if n > MAX_POINTS:
-        notes.append(
-            f"The chart shows the last {MAX_POINTS} of {n:,} periods. The analysis uses all of them."
-        )
-    return {
-        "value": value,
-        "time": time,
-        "every": settings["every"],
-        "season": season,
-        "season_name": pf.EVERY[settings["every"]][1],
-        "series": series,
-        "names": names,
-        "periods": n,
-        "points": _rows(times[show], value=y[show], trend=trend[show], season=cycle[show], rest=rest[show]),
+    left = np.where(known, rest, np.nan)
+    return out | {
+        "points": _rows(times[show], value=raw[show], trend=trend[show], season=cycle[show], rest=left[show]),
         "effects": effects if seasonal else [],
-        "autocorrelation": [{"lag": i, "value": float(v)} for i, v in enumerate(related, 1)],
-        "chance_limit": float(1.96 / np.sqrt(n)),
+        "autocorrelation": [
+            {"lag": i, "value": float(v)} for i, v in enumerate(related, 1) if np.isfinite(v)
+        ],
+        "chance_limit": float(1.96 / np.sqrt(known.sum())),
         "strength": found,
         "season_p": chance,
-        "sentence": _sentence(value, settings["every"], trend, found, effects if seasonal else [], chance),
-        "scope": scope,
-        "notes": notes,
+        "sentence": _sentence(measure, settings["every"], trend, found, effects if seasonal else [], chance),
     }
 
 
+_MEASURE = {"mean": "average", "sum": "total", "last": "last"}
 SEASON_LEVEL = 0.01
 _WORDS = {
     "month": [
@@ -854,10 +941,10 @@ def _sentence(
     change = trend[-1] - trend[0]
     words = "rose" if change > 0 else "fell"
     out = (
-        f"The trend of {value} {words} from {trend[0]:,.4g} to {trend[-1]:,.4g} over {len(trend):,} periods of one "
-        f"{every}."
+        f"The trend of {value} {words} from {trend[0]:,.4g} to {trend[-1]:,.4g} over {len(trend):,} "
+        f"{_periods_of(every)}."
         if found["trend"] >= 0.3
-        else f"{value} shows no clear trend."
+        else f"There is no clear trend in {value}."
     )
     if effects and found["season"] >= 0.3 and (chance is None or chance >= SEASON_LEVEL):
         out += " The averages per season differ, but not more than chance alone can give, so no season is shown to repeat."

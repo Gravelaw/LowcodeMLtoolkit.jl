@@ -43,6 +43,7 @@ function hex(node, tone) {
 
 const KEYS = [["Arrow keys", "go from value to value"], ["Enter", "keep the value beside its mark, or take it away"], ["+ and −", "zoom in and out"], ["Shift and arrow keys", "move the part that is shown"], ["0", "show the whole chart again"], ["Esc", "close the value"]];
 const MOUSE = [["Point", "read the values"], ["Click", "keep the value beside its mark, also in images. Click again to take it away"], ["Drag", "zoom into the area. A flat or narrow area changes one axis only"], ["Shift and drag", "move the part that is shown"], ["Ctrl and wheel", "zoom at the pointer. Over the numbers of an axis: only that axis. After a click on the chart, the wheel alone is enough"], ["Double-click", "show the whole chart again"], ["Two fingers", "zoom and move on a touch screen"]];
+const ROWS = 1000; // of the numbers behind a chart, in its table and in the report
 const uses = (pairs) => h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
 
 /**
@@ -57,13 +58,16 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   view.pins = [];
   view.refs = [];
   view.hidden = new Set();
-  let made = plot.made, current = null, held = false, frameAsked = 0;
+  let made = plot.made, current = null, held = false, frameAsked = 0, drawn = {};
 
   const tip = h("div", { class: "tip", hidden: true }), said = h("div", { class: "unseen", role: "status" });
   const over = s("g", { class: "over" });
   const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything. The same numbers are under Table.` }, svg);
   const viewBox = h("div", null, legend, stage, tip);
-  const numbers = table(data.columns, data.rows, { label: `Numbers behind ${title}` });
+  // Thousands of rows take a while to draw, so they wait until somebody asks for the table.
+  const numbers = h("div", { class: "form" }), fillNumbers = () => numbers.firstChild || numbers.append(...[table(data.columns, data.rows.slice(0, ROWS), { label: `Numbers behind ${title}` }),
+    data.rows.length > ROWS && h("p", null, h("small", null, `The first ${num(ROWS)} of ${num(data.rows.length)} rows. Copy and Download give all of them.`))].filter(Boolean));
+  if (tableFirst || data.rows.length <= 100) fillNumbers();
   const figure = h("figure", { class: "chart", "aria-label": title }, viewBox, numbers);
   const state = h("small", { class: "state", role: "status" });
   numbers.hidden = !tableFirst;
@@ -76,6 +80,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     cancelAnimationFrame(frameAsked);
     frameAsked = 0;
     made = plot.made = plot.draw(view);
+    drawn = { x: view.x, y: view.y };
     svg.append(over);
     over.replaceChildren();
     whole.disabled = !zoomed();
@@ -165,6 +170,8 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   }
   /** Zoom by `factor` around a place of the drawing. Returns whether there was anything left to do. */
   function zoom(factor, [px, py], only, by = [0, 0]) {
+    // Keys and wheels can be faster than the drawing. An axis that shows everything again must not start from its old range.
+    if ((drawn.x && !view.x) || (drawn.y && !view.y)) draw();
     const next = {};
     for (const [key, p, shift] of [["x", px, by[0]], ["y", py, by[1]]]) {
       const axis = made.axes[key];
@@ -379,6 +386,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const ofDrawing = [zooms && h("span", { class: "zooms" }, closer, further, whole, moving), adjusting].filter(Boolean);
   const flip = () => ofDrawing.forEach((t) => (t.hidden = viewBox.hidden));
   const toggle = button(tableFirst ? "Chart" : "Table", () => {
+    fillNumbers();
     numbers.hidden = !numbers.hidden;
     viewBox.hidden = !viewBox.hidden;
     toggle.textContent = viewBox.hidden ? "Chart" : "Table";
@@ -390,7 +398,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const larger = button("Full screen", () => (document.fullscreenElement === box ? document.exitFullscreen() : box.requestFullscreen()), "text");
   const tools = h("div", { class: "tools chart-tools" }, ofDrawing, toggle,
     button("Copy", () => (viewBox.hidden ? copyTable(data.columns, data.rows) : copyPicture(image(), data)), "text", { title: "Copy the picture, or the numbers when the table is shown" }),
-    saving, menu, larger, keep && button("Add to report", () => keep({ image: picture(svg, legend, { wide: 640, tips: true }), ...data }), "text"),
+    saving, menu, larger, keep && button("Add to report", () => keep({ image: picture(svg, legend, { wide: 640, tips: true }), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.rows.length }), "text"),
     zooms && h("small", { class: "hint" }, "Drag to zoom, click to keep a value, Ctrl and wheel to zoom."));
   const box = h("div", { class: "form chart-box" }, figure, state, note && h("p", null, h("small", null, note)), tools, panel, said);
   box.addEventListener("fullscreenchange", () => {
@@ -435,8 +443,9 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
       } else {
         const names = axis.names ?? Array.from({ length: axis.whole[1] }, (_, i) => `row ${i + 1}`), cells = axis.kind === "row", start = Math.max(0, Math.round(now[0])), end = Math.min(names.length - 1, Math.round(now[1]) - (cells ? 1 : 0));
         const both = () => ends(Number(from.value), Number(to.value) + (cells ? 1 : 0));
-        from = select(names.map((n, i) => [String(i), String(n)]), String(start), both, { "aria-label": `${name} from` });
-        to = select(names.map((n, i) => [String(i), String(n)]), String(end), both, { "aria-label": `${name} to` });
+        const every = Math.ceil(names.length / 500), choices = names.map((n, i) => [String(i), String(n)]).filter((_, i) => i % every === 0 || i === start || i === end || i === names.length - 1);
+        from = select(choices, String(start), both, { "aria-label": `${name} from` });
+        to = select(choices, String(end), both, { "aria-label": `${name} to` });
       }
       return h("fieldset", null, h("legend", null, name), h("div", { class: "two" }, field("From", from), field("To", to)),
         axis.kind !== "row" && field("Name", input(axis.words, { onchange: (e) => change(`${key}Label`, e.target.value) })),

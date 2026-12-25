@@ -2,7 +2,7 @@
 import { button, checkbox, checks, closer, copyTable, dialog, empty, facts, field, fold, form, get, h, input, list, modelPick, namesRows, notice, num, pct, picks, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
-import { bars, chart, curve, heatmap, legendOf, line, lines, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
+import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 
 const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro"]);
@@ -347,9 +347,8 @@ function manyRows(app, run, keep) {
         const groups = Map.groupBy(f.pushes.map((push, i) => ({ push, value: wordOf(f.values[i]) })), (p) => p.value);
         svg = bars(title, [...groups].sort((a, b) => b[1].length - a[1].length).slice(0, 15).map(([label, all]) => ({ label, value: all.reduce((sum, p) => sum + p.push, 0) / all.length, tip: `average push over ${plural(all.length, "row")}` })), { format: (v) => num(v, 3) });
       } else {
-        const at = f.kind === "date" ? (v) => Date.parse(v) : (v) => v, points = f.values.map((v, i) => ({ x: at(v), y: f.pushes[i], tip: `${f.feature} ${wordOf(v)}\npush ${num(f.pushes[i], 3)}\n${name(r, i)}` })).filter((_, i) => f.values[i] != null);
-        const ends = points.map((p) => p.x).sort((a, b) => a - b), xTicks = f.kind === "date" ? [0.05, 0.5, 0.95].map((q) => ends[Math.floor(q * (ends.length - 1))]).map((t) => [t, new Date(t).toISOString().slice(0, 10)]) : undefined;
-        svg = scatterPlot(title, points, { x: f.feature, y, xTicks }, { zero: true });
+        const at = f.kind === "date" ? (v) => moments([v])?.[0] ?? Date.parse(v) : (v) => v, points = f.values.map((v, i) => ({ x: at(v), y: f.pushes[i], tip: `${f.feature} ${wordOf(v)}\npush ${num(f.pushes[i], 3)}\n${name(r, i)}` })).filter((_, i) => f.values[i] != null);
+        svg = scatterPlot(title, points, { x: f.feature, y, dates: f.kind === "date" }, { zero: true });
       }
       return [chart({ title, svg, data, keep: keep(title, text, scope(r), r.notes), note: `${text}${f.values.some((v) => v == null) && !grouped ? " Missing values are only in the table." : ""} ${from(r)}` })];
     },
