@@ -175,7 +175,7 @@ def test_target_inputs_and_test_rows_in_a_wide_table(page, workbench, tmp_path):
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     page.get_by_role("link", name="wide", exact=True).last.click()
     expect(box).to_contain_text("Choose what to predict from wide")
-    box.get_by_role("button", name="Close").click()
+    box.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("link", name="Choose what to predict").click()
     expect(box).to_contain_text("Choose what to predict from wide")
 
@@ -411,7 +411,7 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
     preview.get_by_label("Show", exact=True).select_option(label="income: before and after")
     expect(preview.get_by_role("figure", name="income after")).to_be_visible()
     preview.get_by_role("button", name="Add to report").first.click()
-    preview.get_by_role("button", name="Close").click()
+    preview.get_by_role("button", name="Close", exact=True).click()
 
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
@@ -672,7 +672,7 @@ def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
 
     dialog.get_by_role("button", name="Import 2 files").click()
     expect(dialog.locator(".stage")).to_contain_text("File 1 of 2: Uploading b.csv")
-    dialog.get_by_role("button", name="Close").click()
+    dialog.get_by_role("button", name="Close", exact=True).click()
     page.goto(page.url.split("#")[0] + "#/two/data")
     expect(page.get_by_role("button", name="Project two")).to_be_visible()
     waiting[-1].continue_()
@@ -1172,7 +1172,7 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     click("Show what changes")
     expect(page.locator("dialog .lead")).to_contain_text("of 80 go")
     save()
-    page.get_by_role("dialog").get_by_role("button", name="Close").click()
+    page.get_by_role("dialog").get_by_role("button", name="Close", exact=True).click()
 
     df = p.frame("players")
     assert set(df["college name"]) == {"Ohio State", "Rome"} and df["height"].max() == 79
