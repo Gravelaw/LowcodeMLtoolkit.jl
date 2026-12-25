@@ -1,5 +1,5 @@
 // Preparation on the Model page: the settings, and pictures of what they did to each column.
-import { button, checkbox, field, fold, h, input, notice, num, pct, plural, select, table, tick } from "./core.js";
+import { button, checkbox, checks, field, fold, h, input, notice, num, pct, plural, select, table, tick } from "./core.js";
 import { bars, chart, heatmap, histogram } from "./charts.js";
 
 const OUTLIERS = [["keep", "Keep as they are"], ["iqr", "Limit outliers"], ["far", "Limit far outliers only"], ["percentile", "Limit the outer 1% on each side"]];
@@ -9,6 +9,9 @@ const TEXT = [["auto", "Count words in sentences"], ["words", "Always count word
 const BINS = [["0", "No"], ...[3, 4, 5, 8, 10].map((n) => [String(n), `${n} groups`])];
 const KEEP = [["all", "All"], ["auto", "Only columns that help"], ...[5, 10, 20, 50].map((n) => [String(n), `The best ${n}`])];
 const PCA = [["0", "No"], ["0.8", "Keep 80% of the variation"], ["0.9", "Keep 90%"], ["0.95", "Keep 95%"], ["2", "2 components"], ["3", "3 components"], ["5", "5 components"]];
+const GROUPS = [["0", "No"], ...[2, 3, 4, 5, 6, 8, 10, 15].map((n) => [String(n), `${n} groups`])];
+/** What can be tried next to the chosen setting: [setting, value, words]. */
+const TRIES = [["outliers", "far", "Limit far outliers"], ["transform", "auto", "Pull in long tails"], ["bins", 5, "Numbers in 5 groups"], ["categories", "target", "Average target per label"], ["interactions", 5, "Up to 5 products of two numbers"], ["select", "auto", "Only columns that help"], ["pca", 0.9, "Mix numbers into fewer (PCA)"], ["groups", 4, "4 groups of similar rows"], ["groups", 8, "8 groups of similar rows"], ["unusual", true, "How unusual each row is"]];
 const OWN = { outliers: ["Extreme numbers", OUTLIERS], transform: ["Pull in long tails", TRANSFORM], bins: ["Put numbers in groups", BINS], categories: ["Labels", CATEGORIES], text: ["Text", TEXT] };
 const known = (options, value) => (options.some(([k]) => k === String(value)) ? options : [...options, [String(value), String(value)]]);
 const plain = (value) => (value !== "" && !Number.isNaN(Number(value)) ? Number(value) : value);
@@ -20,7 +23,7 @@ export function prepForm(info, old, columns, preview) {
   const boxes = {
     numeric_missing: select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"], ["keep", "Leave missing (tree models only)"]], prep.numeric_missing), missing_flag: checkbox(prep.missing_flag), scale: checkbox(prep.scale), max_categories: input(prep.max_categories, { type: "number", min: 1 }),
     outliers: choice(OUTLIERS, "outliers"), transform: choice(TRANSFORM, "transform"), bins: choice(BINS, "bins"), categories: choice(CATEGORIES, "categories"), text: choice(TEXT, "text"), max_words: input(prep.max_words, { type: "number", min: 1 }),
-    interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"),
+    interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"), groups: choice(GROUPS, "groups"), unusual: checkbox(prep.unusual),
   };
   const set = (values) => {
     for (const [key, value] of Object.entries(values)) if (boxes[key]) boxes[key].type === "checkbox" ? (boxes[key].checked = value) : (boxes[key].value = String(value));
@@ -50,9 +53,26 @@ export function prepForm(info, old, columns, preview) {
     field("Labels", boxes.categories, "The average is taken over other rows, so a row never sees its own answer."), field("Labels kept per column", boxes.max_categories, "Rarer labels are grouped together."),
     field("Text", boxes.text), field("Words kept per column", boxes.max_words),
     field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), field("Mix numbers into components (PCA)", boxes.pca),
+    field("Tell the model which group of similar rows a row is in", boxes.groups, "The groups are learned from the training rows of each fold, without the target."), tick("Tell the model how unusual each row is", boxes.unusual),
     fold("Other settings for one column", field("Which column", add), rows),
     preview && [button("Show what this does", preview), h("small", null, "Learned from the training folds only.")]);
   return { node, read };
+}
+
+/** Preparations to try beside the chosen one. `grid(prep)` gives them as the engine wants them. */
+export function prepTries(standard, tried = {}) {
+  const key = ([name, value]) => `${name}=${value}`, off = TRIES.filter(([name, value]) => (tried[name] ?? []).includes(value)).map(key);
+  const box = checks("Also try", TRIES.map((t) => [key(t), t[2]]), off, "Each tick is tried with and without, in every combination with the others and with the settings of the model.");
+  const grid = (prep) => {
+    const out = {};
+    for (const t of TRIES) {
+      if (!box.chosen.includes(key(t))) continue;
+      const values = (out[`prep.${t[0]}`] ??= [prep[t[0]]]);
+      values.push(values[0] === t[1] ? standard[t[0]] : t[1]); // "without" is the standard when the form already has it
+    }
+    return Object.fromEntries(Object.entries(out).map(([k, values]) => [k, [...new Set(values)]]).filter(([, values]) => values.length > 1));
+  };
+  return { node: fold("Try other preparations too", box), grid };
 }
 
 /** Pictures of a fitted preparation, one at a time. `keep(title, text)` adds the shown one to the report. */
@@ -106,6 +126,17 @@ export function prepResult(prep, target, keep) {
     const weights = c.map((p) => names.map((n) => p.weights.find((w) => w.column === n).weight));
     return [chart({ title: "Variation in each component", keep: keep("Variation in each component", `Together ${pct(total)} of the variation.`), svg: bars("Variation in each component", c.map((p) => ({ label: p.name, value: p.share })), { format: (v) => pct(v) }), data: { columns: [{ key: "name", label: "Component" }, { key: "share", num: true }], rows: c }, note: `Together they hold ${pct(total)} of the variation in ${plural(names.length, "number column")}.` }),
       chart({ title: "What each component is made of", keep: keep("What each component is made of", "Weight of each column."), svg: heatmap("What each component is made of", { rows: c.map((p) => p.name), columns: names, values: weights, row_tree: [], column_tree: [] }, { limit: 1, scaleLabel: "weight", tip: (i, j) => `${c[i].name}, ${names[j]}\n${num(weights[i][j], 2)}` }), data: { columns: [{ key: "component" }, { key: "column" }, { key: "weight", num: true }], rows: c.flatMap((p) => p.weights.map((w) => ({ component: p.name, ...w }))) } })];
+  }]);
+  if (prep.groups) views.push(["Groups of similar rows", () => {
+    const g = prep.groups, known = g.groups.some((r) => r.average != null), title = known ? `${typical[0].toUpperCase()}${typical.slice(1)} per group of rows` : "Size of each group of rows", apart = "What sets the groups apart", limit = Math.max(...g.away.flat().map(Math.abs), 0.1);
+    const steadyWords = g.stability == null ? "" : ` Learned again in each fold, the groups agree ${num(g.stability, 2)}, where 1 is the same groups and 0 is chance.${g.stability < 0.5 ? " So they depend much on which rows are seen." : ""}`;
+    return [h("h3", null, title), chart({ title, keep: keep(title, "Groups of similar rows, learned without the target."), svg: bars(title, g.groups.map((r) => ({ label: r.group, value: known ? r.average ?? 0 : r.share, tip: `${pct(r.share)} of the rows${known && r.average != null ? `\n${typical} ${value(r.average)}` : ""}` })), { format: known ? value : (v) => pct(v) }), data: { columns: [{ key: "group", label: "Group" }, { key: "share", label: "Share of rows", num: true }, known && { key: "average", label: typical, num: true }].filter(Boolean), rows: g.groups }, note: `The model sees which group a row is in.${known ? " Groups with about the same bar tell it little." : ""}${steadyWords}` }),
+      h("h3", null, apart), chart({ title: apart, keep: keep(apart, "Distance from the average row, in standard deviations."), svg: heatmap(apart, { rows: g.groups.map((r) => r.group), columns: g.columns, values: g.away, row_tree: [], column_tree: [] }, { limit, scaleLabel: "standard deviations from the average", tip: (i, j) => `${g.groups[i].group}, ${g.columns[j]}\n${num(g.away[i][j], 2)} from the average` }), data: { columns: [{ key: "group", label: "Group" }, ...g.columns.map((c, j) => ({ key: `c${j}`, label: c, num: true }))], rows: g.groups.map((r, i) => ({ group: r.group, ...Object.fromEntries(g.away[i].map((v, j) => [`c${j}`, v])) })) } })];
+  }]);
+  if (prep.unusual) views.push(["How unusual each row is", () => {
+    const u = prep.unusual, title = "How unusual the rows are", along = `${typical[0].toUpperCase()}${typical.slice(1)}, from ordinary to unusual rows`, known = u.tenths.some((t) => t.average != null), part = (_, i) => (i === 0 ? "most ordinary tenth" : i === u.tenths.length - 1 ? "most unusual tenth" : `tenth ${i + 1}`);
+    return [h("h3", null, title), chart({ title, keep: keep(title, "Distance from the average row."), svg: histogram(title, u.histogram, "distance from the average row"), data: { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }], rows: u.histogram.counts.map((rows, i) => ({ from: u.histogram.edges[i], to: u.histogram.edges[i + 1], rows })) }, note: "The distance takes into account how the columns usually go together." }),
+      known && h("h3", null, along), known && chart({ title: along, keep: keep(along, "Ten parts with the same number of rows."), svg: bars(along, u.tenths.map((t, i) => ({ label: part(t, i), value: t.average, tip: `score ${num(t.from)} to ${num(t.to)}\n${typical} ${value(t.average)}` })), { format: value }), data: { columns: [{ key: "part", label: "Rows" }, { key: "from", num: true }, { key: "to", num: true }, { key: "average", label: typical, num: true }], rows: u.tenths.map((t, i) => ({ part: part(t, i), ...t })) }, note: "If the bars are about the same, the score tells the model little on its own." })];
   }]);
   const show = (at) => place.replaceChildren(...[views[Number(at)][1]()].flat().filter(Boolean));
   show(0);

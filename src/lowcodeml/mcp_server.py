@@ -1128,7 +1128,10 @@ def _models(app: Server) -> None:
         params: Annotated[dict[str, Any] | None, Field(description="Settings from model_options")] = None,
         grid: Annotated[
             dict[str, list[Any]] | None,
-            Field(description='Try every combination, such as {"max_depth": [2, 4]}. At most 200'),
+            Field(
+                description='Try every combination, such as {"max_depth": [2, 4], "prep.groups": [0, 4]}. '
+                "Names with prep. in front are preparation settings. At most 200"
+            ),
         ] = None,
         stop_weak: Annotated[
             bool | None,

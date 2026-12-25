@@ -18,6 +18,7 @@ from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
 from test_patterns import shoppers
 from test_prep import shop
+from test_whole_rows import islands
 
 import lowcodeml as lc
 
@@ -307,6 +308,55 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
     expect(page.get_by_role("figure", name="Products that were added")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Report").click()
     expect(page.get_by_role("heading", name="income before")).to_be_visible()
+    assert not problems
+
+
+def test_preparations_are_tried_and_groups_become_inputs(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    islands().write_csv(tmp_path / "shop.csv")
+    project = lc.create(tmp_path / "projects" / "shop", task="classification")
+    project.add(tmp_path / "shop.csv")
+    project.types("shop", note="text")
+    project.roles("shop", buys="target", id="id", note="ignore")
+    project.split("shop")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.locator('label.field:has(> span:text-is("Model")) > select').select_option("logistic")
+    page.get_by_text("Preparation", exact=True).click()
+    page.get_by_label("Tell the model how unusual").check()
+    page.get_by_text("Try other preparations too").click()
+    page.get_by_role("checkbox", name="4 groups of similar rows").check()
+    page.get_by_role("checkbox", name="Limit far outliers").check()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+
+    page.get_by_text("4 settings tried").click()
+    figure = page.get_by_role("figure", name="Score by setting")
+    expect(figure).to_contain_text("groups = 4")
+    tried = page.locator("details", has=figure)
+    tried.get_by_role("button", name="Add to report").click()
+    page.get_by_text("How the columns were prepared").click()
+    show = page.get_by_label("Show", exact=True).filter(has_text="Groups of similar rows")
+    show.select_option(label="Groups of similar rows")
+    expect(page.get_by_role("figure", name="What sets the groups apart")).to_be_visible()
+    show.select_option(label="How unusual each row is")
+    expect(page.get_by_role("figure", name="How unusual the rows are")).to_be_visible()
+    best = lc.open(tmp_path / "projects" / "shop").runs()[-1]["spec"]["prep"]
+    assert (best["groups"], best["unusual"]) == (4, True)
+
+    page.get_by_text("Reuse settings").click()
+    page.get_by_text("Try other preparations too").click()
+    expect(page.get_by_role("checkbox", name="4 groups of similar rows")).to_be_checked()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(
+        page.get_by_text("4 settings tried")
+    ).to_be_visible()  # with and without, also when the form has them
+    page.get_by_role("navigation").get_by_role("link", name="Report").click()
+    expect(page.get_by_role("heading", name="Score by setting")).to_be_visible()
     assert not problems
 
 
@@ -697,12 +747,15 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     p.roles("homes", price="target")
     p.split("homes")
 
+    def field(label):
+        return page.locator(f'label.field:has(> span:text-is("{label}")) > :nth-child(2):visible').first
+
     page.goto(workbench)
     page.get_by_role("link", name="homes").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    page.get_by_label("Model", exact=True).select_option("lightgbm")
-    page.get_by_label("n_estimators").fill("10")
-    page.get_by_label("num_leaves").fill("2, 3, 4, 8, 16")
+    field("Model").select_option("lightgbm")
+    field("n_estimators").fill("10")
+    field("num_leaves").fill("2, 3, 4, 8, 16")
     page.get_by_label("Save time").check()
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)

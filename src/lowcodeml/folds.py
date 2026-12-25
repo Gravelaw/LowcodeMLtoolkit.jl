@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import json
 import math
 import os
 import pickle
@@ -55,6 +56,11 @@ def stay(trials: int) -> int:
     return max(3, math.ceil(trials / 3))
 
 
+def prep_key(prep: dict) -> str:
+    """Tells preparations apart. Two trials with the same settings learn the same from the same rows."""
+    return json.dumps(prep, sort_keys=True)
+
+
 def run_folds(
     path: Path,
     df: pl.DataFrame,
@@ -66,6 +72,7 @@ def run_folds(
     choose: Callable[[], list[int]] | None = None,
 ) -> Iterator[dict]:
     """The result of `portable.fit_fold` for every fold of every trial, in order. `df` holds the rows in `path`.
+    `learned` holds what each preparation learned per fold, by `prep_key`, for the folds that run here.
     `took` gets the seconds of each fold: side by side, the clock on the wall cannot tell them.
 
     With `choose`, the first fold of every trial comes first. Then `choose` names the trials that go on, and
@@ -75,7 +82,7 @@ def run_folds(
     """
     trials = range(len(specs))
     todo = deque((t, 0) for t in trials) if choose else deque((t, n) for t in trials for n in range(folds))
-    expected = len(todo) + (stay(len(specs)) * (folds - 1) if choose else 0)
+    tried: set[str] = set()
 
     def more() -> bool:
         nonlocal choose
@@ -84,25 +91,31 @@ def run_folds(
             choose = None
         return bool(todo)
 
-    with PeakMemory() as memory:
-        used = time.process_time()
-        first = _fit(df, specs[0], 0, learned.get(0), took)
-        used = time.process_time() - used
-    need = memory.peak + _more_memory(specs, len(core.prep_names(first["prep"])), df.height)
-    if not _used_gpu(first):
-        specs = [_without_gpu(spec) for spec in specs]
-    todo.popleft()
-    yield first
-    workers = _workers(expected - 1, took[0], used / max(took[0], 1e-9), cores, need)
-    if workers > 1 and not any(_on_gpu(spec) for spec in specs):
-        yield from _side_by_side(path, df, specs, folds, workers, cores, todo, more, took)
-    while more():  # one at a time needs the least memory, also when the workers could not go on
+    while more():
         trial, number = todo[0]
-        found = _fit(df, specs[trial], number, learned.get(number), took)
+        spec, key = specs[trial], prep_key(specs[trial]["prep"])
+        with PeakMemory() as memory:
+            used = time.process_time()
+            found = _fit(df, spec, number, learned.get(key, {}).get(number), took)
+            used = time.process_time() - used
+        todo.popleft()
         if not _used_gpu(found):  # a graphics card that is full once stays full
             specs = [_without_gpu(spec) for spec in specs]
-        todo.popleft()
+        workers = 1
+        if key not in tried and not any(_on_gpu(spec) for spec in specs):
+            # Another preparation can take much longer than the one before, so each one is asked anew.
+            tried.add(key)
+            ahead = [spec, *(specs[t] for t in dict.fromkeys(t for t, _ in todo))]
+            need = memory.peak + _more_memory(
+                ahead, len(core.prep_names(found["prep"])), df.height, df.schema
+            )
+            left = len(todo) + (stay(len(specs)) * (folds - 1) if choose else 0)
+            workers = _workers(left, took[-1], used / max(took[-1], 1e-9), cores, need)
         yield found
+        if workers > 1:
+            yield from _side_by_side(path, df, specs, folds, workers, cores, todo, more, took)
+            # If the workers could not go on, the rest runs here: one at a time needs the least memory.
+            tried.update(prep_key(spec["prep"]) for spec in specs)
 
 
 def _side_by_side(
@@ -197,22 +210,39 @@ def _fit(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None, to
     return found
 
 
-def _more_memory(specs: list[dict], columns: int, rows: int) -> int:
-    """Bytes that the largest trees of a tuning need beyond those of its first trial.
+def _more_memory(specs: list[dict], columns: int, rows: int, types: pl.Schema | None = None) -> int:
+    """Bytes that the largest trial needs beyond the first of these, which made a matrix with `columns` columns.
+    With the `types` of the inputs, trials whose preparation makes more columns count as well.
 
-    While a tree grows, every leaf keeps two numbers for each of up to 255 steps of each column."""
+    While a tree grows, every leaf keeps two numbers for each of up to 255 steps of each column. The matrix
+    itself is there about three times: whole, for the training rows and inside the model library."""
 
-    def counts(spec: dict) -> int:
+    def size(spec: dict) -> int:
         leaves = [0]
         for name, value in spec["params"].items():
             if name.endswith("num_leaves"):
                 leaves.append(int(value))
             elif name.endswith("max_depth") and spec["model"] == "xgboost":
                 leaves.append(2 ** min(int(value), 30))
-        return min(max(leaves), rows) * columns * 255 * 16
+        more = _most_columns(spec, types) - _most_columns(specs[0], types) if types else 0
+        wide = columns + max(0, more)
+        return min(max(leaves), rows) * wide * 255 * 16 + 3 * 8 * rows * wide
 
-    sizes = [counts(spec) for spec in specs]
+    sizes = [size(spec) for spec in specs]
     return max(sizes) - sizes[0]
+
+
+def _most_columns(spec: dict, types: pl.Schema) -> int:
+    """At most this many columns come out of a preparation. Settings for single columns are left out, because
+    they are the same for every trial."""
+    prep, total = {**core.DEFAULT_PREP, **spec["prep"]}, 0
+    for name in spec["features"]:
+        if types[name].is_numeric():
+            total += max(1, int(prep["bins"]))
+        else:
+            labels = 1 if prep["categories"] == "target" else int(prep["max_categories"])
+            total += labels if prep["text"] == "labels" else max(labels, int(prep["max_words"]))
+    return total + int(prep["interactions"]) + int(prep["groups"]) + int(prep["unusual"])
 
 
 def _workers(left: int, seconds: float, busy: float, cores: int, need: int) -> int:
@@ -350,7 +380,7 @@ def _work() -> None:
     threading.Thread(target=listen, daemon=True).start()
     _load_lightgbm()
     given = rows = None
-    learned: dict[int, list[dict]] = {}  # the preparation of a fold is the same for every trial
+    learned: dict[tuple[str, int], list[dict]] = {}  # trials with the same preparation share it
     while True:
         news, (trial, number) = asked.get()
         given, took = news or given, []
@@ -358,8 +388,9 @@ def _work() -> None:
             path, columns, specs, folds = given
             if rows is None:
                 rows = pl.read_parquet(path, columns=columns, glob=False)
-            found = _fit(rows, specs[trial], number, learned.get(number), took)
-            learned[number] = found["prep"]
+            key = prep_key(specs[trial]["prep"]), number
+            found = _fit(rows, specs[trial], number, learned.get(key), took)
+            learned[key] = found["prep"]
             if number < folds - 1:  # only the last fold is explained, and a forest is large to send
                 found["fitted"] = None
             answer = pickle.dumps((found, took[0]), protocol=5)

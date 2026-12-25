@@ -133,6 +133,9 @@ def check_fitted(fitted: dict) -> None:
                 raise ValueError("the shares of a stack do not add up")
         for part in parts:
             width = None if spec["task"] == "forecasting" else len(core.prep_names(part["prep"]))
+            for entry in part.get("prep") or []:
+                if entry["kind"] in ("group", "unusual"):  # they hold a small model of their own
+                    _check_model(entry["model"], len(core.prep_names(entry["inner"])))
             _check_model(part["model"], width)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         if isinstance(error, PipelineError):

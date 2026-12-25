@@ -725,6 +725,8 @@ DEFAULT_PREP = {
     "interactions": 0,  # up to 50: add the most telling products of two numbers
     "select": "all",  # all | auto (drop what does not help) | a number: keep that many columns
     "pca": 0,  # below 1: share of the variation to keep; 1 or more: number of components
+    "groups": 0,  # 2 to 50: put similar rows in this many groups and tell the model which one a row is in
+    "unusual": False,  # add how far each row is from the average row
     "columns": {},  # other settings for one column, such as {"income": {"transform": "power"}}
 }
 # What "do it for me" means. Every part decides per column, from the training rows.
@@ -770,6 +772,9 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 right, words = whole and low <= value <= high, f"a whole number from {low} to {high}"
             elif name == "bins":
                 right, words = whole and (value == 0 or 2 <= value <= 20), "0, or 2 to 20"
+            elif name == "groups":
+                right = whole and (value == 0 or 2 <= value <= MAX_GROUPS)
+                words = f"0, or 2 to {MAX_GROUPS}"
             elif name == "select":
                 right = value in ("all", "auto") or (whole and value >= 1)
                 words = "all, auto or a number of columns to keep"
@@ -1065,7 +1070,7 @@ def fit_prep(
                 }
             )
 
-    if prep["select"] == "all" and not prep["interactions"] and not prep["pca"]:
+    if prep["select"] == "all" and not any(prep[k] for k in ("interactions", "pca", "groups", "unusual")):
         return state
     # The rest looks at several columns at once. A sample of the training rows is enough for that.
     from threadpoolctl import threadpool_limits
@@ -1094,7 +1099,61 @@ def fit_prep(
             compete({name for s in extra for name in s["of"]})
         if prep["pca"]:
             extra += _fit_components(sample, [s for s in state if s["kind"] == "number"], prep["pca"])
+        if prep["groups"] or prep["unusual"]:
+            extra += _fit_whole_rows(sample, state, prep, model, seed)
     return state + extra
+
+
+def _fit_whole_rows(sample: pl.DataFrame, state: list[dict], prep: dict, model: str, seed: int) -> list[dict]:
+    """Two things that only a whole row can tell: which group of similar rows it is in, and how unusual it is.
+
+    Both are learned from the training rows alone and never see the target. They have a preparation of their
+    own, in which every column counts alike, so they mean the same for every kind of model."""
+    used = [s["name"] for s in state if s["kind"] not in ("empty", "dropped", "words")]
+    own = {"text": "labels", "max_categories": 20}
+    inner, width = [], 0
+    for entry in fit_prep(sample, used, own, "kmeans"):
+        size = len(prep_names([entry]))
+        if width + size <= WIDE:  # the size of the distance grows with the square of the columns
+            inner.append(entry)
+            width += size
+    x = apply_prep(sample, inner)[0]
+    alive = np.ptp(x, axis=0) > 0 if x.size else np.zeros(0, dtype=bool)
+    if not alive.any():
+        return []
+    # What each column adds, so that the push of a group can be shared among the columns that make it.
+    places = matrix_columns(inner)
+    base = {"of": [s["name"] for s in inner], "inner": inner}
+    out: list[dict] = []
+    different = len(np.unique(x, axis=0)) if prep["groups"] else 0
+    if different >= 2:
+        count = min(int(prep["groups"]), different)
+        found = _fit_pattern("kmeans", {"groups": count}, x, seed, 1)
+        centers, group = np.array(found["centers"]), group_numbers(predict_patterns(found, x))
+        size = np.bincount(group, minlength=count + 1)[1:] / len(x)
+        apart = (size[:, None] * (centers - x.mean(axis=0)) ** 2).sum(axis=0)
+        first = 1 if model == "linear" else 0  # without a penalty, one group must be the reference
+        out.append(
+            {"name": "(group)", "kind": "group", **base, "model": found, "skip": first}
+            | {"sizes": size.tolist(), "parts": _parts(apart, places)}
+        )
+    if prep["unusual"]:
+        found = _fit_pattern("distance", {}, x, seed, 1)
+        score = predict_patterns(found, x)
+        scale = bool(prep["scale"]) and model not in TREES
+        spread = float(score.std()) if scale else 1.0
+        out.append(
+            {"name": "(unusual)", "kind": "unusual", **base, "model": found}
+            | {"center": float(score.mean()) if scale else 0.0, "spread": spread if spread > 0 else 1.0}
+            | {"parts": _parts(alive.astype(float), places)}
+        )
+    return out
+
+
+def _parts(weights: np.ndarray, places: list[range]) -> list[float]:
+    """The share of each input in what its matrix columns add. The shares add up to 1."""
+    total = np.array([weights[list(at)].sum() for at in places], dtype=np.float64)
+    return (total / total.sum() if total.sum() > 0 else np.full(len(total), 1 / len(total))).tolist()
 
 
 def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.random.Generator) -> dict:
@@ -1373,6 +1432,10 @@ def prep_names(state: list[dict]) -> list[str]:
             )
         elif kind == "words":
             names += [f"{name} has {w}" for w in s["words"]]
+        elif kind == "group":
+            names += [f"in group {i + 1}" for i in range(s["skip"], len(s["model"]["centers"]))]
+        elif kind == "unusual":
+            names.append("how unusual the row is")
     return names
 
 
@@ -1408,6 +1471,18 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
                 total += np.nan_to_num(standard(s, i)) * weight
             x[:, j] = total
             j += 1
+            continue
+        if kind in ("group", "unusual"):
+            rows = df.select(s["of"]) if keep_rows is None else df.select(s["of"]).filter(keep_rows)
+            found = predict_patterns(s["model"], apply_prep(rows, s["inner"])[0])
+            if kind == "unusual":
+                x[:, j] = (found - s["center"]) / s["spread"]
+                j += 1
+                continue
+            own = group_numbers(found)
+            for i in range(s["skip"], len(s["model"]["centers"])):
+                x[:, j] = own == i + 1
+                j += 1
             continue
         column = read(s["name"])
         if kind == "number":
