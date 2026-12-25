@@ -19,8 +19,8 @@ function fill(node, props, children) {
   return node;
 }
 
-/** Whether a column called this, such as customer_id, only tells rows apart. `names_rows` in data.py asks the same. */
-export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column);
+/** Whether a column called this, such as customer_id, only tells rows apart, unlike an amount such as different_customer_id. `names_rows` in data.py asks the same. */
+export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) && !/^(number_of|different|average|total|median|spread)_/.test(column);
 
 // ---- requests
 

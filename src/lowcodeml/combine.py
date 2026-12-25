@@ -48,7 +48,7 @@ EACH = 5  # with repeated rows, this many of each are shown, so that a sample ha
 ALIKE = 0.7  # tables of one kind share at least this part of their columns
 EXAMPLES = 5
 TOO_MANY = 100_000_000
-_GOES_ON = ("total", "lowest", "highest", "most_common")  # summaries that stay the same one table further
+_GOES_ON = ("total", "lowest", "highest")  # summaries that stay true one table further: a total of totals
 _NR = '"__nr"'  # no column of a table can start with two underscores
 Progress = Callable[[str, float | None], None]
 
@@ -284,13 +284,32 @@ def _names(recipe: dict) -> list[str]:
 def summarised_together(recipe: dict, target: str | None, columns: list[str]) -> list[str]:
     """The other columns that were summarised from the same rows as `target`, such as the average next to the
     total. Whoever has them for a new row has the answer too."""
-    for link in recipe.get("links", [recipe]):
-        if link.get("repeats") != "summary" or link.get("to") not in (None, recipe.get("base")):
+    links = recipe.get("links", [recipe])
+
+    def endings(link: dict) -> list[str] | None:
+        """What can stand behind the names of its columns, or None when a summary nearer to the first table holds
+        them already."""
+        own, to = [_label(link["tables"]) or "other"], link.get("to")
+        for _ in links:
+            if to in (None, recipe.get("base")):
+                return own
+            above = next((x for x in links if to in x["tables"]), None)
+            if above is None or above.get("repeats") == "summary":
+                return None
+            own, to = [*own, _label(above["tables"]) or "other"], above.get("to")
+        return None
+
+    for link in links:
+        if link.get("repeats") != "summary" or (behind := endings(link)) is None:
             continue
-        ending = _label(link["tables"]) or "other"
-        names = [f"number_of_{ending}"]
-        names += [f"{m}_{c}" for c, measures in (link.get("measures") or {}).items() for m in measures]
-        added = {*names, *(f"{n}_{ending}" for n in names)}  # the longer one when two tables have the same
+        passes = any(x.get("to") in link["tables"] for x in links)
+        names = {f"number_of_{behind[0]}"}
+        for column, measures in (link.get("measures") or {}).items():
+            names |= {f"{m}_{column}" for m in measures}
+            # `_called` keeps the name of a total that comes from a table further on.
+            if passes and column.startswith(("number_of_", *(f"{m}_" for m in measures if m in _GOES_ON))):
+                names.add(column)
+        added = names | {f"{n}_{e}" for n in names for e in behind}  # longer when two tables have the same
         if target in added:
             return [c for c in columns if c in added and c != target]
     return []
@@ -676,7 +695,9 @@ class _Table:
         and an average of them would be no figure anybody asked for. None: a plain value of another table."""
         out: dict[str, str | None] = {}
         for link in self.links:
-            before = {} if link.repeated else link.other.passed()  # a repeated total would count twice
+            before = link.other.passed()
+            if link.repeated:  # a repeated total would count twice
+                before = {c: "repeated" if how == "total" else how for c, how in before.items()}
             for name, column, how in link.added:
                 if column is None:
                     how = "total"  # the number of rows
@@ -865,6 +886,8 @@ class _Link:
                 continue
             if passed.get(column) in _GOES_ON:
                 out[column] = [passed[column]]
+            elif passed.get(column):  # an average of averages is another figure than the average of all rows
+                continue
             elif column in own:
                 continue
             elif _is_id(column):
@@ -1129,12 +1152,31 @@ class _Link:
         ]
         if not gone:
             return None
-        names, tables = [n for n, _ in gone], list(dict.fromkeys(t for _, t in gone))
-        few = names if len(names) < 6 else [*names[:4], f"{len(names) - 4} more"]
-        other = self.other.label
+        other, passed, out = self.other.label, self.other.passed(), []
+        for again in (True, False):  # those that are summaries already, and plain values
+            some = [(n, t) for n, t in gone if bool(passed.get(n)) == again]
+            if not some:
+                continue
+            names, tables = [n for n, _ in some], _and(list(dict.fromkeys(t for _, t in some)))
+            few = names if len(names) < 6 else [*names[:4], f"{len(names) - 4} more"]
+            out.append(f"{_and(few)} of {tables} {'is' if len(names) == 1 else 'are'} not in the result, because ")
+            out[-1] += (
+                f"a summary of summaries would not be the figure for all rows of {tables}. To get that, combine {tables} "
+                f"with {other} first, starting from {tables}, and add the new table to {self.base}."
+                if again
+                else f"one row of {self.base} can have many. Choose a summary under {other}, or start from {other}."
+            )
+        return " ".join(out)
+
+    def twice_summed(self) -> str | None:
+        """Summaries of summaries that somebody chose. They are right only as figures per row of the other table."""
+        passed, other = self.other.passed(), self.other.label
+        names = [n for n, c, m in self.added if m and passed.get(c) and passed[c] not in _GOES_ON]
+        if not names:
+            return None
         return (
-            f"{_and(few)} of {_and(tables)} {'is' if len(names) == 1 else 'are'} not in the result, because one row of "
-            f"{self.base} can have many. Choose a summary under {other}, or start from {other}."
+            f"{_and(names)} {'counts' if len(names) == 1 else 'count'} every row of {other} once, however many rows are "
+            "behind it. That is not the figure for all rows behind them."
         )
 
     def summary(self, source: str) -> str:
@@ -1255,6 +1297,7 @@ class _Columns:
             sentence = f"The result has {size}. {base} has {_count(own)}."
         warnings = [w for i in sorted(self.found) for w in self.found[i].warnings()]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].lost())]
+        warnings += [w for i in sorted(self.found) if (w := self.found[i].twice_summed())]
         if lost:
             names = _and([self.others[i].label for i in lost])
             one = len(lost) == 1

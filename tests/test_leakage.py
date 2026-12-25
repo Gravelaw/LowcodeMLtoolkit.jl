@@ -190,3 +190,28 @@ def test_values_summarised_from_the_rows_of_the_target_are_left_out(tmp_path):
     goal = next(n for n in names if n.startswith("average"))
     out = data.left_out(p.store, "both", goal)
     assert {c for c, why in out.items() if why == "same rows"} == set(names) - {"customer", "region", goal}
+
+
+def test_values_from_the_rows_of_the_target_are_left_out_over_more_tables(tmp_path):
+    p = lc.create(tmp_path / "shop", task="regression")
+    tables = {
+        "customers": {"customer": range(60), "region": ["N", "S"] * 30},
+        "orders": {"order": range(300), "customer": [i % 60 for i in range(300)], "fee": range(300)},
+        "lines": {"line": range(900), "order": [i % 300 for i in range(900)], "sales": range(900)},
+    }
+    for name, columns in tables.items():
+        pl.DataFrame(columns).write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv")
+    links = p.combine("customers", ["orders", "lines"])["recipe"]["links"]
+    orders, lines = (next(x for x in links if x["tables"] == [t]) for t in ("orders", "lines"))
+    lines = lines | {"measures": {"sales": ["total", "average"]}}
+    p.combine("customers", [], links=[orders | {"renew": True}, lines], save="wide")
+    names = set(data.table_types(p.store, "wide"))
+    assert {"total_sales", "number_of_lines", "number_of_orders"} <= names
+    for goal in ("total_sales", "number_of_lines", "average_fee"):
+        out = data.left_out(p.store, "wide", goal)
+        assert {c for c, why in out.items() if why == "same rows"} == names - {"customer", "region", goal}
+    # Orders are one row each here, so what they got from the lines belongs together, and their own fee does not go with it.
+    p.combine("orders", ["lines"], links=None, save="per_order")
+    out = data.left_out(p.store, "per_order", "average_sales")
+    assert [c for c, why in out.items() if why == "same rows"] == ["number_of_lines", "average_line"]

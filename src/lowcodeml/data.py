@@ -822,11 +822,13 @@ def found_columns(meta: dict) -> dict[str, list[str]]:
 
 
 _NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$")  # the last ones: clinical data
+_AMOUNTS = re.compile(r"^(number_of|different|average|total|median|spread)_")  # what "Combine tables" worked out
 
 
 def names_rows(column: str) -> bool:
-    """Whether a column called this, such as customer_id, only tells rows apart. The browser asks the same."""
-    return bool(_NAMES_ROWS.search(column))
+    """Whether a column called this, such as customer_id, only tells rows apart. The number of different ones is an
+    amount like any other. The browser asks the same."""
+    return bool(_NAMES_ROWS.search(column)) and not _AMOUNTS.match(column)
 
 
 def left_out(store: Store, table: str, target: str | None = None) -> dict[str, str]:
