@@ -726,3 +726,8 @@ def test_all_rows_are_sorted_not_only_those_on_the_page(tmp_path, monkeypatch):
         assert seen and not {r["place"] for r in seen} & set(locked["place"])
     with pytest.raises(PipelineError, match="No column named nope"):
         data.preview(p.store, "t", sort="nope")
+
+
+def test_the_number_of_different_ids_is_an_amount():
+    names = ("game_id", "different_game_id", "most_common_game_id", "different_playId", "playId")
+    assert [data.names_rows(n) for n in names] == [True, False, True, False, True]

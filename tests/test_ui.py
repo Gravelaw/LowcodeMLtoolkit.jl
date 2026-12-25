@@ -2544,3 +2544,60 @@ def test_a_query_and_a_combination_are_not_lost_without_a_question(page, workben
     assert not page.evaluate(unsaved)
     box.check()
     assert page.evaluate(unsaved)
+
+
+def test_the_list_of_columns_agrees_with_the_clean_card(page, workbench, tmp_path):
+    rows = range(300)
+    pl.DataFrame(
+        {
+            "visit_id": rows,
+            "bmi": [999.0 if i % 30 == 0 else 20 + i % 11 + 0.51 for i in rows],
+            "dose": [i % 7 for i in rows],
+            "made": [["yes", "no"][i % 2] for i in rows],
+        }
+    ).write_csv(tmp_path / "trial.csv")
+    p = lc.create(tmp_path / "projects" / "study", task="classification")
+    p.add(tmp_path / "trial.csv")
+    p.roles("trial", made="target")
+    page.goto(workbench)
+    page.get_by_role("link", name="study").first.click()
+    expect(page.locator(".found-line")).to_have_text("Found: codes for “not known” in bmi.")
+    page.get_by_role("checkbox", name="Only the 1 with a finding").check()
+    page.get_by_role("button", name="bmi", exact=True).click()
+    expect(page.locator(".wide .notice")).to_contain_text("bmi is 999 in 10 rows")
+    page.get_by_role("checkbox", name="Only the 1 with a finding").uncheck()
+
+    use, goal = (page.get_by_label(f"{c} is used as", exact=True) for c in ("dose", "made"))
+    use.focus()
+    use.select_option("target")
+    expect(goal).to_have_value("")
+    use.select_option("ignore")  # the arrow keys pass over "Target" on the way
+    expect(goal).to_have_value("target")
+    expect(use).to_be_focused()
+    expect(page.locator(".savebar")).to_contain_text("1 unsaved change")
+    use.select_option("")
+
+    page.get_by_role("link", name="Rows", exact=True).click()
+    page.get_by_role("button", name="Next", exact=True).click()
+    expect(page.locator("#spoken")).to_have_text("Rows 101 to 200 of 300.")
+    grid = page.get_by_role("region", name="Rows of trial")
+    expect(grid.locator("tbody tr").first.locator("td").nth(1)).to_have_text("21.51")
+
+
+def test_a_summary_that_counts_rows_twice_says_so_beside_the_result(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "shop")
+    (tmp_path / "orders.csv").write_text("order_id,fee\n1,10\n2,20\n")
+    (tmp_path / "lines.csv").write_text("order_id,price\n1,1\n1,2\n1,3\n2,4\n")
+    p.add(tmp_path / "lines.csv")
+    p.add(tmp_path / "orders.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("link", name="Query with SQL").click()
+    page.get_by_label("Add another table").select_option("orders")
+    page.get_by_role("radio", name=re.compile("^A summary")).check()
+    page.get_by_role("button", name="Another summary").click()
+    page.get_by_label("Summary", exact=True).last.select_option("total")
+    page.get_by_label("Column to summarize").select_option('["orders","fee"]')
+    said = page.locator(".query-answer .notice")
+    expect(said).to_contain_text("the total of fee (orders) counts it more than once")
+    expect(said).to_contain_text("start from orders and summarize lines")
