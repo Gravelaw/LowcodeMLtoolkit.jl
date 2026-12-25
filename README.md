@@ -92,7 +92,7 @@ ithax-ml add tracking_2023.csv tracking_2024.csv players.csv
 
 ## Combine tables
 
-No SQL needed. In the browser, open Data and then "Combine tables". You can add columns from another table, or put tables under each other, such as one file per year. The page suggests the columns that belong together, shows how many rows find a match, and shows the first rows before you save anything.
+No SQL needed. In the browser, open Data and then "Combine tables". You can add columns from another table, or put tables under each other, such as one file per year. A diagram shows the tables as boxes: drag a line between the columns that hold the same thing, also for several tables at once. The page suggests the columns that belong together, shows how many rows find a match, and shows the result for rows that you choose before you save anything.
 
 ```
 ithax-ml combine players tracking_2023 tracking_2024
@@ -167,7 +167,7 @@ The second command prints what to paste into Claude Code, Claude Desktop or anot
 
 - A target is a number or a label with 2 to 100 classes. A row belongs to exactly one class.
 - Data must fit in memory. The design size is 10 million rows by 50 columns.
-- "Combine tables" takes one step at a time. Chains of tables, rows matched by nearest time and other special cases need SQL.
+- In "Combine tables", rows matched by nearest time and other special cases need SQL.
 - There are no user accounts. One person uses one project at a time.
 
 ## More
