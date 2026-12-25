@@ -370,14 +370,10 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     kept = page.get_by_role("region", name="Think before you delete")
     expect(kept).to_contain_text("can no longer be")
     page.get_by_label("Select people").check()
-    if folder := os.environ.get("LOWCODEML_SCREENSHOTS"):
-        page.screenshot(path=f"{folder}/1-disk-space.png")
     page.get_by_role("button", name="Delete for good…").click()
     sure = page.get_by_label("I understand that these runs lose their rows")
     page.get_by_role("dialog").get_by_role("button", name="Delete for good").click()
     expect(page.get_by_role("dialog")).to_be_visible()  # nothing happens before the box is ticked
-    if folder:
-        page.screenshot(path=f"{folder}/2-confirm.png")
     sure.check()
     page.get_by_role("dialog").get_by_role("button", name="Delete for good").click()
     expect(page.get_by_text("Nothing to clean up")).to_be_visible()
@@ -387,5 +383,3 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     page.goto(page.url.split("#")[0] + "#/demo/model?run=0001")
     expect(page.get_by_text("The rows behind this run were deleted")).to_be_visible()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
-    if folder:
-        page.screenshot(path=f"{folder}/3-run-without-rows.png")
