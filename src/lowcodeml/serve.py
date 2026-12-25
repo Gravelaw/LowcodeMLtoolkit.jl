@@ -210,7 +210,7 @@ def serve(
 
     if host not in LOOPBACK and not api_key:
         raise PipelineError(
-            "Other computers can reach this address, so an API key is required (LOWCODEML_API_KEY).", "usage"
+            "Other computers can reach this address, so an API key is required (ITHAX_ML_API_KEY).", "usage"
         )
     app = create_app(path, api_key=api_key, allow_code=allow_code, watch=watch)
     uvicorn.run(app, host=host, port=port, log_level="warning")

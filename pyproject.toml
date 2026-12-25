@@ -1,7 +1,7 @@
 [project]
 name = "lowcodeml"
 version = "0.1.0"
-description = "Local low-code workbench for tabular data: explore, test, model, export and serve."
+description = "Ithax-ML: a local low-code workbench for tabular data: explore, test, model, export and serve."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
@@ -25,7 +25,8 @@ gpu = ["xgboost>=3.0"]
 mcp = ["mcp>=2.4,<3"]
 
 [project.scripts]
-lowcodeml = "lowcodeml.cli:main"
+ithax-ml = "lowcodeml.cli:main"
+lowcodeml = "lowcodeml.cli:main"  # the name before the app was renamed
 
 [dependency-groups]
 dev = [

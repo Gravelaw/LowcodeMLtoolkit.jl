@@ -1,6 +1,7 @@
 """The command line, mostly its exit codes, because schedulers act on them."""
 
 import json
+from importlib import metadata
 
 import polars as pl
 import pytest
@@ -129,3 +130,17 @@ def test_a_stream_may_not_write_into_its_input(cli, tmp_path):
     same = str(tmp_path / "in.jsonl")
     assert cli("stream", "--model", "m@1", "--in", same, "--out", same, "--once")[0] == 2
     assert (tmp_path / "in.jsonl").read_text() == "half a line"
+
+
+def test_the_names_from_before_the_app_was_renamed_still_work(monkeypatch, tmp_path):
+    commands = {c.name: c.value for c in metadata.distribution("lowcodeml").entry_points}
+    assert commands["ithax-ml"] == commands["lowcodeml"]
+    keys, model = [], tmp_path / "m.lcml"
+    model.write_bytes(b"")
+    monkeypatch.setattr("lowcodeml.serve.serve", lambda *a, api_key, **k: keys.append(api_key))
+    monkeypatch.delenv("ITHAX_ML_API_KEY", raising=False)
+    monkeypatch.setenv("LOWCODEML_API_KEY", "old")
+    assert main(["serve", "--model", str(model)]) == 0
+    monkeypatch.setenv("ITHAX_ML_API_KEY", "new")
+    assert main(["serve", "--model", str(model)]) == 0
+    assert keys == ["old", "new"]

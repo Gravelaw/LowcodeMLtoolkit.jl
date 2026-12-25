@@ -1,4 +1,4 @@
-"""lowcodeml: from a data file to an answer or a model, on your own machine.
+"""Ithax-ML: from a data file to an answer or a model, on your own machine.
 
 import lowcodeml as lc
 

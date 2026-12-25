@@ -117,12 +117,12 @@ function rollBack(app, model) {
 function elsewhere(app, model, ahead) {
   const inside = `-p "${app.view.folder}"`, isRun = model.startsWith("run:"), which = isRun ? `--run ${model.slice(4)}` : `--model "${model}"`, own = !isRun && versionOf(app, model).runs_project_code ? " --allow-code" : "", today = new Date().toISOString().slice(0, 10), watched = isRun ? "" : " With --watch, its use shows up under “In use” above.";
   const ways = {
-    schedule: ["On a schedule", `lowcodeml score ${inside} ${which} --in new.csv --out predictions.csv --run-key ${today}${isRun ? "" : " --watch"}`, `Scores a file once per key, checks the model first and writes a manifest beside the output.${watched}`],
+    schedule: ["On a schedule", `ithax-ml score ${inside} ${which} --in new.csv --out predictions.csv --run-key ${today}${isRun ? "" : " --watch"}`, `Scores a file once per key, checks the model first and writes a manifest beside the output.${watched}`],
     ...(isRun ? {} : {
-      service: ["As a web service", `lowcodeml serve ${inside} --model "${model}" --port 8080 --watch${own}`, `Other computers can only reach it with an API key.${watched}`],
-      ...(ahead ? {} : { stream: ["On a stream", `lowcodeml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl --watch${own}`, `Reads JSON lines as they arrive. After a restart, a row can be scored twice but never skipped.${watched}`] }),
-      package: ["On another computer", `lowcodeml model package ${inside} "${model}" --out model.lcml\nlowcodeml model verify model.lcml${own}`, "One file with the model, checksums and known answers. The other side checks that it predicts the same."],
-      drift: [ahead ? "As a regular accuracy check" : "As a nightly drift check", `lowcodeml drift ${inside} --model "${model}" --in new.csv`, ahead ? "Ends with code 5 when the forecast became much less accurate." : "Ends with code 5 when the rows clearly changed."],
+      service: ["As a web service", `ithax-ml serve ${inside} --model "${model}" --port 8080 --watch${own}`, `Other computers can only reach it with an API key.${watched}`],
+      ...(ahead ? {} : { stream: ["On a stream", `ithax-ml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl --watch${own}`, `Reads JSON lines as they arrive. After a restart, a row can be scored twice but never skipped.${watched}`] }),
+      package: ["On another computer", `ithax-ml model package ${inside} "${model}" --out model.lcml\nithax-ml model verify model.lcml${own}`, "One file with the model, checksums and known answers. The other side checks that it predicts the same."],
+      drift: [ahead ? "As a regular accuracy check" : "As a nightly drift check", `ithax-ml drift ${inside} --model "${model}" --in new.csv`, ahead ? "Ends with code 5 when the forecast became much less accurate." : "Ends with code 5 when the rows clearly changed."],
     }),
   };
   const text = h("pre"), about = h("p");

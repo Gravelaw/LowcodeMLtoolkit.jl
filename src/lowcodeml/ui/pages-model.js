@@ -504,5 +504,5 @@ export function exportRun(app, run) {
   dialog(`Export run ${run.id} as Python`, [form("Export", async (say) => {
     const result = await app.run("export", { run_id: run.id, score_table: scored.value || null }, `Export run ${run.id}`, { say, always: true });
     if (result) made.replaceChildren(h("p", null, "Written to ", h("code", null, result.path), ". In that folder, run ", h("code", null, "uv run run.py"), "."));
-  }, h("p", null, "A small project that repeats this run without lowcodeml and checks that the results match."), field("It reproduces", scored)), made]);
+  }, h("p", null, "A small project that repeats this run without Ithax-ML and checks that the results match."), field("It reproduces", scored)), made]);
 }

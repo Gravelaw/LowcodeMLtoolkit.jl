@@ -207,7 +207,7 @@ async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
     client, asked = connect(server(home).mcp)
     async with client:
         call = Assistant(client, asked)
-        assert f"lowcodeml evaluate {run}" in await call.refused("final_evaluation", project="demo", run=run)
+        assert f"ithax-ml evaluate {run}" in await call.refused("final_evaluation", project="demo", run=run)
         go = {"project": "demo", "name": "churn", "version": 1, "reason": "because"}
         assert "Not ready to go live" in await call.refused("promote_model", **go)
         text = await call.refused("promote_model", **go, waive=True)
@@ -458,7 +458,7 @@ async def test_setup_shows_full_paths(home, capsys):
     folder = home / "work"
     assert main(["mcp", str(folder), "--root", str(home / "shared"), "--setup"]) == 0
     text = capsys.readouterr().out
-    config = json.loads(text[text.index("{\n") : text.rindex("}") + 1])["mcpServers"]["lowcodeml"]
+    config = json.loads(text[text.index("{\n") : text.rindex("}") + 1])["mcpServers"]["ithax-ml"]
     assert config["command"] == sys.executable
     assert config["args"][-3:] == [str(folder), "--root", str(home / "shared")]
     assert "claude mcp add" in text

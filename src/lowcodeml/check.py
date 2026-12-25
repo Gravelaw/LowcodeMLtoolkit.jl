@@ -45,7 +45,7 @@ def draft_contract(store: Store, table: str) -> str:
         contract["columns"][column]["optional"] = True  # rows waiting to be scored have no target yet
     if not key:
         del contract["table"]["key"]
-    return "# Checked with: lowcodeml check FILE --contract this.toml\n" + tomli_w.dumps(contract)
+    return "# Checked with: ithax-ml check FILE --contract this.toml\n" + tomli_w.dumps(contract)
 
 
 def _read_contract(path: str | Path) -> dict:

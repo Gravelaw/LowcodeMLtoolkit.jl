@@ -115,7 +115,7 @@ class Workspace:
 def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner | None = None) -> FastAPI:
     runner = runner or JobRunner()
     app = FastAPI(
-        title="lowcodeml workbench", version=__version__, docs_url=None, redoc_url=None, openapi_url=None
+        title="Ithax-ML workbench", version=__version__, docs_url=None, redoc_url=None, openapi_url=None
     )
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
@@ -131,7 +131,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         if request.url.path.startswith("/api/"):
             sent = request.headers.get("authorization", "").removeprefix("Bearer ")
             if not hmac.compare_digest(sent.encode(), token.encode()):
-                text = "This page is not connected. Open the full address that 'lowcodeml ui' printed."
+                text = "This page is not connected. Open the full address that 'ithax-ml ui' printed."
                 return problem(PipelineError(text, "unauthorized"))
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = CONTENT_POLICY

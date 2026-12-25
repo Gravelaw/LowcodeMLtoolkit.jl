@@ -31,7 +31,7 @@ class Scorer:
             raise PipelineError(f"No model found in {self.folder}.", "not_found")
         self.fitted = read_json(self.folder / "model.json")
         if self.fitted.get("format") != core.FORMAT:
-            raise PipelineError("This model was made by an incompatible version of lowcodeml.", "integrity")
+            raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
         self.name = name or self.folder.name
@@ -352,7 +352,7 @@ def refuse_same_file(out: str | Path, *inputs: str | Path) -> None:
 def open_source(source: Path, folder: Path, options: dict) -> tuple[pl.LazyFrame, dict]:
     """Open any supported file for reading. Parquet is read in place; other formats are copied first.
 
-    With `dialect` in the options the file is a copy lowcodeml made at import, so nothing is detected again.
+    With `dialect` in the options the file is a copy Ithax-ML made at import, so nothing is detected again.
     """
     if "dialect" in options:
         return core.scan(source, options["dialect"]), {

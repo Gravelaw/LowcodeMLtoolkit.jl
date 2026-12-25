@@ -52,7 +52,7 @@ WAIT = 45  # seconds one call may take. Some apps give up on a call after a minu
 LARGEST = 24_000  # characters in one answer, about 8,000 tokens
 
 INSTRUCTIONS = """\
-lowcodeml works on tables on the user's computer: import, explore, test, train, explain, forecast, deploy.
+Ithax-ML works on tables on the user's computer: import, explore, test, train, explain, forecast, deploy.
 
 Order: list_projects, then create_project or describe_project. list_files, import_file, profile_table, \
 suggest_cleaning, set_columns (types, and roles such as target, id, group, time). For a model: split_data, model_options, \
@@ -324,8 +324,8 @@ class Server:
             with contextlib.suppress(PipelineError):  # list_projects shows a project that cannot be read
                 self.runner.recover(Store(path))
         self.mcp = MCPServer(
-            "lowcodeml",
-            title="lowcodeml",
+            "ithax-ml",
+            title="Ithax-ML",
             version=__version__,
             instructions=INSTRUCTIONS,
             lifespan=self._life,
@@ -424,7 +424,7 @@ class Server:
             f"Replace the table '{table}' in the project '{project}'? Later work will use the new rows, "
             f"and a split made from the old ones ends. Earlier runs keep their results."
         )
-        return ask(ctx, question, "import the file under the same name in the workbench (lowcodeml ui).")
+        return ask(ctx, question, "import the file under the same name in the workbench (ithax-ml ui).")
 
     def locked(self, project: str) -> dict | None:
         """The active split, when it keeps test rows out of sight."""
@@ -482,7 +482,7 @@ def _projects_and_data(app: Server) -> None:
             f"Change the task of the project '{project}' to {task}? This ends the split of '{split['table']}', so its "
             f"{split['rows']['test']:,} locked test rows can be seen and are no longer a fair last check."
         )
-        return ask(ctx, question, "change the task in the workbench (lowcodeml ui).")
+        return ask(ctx, question, "change the task in the workbench (ithax-ml ui).")
 
     @app.tool("Change what a project predicts", risky=True)
     def set_project_task(
@@ -550,7 +550,7 @@ def _projects_and_data(app: Server) -> None:
             f"Import {path.name} once more, as '{table}'? '{split['table']}' was made from the same file, so the new "
             f"table shows its {split['rows']['test']:,} locked test rows, and they are no longer a fair last check."
         )
-        return ask(ctx, question, "import it in the workbench (lowcodeml ui).")
+        return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
 
     def may_save(project: str, table: str, replace: bool, ctx: Context) -> Approval | Elicit[Approval]:
         return app.replacing(project, table, replace, ctx)
@@ -717,7 +717,7 @@ def _projects_and_data(app: Server) -> None:
     def may_remove(project: str, table: str, ctx: Context) -> Elicit[Approval]:
         app.store(project).table_entry(table)
         question = f"Remove the table '{table}' from the project '{project}'? A split made from it ends too."
-        return ask(ctx, question, "remove it on the Data page of the workbench (lowcodeml ui).")
+        return ask(ctx, question, "remove it on the Data page of the workbench (ithax-ml ui).")
 
     @app.tool("Remove a table", risky=True)
     def remove_table(
@@ -744,7 +744,7 @@ def _projects_and_data(app: Server) -> None:
             for i in chosen
         )
         question = f"Delete these files of the project '{project}' for good? {names}"
-        return ask(ctx, question, "do it under Data, Disk space in the workbench (lowcodeml ui).")
+        return ask(ctx, question, "do it under Data, Disk space in the workbench (ithax-ml ui).")
 
     @app.tool("Free up disk space", risky=True)
     async def free_disk_space(
@@ -1036,7 +1036,7 @@ def _models(app: Server) -> None:
             f"Make a new split of '{table}' in '{project}'? '{split['table']}' already has {split['rows']['test']:,} "
             f"locked test rows. They are unlocked, and new ones are chosen, maybe rows that were seen before."
         )
-        return ask(ctx, question, f'run: lowcodeml split "{table}" -p "{app.store(project).path}"')
+        return ask(ctx, question, f'run: ithax-ml split "{table}" -p "{app.store(project).path}"')
 
     @app.tool("Set test rows aside", risky=True)
     async def split_data(
@@ -1237,7 +1237,7 @@ def _models(app: Server) -> None:
             f"Open the locked test rows of '{project}' to score run {found['id']} ({found['label']})? This is recorded "
             f"and cannot be undone. The score is only honest the first time, so do it for your final model.{before}"
         )
-        command = f'run: lowcodeml evaluate {found["id"]} -p "{store.path}"'
+        command = f'run: ithax-ml evaluate {found["id"]} -p "{store.path}"'
         return ask(ctx, question, command)
 
     @app.tool("Score on the test rows", risky=True)
@@ -1282,7 +1282,7 @@ def _operations(app: Server) -> None:
         ctx: Context,
         score_table: Annotated[str | None, Field(description="Also repeat the predictions for it")] = None,
     ) -> dict:
-        """Write a run as a small Python project that repeats its scores without lowcodeml."""
+        """Write a run as a small Python project that repeats its scores without Ithax-ML."""
         return await app.job(ctx, project, "export", run_id=run, score_table=score_table)
 
     @app.tool("Register a model version")
@@ -1324,7 +1324,7 @@ def _operations(app: Server) -> None:
             f"Make version {version} of the model '{name}' in '{project}' the live version? {now_live} {checks} "
             f"The assistant's reason: {one_line(reason)}"
         )
-        command = f'run: lowcodeml model promote "{name}@{version}" -p "{store.path}" --by "your name" --reason "why"'
+        command = f'run: ithax-ml model promote "{name}@{version}" -p "{store.path}" --by "your name" --reason "why"'
         return ask(ctx, question, command + (" --waive" if failed else ""))
 
     @app.tool("Make a version live", risky=True)
@@ -1352,7 +1352,7 @@ def _operations(app: Server) -> None:
             f"Return the model '{name}' in '{project}' to {target}? Version {current} is live now. "
             f"The assistant's reason: {one_line(reason)}"
         )
-        command = f'run: lowcodeml model rollback "{name}" -p "{store.path}" --by "your name" --reason "why"'
+        command = f'run: ithax-ml model rollback "{name}" -p "{store.path}" --by "your name" --reason "why"'
         return ask(ctx, question, command + (f" --to {to}" if to else ""))
 
     @app.tool("Return to an earlier version", risky=True)
@@ -1428,11 +1428,11 @@ def setup_text(folder: str | Path, roots: list[str]) -> str:
     args = ["-P", "-m", "lowcodeml.cli", "mcp", str(workspace.folder)]
     for root in [*workspace.roots.values()][1:]:
         args += ["--root", str(root)]
-    config = {"mcpServers": {"lowcodeml": {"command": sys.executable, "args": args}}}
+    config = {"mcpServers": {"ithax-ml": {"command": sys.executable, "args": args}}}
     command = " ".join(f'"{a}"' if " " in a or "\\" in a else a for a in [sys.executable, *args])
     return (
         "Claude Code: run this once.\n\n"
-        f"  claude mcp add --scope user lowcodeml -- {command}\n\n"
+        f"  claude mcp add --scope user ithax-ml -- {command}\n\n"
         "Claude Desktop: Settings, Developer, Edit Config. Add this, then quit the app and open it again.\n"
         "Cursor and most other apps take the same text in their own MCP file.\n\n"
         f"{json.dumps(config, indent=2, ensure_ascii=False)}\n\n"
