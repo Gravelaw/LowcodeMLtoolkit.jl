@@ -371,6 +371,16 @@ def formula_columns(formula: str) -> set[str]:
     return found
 
 
+def _text_in(formula: str, schema: pl.Schema) -> str:
+    """Which columns of a formula hold text, and how to calculate with them. Empty when none does."""
+    names = sorted(c for c in formula_columns(formula) if schema.get(c) == pl.String)
+    if not names:
+        return ""
+    first = names[0] if names[0].isidentifier() else f'col("{names[0]}")'
+    held = f"{' and '.join(names)} {'holds' if len(names) == 1 else 'hold'} text."
+    return f"{held} To read text as a number, write number({first})."
+
+
 def compile_formula(formula: str, schema: pl.Schema, functions: dict[str, Callable] = FUNCTIONS) -> pl.Expr:
     """Compile a formula such as `if_else(age < 18, "child", "adult")` or `[Total due] / items`.
 
@@ -467,7 +477,8 @@ def filter_rows(lf: pl.LazyFrame, formula: str) -> pl.LazyFrame:
         kind = pl.DataFrame(schema=schema).select(test.alias("test")).schema["test"]
     except pl.exceptions.PolarsError as error:
         raise PipelineError(
-            f"This filter mixes types that cannot be compared: {formula}. Text needs quotes, numbers do not."
+            f"This filter mixes types that cannot be compared: {formula}. Text needs quotes, numbers do not. "
+            f"{_text_in(formula, schema)}".strip()
         ) from error
     if kind != pl.Boolean:
         raise PipelineError(f"A filter must be true or false for each row, such as age > 30. Got: {formula}")
@@ -583,6 +594,8 @@ def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, c
         except PipelineError as error:
             raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         except (pl.exceptions.PolarsError, KeyError) as error:
+            if op == "derive" and (text := _text_in(step["formula"], df.schema)):
+                raise PipelineError(f"Step {number}: this formula calculates with text. {text}") from error
             raise PipelineError(f"Step {number} ({op}) failed: {error}") from error
         log.append({"step": number, "op": op, "before": before, "after": df.height})
     return df, log
