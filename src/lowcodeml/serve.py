@@ -13,10 +13,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from .insight import explain_records
 from .portable import PipelineError
 from .registry import OpenBundle
 
 MAX_ROWS = 10_000
+MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
 MAX_BYTES = 10 << 20
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 SECONDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
@@ -25,6 +27,11 @@ SECONDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
 class PredictRequest(BaseModel):
     rows: list[dict] = Field(min_length=1, description="One object per row, with column names as keys.")
     strict: bool = Field(False, description="Refuse rows with columns the model does not use.")
+
+
+class ExplainRequest(BaseModel):
+    rows: list[dict] = Field(min_length=1, description="One object per row, with column names as keys.")
+    outcome: str | None = Field(None, description="Class to explain. Default: the predicted one.")
 
 
 def problem(status: int, error: PipelineError) -> JSONResponse:
@@ -92,6 +99,15 @@ def create_app(path: str | Path, *, api_key: str | None = None, allow_code: bool
             counts["rows_total"] += len(rows)
             counts["unknown_value_warnings_total"] += sum("never seen" in n for n in notes)
         return {"model": model, "predictions": rows, "warnings": notes}
+
+    @app.post("/v1/explain")
+    def explain(body: ExplainRequest) -> dict:
+        if len(body.rows) > MAX_EXPLAINED:
+            return problem(
+                413, PipelineError(f"Send at most {MAX_EXPLAINED:,} rows to explain.", "too_large")
+            )
+        rows, notes = explain_records(scorer, body.rows, body.outcome)
+        return {"model": model, "explanations": rows, "warnings": notes}
 
     @app.get("/v1/schema")
     def schema() -> dict:

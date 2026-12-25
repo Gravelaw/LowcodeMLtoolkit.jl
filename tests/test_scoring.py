@@ -2,6 +2,7 @@
 
 import json
 
+import numpy as np
 import polars as pl
 import pytest
 from conftest import people
@@ -255,3 +256,52 @@ def test_service_answers_strange_requests(model, new_rows):
         client.app.state.bundle.scorer.records = None  # any unexpected crash
         assert client.post("/v1/predict", json={"rows": new_rows[1]}).status_code == 500
         assert 'requests_total{status="500"} 1' in client.get("/metrics").text
+
+
+@pytest.mark.parametrize("kind", ["logistic", "lightgbm"])
+def test_service_explains_its_predictions(split, new_rows, kind):
+    run = split.train(kind)
+    split.register(run, "why")
+    folder = split.store.path / "models" / "why" / "0001"
+    rows = new_rows[1][:3]
+    with TestClient(create_app(folder)) as client:
+        said = client.post("/v1/explain", json={"rows": rows}).json()["explanations"]
+        predicted = client.post("/v1/predict", json={"rows": rows}).json()["predictions"]
+        for why, row, answer in zip(said, rows, predicted, strict=True):
+            assert why["prediction"] == pytest.approx(answer["left_probability"])
+            total = why["start"] + sum(c["contribution"] for c in why["contributions"])
+            assert 1 / (1 + np.exp(-total)) == pytest.approx(why["prediction"], abs=1e-4)
+            assert why["id"] == row["id"]
+        refused = client.post("/v1/explain", json={"rows": rows, "outcome": "yes"})
+        assert refused.status_code == 422 and "three or more classes" in refused.json()["title"]
+        assert client.post("/v1/explain", json={"rows": rows * 400}).status_code == 413
+
+
+def test_a_linear_model_registered_earlier_says_what_to_do(split, new_rows):
+    split.train("logistic")
+    split.register(1, "old")
+    folder = split.store.path / "models" / "old" / "0001"
+    (folder / "explain.json").unlink()
+    manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
+    del manifest["files"]["explain.json"]
+    (folder / "manifest.json").write_text(json.dumps(manifest), "utf-8")
+    with TestClient(create_app(folder)) as client:
+        assert client.post("/v1/predict", json={"rows": new_rows[1][:1]}).status_code == 200
+        answer = client.post("/v1/explain", json={"rows": new_rows[1][:1]})
+    assert answer.status_code == 422 and "register its run again" in answer.json()["title"]
+
+
+@pytest.mark.parametrize("kind", ["logistic", "lightgbm"])
+def test_reasons_beside_the_predictions(split, new_rows, tmp_path, kind):
+    run, out = split.train(kind), tmp_path / "out.csv"
+    done = split.predict(run, new_rows[0], out, reasons=2, run_key="a")
+    assert done["columns"] == ["id", "left", "reason_1", "reason_2"] and done["reasons"] == 2
+    split.add(new_rows[0], "fresh")
+    first = split.explain_row(run, row=1, table="fresh")["contributions"][0]
+    said = pl.read_csv(out)["reason_1"][0]
+    assert said.startswith(f"{first['feature']} = ") and said.endswith(f"({first['contribution']:+.3g})")
+    assert split.predict(run, new_rows[0], out, reasons=2, run_key="a")["unchanged"]
+    plain = split.predict(run, new_rows[0], out, run_key="a")  # another request, so not the old answer
+    assert not plain["unchanged"] and plain["columns"] == ["id", "left"]
+    with pytest.raises(PipelineError, match="fixed layout"):
+        split.predict(run, new_rows[0], tmp_path / "o.csv", reasons=1, contract=out)

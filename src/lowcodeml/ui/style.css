@@ -19,6 +19,7 @@
   --c2: #bf5a00;
   --c3: #a02060;
   --c-rest: #7c8a90;
+  --heat: 0.8; /* the strongest cell of a clustermap still lets its number be read */
   color-scheme: light;
 }
 [data-theme="dark"] {
@@ -39,6 +40,7 @@
   --c2: #d0701f;
   --c3: #8f74e8;
   --c-rest: #7e9098;
+  --heat: 0.6;
   color-scheme: dark;
 }
 * {
@@ -682,6 +684,19 @@ td .warn {
 .plot .ref {
   stroke: var(--control);
   stroke-dasharray: 4 4;
+}
+.plot .tree {
+  fill: none;
+  stroke: var(--control);
+}
+.plot .empty {
+  fill: var(--panel);
+}
+.plot .under {
+  pointer-events: none;
+}
+.plot .tight {
+  font-size: 10px;
 }
 .hit:hover rect {
   fill: var(--panel);
