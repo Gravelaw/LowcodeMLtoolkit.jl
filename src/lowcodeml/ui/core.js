@@ -78,6 +78,8 @@ export const range = (pair) => (pair ? `${num(pair[0])} to ${num(pair[1])}` : "â
 export const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 export const size = (bytes) =>
   bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+/** For a run whose rows were deleted under Disk space. */
+export const rowsGone = (run) => run.rows_deleted && notice("warn", "The rows behind this run were deleted to free up disk space. Its scores stay and it can still predict. Explanations from its own rows, the test score, registering and exporting may no longer work.");
 export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
 
 // ---- small pieces

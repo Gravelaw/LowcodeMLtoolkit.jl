@@ -47,7 +47,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             if (source / insight.CENTER).is_file():
                 shutil.copyfile(source / insight.CENTER, work / insight.CENTER)
         else:
-            dev = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
+            dev = pl.read_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
             rows = dev[ROW]
             answers = pl.read_parquet(source / "oof.parquet", glob=False)["predicted"]
             if not scorer.forecasts:

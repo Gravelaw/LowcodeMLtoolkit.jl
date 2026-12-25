@@ -164,7 +164,7 @@ def make_split(
         "excluded": before - df.height,
         "warnings": warnings,
     }
-    with store.new_folder("splits", split_id) as work:
+    with store.new_folder("splits", split_id, key="dev.parquet") as work:
         membership = df.select(ROW).with_columns(pl.Series(FOLD, folds_of_rows)).lazy()
         labelled = pl.scan_parquet(view, glob=False).join(
             membership, on=ROW, how="inner", maintain_order="left"
@@ -290,7 +290,7 @@ def feature_choice(
     store: Store, split: dict, features: list[str] | None = None
 ) -> tuple[list[str], list[str]]:
     """Columns to model with, and notes on columns that were left out."""
-    frame = pl.scan_parquet(store.path / "splits" / split["id"] / "dev.parquet", glob=False)
+    frame = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False)
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
     if features:
@@ -338,9 +338,8 @@ def _group_column(split: dict) -> list[str]:
 
 def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
     """Typed input columns of the chosen rows as they were imported, before table steps."""
-    snapshot = store.path / "data" / split["snapshot"]
-    meta = read_json(snapshot / "meta.json")
-    lf = core.cast_table(core.scan(snapshot / meta["file"], meta["dialect"]), inputs)
+    meta = read_json(store.path / "data" / split["snapshot"] / "meta.json")
+    lf = core.cast_table(core.scan(tables.source_file(store, split["snapshot"]), meta["dialect"]), inputs)
     return lf.join(rows.to_frame().lazy(), on=ROW, how="semi").sort(ROW).collect(engine="streaming")
 
 
@@ -479,13 +478,12 @@ def train(
         "threads": threads,
     }
     _check_metric(metric, "multiclass" if multiclass else task)
-    folder = store.path / "splits" / split["id"]
     code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     progress("Loading rows", None)
     # Models that split their training rows again also need the column that puts rows in order of time.
     moment = [split["settings"]["time"]] if "time" in split["settings"] and core.checks_itself(model) else []
     wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *moment, *chosen])
-    df = pl.read_parquet(folder / "dev.parquet", columns=list(wanted), glob=False)
+    df = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=list(wanted), glob=False)
     k, total = split["settings"]["folds"], len(trials_params)
 
     with PeakMemory() as memory:
@@ -925,7 +923,7 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     if run["task"] == "forecasting":
         raise PipelineError("A forecast has scores per series and per step instead: see its curves.", "usage")
     oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
-    dev = pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
+    dev = pl.scan_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
     if column not in dev.collect_schema():
         raise PipelineError(f"No column named '{column}'.", "column_missing")
     joined = oof.join(dev.select(ROW, column).collect(), on=ROW, how="left", maintain_order="left")
@@ -951,7 +949,6 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
 def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     """Score a run on the test rows. Recorded before the rows are opened, so it cannot happen unnoticed."""
     run = get_model_run(store, run_id)
-    folder = store.path / "splits" / run["split"]
     path, lock = store.path / "evaluations.json", store.path / ".evaluations.lock"
     with file_lock(lock):
         split = get_split(store, run["split"])
@@ -961,6 +958,8 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         for old in earlier:
             if old["run"] == run["id"] and "scores" in old:
                 return {**old, "repeated": True}
+        for part in ("dev", "test"):  # rows that are gone cannot be looked at, so nothing is recorded
+            tables.split_file(store, run["split"], part)
         entry = {"run": run["id"], "split": run["split"], "source_sha256": split["source_sha256"]}
         entry["origins"] = list(split.get("origins", [split["source_sha256"]]))
         entry |= {"time": now(), "by": by, "number": len(earlier) + 1}
@@ -974,7 +973,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         rows, scores = split["rows"]["test"], found["scores"]
         entry["in_range"] = found["in_range"]
     else:
-        test = pl.read_parquet(folder / "test.parquet", glob=False)
+        test = pl.read_parquet(tables.split_file(store, run["split"], "test"), glob=False)
         predicted, _ = core.predict_pipeline(fitted, test)
         actual = core.encode_target(test[spec["target"]], {**spec, "log_target": False})
         rows, scores = test.height, core.score_metrics(actual, predicted, spec["task"], spec["threshold"])

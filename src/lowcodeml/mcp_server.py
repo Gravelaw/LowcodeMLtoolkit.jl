@@ -40,13 +40,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, check, combine, data, registry, training
+from . import __version__, check, combine, data, registry, space, training
 from .actions import run_action, set_task
 from .api import Workspace, _change_findings, _import_source, _table
 from .jobs import FINISHED, JobRunner, get_job
 from .portable import AUTO_PREP, COLUMN_PREP, DEFAULT_PREP, MODELS, PREP_CHOICES, PREP_LIMITS, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import Store, check_name, now
+from .project import Store, check_name, now, size_words
 
 WAIT = 45  # seconds one call may take. Some apps give up on a call after a minute.
 LARGEST = 24_000  # characters in one answer, about 8,000 tokens
@@ -723,9 +723,39 @@ def _projects_and_data(app: Server) -> None:
     def remove_table(
         project: Project, table: Table, answer: Annotated[Answered, Resolve(may_remove)]
     ) -> dict:
-        """Take a table out of a project. The user is asked first."""
+        """Take a table out of a project. Its files stay on disk until free_disk_space. The user is asked first."""
         approved(answer)
         return app.act(project, "remove_table", table=table)
+
+    @app.tool("Show disk space", reads=True)
+    def disk_space(project: Project) -> dict:
+        """What the project takes up in bytes, and which files no table uses any more. `safe` files can be made
+        again; `loses` says what would stop working."""
+        return app.act(project, "disk_space")
+
+    def may_free(project: str, items: list[str], ctx: Context) -> Elicit[Approval]:
+        store = app.store(project)
+        known = {i["id"]: i for i in space.disk_space(store)["items"]}
+        if not items or not set(items) <= known.keys():
+            raise ToolError("Name items by their id from disk_space.")
+        chosen = [known[i] for i in dict.fromkeys(items)]
+        names = "; ".join(
+            f"{i['title']} ({size_words(i['bytes'])}){'. ' + i['loses'] if i['loses'] else ''}"
+            for i in chosen
+        )
+        question = f"Delete these files of the project '{project}' for good? {names}"
+        return ask(ctx, question, "do it under Data, Disk space in the workbench (lowcodeml ui).")
+
+    @app.tool("Free up disk space", risky=True)
+    async def free_disk_space(
+        project: Project,
+        items: Annotated[list[str], Field(description="Ids from disk_space")],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_free)],
+    ) -> dict:
+        """Delete unused files for good. The user is asked first and sees what would be lost."""
+        approved(answer)
+        return await app.job(ctx, project, "free_space", items=items, accept_losses=True)
 
 
 # What a report can repeat, and the action behind it.

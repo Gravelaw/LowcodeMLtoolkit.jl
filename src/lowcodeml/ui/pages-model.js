@@ -1,5 +1,5 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
-import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, problem, range, section, select, split, table, tick, toast, when } from "./core.js";
+import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { prepForm, prepResult } from "./prep.js";
@@ -25,8 +25,8 @@ export async function modelPage(app) {
   if (view.task === "analysis") return { ...page, body: h("p", null, "This project answers questions about data. To train models, ", h("a", { href: app.address("project") }, "change its purpose"), " to predicting something.") };
   const names = Object.keys(view.tables), target = (t) => Object.keys(view.tables[t].roles).find((c) => view.tables[t].roles[c] === "target");
   const name = (now && view.tables[now.table] ? now.table : null) ?? names.find(target);
-  if (!name) return { ...page, body: h("p", null, names.length ? "First choose the column to predict: set it to Target on the " : "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), ".") };
   const chosen = app.query.run && runs.some((r) => r.id === app.query.run) ? await get(`${app.home()}/runs/${app.query.run}`) : null;
+  if (!name) return { ...page, body: [h("p", null, names.length ? "First choose the column to predict: set it to Target on the " : "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), "."), ...(runs.length ? await ranking(app, runs, now, chosen) : [])] };
   const left = !now || now.stale || !view.tables[now.table]
     ? [h("h2", null, now ? "Make a new split" : "Set test rows aside"), now && h("p", null, "The table changed after the split was made. Runs below stay valid for the rows they used."), splitForm(app, name, view.tables[name], app.reload)]
     : now.settings.strategy === "horizon" ? forecastTrainForm(app, now, app.query.reuse ? chosen : null) : trainForm(app, now, view.tables[now.table], app.query.reuse ? chosen : null);
@@ -232,6 +232,7 @@ function detail(app, run) {
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), rows.evaluations.length ? "" : "main"), button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run)),
       h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict"), h("a", { href: app.address("model", { run: run.id, reuse: 1 }) }, "Reuse settings"))),
+    rowsGone(run),
     run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)),
     mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}. This is what to expect on new data.`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score" }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })))),

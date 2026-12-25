@@ -21,7 +21,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 15 | Leakage warnings show evidence and remove nothing | Some strong columns are honest | Dropping suspicious columns | Council |
 | 16 | A small model registry in the project folder | Promote, gates and rollback must work offline | MLflow as a requirement. An MLflow export may come later. | MLOps engineer. The comparison thread preferred MLflow export only. |
 | 17 | Stream scoring is a thin loop over batch scoring, with "at least once" delivery | One scoring path. "Exactly once" could not be promised honestly. | A Kafka broker, a stream engine | Council and comparison thread |
-| 18 | No join editor. Joins are written in SQL (see 30). Replaced by 68. | People know SQL | A join editor | Council |
+| 18 | No join editor. Joins are written in SQL (see 30). Replaced by 71. | People know SQL | A join editor | Council |
 | 19 | Approved folders apply to the workbench's HTTP API only | A web page could reach a local port. A command line user already has a shell. | The same check on every door | Council |
 | 20 | Token, exact host name and origin check for the workbench | Any page in the same browser can call a local port | Trusting 127.0.0.1 | Council |
 | 21 | Plain JavaScript files, no build step | The package installs and runs without Node | React, bundlers | Council |
@@ -71,10 +71,13 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 65 | Four new steps: fill with a fixed value, make blank, tidy text, remove rows with blanks | As formulas they need one step per column and read badly. Each still works on one row alone. | Filling with an average as a step, which leaks | Cleaning work |
 | 66 | Preparation settings can be kept with a table, and new runs start from them | Scaling and filling can then be chosen where people look for them, on the Data page, while the learning stays inside training | A "scale this column" step, which would learn from the test rows | Cleaning work |
 | 67 | A calculated number that is not finite, such as 1 / 0, becomes a blank | It broke averages, charts and models | Keeping infinity | Found while testing "calculate with two columns" |
-| 68 | Tables can be combined without SQL, on a page of its own with a live preview. This replaces 18. | The owner, working with five tables, could not tell how to join them. A beginner does not know SQL. | SQL only; a canvas with boxes and lines | Owner |
-| 69 | The page says "add columns" and "put under each other", never join, left, inner or key | The words describe the result, not the method | A list of join types | Owner asked for an interface that confuses nobody |
-| 70 | If several rows belong to one match, they are summarized unless the user says otherwise | Repeated rows are the mistake that nobody notices: every later total is too high | Repeating rows, as SQL does, with only a warning | Combine work |
-| 71 | A combination is stored as a recipe and turned into one query, which goes through the same checks as typed SQL | One path for locked test rows, lineage and updates. People can read the query and learn from it. | A second engine for joins | Follows from 3 and 31 |
+| 68 | Removing a table and deleting its files are two steps. Deleting lists the size and what each run would lose, and asks. | Runs need the rows behind them, and a 700 MB file is not gone by accident | Deleting with the table; cleaning up on its own after some days | Owner asked to free disk space |
+| 69 | Copies that can be made again are listed apart from imports, and only the first are ticked | Nothing is lost with the first. The second may be the only copy the user still has. | One list | Owner asked how old and changed data is stored |
+| 70 | The small records of an import and a split are never deleted | The origin of a model and the count of looks at its test rows must survive. The same file and split bring the rows back. | Deleting whole folders | Disk space work |
+| 71 | Tables can be combined without SQL, on a page of its own with a live preview. This replaces 18. | The owner, working with five tables, could not tell how to join them. A beginner does not know SQL. | SQL only; a canvas with boxes and lines | Owner |
+| 72 | The page says "add columns" and "put under each other", never join, left, inner or key | The words describe the result, not the method | A list of join types | Owner asked for an interface that confuses nobody |
+| 73 | If several rows belong to one match, they are summarized unless the user says otherwise | Repeated rows are the mistake that nobody notices: every later total is too high | Repeating rows, as SQL does, with only a warning | Combine work |
+| 74 | A combination is stored as a recipe and turned into one query, which goes through the same checks as typed SQL | One path for locked test rows, lineage and updates. People can read the query and learn from it. | A second engine for joins | Follows from 3 and 31 |
 
 ## Dropped from the old project
 
