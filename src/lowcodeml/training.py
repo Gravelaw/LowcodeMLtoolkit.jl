@@ -20,13 +20,13 @@ from . import cluster, folds, forecasting, scores
 from . import data as tables
 from . import portable as core
 from .answers import Answers
+from .data import MAX_CLASSES
 from .features import describe as features_used
 from .folds import PeakMemory
 from .portable import FOLD, ROW, TEST, PipelineError
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
 
-MAX_CLASSES = 100
 RULES = ("best", "best_f1")  # ways to choose the threshold from validation rows
 MAX_TRIALS = 200
 SMALL_TABLE = 10_000  # rows

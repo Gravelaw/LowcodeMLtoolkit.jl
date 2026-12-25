@@ -3,6 +3,7 @@ import { button, checkbox, checks, closer, copyTable, dialog, empty, facts, fiel
 import { columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
+import { inputsOf } from "./pages-target.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, direction, higher, levelPart, lossOf, makeScore, manageScores, metricName, scoreText, thresholdPart } from "./scores.js";
 
@@ -20,7 +21,7 @@ export async function modelPage(app) {
   const names = Object.keys(view.tables), target = (t) => Object.keys(view.tables[t].roles).find((c) => view.tables[t].roles[c] === "target");
   const name = (now && view.tables[now.table] ? now.table : null) ?? names.find(target);
   const chosen = app.query.run && runs.some((r) => r.id === app.query.run) ? await get(`${app.home()}/runs/${app.query.run}`) : null;
-  if (!name) return { ...page, body: [empty(names.length ? "What do you want to predict?" : "Add a table first", h("p", null, names.length ? "First choose the column to predict: set it to Target on the " : "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), ".")), ...(runs.length ? await ranking(app, runs, now, chosen) : [])] };
+  if (!name) return { ...page, body: [names.length ? empty("What do you want to predict?", h("p", null, names.length > 1 ? "Choose the table that holds the answer. Then you pick the column to predict, the columns to learn from and the test rows." : "Pick the column to predict, the columns to learn from and the test rows."), h("div", { class: "acts" }, names.map((n) => h("a", { href: app.address("data", { table: n, choose: "target" }) }, names.length > 1 ? n : "Choose what to predict…")))) : empty("Add a table first", h("p", null, "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), ".")), ...(runs.length ? await ranking(app, runs, now, chosen) : [])] };
   const left = !now || now.stale || !view.tables[now.table]
     ? [h("h2", null, now ? "Make a new split" : "Set test rows aside"), now && h("p", null, "The table changed after the split was made. Runs below stay valid for the rows they used."), splitForm(app, name, view.tables[name], app.reload)]
     : now.settings.strategy === "horizon" ? forecastTrainForm(app, now, app.query.reuse ? chosen : null) : trainForm(app, now, view.tables[now.table], app.query.reuse ? chosen : null);
@@ -57,7 +58,7 @@ function trainForm(app, now, info, old) {
   const { task } = app.view, several = now.classes?.length > 2;
   const models = Object.entries(app.info.models).filter(([, m]) => m.tasks.includes(task));
   const usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== now.target);
-  const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && !(info.types[c] === "text" && !info.roles[c]));
+  const usual = inputsOf(info).filter((c) => c !== now.target);
   const spec = old?.spec;
   const holder = h("div", { class: "form" }), metrics = app.info.metrics[several ? "multiclass" : task].filter((m) => !(several && /^top_/.test(m) && Number(m[4]) >= now.classes.length));
   const features = columnPicker("Inputs", usable, spec?.features.filter((f) => usable.includes(f)) ?? usual), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" });

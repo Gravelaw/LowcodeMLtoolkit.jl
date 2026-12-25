@@ -538,3 +538,36 @@ def test_damaged_facts_are_measured_again(project):
     for damaged in ("{", "[]", '{"version": 1}'):
         kept.write_text(damaged)
         assert project.profile("people") == first
+
+
+def test_profile_guesses_the_target_and_asks_about_codes(tmp_path):
+    n = 300
+    rows = pl.DataFrame(
+        {
+            "patient_id": range(n),
+            "region": [i % 5 + 1 for i in range(n)],
+            "sex": [i % 2 + 1 for i in range(n)],
+            "weight": [i * 7 % 250 for i in range(n)],
+            "same": [1] * n,
+            "response": ["yes" if i % 3 else "no" for i in range(n)],
+            "visits": [i % 4 for i in range(n)],
+        }
+    )
+    rows.write_csv(tmp_path / "t.csv")
+    project = lc.create(tmp_path / "p", task="classification")
+    project.add(tmp_path / "t.csv")
+    found = project.profile("t")
+    assert [t["column"] for t in found["likely_targets"]] == ["response", "visits"]
+    assert found["maybe_codes"] == ["region", "visits"]  # not two values, not an amount, not one value
+    unfit = {c["name"]: c["unfit_target"] for c in found["columns"] if "unfit_target" in c}
+    assert set(unfit) == {"patient_id", "weight", "same"} and "At most 100" in unfit["weight"]
+
+    # What the profile calls impossible is what the split refuses.
+    for column in unfit:
+        project.roles("t", **{column: "target"})
+        with pytest.raises(lc.PipelineError):
+            project.split("t")
+    project.roles("t", visits="target")
+    project.split("t")
+    project.types("t", region="category")
+    assert project.profile("t")["maybe_codes"] == []

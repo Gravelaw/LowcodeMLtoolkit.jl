@@ -132,6 +132,8 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 129 | `threshold: best` chooses where yes begins by the chosen score, in every trial | With costs of 5 to 1, 50% is seldom the cheapest, and trials must be ranked by what they can do | Only the best F1 | Metrics |
 | 130 | The missing models are a linear model for counts and amounts and quantile regression. The other goals are settings of the boosted trees and class weights | They are what the new scores need, and use code that is already in the package | Huber (absolute errors do the same job); gamma (Tweedie covers it); both for forests, vector machines and neural networks, which would need engines of their own | Metrics |
 | 131 | Models in a stack keep their usual goal and weights | The shares of a stack assume averages and real chances. A level or weighted chances would make the mix wrong | Allowing it with a warning | Metrics |
+| 133 | Target, inputs and test rows are chosen in one dialog with three steps. The list of columns still sets a use per column | The owner could not find where to choose them in a table with 295 columns: the next-step link led to the page already open, and the choice was in a menu on one of the rows | Only a better hint; a page of its own | Owner asked, design |
+| 134 | The app asks which whole numbers with 3 to 20 values are codes, and changes nothing by itself | A number cannot tell whether 1, 2, 3 are names, counts or a scale. With two values it makes no difference | Making them categories on import; no warning | Design |
 
 ## Dropped from the old project
 

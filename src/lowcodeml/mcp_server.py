@@ -665,7 +665,9 @@ def _projects_and_data(app: Server) -> None:
         ] = None,
     ) -> dict:
         """Describe every column: type, missing values, range, common labels. With a target it also warns
-        about columns that may give away the answer. Do this before modelling."""
+        about columns that may give away the answer. `likely_targets` are guesses from names. `maybe_codes` are
+        whole numbers that may stand for names: ask the user, then make those a category. Do this before
+        modelling."""
         return await app.job(
             ctx, project, "profile", table=table, columns=columns, scoring_table=scoring_table
         )
