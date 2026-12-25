@@ -292,7 +292,8 @@ function columnsView(app, name, info, measured, tabs) {
     const facts = new Map((profile?.columns ?? []).map((c) => [c.name, c]));
     const link = new Map((profile?.target_relation ?? []).map((r) => [r.column, r.strength]));
     const found = new Map();
-    for (const w of profile?.warnings ?? []) found.set(w.column, [...(found.get(w.column) ?? []), w]);
+    const known = app.view.known_before[name]?.columns ?? []; // may have been answered since the columns were measured
+    for (const w of profile?.warnings ?? []) if (w.kind !== "answer" || !known.includes(w.column)) found.set(w.column, [...(found.get(w.column) ?? []), w]);
     const wanted = find.value.toLowerCase();
     const rows = all.filter((c) => c.column.toLowerCase().includes(wanted) && (!only.checked || found.has(c.column)));
     const fact = (c, read) => (facts.has(c.column) ? read(facts.get(c.column)) : profile ? "–" : measuring.has(key) ? h("i", null, "…") : ""); // dots only while the numbers are on their way

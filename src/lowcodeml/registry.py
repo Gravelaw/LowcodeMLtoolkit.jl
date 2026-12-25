@@ -18,7 +18,7 @@ from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
-from .training import _beats, get_run, get_split, raw_inputs
+from .training import _beats, get_run, get_split, raw_inputs, score_words, suspect_words
 
 BUNDLE_FORMAT = 1
 GOLDEN_ROWS = 20
@@ -100,7 +100,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "environment": run["environment"],
             "seed": scorer.spec["seed"],
             "runs_project_code": scorer.needs_code,
-            "notes": run["notes"],
+            "notes": [*([] if pattern or not (w := suspect_words(store, run)) else [w]), *run["notes"]],
         }
         (work / "CARD.md").write_text(_card(manifest, run, split), encoding="utf-8", newline="\n")
         files = sorted(p for p in work.iterdir() if p.is_file())
@@ -375,11 +375,22 @@ def list_models(store: Store) -> list[dict]:
                     "name": home.name,
                     "production": pointer["production"],
                     "back_to": next(reversed(pointer["previous"]), None),
-                    "live_since": pointer["history"][-1] if pointer["history"] else None,
+                    "live_since": _live_since(pointer["history"]),
                     "versions": versions,
                 }
             )
     return out
+
+
+def _live_since(history: list[dict]) -> dict | None:
+    """The last change of production. After a roll back it has the checks that were set aside for that version."""
+    if not history:
+        return None
+    last = history[-1]
+    if last["event"] != ROLLED_BACK:
+        return last
+    chosen = [h for h in history if h["version"] == last["version"] and h["event"] != ROLLED_BACK]
+    return {**last, "waived": chosen[-1]["waived"] if chosen else []}
 
 
 def _later_test(store: Store, manifest: dict) -> dict | None:
@@ -418,9 +429,14 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         first = mine["number"] == 1
         check("final evaluation", first, "Scored once on untouched test rows." if first else mine["warning"])
     metric, run = manifest["metric"], get_run(store, manifest["run"])
+    if "suspects" in run:  # forecasts and runs from before the search for them have none
+        doubt = suspect_words(store, run)
+        check("does not know the answer beforehand", not doubt, doubt or "No input is in doubt.")
+    named = score_words(metric, run["spec"])
+    named = named[0].upper() + named[1:]
     better = _beats(run["summary"], run["baseline"], metric, run["spec"])
     simple = "repeating the last season" if run["task"] == "forecasting" else "the average"
-    check(f"better than {simple}", better, f"{metric} {manifest['validation'][metric]:.4g}")
+    check(f"better than {simple}", better, f"{named} {manifest['validation'][metric]:.4g}")
     current = _pointer(folder.parent)["production"]
     if current and current != version:
         live = _read_manifest(version_folder(store, name, current))
@@ -448,7 +464,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
             check(
                 "not worse than production",
                 passed,
-                f"{metric}: version {current} {old}, version {version} {new:.4g}",
+                f"{named}: version {current} {'has none' if old is None else f'{old:.4g}'}, "
+                f"version {version} {new:.4g}",
             )
     return checks
 

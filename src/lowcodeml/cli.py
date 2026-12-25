@@ -171,6 +171,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="COLUMN",
         help="this column is known before the outcome, so do not ask again whether it gives the answer away",
     )
+    p.add_argument(
+        "--not-known-before", action="append", metavar="COLUMN", help="take that answer back, so ask again"
+    )
 
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
@@ -611,6 +614,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             data.set_roles(store, args.table, dict(args.roles))
         if args.known_before:
             data.set_known_before(store, args.table, args.known_before)
+        if args.not_known_before:
+            data.set_known_before(store, args.table, args.not_known_before, known=False)
         return store.table_entry(args.table)["roles"], 0
     if name == "steps":
         if args.file:

@@ -46,9 +46,11 @@ def profile(
     out = {"table": table, **scope, "columns": facts, "target": target, "warnings": []}
     if target and target in schema:
         progress(f"Comparing the columns with {target}")
-        out["warnings"] = leakage_warnings(
-            store, lf, schema, target, roles, scope["total"], scoring_table, table
-        )
+        found = leakage_warnings(store, lf, schema, target, roles, scope["total"], scoring_table)
+        known = tables.known_before(store, table, target)
+        vouched = [w for w in found if w["kind"] == "answer" and w["column"] in known]
+        out["warnings"] = [w for w in found if w not in vouched]
+        out["answered"] = vouched  # for whoever takes the answer "known before the outcome" back
         out["target_relation"] = _relations(lf, schema, target, scope["total"])
     out["warnings"] += _shape_warnings(facts, roles, scope["total"])
     task = store.manifest()["task"]
@@ -282,18 +284,13 @@ def _relations(lf: pl.LazyFrame, schema: pl.Schema, target: str, total: int) -> 
     return sorted(out, key=lambda r: -r["strength"])
 
 
-def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None, table=None) -> list[dict]:
+def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None) -> list[dict]:
     """Columns that may contain the answer, with the evidence. Nothing is removed automatically."""
     names = [c for c in schema if c not in (ROW, target) and roles.get(c) != "ignore"]
     df = _sampled(lf, [target, *names], total).drop_nulls(target)
     if df.height < 30:
         return []
-    known = tables.known_before(store, table, target) if table else []
-    found = [
-        w
-        for w in answer_warnings(df, target, names, roles)
-        if w["kind"] != "answer" or w["column"] not in known
-    ]
+    found = answer_warnings(df, target, names, roles)
     if scoring_table:
         found += _scoring_differences(store, lf, schema, names, scoring_table)
     return found

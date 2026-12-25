@@ -21,6 +21,10 @@ from .portable import PipelineError
 from .project import Store, now, read_json, write_json
 
 FINISHED = {"succeeded", "failed", "cancelled", "interrupted"}
+CLOSED = {"message": "The app closed while this was running."}
+# How a process ends that was told to stop, and did not break: SIGHUP, SIGINT and SIGTERM on Linux and macOS, and on
+# Windows STATUS_CONTROL_C_EXIT for Ctrl+C and for a closed window.
+TOLD_TO_STOP = {-1, -2, -15, 0xC000013A, 0xC000013A - 2**32}
 CANCELLED = "cancelled"  # a file in the folder of a job that somebody stopped
 
 
@@ -66,6 +70,7 @@ class JobRunner:
         # Leave a quarter of the machine free, so the system never has to kill anything itself.
         self.limit = (memory_limit_mb or int(psutil.virtual_memory().total * 0.75 / 2**20)) * 2**20
         self._queue: queue.Queue = queue.Queue()
+        self._closing = False
         self._cancelled: set[str] = set()
         self._running: dict[str, subprocess.Popen] = {}
         threading.Thread(target=self._loop, daemon=True).start()
@@ -108,13 +113,17 @@ class JobRunner:
                 continue
             waiting = _same_process(job.get("owner"), job.get("owner_started"))
             if not waiting and not _same_process(job.get("pid"), job.get("process_started")):
-                _finish(
-                    store, job["id"], "interrupted", {"message": "The app closed while this was running."}
-                )
+                _finish(store, job["id"], "interrupted", CLOSED)
+
+    def close(self) -> None:
+        """The app is stopping: start nothing more. What waits is marked at the next start."""
+        self._closing = True
 
     def _loop(self) -> None:
         while True:
             store, job_id = self._queue.get()
+            if self._closing:
+                return
             try:
                 # Another app may have cancelled it in the project folder.
                 if job_id not in self._cancelled and get_job(store, job_id)["state"] not in FINISHED:
@@ -146,7 +155,12 @@ class JobRunner:
             limit = f"{self.limit / 2**30:.1f} GB"
             message = f"Stopped: it needed more than the {limit} memory limit. Use fewer columns or rows."
             _finish(store, job_id, "failed", {"message": message, "code": "memory"})
-        elif get_job(store, job_id)["state"] not in FINISHED:
+        elif get_job(store, job_id)["state"] in FINISHED:
+            pass
+        elif self._closing or process.returncode in TOLD_TO_STOP:
+            # Ctrl+C reaches the job and the app at once, and the job is often gone first.
+            _finish(store, job_id, "interrupted", CLOSED)
+        else:
             message = f"The process ended unexpectedly (exit code {process.returncode}). See the job log."
             _finish(store, job_id, "failed", {"message": message, "code": "crash"})
 

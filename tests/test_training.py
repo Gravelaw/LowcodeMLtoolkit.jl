@@ -275,3 +275,7 @@ def test_the_verdict_names_its_score_and_tells_bold_chances_from_no_use(tmp_path
     said = next(n for n in run["notes"] if n.startswith("By log loss, this model is not better"))
     assert "chances are too bold" in said
     assert "freedom to fit" in said
+    # The advice starts from the run's own settings, and trying it helps.
+    assert training.calmer(run["spec"]) == {"C": [1.0, 10.0, 100.0]}
+    better = p.tune("logistic", training.calmer({"model": "logistic", "params": {"C": 1.0}}))
+    assert better["summary"]["log_loss"]["mean"] < run["baseline"]["log_loss"]["mean"]

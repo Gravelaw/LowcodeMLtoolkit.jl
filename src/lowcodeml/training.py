@@ -945,6 +945,55 @@ def score_words(metric: str, spec: dict) -> str:
     return _SHORT.get(metric) or (metric.upper() if len(metric) < 6 else metric.replace("_", " "))
 
 
+# Settings that make chances less bold: the words for them, how far to go from the present value, and where to stop.
+CALMER = {
+    "C": ("less freedom to fit the rows", (0.001, 0.01, 0.1), 1e-6),
+    "n_estimators": ("fewer trees", (0.1, 0.25, 0.5), 5),
+    "min_child_samples": ("more rows per leaf", (3, 10), None),
+}
+_CALMS = {
+    "logistic": ["C"],
+    "random_forest": ["min_child_samples"],
+    "lightgbm": ["n_estimators", "min_child_samples"],
+    "xgboost": ["n_estimators"],
+}
+
+
+def calmer(spec: dict) -> dict[str, list]:
+    """Values to try for a run whose chances are too bold, starting from its own. Empty when no setting is known to
+    help, or when they are as low as they go."""
+    out = {}
+    for name in _CALMS.get(spec.get("model"), []):
+        _, steps, least = CALMER[name]
+        now_ = spec["params"].get(name, core.MODELS[spec["model"]]["params"][name])
+        values = [float(f"{now_ * s:.6g}") if name == "C" else round(now_ * s) for s in steps]
+        if least is not None:
+            values = [v for v in values if v >= least]
+        if values:
+            out[name] = values
+    return out
+
+
+def open_suspects(store: Store, run: dict) -> list[dict]:
+    """Inputs of a run that may give the answer away and that nobody has vouched for. `out`: the table leaves the
+    column out now, so only this run still has it."""
+    found, entries = run.get("suspects") or [], store.manifest()["tables"]
+    if not found or run["table"] not in entries:
+        return [{**s, "out": False} for s in found]
+    known = tables.known_before(store, run["table"], run["spec"]["target"])
+    roles = entries[run["table"]]["roles"]
+    return [{**s, "out": roles.get(s["column"]) == "ignore"} for s in found if s["column"] not in known]
+
+
+def suspect_words(store: Store, run: dict) -> str | None:
+    """One sentence about the inputs that may give the answer away, with no value of the data in it, or None."""
+    names = [s["column"] for s in open_suspects(store, run)]
+    if not names:
+        return None
+    some = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return f"This run learned from {some}, which may give {run['spec']['target']} away. Its scores may be too good."
+
+
 def _no_better(metric: str, spec: dict, summary: dict) -> str:
     """By which score a model loses against the average. A model can lose because its chances are too bold and still
     put the rows in a useful order: then other settings help, and the inputs are not the problem."""
@@ -952,12 +1001,8 @@ def _no_better(metric: str, spec: dict, summary: dict) -> str:
     order = summary.get("roc_auc")
     if metric not in ("log_loss", "brier") or not order or order["mean"] - 2 * (order["sd"] or 0) <= 0.5:
         return text
-    advice = {
-        "logistic": "Try less freedom to fit the rows, such as 0.001, 0.01, 0.1.",
-        "random_forest": "Try more rows per leaf.",
-        "lightgbm": "Try fewer trees or more rows per leaf.",
-        "xgboost": "Try fewer trees or less depth.",
-    }.get(spec["model"], "Try a simpler model or fewer inputs.")
+    words = [f"{CALMER[p][0]} ({', '.join(map(str, v))})" for p, v in calmer(spec).items()]
+    advice = f"Try {' and '.join(words)}." if words else "Try a simpler model or fewer inputs."
     return (
         f"{text} It does put the rows in a useful order (ROC AUC {order['mean']:.2f}), but its chances are too bold. "
         f"{advice}"

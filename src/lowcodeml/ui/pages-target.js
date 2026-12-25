@@ -28,27 +28,31 @@ const LEFT_OUT = { "names rows": "names the rows", "same rows": "worked out from
  * yes and no: what to do with a list of columns.
  */
 export function leakQuestions(goal, found, yes, no) {
-  const ask = (columns, why) => h("li", null, h("div", null, h("b", null, `Do you know ${brief(columns)} before ${goal}?`), h("small", null, `${why} If you only learn it afterwards, scores look great now and the model fails later.`)),
-    h("div", { class: "tools" }, button("Yes, I know it before", () => yes(columns), "", { "data-does": "answer", "aria-label": `Yes, I know ${brief(columns)} before` }), button("No, leave it out", () => no(columns), "", { "aria-label": `No, leave ${brief(columns)} out` })));
+  // The link to the next step leads to the question, never to one of the answers: one more Enter would give it.
+  const ask = (columns, why) => h("li", { "data-does": "answer", tabindex: -1 }, h("div", null, h("b", null, `Do you know ${brief(columns)} before ${goal}?`), h("small", null, `${why} If you only learn it afterwards, scores look great now and the model fails later.`)),
+    h("div", { class: "tools" }, button("Yes, I know it before", () => yes(columns), "", { "aria-label": `Yes, I know ${brief(columns)} before` }), button("No, leave it out", () => no(columns), "", { "aria-label": `No, leave ${brief(columns)} out` })));
   if (found.length <= 4) return found.map((f) => ask([f.column], f.evidence));
   return [ask(found.map((f) => f.column), `Such as ${found[0].column}: ${found[0].evidence}`)];
 }
+
+/** What was answered with "Yes, I know it before", with the way back, or null. `change` gets the columns. */
+export const vouched = (goal, columns, change) => (columns.length ? h("p", null, `You said that you know ${brief(columns)} before ${goal}. `, button("Change", () => change(columns), "text", { "aria-label": `Change the answer about ${brief(columns)}` })) : null);
+/** The columns of a table of which somebody said that they are known before `goal`. */
+const knownFor = (app, name, goal) => (app.view.known_before[name]?.target === goal ? app.view.known_before[name].columns : []);
 
 /** `at`: "target", "inputs" or "rows", the step to begin with. */
 export function targetDialog(app, name, at = "target") {
   const ahead = app.view.task === "forecasting", box = h("div", { class: "form" });
   const leaving = h("div", { class: "row leaving" });
   const { box: frame, close } = dialog(`Choose what to predict from ${name}`, box, []);
-  const { mayClose } = frame;
-  /** Say once what is not saved, for the button, for Escape and for a step back. */
-  frame.mayClose = (words) => {
+  /** Say once what is not saved, for the button, for Escape and for a step back. Nothing is asked when nothing is lost. */
+  frame.mayClose = () => {
     const what = pending();
-    if (!what) return mayClose(words);
-    if (leaving.children.length) return true;
-    leaving.replaceChildren(h("p", null, `${what} not saved. Close again to drop it.`), button("Save and close", async () => {
-      await keep();
+    if (!what || leaving.children.length) return true;
+    leaving.replaceChildren(h("p", null, `${what} not saved. Close again to drop it.`), ...(!keep ? [] : [button("Save and close", async () => {
+      await (finish ?? keep)();
       close();
-    }));
+    })]));
     tell(leaving.firstChild.textContent);
     return false;
   };
@@ -58,11 +62,11 @@ export function targetDialog(app, name, at = "target") {
   frame.classList.add("large");
   const steps = { target: ["What to predict", target], inputs: [ahead ? "Dates" : "Columns to learn from", ahead ? dates : inputs], rows: ["Test rows", rows] };
   const table = () => app.view.tables[name];
-  let turn = 0, keep = null, pending = () => ""; // `keep` saves what was chosen in the step that is shown, `pending` says what that is
+  let turn = 0, keep = null, finish = null, pending = () => ""; // `keep` saves what was chosen in the step that is shown, `finish` also what a step link would leave alone, `pending` says what that is
 
   function go(step) {
     const mine = ++turn, chosen = targetOf(table());
-    keep = null;
+    keep = finish = null;
     pending = () => "";
     forgive();
     const body = h("div", { class: "form" });
@@ -147,20 +151,22 @@ export function targetDialog(app, name, at = "target") {
     const usable = all.filter((c) => c !== goal && !OTHER_JOBS[info.roles[c]]), jobs = all.filter((c) => OTHER_JOBS[info.roles[c]]);
     const { node: stage, say } = progress();
     body.replaceChildren(stage);
-    let facts = new Map(), doubts = [], codes = [], leaks = [];
+    let facts = new Map(), doubts = [], codes = [], leaks = [], known = knownFor(app, name, goal);
     const seen = await factsOf(app, name, say);
     if (!here()) return;
     say("");
     if (seen) {
       facts = new Map(seen.columns.map((f) => [f.name, f]));
       codes = seen.maybe_codes.filter((c) => info.types[c]);
-      leaks = [...new Map(seen.warnings.filter((w) => w.kind === "answer" && usable.includes(w.column)).map((w) => [w.column, w])).values()];
+      leaks = [...new Map([...seen.warnings, ...seen.answered ?? []].filter((w) => w.kind === "answer" && usable.includes(w.column)).map((w) => [w.column, w])).values()];
       doubts = Object.keys(DOUBTS).map((kind) => [kind, [...new Set(seen.warnings.filter((w) => w.kind === kind && usable.includes(w.column)).map((w) => w.column))]]).filter(([, columns]) => columns.length);
     }
+    // The answers are looked up here, because what was measured is not measured again after one.
+    if (leaks.length) doubts = [["answer", leaks.map((w) => w.column)], ...doubts.filter(([kind]) => kind !== "answer")];
     const doubt = new Map(doubts.toReversed().flatMap(([kind, columns]) => columns.map((c) => [c, DOUBTS[kind][0]])));
     const note = (c) => {
       const f = facts.get(c);
-      return [doubt.get(c), LEFT_OUT[info.left_out[c]], info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
+      return [known.includes(c) && doubt.get(c) === DOUBTS.answer[0] ? "" : doubt.get(c), LEFT_OUT[info.left_out[c]], info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
     };
     const now = new Set(inputsOf(info)), count = h("b", null), found = h("ul", { class: "found" });
     const picker = picking("Columns to learn from", usable, usable.filter((c) => now.has(c)), note, () => show());
@@ -184,15 +190,15 @@ export function targetDialog(app, name, at = "target") {
       const chosen = new Set(picker.chosen);
       count.textContent = `Learn from ${num(chosen.size)} of ${plural(usable.length, "column")}`;
       next.disabled = !chosen.size;
-      const apart = usable.filter((c) => info.left_out[c] === "same rows" && !chosen.has(c)), asked = leaks.filter((w) => chosen.has(w.column));
+      const apart = usable.filter((c) => info.left_out[c] === "same rows" && !chosen.has(c)), asked = leaks.filter((w) => chosen.has(w.column) && !known.includes(w.column));
+      const answer = async (columns, yes) => {
+        await save("known_before", { columns, known: yes });
+        known = knownFor(app, name, goal);
+        picker.set(picker.chosen);
+      }, said = vouched(goal, known.filter((c) => chosen.has(c)), (columns) => answer(columns, false));
       const without = (columns) => picker.set(picker.chosen.filter((c) => !columns.includes(c)));
       const left = doubts.filter(([kind]) => kind !== "answer").map(([kind, columns]) => [kind, columns.filter((c) => chosen.has(c))]).filter(([, columns]) => columns.length);
-      found.replaceChildren(...leakQuestions(goal, asked, async (columns) => {
-        await save("known_before", { columns });
-        leaks = leaks.filter((w) => !columns.includes(w.column));
-        for (const c of columns) doubt.delete(c);
-        picker.set(picker.chosen);
-      }, without), ...(apart.length ? [line(`${brief(apart)}: not ticked`, `Worked out from the same rows as ${goal}. For a new row you will have neither.`)] : []), ...left.map(([kind, columns]) => line(`${brief(columns)}: ${DOUBTS[kind][0]}`, DOUBTS[kind][1], button(columns.length > 1 ? `Leave these ${columns.length} out` : "Leave it out", () => without(columns), "", { "aria-label": `Leave out ${brief(columns)}` }))),
+      found.replaceChildren(...leakQuestions(goal, asked, (columns) => answer(columns, true), without), ...(said ? [h("li", null, said)] : []), ...(apart.length ? [line(`${brief(apart)}: not ticked`, `Worked out from the same rows as ${goal}. For a new row you will have neither.`)] : []), ...left.map(([kind, columns]) => line(`${brief(columns)}: ${DOUBTS[kind][0]}`, DOUBTS[kind][1], button(columns.length > 1 ? `Leave these ${columns.length} out` : "Leave it out", () => without(columns), "", { "aria-label": `Leave out ${brief(columns)}` }))),
         ...(codes.length ? [line(`${plural(codes.length, "column")} may hold codes: ${brief(codes)}`, "Whole numbers with few different values. A model reads them as amounts, so 3 is more than 2. That is wrong when 1, 2 and 3 stand for names.", button("Choose which are codes…", () => labels(body, codes, facts, async () => roles(change()))))] : []));
       found.hidden = !found.children.length;
     }
@@ -209,11 +215,18 @@ export function targetDialog(app, name, at = "target") {
       return `${f.unique} different values, ${num(f.min)} to ${num(f.max)}`;
     };
     keep = first; // a step link leaves the codes alone, but not the ticks of the step before
+    const before = pending;
+    pending = () => (picker.chosen.length ? "Your choice of codes is" : before());
     const count = h("span"), picker = picking("Columns with codes", codes, [], about, () => show());
-    const { next, node } = onward("Treat as codes", async () => {
+    const treat = async () => {
       const types = Object.fromEntries(picker.chosen.map((c) => [c, "category"]));
       await first(); // the columns ticked in the step before
-      await save("types", { types });
+      if (picker.chosen.length) await save("types", { types });
+      return types;
+    };
+    finish = treat;
+    const { next, node } = onward("Treat as codes", async () => {
+      const types = await treat();
       toast(`Saved. ${plural(Object.keys(types).length, "column")} now ${Object.keys(types).length === 1 ? "holds" : "hold"} codes.`);
       go("inputs");
     });
@@ -271,6 +284,9 @@ export function targetDialog(app, name, at = "target") {
         cleanDialog(app, name);
       })));
     };
+    const filled = () => JSON.stringify([...aside.querySelectorAll("input, select")].map((n) => (n.type === "checkbox" ? n.checked : n.value))), start = filled();
+    pending = () => (filled() === start ? "" : "Your settings for the test rows are");
+    aside.querySelector(".go").before(leaving);
     aside.querySelector(".go").append(button("Close", leave));
     aside.querySelector(".go").classList.add("onward");
     if (table().rows <= QUICK || foundWords(app, name)) look().catch(() => {}); // the dialog for cleaning says what went wrong

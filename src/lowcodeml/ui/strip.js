@@ -1,5 +1,5 @@
 // The row strip: which rows are used for what, drawn once at the top of every page, and the one next step.
-import { h, num, plural } from "./core.js";
+import { h, num, openPanel, plural } from "./core.js";
 import { brief } from "./columns.js";
 import { icon } from "./icons.js";
 import { cleanFirst } from "./pages-clean.js";
@@ -19,7 +19,7 @@ export function nextStep(app, shown) {
   const table = view.split?.table ?? [shown, ...names].find((t) => Object.values(view.tables[t]?.roles ?? {}).includes("target"));
   if (!table) return ["Choose what to predict", app.address("data", { table: shown ?? names[0], choose: "target" })];
   if (view.task === "forecasting" && !Object.values(view.tables[table]?.roles ?? {}).includes("time")) return ["Choose the date column", app.address("data", { table, choose: "inputs" }), { table }];
-  const step = (words, does, run, said) => [words, app.address("model", { run }), { table, does, run, said }];
+  const step = (words, does, run, said, calmer) => [words, app.address("model", { run, ...(calmer ? { reuse: 1, calmer: 1 } : {}) }), { table, does, run, said, calmer }];
   if (!view.split || view.split.stale) return cleanFirst(app, table) ?? step("Set test rows aside", "split");
   const runs = view.runs.filter((r) => r.split === view.split.id && r.model !== "baseline");
   if (!runs.length) return step("Train a model", "train");
@@ -35,9 +35,10 @@ export function nextStep(app, shown) {
   if (waiting && doubted(waiting)) return ask(waiting);
   // Opening the test rows for a model that is no use would only spend them.
   if (!view.models.length && !sound.some(beatsSimple)) {
-    const bold = sound.findLast(tooBold), same = sound.every((r) => r.metric === latest.metric);
+    // The best of them, not the latest: a worse one after it would lead away from the way out.
+    const bolds = sound.filter((r) => tooBold(r) && Object.keys(r.calmer).length), bold = bolds.length && bestOf(bolds), same = sound.every((r) => r.metric === latest.metric);
     const said = `No model beats ${view.task === "forecasting" ? "repeating the last season" : "the average"}${same ? ` by ${scoreWords(latest.metric)}` : ""} yet.`;
-    return bold ? step(`Correct the chances of run ${bold.id}`, "train", bold.id, said) : step("Try another model", "train", null, said);
+    return bold ? step(`Correct the chances of run ${bold.id}`, "train", bold.id, said, true) : step("Try another model", "train", null, said);
   }
   const best = bestOf(sound), test = view.split.rows.test > 0, opened = view.split.evaluations;
   if (waiting && test) return step(`Score the test rows with run ${waiting.id} before you promote it`, "test", waiting.id);
@@ -52,9 +53,10 @@ export function nextStep(app, shown) {
 export const testRowsNext = (app, run) => nextStep(app)?.[2]?.does === "test" && !run.suspects?.length && beatsSimple(run);
 
 /** On the Model page the step can be a button that is already on the screen. A link to the same page would do nothing. */
-function go(event, { does, run } = {}) {
+function go(event, { does, run, calmer } = {}, query = {}) {
   const shown = document.querySelector("[data-run]")?.dataset.run;
-  if (run && shown !== run) return;
+  if (calmer) openPanel();
+  if ((run && shown !== run) || (calmer && !query.calmer)) return; // the page has to be drawn with other settings first
   const button = document.querySelector(["train", "split"].includes(does) ? ".panel form .go > .main" : `[data-does="${does}"]`);
   if (!button) return;
   event.preventDefault();
@@ -67,7 +69,7 @@ export function strip(app, table) {
   const { split } = app.view, info = app.view.tables[table];
   if (!info) return null;
   const [words, address, more] = nextStep(app, table) ?? [];
-  const link = words && h("p", { class: "next" }, more?.said && more.table === table && `${more.said} `, more?.table && more.table !== table ? `Next, for ${more.table}: ` : "Next: ", h("a", { href: address, onclick: (e) => app.page === "model" && go(e, more) }, words));
+  const link = words && h("p", { class: "next" }, more?.said && more.table === table && `${more.said} `, more?.table && more.table !== table ? `Next, for ${more.table}: ` : "Next: ", h("a", { href: address, onclick: (e) => app.page === "model" && go(e, more, app.query) }, words));
   if (split?.table !== table) return link && h("div", { class: "strip alone" }, link); // no rows are set aside here, so there is nothing to draw
   const bar = (left, right, ...parts) => h("div", { class: "strip" }, h("div", { class: "strip-words" }, h("p", { class: "learn" }, left), right && h("p", null, right), link), h("div", { class: "strip-bar", "aria-hidden": "true" }, parts));
   const { folds, test, dev } = split.rows, looks = split.evaluations;
