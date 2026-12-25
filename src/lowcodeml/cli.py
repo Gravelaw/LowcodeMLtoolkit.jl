@@ -900,6 +900,7 @@ def _recorder(args: argparse.Namespace, bundle: Any) -> Any:
 
 def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
     from .check import check_file
+    from .export import note_scoring
     from .scoring import score_file
 
     if args.data_contract:
@@ -909,7 +910,7 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
             return checked, 3
     scorer, bundle = _scorer(args)
     with _recorder(args, bundle) as recorder:
-        return score_file(
+        result = score_file(
             scorer,
             args.source,
             args.out,
@@ -921,7 +922,10 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
             recorder=recorder,
             with_ids=args.with_ids,
             known_rows=lambda sha: _rows_known(args.project, scorer, sha),
-        ), 0
+        )
+    if (Path(args.project) / "project.toml").is_file():  # a model can also be used away from its project
+        note_scoring(Store(args.project), scorer, Path(args.source).name, result)
+    return result, 0
 
 
 def _rows_known(project: str, scorer: Any, sha256: str) -> list[str]:

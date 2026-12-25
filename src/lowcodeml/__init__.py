@@ -379,15 +379,18 @@ class Project:
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
         """Score a file or an imported table. Options: output, contract, reasons, run_key."""
-        from .export import score_table_file
+        from .export import note_scoring, score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run
 
         run_id = get_run(self.store, _run_id(run))["id"]
         scorer = Scorer(self.store.path / "runs" / run_id, f"run {run_id}")
         if str(source) in self.store.manifest()["tables"]:
-            return score_table_file(self.store, scorer, str(source), Path(out), **options)
-        return score_file(scorer, source, out, **options)
+            result = score_table_file(self.store, scorer, str(source), Path(out), **options)
+        else:
+            result = score_file(scorer, source, out, **options)
+        note_scoring(self.store, scorer, Path(source).name, result)
+        return result
 
     def export(self, run: dict | str | int, out: str | Path | None = None, **options: Any) -> dict:
         """Write a standalone Python project. Options: score_table, output, contract."""

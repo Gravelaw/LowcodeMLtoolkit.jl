@@ -56,6 +56,8 @@ def set_task(store: Store, task: str) -> dict:
     if task not in TASKS:
         raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
 
+    before = store.manifest()["task"]
+
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
             for entry in manifest["tables"].values():
@@ -64,6 +66,8 @@ def set_task(store: Store, task: str) -> dict:
             manifest.pop("active_split", None)
 
     store.update(change)
+    if before != task:
+        store.audit("purpose changed", before=before, after=task)
     return {"task": task}
 
 
@@ -134,7 +138,7 @@ def score(
     if live:
         recorder = watch.recorder_for(folder)
     try:
-        return export.score_table_file(
+        result = export.score_table_file(
             store,
             scorer,
             source,
@@ -145,6 +149,8 @@ def score(
             recorder=recorder,
             with_ids=True,
         )
+        export.note_scoring(store, scorer, source, result)
+        return result
     finally:
         if recorder:
             recorder.close()

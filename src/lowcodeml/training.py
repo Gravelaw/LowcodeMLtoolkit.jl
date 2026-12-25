@@ -739,7 +739,14 @@ def train(
                 "notes": notes,
             },
         )
-    return get_run(store, store.last_folder)
+    return trained(store, "model trained")
+
+
+def trained(store: Store, event: str) -> dict:
+    """The run that was just finished, noted in the project's log."""
+    run = get_run(store, store.last_folder)
+    store.audit(event, run=run["id"], table=run["table"], model=run["model"])
+    return run
 
 
 class _Race:

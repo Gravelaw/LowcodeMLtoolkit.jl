@@ -299,10 +299,14 @@ def test_a_forecast_chart_does_not_show_locked_values(sales):
     before = forecast_view(sales.store, "sales", run=run["id"], series="Rome")
     assert before["history"][-1]["time"] == "2023-08-01"
     assert "test rows" in before["notes"][0]
+    assert before["not_shown"] == [
+        {"time": f"2023-{m:02d}-01"} for m in (9, 10, 11, 12)
+    ]  # a gap in the chart
     assert [p["time"] for p in before["forecast"]] == ["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01"]
     sales.final_evaluation(run)
     after = forecast_view(sales.store, "sales", run=run["id"], series="Rome")
     assert after["history"][-1]["time"] == "2023-12-01" and not after["notes"]
+    assert after["not_shown"] == []
 
 
 def test_the_forecast_starts_after_the_history_it_is_given(sales, tmp_path):

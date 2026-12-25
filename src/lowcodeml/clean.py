@@ -542,6 +542,24 @@ def _codes_beside_a_scale(name: str, values: pl.Series) -> list[dict]:
     ]
 
 
+def sure_of(item: dict, lf: pl.LazyFrame) -> bool:
+    """Whether a finding about one column holds by itself. A code beside a scale needs its neighbours to have it too."""
+    if not item.get("of a family"):
+        return True
+    schema, family, own = lf.collect_schema(), _family(item["columns"][0]), item["columns"][0]
+    alike = [c for c in schema if c != own and schema[c].is_numeric() and _family(c) == family][: 2 * FAMILY]
+    if len(alike) < FAMILY - 1:
+        return False
+    frame = lf.select(alike).collect(engine="streaming")
+    return sum(bool(_codes_beside_a_scale(c, frame[c].drop_nulls())) for c in alike) >= FAMILY - 1
+
+
+def scale_words(item: dict) -> str:
+    codes, (low, high) = item["steps"][0]["values"], item["between"]
+    said = " or ".join(str(c) for c in codes)
+    return f"{item['columns'][0]} is {said} in {item['rows']:,} rows, while all others are {low} to {high}"
+
+
 def _per_family(found: list[dict]) -> list[dict]:
     """One finding for numbered columns with the same code, at the place of the first of them."""
     groups: dict[tuple, list[dict]] = {}

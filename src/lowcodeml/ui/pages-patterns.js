@@ -55,7 +55,7 @@ function earlierRuns(app, runs, current) {
 // ---- shared parts
 
 const quality = ({ task, summary, result }) => (task === "clustering" ? `Silhouette ${num(summary.silhouette.mean, 2)}, shuffled data ${num(result.shuffled_silhouette, 2)}, stability ${num(summary.stability.mean, 2)}` : `Stability ${num(summary.stability.mean, 2)}`);
-const keeper = (app, run, title, words) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, text: words, scope: run.scope, method: `${run.label}. ${quality(run)}`, notes: run.notes, ...extra });
+const keeper = (app, run, title, words) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, run: run.id, text: words, scope: run.scope, method: `${run.label}. ${quality(run)}`, notes: run.notes, ...extra });
 const part = (title, ...body) => h("div", { class: "form" }, h("h3", null, title), body);
 const heading = (app, run, title, lead, words, ...more) => section(title, [
   button("Keep as a table…", () => keepTable(app, run)), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Answer for new rows"),

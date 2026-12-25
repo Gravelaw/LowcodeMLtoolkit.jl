@@ -73,7 +73,8 @@ def doubts(lf: pl.LazyFrame, columns: list[str]) -> str | None:
         else:
             continue
         values = lf.select(name).collect(engine="streaming")[name].drop_nulls()
-        found += [f["text"] for f in look(name, values) if f["kind"] == wanted] if len(values) else []
+        items = [f for f in look(name, values) if f["kind"] == wanted] if len(values) else []
+        found += [f.get("text") or clean.scale_words(f) for f in items if clean.sure_of(f, lf)]
     if not found:
         return None
     more = len(found) - 2

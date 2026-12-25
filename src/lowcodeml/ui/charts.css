@@ -238,6 +238,11 @@
   width: 100%;
   max-width: 640px;
   height: auto;
+  border-radius: 8px;
+}
+.kept,
+.kept text {
+  font-family: var(--font);
 }
 @media (width < 640px) {
   .hint {

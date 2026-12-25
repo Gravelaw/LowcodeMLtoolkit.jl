@@ -566,9 +566,12 @@ export function problem(error) {
   const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
   return notice("bad", error.message, rows.length > 1 && fold(`Show ${plural(rows.length, "example")}`, table(keys.map((key) => ({ key })), rows)));
 }
-/** A short message in the corner. One with a link stays longer, and a problem stays until it is closed. */
+/**
+ * A short message in the corner. One with a link stays longer, and a problem stays until it is closed. `link` is an
+ * address, or {words, act} for something that can be done about it.
+ */
 export function toast(text, bad = false, link = null) {
-  const node = h("div", { class: `toast ${bad ? "bad" : ""}` }, h("span", null, text, link && [" ", h("a", { href: link }, "Open")]),
+  const node = h("div", { class: `toast ${bad ? "bad" : ""}` }, h("span", null, text, link && [" ", link.act ? button(link.words, () => { node.remove(); return link.act(); }, "text") : h("a", { href: link }, "Open")]),
     (bad || link) && h("button", { type: "button", class: "text", "aria-label": "Close this message", onclick: () => node.remove() }, "×"));
   // What lies behind an open dialog is dimmed and cannot be clicked.
   const place = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body;

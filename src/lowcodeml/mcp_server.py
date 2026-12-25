@@ -42,7 +42,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__, check, combine, data, registry, scores, space, training
 from .actions import run_action, set_task
-from .api import Workspace, _change_findings, _import_source, _table
+from .api import Workspace, _import_source, _table, keep_finding
 from .jobs import FINISHED, JobRunner, get_job
 from .portable import (
     AUTO_PREP,
@@ -55,7 +55,7 @@ from .portable import (
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import Store, check_name, now, size_words
+from .project import Store, check_name, size_words
 
 WAIT = 45  # seconds one call may take. Some apps give up on a call after a minute.
 MOST_CODE = 6_000  # characters of a metrics.py that a question can show
@@ -226,7 +226,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     ),
     "time_pattern": lambda r: prune(r, "points"),
     "backtest_view": lambda r: prune(r, "history"),
-    "forecast_view": lambda r: prune(r, "history"),
+    "forecast_view": lambda r: prune(r, "history", "not_shown"),
 }
 
 
@@ -1094,9 +1094,8 @@ def _questions(app: Server) -> None:
             raise PipelineError("Leave the project out of the arguments.")
         found = _finding(app, project, tool, arguments)
         said = f"{one_line(comment, 1000)} (Comment by an assistant.)" if comment.strip() else ""
-        key = f"mcp-{time.time_ns():x}"
-        new = {**found, "title": one_line(title, 200), "comment": said, "id": key, "created": now()}
-        return _change_findings(app.store(project), lambda items: [*items, new])
+        new = {**found, "title": one_line(title, 200), "comment": said}
+        return {"count": keep_finding(app.store(project), f"mcp-{time.time_ns():x}", new)["count"]}
 
 
 def _finding(app: Server, project: str, tool: str, arguments: dict) -> dict:
@@ -1120,6 +1119,8 @@ def _finding(app: Server, project: str, tool: str, arguments: dict) -> dict:
         + result.get("notes", [])
         + ([result["doubt"]] if result.get("doubt") else []),
         "code": arguments.get("sql") or result.get("code"),
+        "query": "sql" in arguments or None,
+        "rows_total": result.get("groups") if tool == "summarize" else None,
     }
     if tool in ("query", "summarize"):
         rows = result["rows"][:200]

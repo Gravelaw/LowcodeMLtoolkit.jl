@@ -8,7 +8,9 @@ data/<id>/        imported data, never changed after import; space.py may delete
 splits/<id>/      dev.parquet and test.parquet, so training can never open the test rows by accident
 runs/<id>/        one folder per training run, never changed
 models/<name>/    registered versions and which one is in production
-audit.jsonl       append-only record of imports, test unlocks and promotions, chained by hash
+audit.jsonl       append-only record of imports, cleaning, splits, trainings, predictions, test unlocks and
+                  promotions, chained by hash. It names columns and never holds values from the data
+findings.json     results that were kept for the report; report.json has its title and summary
 """
 
 from __future__ import annotations

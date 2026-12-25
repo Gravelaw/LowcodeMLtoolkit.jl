@@ -2451,3 +2451,94 @@ def test_explore_draws_time_whole_and_marks_an_older_answer(page, workbench, tmp
     expect(page.get_by_text("your earlier choices")).to_be_hidden()
     page.locator(".panel select").nth(1).select_option("region")
     expect(page.get_by_text("your earlier choices")).to_be_visible()
+
+
+def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
+    lines = [f"2024-{m:02d}-{d:02d},{'abc'[d % 3]},{m * d % 17}" for m in range(1, 13) for d in range(1, 21)]
+    (tmp_path / "t.csv").write_text("day,arm,score\n" + "\n".join(lines))
+    p = lc.create(tmp_path / "projects" / "words")
+    p.add(tmp_path / "t.csv")
+    page.goto(workbench)
+    home = f"{page.url.split('#')[0]}#/words"
+    unsaved = "!dispatchEvent(new Event('beforeunload', { cancelable: true }))"
+
+    def add(name):
+        page.locator("main").get_by_role("button", name="Add to report").first.click()
+        expect(page.get_by_role("link", name=name)).to_be_visible()
+
+    page.goto(f"{home}/explore?table=t")
+    page.get_by_role("button", name="Zoom in").first.click()
+    page.locator(".chart-box").first.get_by_role("button", name="Add to report").dblclick()
+    expect(page.locator("#toasts")).to_contain_text("already in the report")
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+    p.steps("t", [{"op": "filter", "formula": "score > 2"}])
+    page.goto(f"{home}/explore?table=t&q=groups")
+    page.get_by_role("button", name="Test", exact=True).click()
+    expect(page.get_by_role("heading", name="Which groups differ")).to_be_visible()
+    add("Report (2)")
+
+    page.goto(f"{home}/report")
+    page.get_by_label("Title").fill("Arms compared")
+    page.get_by_label("Summary").fill("No arm stands out")
+    comment = page.get_by_label("Your comment").first
+    comment.click()  # leaving the summary saves both
+    expect(page.locator("#toasts")).to_contain_text("Saved.")
+    page.keyboard.type("Look at spring")
+    assert page.evaluate(unsaved)
+    with page.expect_response(lambda r: "/findings/" in r.url):
+        page.keyboard.press("Tab")
+    page.wait_for_timeout(100)
+    assert not page.evaluate(unsaved)
+    page.reload()
+    expect(page.get_by_label("Title")).to_have_value("Arms compared")
+    expect(page.get_by_label("Summary")).to_have_value("No arm stands out")
+    expect(comment).to_have_value("Look at spring")
+
+    names = page.locator("main section h2")
+    order = names.all_inner_texts()
+    page.get_by_role("button", name=f"Remove {order[0]}", exact=True).click()
+    expect(names).to_have_count(1)
+    page.get_by_role("button", name="Undo", exact=True).click()
+    expect(names).to_have_text(order)
+    expect(comment).to_have_value("Look at spring")
+
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Save as HTML").click()
+    saved.value.save_as(tmp_path / "report.html")
+    page.goto((tmp_path / "report.html").as_uri())
+    for text in ("Zoomed in: only day from", "The table t has changed since this was made.", "Look at spring",
+                 "Which groups differ", "Table t with 240 rows, without cleaning steps", "keep rows where score > 2"):  # fmt: skip
+        expect(page.get_by_text(text).first).to_be_visible()
+    assert page.evaluate("document.fonts.check('16px \"Hanken Grotesk\"')")
+    assert not page.evaluate("performance.getEntriesByType('resource').filter((r) => /^http/.test(r.name))")
+
+
+def test_a_query_and_a_combination_are_not_lost_without_a_question(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "ask")
+    for name in ("one", "two"):
+        (tmp_path / f"{name}.csv").write_text("id,v\n1,2\n2,3\n")
+        p.add(tmp_path / f"{name}.csv")
+    page.goto(workbench)
+    home = f"{page.url.split('#')[0]}#/ask"
+    unsaved = "!dispatchEvent(new Event('beforeunload', { cancelable: true }))"
+    page.goto(f"{home}/data?view=sql&table=one")
+    expect(page.get_by_text("2 rows", exact=True).last).to_be_visible()
+    assert not page.evaluate(unsaved)
+    text = page.get_by_label("Query", exact=True)
+    text.fill("SELECT v FROM two")
+    assert page.evaluate(unsaved)
+    page.get_by_role("button", name="Run", exact=True).click()
+    expect(page.get_by_role("columnheader", name="id")).to_have_count(0)
+    assert not page.evaluate(unsaved)
+    page.reload()
+    page.get_by_role("button", name="Saved and recent…").click()
+    expect(page.get_by_role("dialog")).to_contain_text("SELECT v FROM two")
+
+    page.goto(f"{home}/data?view=combine&table=one")
+    box = page.get_by_role("checkbox", name="two")
+    expect(box).to_be_checked()
+    assert not page.evaluate(unsaved)
+    box.uncheck()
+    assert not page.evaluate(unsaved)
+    box.check()
+    assert page.evaluate(unsaved)

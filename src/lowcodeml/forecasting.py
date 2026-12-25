@@ -168,7 +168,7 @@ def train(
     progress,
 ) -> dict:
     """Test one setting or each in `trials` on every window, then learn from all development periods."""
-    from .training import PeakMemory, _beats, _code_sha, environment, get_run, score_words
+    from .training import PeakMemory, _beats, _code_sha, environment, score_words, trained
 
     started, clock = now(), time.perf_counter()
     metric = metric or "mae"
@@ -309,7 +309,7 @@ def train(
                 "notes": notes,
             },
         )
-    return get_run(store, store.last_folder)
+    return trained(store, "model trained")
 
 
 def _check_history(store: Store, split: dict, spec: dict, panel: dict, code: bytes | None) -> None:
@@ -644,6 +644,8 @@ def forecast_view(
             )
     shown = min(len(y), max(4 * settings["horizon"], 3 * settings["season"], 24), MAX_POINTS)
     numbers = panel["first"] + np.arange(len(y) - shown, len(y))
+    # Periods that are not shown keep their place, so that the chart has a gap there and does not close up.
+    hidden = panel["first"] + np.arange(len(y), panel["y"].shape[1])
     horizon, target = settings["horizon"], scorer.spec["target"]
     part = out[place * horizon : (place + 1) * horizon]
     names_of = {
@@ -660,6 +662,7 @@ def forecast_view(
         "target": target,
         "every": settings["every"],
         "history": _rows(pf.period_dates(numbers, settings), value=y[-shown:] if shown else y[:0]),
+        "not_shown": _rows(pf.period_dates(hidden, settings)),
         "forecast": tables.json_rows(part),
         "level": pf.LEVEL,
         "notes": notes,

@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, patterns, registry, scores, training
+from . import __version__, data, patterns, registry, report, scores, training
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
@@ -306,7 +306,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.get("/api/projects/{project}/audit")
     def audit(project: str) -> dict:
         store = workspace.store(project)
-        return {"intact": store.audit_intact(), "events": store.audit_log()[-500:]}
+        events = store.audit_log()
+        return {"intact": store.audit_intact(), "total": len(events), "events": events[-500:]}
 
     # ---- changing a project
 
@@ -379,20 +380,28 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
 
     @app.get("/api/projects/{project}/findings")
     def findings(project: str) -> list[dict]:
-        return _findings(workspace.store(project))
+        store = workspace.store(project)
+        return [{**f, "changed": report.changed(store, f)} for f in _findings(store)]
 
     @app.put("/api/projects/{project}/findings/{key}")
-    def keep(project: str, key: str, finding: dict = Body()) -> dict:
-        def change(items: list[dict]) -> list[dict]:
-            old = next((f for f in items if f["id"] == key), None)
-            new = {**finding, "id": key, "created": old["created"] if old else now()}
-            return [new if f is old else f for f in items] if old else [*items, new]
-
-        return _change_findings(workspace.store(project), change)
+    def keep(project: str, key: str, finding: dict = Body(), at: int | None = None) -> dict:
+        """Keep a new result, or save the comment on a kept one. `at` is its place, for one that was removed."""
+        return keep_finding(workspace.store(project), key, finding, at)
 
     @app.delete("/api/projects/{project}/findings/{key}")
     def drop(project: str, key: str) -> dict:
         return _change_findings(workspace.store(project), lambda items: [f for f in items if f["id"] != key])
+
+    @app.get("/api/projects/{project}/report")
+    def report_words(project: str) -> dict:
+        path = workspace.store(project).path / "report.json"
+        return read_json(path) if path.is_file() else {}
+
+    @app.put("/api/projects/{project}/report")
+    def save_report_words(project: str, title: str = Body(""), summary: str = Body("")) -> dict:
+        words = {"title": title, "summary": summary}
+        write_json(workspace.store(project).path / "report.json", words)
+        return words
 
     app.mount("/", StaticFiles(directory=UI, html=True))
     return app
@@ -475,6 +484,28 @@ def _change_findings(store: Store, change) -> dict:
         items = change(_findings(store))
         write_json(store.path / "findings.json", items)
     return {"count": len(items)}
+
+
+def keep_finding(store: Store, key: str, finding: dict, at: int | None = None) -> dict:
+    """Put a result in the report, with the state of its tables. One that is there already is not added again."""
+    finding.pop("changed", None)  # said anew each time, never stored
+    # One that comes back with its date was kept before: what it was made from is not how the tables are now.
+    if "created" not in finding:
+        finding = {**finding, "created": now(), "made": report.made_from(store, finding)}
+    again = False
+
+    def change(items: list[dict]) -> list[dict]:
+        nonlocal again
+        new = {**finding, "id": key}
+        if old := next((f for f in items if f["id"] == key), None):
+            new |= {"created": old["created"], "made": old.get("made")}
+            return [new if f is old else f for f in items]
+        if at is not None:
+            return [*items[:at], new, *items[at:]]
+        again = any(report.same(f, new) and new.get("comment") in (None, "", f.get("comment")) for f in items)
+        return items if again else [*items, new]
+
+    return {**_change_findings(store, change), "again": again}
 
 
 def _tidy(project: Path) -> None:

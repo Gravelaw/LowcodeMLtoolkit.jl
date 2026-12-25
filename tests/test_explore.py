@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError
+from lowcodeml import PipelineError, explore
 from lowcodeml.explore import explain_change, last_periods, scatter, summarize
 
 
@@ -192,3 +192,14 @@ def test_a_spreadsheet_habit_in_a_filter_is_understood_or_explained(sales):
     assert summarize(sales, "t", ["region"], where='= month == "new"')["scope"]["total"] < 2000
     with pytest.raises(PipelineError, match="Use == to compare"):
         summarize(sales, "t", ["region"], where='month = "new"')
+
+
+def test_a_minus_nine_is_doubted_only_when_its_neighbours_have_it_too():
+    rng = np.random.default_rng(0)
+
+    def scale(codes):
+        return np.concatenate([rng.integers(0, 5, 300), np.full(codes, -9)])
+
+    frame = pl.DataFrame({"Q_1": scale(20), "Q_2": scale(20), "Q_3": scale(20), "points_1": scale(20)})
+    assert explore.doubts(frame.lazy(), ["points_1"]) is None
+    assert "Q_1 is -9 in 20 rows, while all others are 0 to 4" in explore.doubts(frame.lazy(), ["Q_1"])

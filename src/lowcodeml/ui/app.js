@@ -7,7 +7,9 @@ import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
-import { reportPage } from "./pages-report.js";
+import { reportPage, unsavedWords } from "./pages-report.js";
+import { queryDone, unsavedQuery } from "./pages-sql.js";
+import { unsavedCombination } from "./pages-combine.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
 const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months" };
@@ -92,17 +94,18 @@ async function askToRun(project, file, sha256) {
     box.addEventListener("close", () => done(yes));
   });
 }
-/** Keep a result for the report. */
-app.keep = async (finding) => {
-  const id = app.id;
-  const { count } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, finding);
+/** Keep a result for the report. `note` is what stands under a chart; what the finding says already is left out. */
+app.keep = async ({ note, total, ...finding }) => {
+  const id = app.id, said = [finding.text, finding.scope, ...(finding.notes ?? [])].join(" ").toLowerCase();
+  const more = (note ?? "").split(/(?<=[.!?]) +(?=[A-Z])/).filter((one) => one && !said.includes(one.toLowerCase().replace(/[.]$/, ""))).join(" ");
+  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }) });
   if (app.id === id) {
     app.view.findings = count;
     bar();
     // Someone who opened the report before this was saved is looking at a list without it.
     if (location.hash.split("?")[0] === app.address("report").split("?")[0]) app.reload();
   }
-  toast("Added to the report.", false, app.address("report", {}, id));
+  toast(again ? "This is already in the report." : "Added to the report.", false, app.address("report", {}, id));
 };
 
 let turn = 0, broken = false, arrived = "";
@@ -329,9 +332,9 @@ async function resume(id) {
   for (const job of all) {
     // The page that shows a profile asks for it itself. Following it here too would draw the page again under the user's hands.
     if (!QUIET.has(job.kind) && ["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) {
-      const title = named(job);
+      const title = named(job), { revision } = app.view;
       follow(id, job, title).then(({ result }) => {
-        toast(`${result ? "Done" : "Cancelled"}: ${title}.`, false, job.kind === "train" && result ? app.address("model", { run: result.id }, id) : null);
+        toast(`${result ? "Done" : "Cancelled"}: ${title}.`, false, !result ? null : job.kind === "train" ? app.address("model", { run: result.id }, id) : job.kind === "query" ? { words: "Open", act: () => queryDone(app, id, job.params.sql, result, revision) } : null);
         if (app.id === id) app.reload();
       }).catch((e) => toast(`Failed: ${title}. ${e.message}`, true));
     }
@@ -349,7 +352,7 @@ function jump() {
   if (!app.id || document.querySelector("dialog")) return;
   const places = [
     ...(Object.keys(app.view.tables).length ? [["page", "Combine tables", app.address("data", { view: "combine" })], ["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
-    ["page", "Disk space", app.address("data", { view: "space" })],
+    ["page", "Disk space", app.address("data", { view: "space" })], ["page", "Project settings and audit log", app.address("project")],
     ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.place(page, query)]) : []),
     ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.place(key)]),
     ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
@@ -404,10 +407,10 @@ async function projectPage() {
     const found = await get("gpu");
     gpu.textContent = found.usable ? "NVIDIA GPU works" : found.reason;
   }, "text"));
-  const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k}: ${v}`).join(", ") }));
+  const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k.replaceAll("_", " ")}: ${Array.isArray(v) ? v.join("; ") : v}`).join(", ") }));
   return {
     title: "Project settings and log",
-    about: "What this project is for, and everything that was done in it.",
+    about: "What this project is for, and a log of its main events.",
     body: split([
       form("Save purpose", async () => {
         await app.act("task", { task: purpose.value });
@@ -418,12 +421,14 @@ async function projectPage() {
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
     ], section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
+      h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
+      audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them are in audit.jsonl in the project's folder.`)),
       !audit.intact && notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
-      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true }], events))),
+      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true, render: ({ detail }) => (detail.length > 300 ? fold(`${detail.slice(0, 160)}…`, detail) : detail) }], events))),
   };
 }
 
-addEventListener("beforeunload", (e) => unsaved() && e.preventDefault());
+addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedWords()) && e.preventDefault());
 addEventListener("hashchange", () => {
   if (location.hash.startsWith("#token=")) return location.reload(); // the address of a new start, pasted into this tab
   if (returning && location.hash === here.hash) return void (returning = false);

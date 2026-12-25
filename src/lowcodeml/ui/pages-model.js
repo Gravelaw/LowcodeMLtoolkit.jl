@@ -284,7 +284,7 @@ function goals(boxes) {
   return Object.values(fields);
 }
 
-const keepPrep = (app, table, method, scope) => (title, text) => (extra) => app.keep({ title, table, text, scope, method, ...extra });
+const keepPrep = (app, table, method, scope, run) => (title, text) => (extra) => app.keep({ title, table, run, text, scope, method, ...extra });
 
 // ---- ranking
 
@@ -351,7 +351,7 @@ async function ranking(app, runs, now, chosen) {
 
 function detail(app, run) {
   const { split_info: rows, explanation: why, curves } = run, mine = rows.evaluations.find((e) => e.run === run.id && e.scores);
-  const keep = (title, text, scope = `Validation rows of split ${run.split.slice(0, 8)}`, notes = []) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, text, scope, notes, method: `${run.label}, ${plural(run.folds.length, "fold")}`, ...extra });
+  const keep = (title, text, scope = `Validation rows of split ${run.split.slice(0, 8)}`, notes = []) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, run: run.id, text, scope, notes: [...new Set([...run.notes, ...notes])], method: `${run.label}, ${plural(run.folds.length, "fold")}`, ...extra });
   const parts = [["What it relies on", {
     keep: keep("What the model relies on", "How much the score worsens when a column is shuffled."), svg: bars("What the model relies on", why.permutation.slice(0, 15).map((p) => ({ label: p.feature, value: p.importance, tip: `${num(p.importance, 3)} ± ${num(p.sd, 2)}` })), { format: (v) => num(v, 3) }),
     data: { columns: [{ key: "feature" }, { key: "importance", num: true }, { key: "sd", num: true }], rows: why.permutation }, note: `How much worse ${metricName(why.metric)} gets when a column is shuffled. Columns that say the same thing share their importance.`,
@@ -396,8 +396,8 @@ function detail(app, run) {
     figures, fair,
     run.model !== "baseline" && h("div", { class: "pair" }, many, measures(app, run)),
     run.model !== "baseline" && h("div", { class: "pair" }, one, column),
-    run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from")))),
-    run.preparation && fold("How the columns were prepared", prepResult(run.preparation, run.spec.target, keepPrep(app, run.table, `${run.label}, run ${run.id}`, "All rows the final model learned from"))),
+    run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from", run.id)))),
+    run.preparation && fold("How the columns were prepared", prepResult(run.preparation, run.spec.target, keepPrep(app, run.table, `${run.label}, run ${run.id}`, "All rows the final model learned from", run.id))),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, why.coefficients[0]?.class != null && { key: "class", label: "Class" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients, { label: "Coefficients" }), h("small", null, why.coefficients[0]?.class != null && "Compared with the average of all classes. ", why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
     run.trials.length > 1 && fold(`${run.trials.length} settings tried`, trialResult(run, keep)),
     fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
@@ -596,7 +596,7 @@ function measures(app, run) {
     result.replaceChildren(table(columns, rows, { label: "Importance by column" }),
       ...(r.groups?.length ? [h("p", null, "Shuffled together, columns that move together are worth: ", r.groups.map((g) => `${g.features.join(" + ")}: ${num(g.importance, 2)}`).join("; "), ".")] : []),
       h("p", null, h("small", null, `When shuffled: how much worse ${metricName(r.metric)} gets on validation rows. Average push: the column's share of all SHAP values.${trees ? " Gain: its share of the improvement while the trees were built, which favours columns with many different values." : ""}${linked ? " A column that moves with another can look unimportant when shuffled alone, because the other one fills in." : ""}${r.groups === null ? " This run is from before columns that move together were measured. Train it again to see them." : ""}`)),
-      h("div", { class: "tools" }, button("Copy", () => copyTable(columns, rows), "text"), button("Add to report", () => app.keep({ title, table: run.table, text: `When shuffled: how much worse ${metricName(r.metric)} gets on validation rows. Average push and gain are shares of the total.`, method: run.label, columns: columns.map(({ key, label }) => ({ key, label, num: key !== "feature" })), rows }), "text")));
+      h("div", { class: "tools" }, button("Copy", () => copyTable(columns, rows), "text"), button("Add to report", () => app.keep({ title, table: run.table, run: run.id, notes: run.notes, text: `When shuffled: how much worse ${metricName(r.metric)} gets on validation rows. Average push and gain are shares of the total.`, method: run.label, columns: columns.map(({ key, label }) => ({ key, label, num: key !== "feature" })), rows }), "text")));
   }).catch((error) => result.replaceChildren(problem(error)));
   return h("div", { class: "form" }, h("h3", null, "Do different measures agree on what matters?"), result);
 }

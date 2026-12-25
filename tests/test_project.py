@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from lowcodeml import project
+from lowcodeml.actions import run_action
 from lowcodeml.project import Store
 
 
@@ -88,3 +89,13 @@ def test_a_windows_drive_under_linux_is_noticed(tmp_path, monkeypatch):
     assert not slow("/home/me/projects") and not slow("/mnt/cd")
     monkeypatch.setattr(project.platform, "release", lambda: "6.8.0-generic")
     assert not slow("/mnt/c/Users/me/projects")
+
+
+def test_the_log_has_trainings_predictions_and_a_new_purpose(split, csv, tmp_path):
+    split.train("logistic")
+    split.predict(1, csv, tmp_path / "out.csv")
+    run_action(split.store, "task", {"task": "analysis"})
+    events = {e["event"]: e for e in split.store.audit_log()}
+    assert events["model trained"]["run"] == "0001" and events["model trained"]["model"] == "logistic"
+    assert (events["rows scored"]["model"], events["rows scored"]["rows"]) == ("run 0001", 400)
+    assert events["purpose changed"]["before"] == "classification"
