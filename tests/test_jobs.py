@@ -26,7 +26,7 @@ def helpers_of(process) -> list[psutil.Process]:
     found = []
     for child in process.children(recursive=True):
         with contextlib.suppress(psutil.Error):
-            if "popen_loky" in " ".join(child.cmdline()):
+            if "lowcodeml.folds" in " ".join(child.cmdline()):
                 found.append(child)
     return found
 

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import psutil
 
-from .folds import MEMORY_LIMIT
+from .folds import MEMORY_LIMIT, kill_tree, tree
 from .portable import PipelineError
 from .project import Store, now, read_json, write_json
 
@@ -174,34 +174,12 @@ def _same_process(pid: int | None, started: float | None) -> bool:
         return False
 
 
-def _tree(pid: int) -> list[psutil.Process]:
-    """A process and its children. In a Windows venv the started process is only a launcher for the real one."""
-    with contextlib.suppress(psutil.Error):
-        parent = psutil.Process(pid)
-        return [*parent.children(recursive=True), parent]
-    return []
-
-
 def _memory(pid: int) -> int:
     total = 0
-    for process in _tree(pid):
+    for process in tree(pid):
         with contextlib.suppress(psutil.Error):
             total += process.memory_info().rss
     return total
-
-
-def kill_tree(pid: int) -> None:
-    """End a process and all that it started. They are paused first, so that none can start another meanwhile."""
-    killed: dict[int, psutil.Process] = {}
-    while fresh := [p for p in _tree(pid) if p.pid not in killed]:
-        for process in fresh:
-            killed[process.pid] = process
-            with contextlib.suppress(psutil.Error):
-                process.suspend()
-    for process in killed.values():
-        with contextlib.suppress(psutil.Error):
-            process.kill()
-    psutil.wait_procs(list(killed.values()), timeout=3)
 
 
 def work(project: str, job_id: str) -> int:

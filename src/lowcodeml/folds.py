@@ -8,14 +8,19 @@ for the whole process, so one fold would change them for another.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
+import pickle
+import subprocess
 import sys
 import time
+import traceback
 from collections import deque
 from collections.abc import Iterator
-from concurrent.futures import FIRST_COMPLETED, BrokenExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import SimpleQueue
 
 import polars as pl
 import psutil
@@ -54,34 +59,66 @@ def run_folds(
         for spec, number in left:
             yield _fit(df, spec, number, learned.get(number), took)
         return
-    from joblib.externals.loky import ProcessPoolExecutor
+    inner, helpers, idle = max(1, cores // workers), [], SimpleQueue()
+    given = str(path), df.columns, [{**s, "threads": min(inner, s["threads"])} for s in specs], folds
 
-    inner = max(1, cores // workers)
-    limits = dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS"), str(inner))
-    slim = [{**spec, "threads": min(inner, spec["threads"])} for spec in specs]
-    start = (str(path), df.columns, slim, folds)
-    pool, done = ProcessPoolExecutor(workers, env=limits, initializer=_begin, initargs=start), 0
-    # Each worker gets its next fold when it has finished one. With a queue of waiting folds, closing the pool
-    # early could hang on Windows: it waits until the queue is written, and nobody reads it any more.
-    waiting, running, ready = deque(range(1, len(todo))), {}, {}
-    try:
-        for place in range(1, len(todo)):
-            while place not in ready:
-                while waiting and len(running) < workers:
-                    following = waiting.popleft()
-                    running[pool.submit(_in_worker, *divmod(following, folds))] = following
-                for job in wait(running, return_when=FIRST_COMPLETED).done:
-                    ready[running.pop(job)] = job
-            result, seconds = ready.pop(place).result()
-            took.append(seconds)
-            done += 1
-            yield result
-    except BrokenExecutor:  # the system stopped a worker, most likely because memory ran out
-        ready.clear()
-    finally:
-        pool.shutdown(wait=True, kill_workers=True)
-    for spec, number in left[done:]:  # one at a time needs the least memory
+    def one(place: int) -> tuple[dict, float]:
+        helper = idle.get()
+        try:
+            return helper.ask(divmod(place, folds))
+        finally:
+            idle.put(helper)
+
+    done = 1
+    with ThreadPoolExecutor(workers) as threads:  # these only wait, each for one worker
+        try:
+            for _ in range(workers):
+                helpers.append(_Helper(inner, given))
+                idle.put(helpers[-1])
+            asked = deque(threads.submit(one, place) for place in range(1, len(todo)))
+            while asked:  # a finished result is let go of as soon as it is used
+                result, seconds = asked.popleft().result()
+                took.append(seconds)
+                done += 1
+                yield result
+        except _LostError:
+            pass
+        finally:
+            threads.shutdown(wait=False, cancel_futures=True)
+            for helper in helpers:
+                kill_tree(helper.process.pid)
+    for spec, number in todo[done:]:  # after a lost worker; one at a time needs the least memory
         yield _fit(df, spec, number, learned.get(number), took)
+
+
+class _LostError(Exception):
+    """A worker is gone. Most likely the system stopped it because memory ran out."""
+
+
+class _Helper:
+    """A worker process, with a pipe of its own each way. When it dies, its pipe ends, so nobody waits for it."""
+
+    def __init__(self, threads: int, given: tuple):
+        names = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS")
+        self.process = subprocess.Popen(
+            [sys.executable, "-P", "-m", "lowcodeml.folds"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env={**os.environ, **dict.fromkeys(names, str(threads))},
+        )
+        self.given: tuple | None = given
+
+    def ask(self, what: tuple[int, int]) -> tuple[dict, float]:
+        try:
+            pickle.dump((self.given, what), self.process.stdin)
+            self.process.stdin.flush()
+            self.given = None  # it only has to hear this once
+            answer = pickle.load(self.process.stdout)
+        except (OSError, EOFError, ValueError, pickle.UnpicklingError):
+            raise _LostError from None
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
 def _fit(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None, took: list[float]) -> dict:
@@ -114,20 +151,59 @@ def _on_gpu(spec: dict) -> bool:
     return any(k.endswith("device") and v != "cpu" for k, v in spec["params"].items())
 
 
+def tree(pid: int) -> list[psutil.Process]:
+    """A process and its children. In a Windows venv the started process is only a launcher for the real one."""
+    with contextlib.suppress(psutil.Error):
+        parent = psutil.Process(pid)
+        return [*parent.children(recursive=True), parent]
+    return []
+
+
+def kill_tree(pid: int) -> None:
+    """End a process and all that it started. They are paused first, so that none can start another meanwhile."""
+    killed: dict[int, psutil.Process] = {}
+    while fresh := [p for p in tree(pid) if p.pid not in killed]:
+        for process in fresh:
+            killed[process.pid] = process
+            with contextlib.suppress(psutil.Error):
+                process.suspend()
+    for process in killed.values():
+        with contextlib.suppress(psutil.Error):
+            process.kill()
+    psutil.wait_procs(list(killed.values()), timeout=3)
+
+
 # ---- in a worker
 
-_given: dict = {}
-_learned: dict[int, list[dict]] = {}  # the preparation of a fold is the same for every trial
+
+def _work() -> None:
+    """Answer one fold after the other, until nobody asks any more."""
+    source, out = sys.stdin.buffer, os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)  # what a library prints must not end up between the answers
+    given = rows = None
+    learned: dict[int, list[dict]] = {}  # the preparation of a fold is the same for every trial
+    while True:
+        try:
+            news, (trial, number) = pickle.load(source)
+        except EOFError:
+            return
+        given, took = news or given, []
+        try:
+            path, columns, specs, folds = given
+            if rows is None:
+                rows = pl.read_parquet(path, columns=columns, glob=False)
+            found = _fit(rows, specs[trial], number, learned.get(number), took)
+            learned[number] = found["prep"]
+            if number < folds - 1:  # only the last fold is explained, and a forest is large to send
+                found["fitted"] = None
+            answer = pickle.dumps((found, took[0]), protocol=5)
+        except Exception as error:
+            if not isinstance(error, core.PipelineError):
+                error = RuntimeError(f"{type(error).__name__}: {error}\n{traceback.format_exc()}")
+            answer = pickle.dumps(error)
+        out.write(answer)
+        out.flush()
 
 
-def _begin(path: str, columns: list[str], specs: list[dict], folds: int) -> None:
-    _given.update(rows=pl.read_parquet(path, columns=columns, glob=False), specs=specs, folds=folds)
-
-
-def _in_worker(trial: int, number: int) -> tuple[dict, float]:
-    took: list[float] = []
-    found = _fit(_given["rows"], _given["specs"][trial], number, _learned.get(number), took)
-    _learned[number] = found["prep"]
-    if number < _given["folds"] - 1:  # only the last fold is explained, and a forest is large to send
-        found["fitted"] = None
-    return found, took[0]
+if __name__ == "__main__":
+    _work()
