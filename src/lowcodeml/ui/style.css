@@ -1322,16 +1322,6 @@ dialog.large {
   background: var(--accent);
   color: var(--on-accent);
 }
-.finder {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  align-items: center;
-  justify-content: space-between;
-}
-.finder input {
-  max-width: 240px;
-}
 /* Stays in sight below a long list, with what was chosen so far. */
 .onward {
   position: sticky;

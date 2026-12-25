@@ -16,6 +16,8 @@ Three ideas apply everywhere:
 | Deploy | Predict, check drift, watch a model in use, promote, roll back, copy commands |
 | Report | Collect findings and save them as one HTML file |
 
+**Before a model can learn**, press "Choose what to predict…" on the Data page, on card 3. Three short steps follow: the column to predict, the columns to learn from, and the test rows. The second step names columns that may give the answer away or hold nothing, and asks which whole numbers are codes, such as 1 = north, 2 = east. You can come back and change each step.
+
 The strip on top shows the rows to learn from and the locked test rows. Its "Next" link names the next step.
 
 Add `--json` to any command to get the full result for a script.

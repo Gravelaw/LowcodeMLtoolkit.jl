@@ -3,6 +3,7 @@ import { button, checkbox, checks, closer, copyTable, dialog, empty, facts, fiel
 import { columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
+import { inputsOf } from "./pages-target.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 
 const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro"]);
@@ -64,7 +65,7 @@ function trainForm(app, now, info, old) {
   const { task } = app.view, several = now.classes?.length > 2;
   const models = Object.entries(app.info.models).filter(([, m]) => m.tasks.includes(task));
   const usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== now.target);
-  const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && !(info.types[c] === "text" && !info.roles[c]));
+  const usual = inputsOf(info).filter((c) => c !== now.target);
   const spec = old?.spec;
   const holder = h("div", { class: "form" }), metrics = app.info.metrics[several ? "multiclass" : task];
   const metric = select(metrics.map((m) => [m, metricName(m)]), old?.metric ?? metrics[0]);

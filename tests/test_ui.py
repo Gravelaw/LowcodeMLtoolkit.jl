@@ -140,6 +140,87 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     assert not problems
 
 
+def test_target_inputs_and_test_rows_in_a_wide_table(page, workbench, tmp_path):
+    rng, n = np.random.default_rng(3), 400
+    answer = rng.random(n) < 0.4
+    pl.DataFrame(
+        {
+            "code": rng.integers(1, 6, n),
+            "level": rng.integers(1, 6, n),
+            "same": np.ones(n, int),
+            "outcome": np.where(answer, "yes", "no"),
+            "after": [x if yes else None for yes, x in zip(answer, rng.normal(size=n), strict=True)],
+            **{f"lab_{i}": rng.normal(size=n).round(3) for i in range(1, 56)},
+        }
+    ).write_csv(tmp_path / "wide.csv")
+    (tmp_path / "other.csv").write_text("a,b\n1,x\n2,y\n")
+    p = lc.create(tmp_path / "projects" / "trial", task="classification")
+    p.add(tmp_path / "other.csv")
+    p.add(tmp_path / "wide.csv")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    box = page.get_by_role("dialog")
+
+    # The next step leads there from every page, and works again after closing.
+    page.goto(workbench)
+    page.get_by_role("link", name="trial").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="wide", exact=True).last.click()
+    expect(box).to_contain_text("Choose what to predict from wide")
+    box.get_by_role("button", name="Close").click()
+    page.get_by_role("link", name="Choose what to predict").click()
+    expect(box).to_contain_text("Choose what to predict from wide")
+
+    following = box.get_by_role("button", name="Next")
+    expect(following).to_be_disabled()
+    expect(box.get_by_role("button", name="Predict outcome")).to_be_visible()  # the guess
+    box.get_by_role("radio", name="after").check()
+    following.click()
+    expect(box.get_by_role("alert")).to_contain_text("after cannot be predicted here")
+    box.get_by_role("button", name="Predict outcome").click()
+    following.click()
+
+    # Columns that should not be learned from, one action for each kind.
+    expect(box).to_contain_text("Learn from 59 of 59 columns")
+    box.get_by_role("button", name="Leave out after").click()
+    box.get_by_role("button", name="Leave out same").click()
+    expect(box).to_contain_text("Learn from 57 of 59 columns")
+    box.get_by_role("button", name="Choose which are codes…").click()
+    box.get_by_role("checkbox", name="code").check()
+    box.get_by_role("button", name="Treat as codes").click()
+    expect(box).to_contain_text("1 column may hold codes: level")
+    expect(box).to_contain_text("Learn from 57 of 59 columns")  # what was left out stays out
+    info = lc.open(tmp_path / "projects" / "trial").store.table_entry("wide")
+    assert info["roles"] == {"outcome": "target", "after": "ignore", "same": "ignore"}
+    assert info["types"]["code"] == "category"
+
+    following.click()
+    box.get_by_role("button", name="Set aside").click()
+    expect(box).to_have_count(0)
+    expect(page.get_by_text("80 test rows, locked")).to_be_visible()
+    expect(page.locator(".steps")).to_contain_text("Predict outcome from 57 columns")
+    page.get_by_role("link", name="Train a model").click()
+    expect(page.get_by_text("Inputs: 57 of 59")).to_be_visible()
+    assert not problems
+
+
+def test_a_forecast_asks_for_the_date(page, workbench, tmp_path):
+    shops().write_csv(tmp_path / "sales.csv")
+    p = lc.create(tmp_path / "projects" / "sales", task="forecasting")
+    p.add(tmp_path / "sales.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="sales").first.click()
+    page.get_by_role("link", name="Choose what to predict").click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("radio", name="sales").check()
+    box.get_by_role("button", name="Next").click()
+    page.get_by_label("Column that names the series").select_option("shop")
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_label("Periods to forecast")).to_be_visible()
+    roles = lc.open(tmp_path / "projects" / "sales").store.table_entry("sales")["roles"]
+    assert roles["sales"] == "target" and roles["shop"] == "group" and "time" in roles.values()
+
+
 def test_a_target_with_three_classes(page, workbench, tmp_path):
     """Train on three classes in the browser and read the results per class."""
     problems = []

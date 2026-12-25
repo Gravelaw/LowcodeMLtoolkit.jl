@@ -1,5 +1,6 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { button, checks, closer, dialog, field, h, input, notice, num, plural, problem, progress, select, toast } from "./core.js";
+import { button, closer, dialog, field, h, num, plural, problem, progress, select, toast } from "./core.js";
+import { brief, columnPicker } from "./columns.js";
 import { splitForm } from "./pages-model.js";
 import { factsOf } from "./pages-data.js";
 
@@ -14,7 +15,6 @@ const DOUBTS = {
   constant: ["the same in every row", "There is nothing to learn from it."],
   empty: ["empty", "There is nothing to learn from it."],
 };
-const some = (names, most = 6) => `${names.slice(0, most).join(", ")}${names.length > most ? ` and ${num(names.length - most)} more` : ""}`;
 
 export const targetOf = (info) => Object.keys(info.roles).find((c) => info.roles[c] === "target");
 /** The columns a model learns from when nobody says otherwise. `feature_choice` in training.py does the same. */
@@ -64,49 +64,37 @@ export function targetDialog(app, name, at = "target") {
   // ---- 1: the column to predict
 
   async function target(body, here) {
-    const info = table(), before = targetOf(info), types = [...Object.entries(info.types), ...info.derived.map((c) => [c, "calculated"])];
-    const list = h("div", { class: "choices tall" }), guess = h("div", { class: "form" }), picked = h("b", null), { node: stage, say } = progress();
-    const find = input("", { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => draw() });
-    let chosen = before, facts = new Map(), likely = [];
+    const info = table(), before = targetOf(info), columns = [...Object.keys(info.types), ...info.derived];
+    const guess = h("div", { class: "form" }), picked = h("b"), { node: stage, say } = progress();
+    let facts = new Map();
     const { next, node } = onward("Next", async () => {
+      const [chosen] = picker.chosen, unfit = facts.get(chosen)?.unfit_target;
+      if (unfit) throw new Error(`${chosen} cannot be predicted here. ${unfit}`);
       if (chosen !== before) await roles({ [chosen]: "target" });
       go("inputs");
     });
+    const about = (c) => {
+      const f = facts.get(c), type = (info.types[c] ?? "calculated").replaceAll("_", " ");
+      if (!f) return type;
+      return f.unfit_target ? `not possible: ${f.unfit_target}` : [type, `${plural(f.unique, "different value")}${f.top && f.unique <= 4 ? ` (${f.top.map((t) => t.value).join(", ")})` : ""}`, f.missing > 0 && `${f.missing_pct.toFixed(1)}% blank`].filter(Boolean).join(", ");
+    };
     const show = () => {
+      const [chosen] = picker.chosen;
       picked.textContent = chosen ? `Predict ${chosen}` : "Nothing chosen yet";
       next.disabled = !chosen;
     };
-    const about = (column, type) => {
-      const f = facts.get(column);
-      if (!f) return type.replaceAll("_", " ");
-      return f.unfit_target ?? [type.replaceAll("_", " "), `${plural(f.unique, "different value")}${f.top && f.unique <= 4 ? ` (${f.top.map((t) => t.value).join(", ")})` : ""}`, f.missing > 0 && `${f.missing_pct.toFixed(1)}% missing`].filter(Boolean).join(", ");
-    };
-    const choice = (column, type, why) => h("label", { class: "check" }, h("input", { type: "radio", name: "target", value: column, checked: column === chosen, disabled: !!facts.get(column)?.unfit_target && column !== before, onchange: () => {
-      chosen = column;
-      show();
-    } }), h("span", null, h("b", null, column), " ", h("small", null, why ? `${about(column, type)}. ${why}` : about(column, type))));
-    function draw() {
-      const wanted = find.value.trim().toLowerCase(), hits = types.filter(([c]) => c.toLowerCase().includes(wanted));
-      const first = wanted ? [] : likely.filter((l) => types.some(([c]) => c === l.column));
-      guess.replaceChildren(...(first.length ? [h("h3", null, "Perhaps"), ...first.map((l) => choice(l.column, info.types[l.column] ?? "calculated", l.why)), h("small", null, "Only a guess. You know what the table is about, the app does not.")] : []));
-      const rest = hits.filter(([c]) => !first.some((l) => l.column === c));
-      list.replaceChildren(...(rest.length ? rest.map(([c, type]) => choice(c, type)) : [h("p", null, "No column has that in its name.")]));
-    }
+    const picker = picking("Column to predict", columns, before ? [before] : [], about, show, { one: true });
     body.replaceChildren(h("p", null, ahead ? "Which number do you want to know in advance?" : "Which column holds the answer you want to know in advance, for rows where you do not have it yet?"),
-      stage, guess, h("div", { class: "finder" }, h("h3", null, plural(types.length, "column")), find), list,
+      stage, guess, picker.node,
       h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), outdates());
     show();
-    draw();
-    find.focus();
     const seen = await factsOf(app, name, say);
     say("");
     if (!seen || !here()) return;
     facts = new Map(seen.columns.map((f) => [f.name, f]));
-    likely = seen.likely_targets;
-    const place = list.scrollTop, focused = document.activeElement;
-    draw();
-    list.scrollTop = place;
-    if (focused?.name === "target" && !focused.isConnected) box.querySelector("input[name=target]:checked")?.focus();
+    picker.set(picker.chosen); // the same choice, now with what was found beside each name
+    const likely = seen.likely_targets.filter((l) => l.column !== before);
+    if (!before && likely.length) guess.replaceChildren(h("ul", { class: "found" }, likely.map((l) => h("li", null, h("div", null, h("b", null, `Perhaps ${l.column}?`), h("small", null, `${l.why} Only a guess: ${about(l.column)}.`)), h("div", { class: "tools" }, button("Choose it", () => picker.set([l.column]), "", { "aria-label": `Predict ${l.column}` }))))));
   }
 
   // ---- 2: the columns to learn from
@@ -128,10 +116,10 @@ export function targetDialog(app, name, at = "target") {
     const doubt = new Map(doubts.toReversed().flatMap(([kind, columns]) => columns.map((c) => [c, DOUBTS[kind][0]])));
     const note = (c) => {
       const f = facts.get(c);
-      return [doubt.get(c), info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% missing`].filter(Boolean).join(", ");
+      return [doubt.get(c), info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
     };
     const now = new Set(inputsOf(info)), count = h("b", null), found = h("ul", { class: "found" });
-    const picker = picking(usable, usable.filter((c) => now.has(c)), note, () => show());
+    const picker = picking("Columns to learn from", usable, usable.filter((c) => now.has(c)), note, () => show());
     const { next, node } = onward("Next", async () => {
       await roles(change());
       go("rows");
@@ -147,8 +135,8 @@ export function targetDialog(app, name, at = "target") {
       count.textContent = `Learn from ${num(chosen.size)} of ${plural(usable.length, "column")}`;
       next.disabled = !chosen.size;
       const left = doubts.map(([kind, columns]) => [kind, columns.filter((c) => chosen.has(c))]).filter(([, columns]) => columns.length);
-      found.replaceChildren(...left.map(([kind, columns]) => line(`${some(columns)}: ${DOUBTS[kind][0]}`, DOUBTS[kind][1], button(columns.length > 1 ? `Leave these ${columns.length} out` : "Leave it out", () => picker.set(picker.chosen.filter((c) => !columns.includes(c))), "", { "aria-label": `Leave out ${some(columns)}` }))),
-        ...(codes.length ? [line(`${plural(codes.length, "column")} may hold codes: ${some(codes)}`, "Whole numbers with few different values. A model reads them as amounts, so 3 is more than 2. That is wrong when 1, 2 and 3 stand for names.", button("Choose which are codes…", () => labels(body, codes, facts, async () => roles(change()))))] : []));
+      found.replaceChildren(...left.map(([kind, columns]) => line(`${brief(columns)}: ${DOUBTS[kind][0]}`, DOUBTS[kind][1], button(columns.length > 1 ? `Leave these ${columns.length} out` : "Leave it out", () => picker.set(picker.chosen.filter((c) => !columns.includes(c))), "", { "aria-label": `Leave out ${brief(columns)}` }))),
+        ...(codes.length ? [line(`${plural(codes.length, "column")} may hold codes: ${brief(codes)}`, "Whole numbers with few different values. A model reads them as amounts, so 3 is more than 2. That is wrong when 1, 2 and 3 stand for names.", button("Choose which are codes…", () => labels(body, codes, facts, async () => roles(change()))))] : []));
       found.hidden = !found.children.length;
     }
     body.replaceChildren(h("p", null, "A model learns ", h("b", null, goal), " from the columns you tick. Keep those you will also have for new rows."), found, picker.node,
@@ -162,7 +150,7 @@ export function targetDialog(app, name, at = "target") {
       const f = facts.get(c);
       return `${f.unique} different values, ${num(f.min)} to ${num(f.max)}`;
     };
-    const count = h("span"), picker = picking(codes, [], about, () => show());
+    const count = h("span"), picker = picking("Columns with codes", codes, [], about, () => show());
     const { next, node } = onward("Treat as codes", async () => {
       const types = Object.fromEntries(picker.chosen.map((c) => [c, "category"]));
       await first(); // the columns ticked in the step before
@@ -174,7 +162,7 @@ export function targetDialog(app, name, at = "target") {
       count.textContent = `${picker.chosen.length} chosen`;
       next.disabled = !picker.chosen.length;
     };
-    body.replaceChildren(h("p", null, "Tick the columns whose numbers stand for names, such as 1 = Asian, 2 = Black, 3 = White."), h("p", null, h("small", null, "Leave out counts, such as the number of children, and scales where more means more, such as age groups or the stage of a disease.")),
+    body.replaceChildren(h("p", null, "Tick the columns whose numbers stand for names, such as 1 = north, 2 = east, 3 = south."), h("p", null, h("small", null, "Leave out counts, such as the number of children, and scales where more means more, such as age groups or the stage of a disease.")),
       picker.node, node(count, button("Back", () => go("inputs"), "text")));
     show();
   }
@@ -214,15 +202,21 @@ export function targetDialog(app, name, at = "target") {
   go(at !== "target" && targetOf(table()) ? at : "target");
 }
 
-/** Many columns to tick, with a note for each. */
-function picking(columns, chosen, note, onchange) {
+/** The shared picker, which can also be told what to choose. A new choice keeps what was searched for. */
+function picking(legend, columns, chosen, note, onchange, more = {}) {
   const node = h("div");
   let list;
   const set = (names) => {
-    list = checks("Columns", columns.map((c) => [c, note(c) ? `${c} (${note(c)})` : c]), names);
+    const old = list?.querySelector("input[type=search]"), wanted = old?.value, typing = old && old === document.activeElement;
+    list = columnPicker(legend, columns, names, { ...more, notes: Object.fromEntries(columns.map((c) => [c, note(c)])) });
     list.addEventListener("change", onchange);
-    list.addEventListener("click", () => queueMicrotask(onchange));
     node.replaceChildren(list);
+    const search = list.querySelector("input[type=search]");
+    if (wanted) {
+      search.value = wanted;
+      search.dispatchEvent(new Event("input"));
+    }
+    if (typing) search.focus();
   };
   set(chosen);
   return { node, get chosen() { return list.chosen; }, set(names) { set(names); onchange(); } };
