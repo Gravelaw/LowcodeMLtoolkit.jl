@@ -316,9 +316,9 @@ export function cleanDialog(app, name, start = {}) {
       clear();
       const mine = asked, step = read();
       if (direct) return saveStep(step);
-      const seen = await app.run("preview_step", { table: name, step }, fix.title, { always: true, say: (text, cancel) => {
+      const seen = await app.run("preview_step", { table: name, step }, fix.title, { always: true, say: (text, cancel, share) => {
         stop = text ? cancel : null;
-        say(text, cancel);
+        say(text, cancel, share);
       } });
       if (!seen || mine !== asked) return undefined;
       const said = h("div", { role: "alert" });

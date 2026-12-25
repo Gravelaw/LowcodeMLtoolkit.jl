@@ -10,7 +10,6 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
 
@@ -23,9 +22,8 @@ from . import data as tables
 from . import portable as core
 from .features import describe as features_used
 from .portable import FOLD, ROW, TEST, PipelineError
-from .project import Store, digest, file_lock, now, read_json, write_json
+from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 
-Progress = Callable[[str, float | None], None]
 DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse", "forecasting": "mae"}
 METRICS = {
     "classification": ["log_loss", "roc_auc", "pr_auc", "brier", "accuracy", "f1", "precision", "recall"],
@@ -36,10 +34,6 @@ METRICS = {
 MAX_CLASSES = 100
 MAX_TRIALS = 200
 SMALL_TABLE = 10_000  # rows
-
-
-def silent(stage: str, share: float | None = None) -> None:
-    """Default progress callback."""
 
 
 # ---- split

@@ -35,6 +35,12 @@ ROLES = ("target", "id", "feature", "ignore", "group", "time")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 
+Progress = Callable[..., None]
+
+
+def silent(stage: str, share: float | None = None) -> None:
+    """What slow work tells about itself: the step, and the share that is done if it is known. Here to nobody."""
+
 
 def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")

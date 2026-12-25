@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { button, closer, dialog, facts, field, fold, follow, form, get, h, input, jobs, notice, post, problem, put, section, select, split, start, table, toast, url, when } from "./core.js";
+import { button, closer, dialog, facts, field, fold, follow, form, get, h, input, jobs, notice, pct, post, problem, put, section, select, split, start, table, toast, url, when } from "./core.js";
 import { strip } from "./strip.js";
 import { dataPage } from "./pages-data.js";
 import { explorePage } from "./pages-explore.js";
@@ -122,7 +122,7 @@ function working() {
   if (!box || !app.id) return;
   const going = [...jobs.going.values()].find((j) => !j.quiet && j.project === app.id);
   if (going) {
-    const words = `${going.title}: ${going.stage}`;
+    const words = `${going.title}: ${going.stage}${going.share == null ? "" : `, ${pct(going.share, 0)}`}`;
     const old = box.querySelector(".going");
     if (old) old.textContent = words;
     else box.replaceChildren(h("span", { class: "going" }, words), button("Cancel", () => going.cancel(), "text"));

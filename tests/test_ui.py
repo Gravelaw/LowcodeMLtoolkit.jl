@@ -344,6 +344,68 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     assert not problems
 
 
+def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):
+    """Upload, import and measuring, held still at a chosen point so that the test does not depend on speed."""
+    rows = "".join(f"{i},{i % 7}\n" for i in range(2000))
+    (tmp_path / "big.csv").write_text("a,b\n" + rows)
+    page.goto(workbench)
+    page.get_by_role("button", name="New project…").click()
+    page.locator('label.field:has(> span:text-is("Name")) > input').fill("slow")
+    page.get_by_role("button", name="Create project").click()
+
+    shown = {"state": "running", "stage": "Column 1 of 2: a", "share": 0.5}
+    held = {"import", "profile"}
+    cancelled = []
+
+    def job(route):
+        if route.request.url.endswith("/cancel"):
+            cancelled.append(True)
+            return route.fulfill(json={})
+        answer = route.fetch()
+        found = answer.json()
+        if cancelled:
+            found = {**found, "state": "cancelled"}
+        elif found["kind"] in held:
+            found = {**found, **shown}
+        return route.fulfill(response=answer, json=found)
+
+    page.route(re.compile(r"/jobs/\w+(/cancel)?$"), job)
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    uploads = []
+    page.route(re.compile(r"/uploads\?"), uploads.append)  # not answered yet
+    page.set_input_files("input[type=file]", tmp_path / "big.csv")
+    dialog.get_by_role("button", name="Import").click()
+    expect(dialog.get_by_role("status").filter(has_text="Uploading big.csv")).to_be_visible()
+    expect(dialog.get_by_role("progressbar")).to_be_visible()
+    dialog.locator(".stage").get_by_role("button", name="Cancel").click()
+    expect(dialog.get_by_role("progressbar")).to_be_hidden()
+    page.unroute(re.compile(r"/uploads\?"))
+
+    dialog.get_by_role("button", name="Import").click()
+    expect(dialog.locator(".stage")).to_contain_text("50%")
+    expect(page.locator(".going")).to_contain_text("50%")
+    held.discard("import")
+    expect(dialog).to_have_count(0)
+
+    measuring = page.locator("#main .stage")
+    expect(measuring).to_contain_text("Measuring the columns. Column 1 of 2: a")
+    expect(measuring.get_by_role("progressbar")).to_have_js_property("value", 0.5)
+    page.get_by_role("link", name="Rows", exact=True).click()
+    expect(measuring).to_have_count(0)
+    page.get_by_role("link", name="2 columns").click()
+    expect(measuring).to_contain_text("50%")  # still the same work
+
+    measuring.get_by_role("button", name="Cancel").click()
+    expect(page.locator("#main")).to_contain_text("Measuring was cancelled.")
+    expect(page.get_by_role("table")).not_to_contain_text("…")
+    cancelled.clear()
+    held.clear()
+    page.get_by_role("button", name="Measure the columns").click()
+    expect(page.get_by_role("table")).to_contain_text("999.5")
+    expect(measuring).to_have_count(0)
+
+
 def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     """Tick tables, read what matches, change the summary, save, and update after a source changed."""
     problems = []
