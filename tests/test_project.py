@@ -1,10 +1,13 @@
 """The project folder: numbered folders and the log keep every result, also under load or after a crash."""
 
+import os
+import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
+from lowcodeml import project
 from lowcodeml.project import Store
 
 
@@ -49,3 +52,39 @@ def test_a_project_opens_while_windows_holds_its_file(store, monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", busy)
     assert Store(store.path).manifest()["name"] == "demo" and len(refused) == 2
+
+
+def test_a_kept_text_never_hides_a_change(store):
+    """Two saves of the same length within a moment look the same on drives with a coarse clock."""
+    path = store.path / "project.toml"
+    first = store.manifest()
+    first["tables"]["mine"] = {}
+    assert store.manifest()["tables"] == {}  # what one caller does to its copy, no other sees
+    text = path.read_text(encoding="utf-8")
+    same = path.stat()
+    path.write_text(text.replace("analysis", "analysiz"), encoding="utf-8")
+    os.utime(path, ns=(same.st_atime_ns, same.st_mtime_ns))
+    assert store.manifest()["task"] == "analysiz"
+    old = time.time() - 60
+    os.utime(path, (old, old))
+    assert store.manifest()["task"] == "analysiz"
+    store.update(lambda m: m.update(task="regression"))
+    assert Store(store.path).manifest()["task"] == "regression"
+
+
+def test_a_windows_drive_under_linux_is_noticed(tmp_path, monkeypatch):
+    mounts = tmp_path / "mounts"
+    mounts.write_text(
+        "/dev/sdc / ext4 rw 0 0\nC:\\134 /mnt/c 9p rw 0 0\nD: /mnt/my\\040disk drvfs rw 0 0\n",
+        encoding="utf-8",
+    )
+
+    def slow(folder: str) -> bool:
+        return project.slow_drive(PurePosixPath(folder), mounts)
+
+    monkeypatch.setattr(project, "Path", PurePosixPath)
+    monkeypatch.setattr(project.platform, "release", lambda: "5.15.167.4-microsoft-standard-WSL2")
+    assert slow("/mnt/c/Users/me/projects") and slow("/mnt/my disk/work")
+    assert not slow("/home/me/projects") and not slow("/mnt/cd")
+    monkeypatch.setattr(project.platform, "release", lambda: "6.8.0-generic")
+    assert not slow("/mnt/c/Users/me/projects")

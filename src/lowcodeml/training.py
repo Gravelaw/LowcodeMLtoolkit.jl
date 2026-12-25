@@ -107,7 +107,8 @@ def make_split(
     deciding = {target, *(by_role[r] for r in ("group", "time") if r in by_role)}
     df = pl.read_parquet(view, columns=[ROW, *deciding], glob=False)
     before = df.height
-    df = df.filter(pl.col(target).is_not_null())
+    used = df[target].is_not_null()
+    df = df.filter(used)
     if before > df.height:
         warnings.append(f"{before - df.height:,} rows without a target value are not used.")
     labels = _spelling(store, table, target) if df[target].dtype == pl.Boolean else None
@@ -162,10 +163,11 @@ def make_split(
         "warnings": warnings,
     }
     with store.new_folder("splits", split_id, key="dev.parquet") as work:
-        membership = df.select(ROW).with_columns(pl.Series(FOLD, folds_of_rows)).lazy()
-        labelled = pl.scan_parquet(view, glob=False).join(
-            membership, on=ROW, how="inner", maintain_order="left"
-        )
+        every = pl.Series(FOLD, folds_of_rows)
+        if len(used) > df.height:  # rows without a target have no fold
+            every = every.gather(pl.select(pl.when(used).then(used.cum_sum() - 1)).to_series())
+        # Side by side, not matched by row number: these are the rows of the same file, in the same order.
+        labelled = pl.concat([pl.scan_parquet(view, glob=False), every.to_frame().lazy()], how="horizontal")
         labelled.filter(pl.col(FOLD) != TEST).sink_parquet(work / "dev.parquet")
         labelled.filter(pl.col(FOLD) == TEST).drop(FOLD).sink_parquet(work / "test.parquet")
         write_json(work / "split.json", record)

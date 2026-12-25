@@ -12,9 +12,12 @@ audit.jsonl       append-only record of imports, test unlocks and promotions, ch
 from __future__ import annotations
 
 import contextlib
+import copy
+import functools
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import time
@@ -98,6 +101,34 @@ def read_json(path: Path) -> Any:
     return json.loads(_patiently(lambda: path.read_text(encoding="utf-8")))
 
 
+_texts: dict[Path, tuple[tuple, str]] = {}
+SETTLED = 3 * 10**9  # nanoseconds; some drives only note the time of a change to within two seconds
+
+
+def read_kept(path: Path) -> str:
+    """The text of a small file that is asked for many times and seldom changes. Drawing one page asks for
+    project.toml about ten times per table, which adds up on a drive that is slow to open files.
+
+    The text is kept only once the file has been left alone for a while. Two changes in quick succession could
+    otherwise look like one."""
+    found = _patiently(path.stat)
+    mark = (found.st_mtime_ns, found.st_size, found.st_ino)
+    known = _texts.get(path)
+    if known and known[0] == mark:
+        return known[1]
+    text = _patiently(lambda: path.read_text(encoding="utf-8"))
+    if time.time_ns() - found.st_mtime_ns > SETTLED:
+        if len(_texts) >= 200:
+            _texts.clear()
+        _texts[path] = (mark, text)
+    return text
+
+
+@functools.lru_cache(maxsize=8)
+def _parsed(manifest: str) -> dict:
+    return tomllib.loads(manifest)
+
+
 def read_lines(path: Path) -> list[str]:
     """Complete lines of a JSON-lines file. A last line cut short by a crash does not count.
 
@@ -164,6 +195,19 @@ def fill_folder(source: Path, target: Path, key: str) -> None:
         replace(file, target / file.name)
 
 
+def slow_drive(folder: Path, mounts: Path = Path("/proc/mounts")) -> bool:
+    """Whether a folder is on a Windows drive that Linux inside Windows (WSL) reaches through a slow bridge."""
+    if "microsoft" not in platform.release().lower():
+        return False
+    try:
+        lines = [line.split() for line in mounts.read_text(encoding="utf-8").splitlines()]
+    except OSError:
+        return False
+    places = [(Path(place.replace("\\040", " ")), kind) for _, place, kind, *_ in lines]
+    found = [(len(place.parts), kind) for place, kind in places if folder.is_relative_to(place)]
+    return max(found, default=(0, ""))[1] in ("9p", "drvfs", "virtiofs")
+
+
 class Store:
     """The project folder. `Project` in api terms is built on top of it in __init__.py."""
 
@@ -205,7 +249,7 @@ class Store:
 
     def manifest(self) -> dict:
         try:
-            return tomllib.loads(_patiently(lambda: (self.path / "project.toml").read_text(encoding="utf-8")))
+            return copy.deepcopy(_parsed(read_kept(self.path / "project.toml")))
         except tomllib.TOMLDecodeError as error:
             raise PipelineError(f"project.toml cannot be read: {error}") from error
 

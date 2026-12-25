@@ -8,6 +8,8 @@ import csv
 import glob
 import hashlib
 import io
+import json
+import os
 import re
 import sqlite3
 import tempfile
@@ -30,6 +32,7 @@ from .project import (
     fill_folder,
     now,
     read_json,
+    read_kept,
     replace,
     silent,
     write_json,
@@ -159,7 +162,7 @@ def _layout_notes(store: Store, model: str, present: set[str]) -> list[str]:
     old = store.manifest()["tables"].get(model)
     if old is None:
         return []
-    before = set(read_json(store.path / "data" / old["snapshot"] / "meta.json")["columns"])
+    before = set(snapshot_meta(store, old["snapshot"])["columns"])
     missing, made = before - present, set()
     target = {c for c, r in old["roles"].items() if r == "target"}  # new rows to score have none
     for number, step in enumerate(old["steps"], 1):
@@ -198,7 +201,7 @@ def _name_table(
         present = set(meta["columns"])
         entry["types"] = {c: t for c, t in old["types"].items() if c in present}
         # Same meaning as the reference table: its detected types win over this file's own detection.
-        reference = read_json(store.path / "data" / old["snapshot"] / "meta.json")["types"]
+        reference = snapshot_meta(store, old["snapshot"])["types"]
         for column, kind in reference.items():
             if column in present and kind != meta["types"][column]:
                 entry["types"].setdefault(column, kind)
@@ -284,6 +287,18 @@ def new_meta(name: str, sha: str, size: int, dialect: dict, notes: list[str]) ->
 def _copy(source: Path, target: Path, progress: Progress) -> tuple[str, int]:
     """Copy and hash in one pass, so the checksum describes exactly the bytes that are later parsed."""
     sha, size, total = hashlib.sha256(), 0, source.stat().st_size
+    if source.parent.name.startswith("upload-") and source.parent.parent == target.parents[2]:
+        try:  # an upload is our own copy already, so it only gets a second name
+            os.link(source, target)
+        except OSError:  # not every drive can do that
+            pass
+        else:
+            with open(target, "rb") as reader:
+                while chunk := reader.read(CHUNK):
+                    sha.update(chunk)
+                    size += len(chunk)
+                    progress("Checking the file", min(size / max(total, 1), 1))
+            return sha.hexdigest(), size
     with open(source, "rb") as reader, open(target, "wb") as writer:
         while chunk := reader.read(CHUNK):
             sha.update(chunk)
@@ -764,8 +779,12 @@ def _in_order(types: dict[str, str], schema: pl.Schema) -> dict[str, str]:
 
 
 def table_meta(store: Store, table: str) -> dict:
-    entry = store.table_entry(table)
-    return read_json(store.path / "data" / entry["snapshot"] / "meta.json")
+    return snapshot_meta(store, store.table_entry(table)["snapshot"])
+
+
+def snapshot_meta(store: Store, snapshot: str) -> dict:
+    """The record of an import. It is never changed."""
+    return json.loads(read_kept(store.path / "data" / snapshot / "meta.json"))
 
 
 def table_types(store: Store, table: str) -> dict[str, str]:
@@ -828,7 +847,7 @@ def source_scan(store: Store, table: str) -> pl.LazyFrame:
 
 def source_file(store: Store, snapshot: str) -> Path:
     """The imported rows of a snapshot."""
-    meta = read_json(store.path / "data" / snapshot / "meta.json")
+    meta = snapshot_meta(store, snapshot)
     path = store.path / "data" / snapshot / meta["file"]
     if not path.is_file():
         raise PipelineError(
@@ -1023,7 +1042,7 @@ def _view(store: Store, table: str, steps: list[dict]) -> Path:
         return path
     (store.path / ".tmp").mkdir(exist_ok=True)
     temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}.parquet"  # two processes may build the same view
-    typed, log = core.cast_table(source_scan(store, table), types), []
+    typed, log = _typed_rows(store, table, types), []
     try:
         if steps:
             df, log = core.apply_steps(typed.collect(), steps, code=code)
@@ -1038,6 +1057,24 @@ def _view(store: Store, table: str, steps: list[dict]) -> Path:
         temporary.unlink(missing_ok=True)
     write_json(path.with_suffix(".json"), log)
     return path
+
+
+def _typed_rows(store: Store, table: str, types: dict[str, str]) -> pl.LazyFrame:
+    """The imported rows in these types, before any step. Columns that already have their type in a kept copy
+    come from there, because reading them from the imported file again takes several times as long."""
+    source, meta = source_scan(store, table), table_meta(store, table)
+    for known in (types, meta["types"]):
+        kept = store.path / "data" / meta["id"] / _view_name(known, [], "")
+        if not (kept.is_file() and kept.with_suffix(".json").exists()):
+            continue
+        rows = pl.scan_parquet(kept, glob=False)
+        changed = {c: t for c, t in types.items() if known.get(c) != t}
+        if not changed:
+            return rows
+        if len(changed) < len(types):
+            fresh = core.cast_table(source, changed).drop(ROW)  # both files hold every row, in the same order
+            return pl.concat([rows.drop(changed), fresh], how="horizontal").select(ROW, *types)
+    return core.cast_table(source, types)
 
 
 def view_path(store: Store, table: str) -> Path:

@@ -148,6 +148,8 @@ ithax-ml ui my-projects
 
 There are five pages: Data, Explore, Model, Deploy and Report. `my-projects` is an existing folder that holds your projects. The command prints an address with a private token and opens it. The workbench only listens on your own computer. To open data files from another folder, add `--root path/to/folder`.
 
+If you run it in Linux on Windows (WSL), keep `my-projects` in a Linux folder such as `~/my-projects`, not under `/mnt/c` or `/mnt/d`. Linux reads Windows drives slowly. Your data files can stay where they are, because the import copies them.
+
 ## AI assistants
 
 Claude and other apps that speak [MCP](https://modelcontextprotocol.io) can do the work for you: "Import sales.csv, tell me why March was lower, then forecast eight weeks."
