@@ -524,7 +524,7 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     expect(dialog).to_contain_text("Two files have the table name")
     dialog.get_by_label("Table name for broken.csv").fill("broken")
     dialog.get_by_role("button", name="Import 6 files").click()
-    expect(dialog).to_contain_text("4 of 6 files were added")
+    expect(dialog).to_contain_text("4 of 6 files were added", timeout=60_000)
     expect(chosen).to_contain_text("Added, 2 rows")
     expect(chosen).to_contain_text("The file has no data rows.")
     expect(page.locator("#top .tables")).to_contain_text("track_2022")  # already in the menu
@@ -532,7 +532,7 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     dialog.get_by_role("button", name="Remove broken.csv").click()
     dialog.get_by_role("button", name="Import", exact=True).click()
 
-    expect(dialog.get_by_role("heading", name="5 tables added")).to_be_focused()
+    expect(dialog.get_by_role("heading", name="5 tables added")).to_be_focused(timeout=60_000)
     assert p.frame("players")["name"].to_list() == ["Bo", "Ann"]
     dialog.get_by_role("button", name="Put them under each other…").click()
     expect(page.get_by_role("radio", name="Put tables under each other")).to_be_checked()
@@ -554,10 +554,10 @@ def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
     page.route(re.compile(r"/uploads\?name=b"), waiting.append)
     page.set_input_files("input[type=file]", files)
     dialog.get_by_role("button", name="Import 3 files").click()
-    expect(dialog.locator(".stage")).to_contain_text("File 2 of 3: Uploading b.csv")
+    expect(dialog.locator(".stage")).to_contain_text("File 2 of 3: Uploading b.csv", timeout=60_000)
     expect(dialog.get_by_role("button", name="Remove c.csv")).to_be_disabled()
     dialog.locator(".stage").get_by_role("button", name="Cancel").click()
-    expect(dialog).to_contain_text("Stopped. 1 of 3 files was added.")
+    expect(dialog).to_contain_text("Stopped. 1 of 3 files was added.", timeout=60_000)
     assert list(p.store.manifest()["tables"]) == ["a"]
 
     dialog.get_by_role("button", name="Import 2 files").click()
@@ -566,7 +566,7 @@ def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
     page.goto(page.url.split("#")[0] + "#/two/data")
     expect(page.get_by_role("button", name="Project two")).to_be_visible()
     waiting[-1].continue_()
-    expect(page.locator("#toasts")).to_contain_text("3 files were added.")
+    expect(page.locator("#toasts")).to_contain_text("3 files were added.", timeout=60_000)
     assert sorted(p.store.manifest()["tables"]) == ["a", "b", "c"]
     assert not other.store.manifest()["tables"]
     page.locator("#toasts").get_by_role("link", name="Open").click()

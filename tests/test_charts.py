@@ -76,6 +76,8 @@ def show(page, workbench):  # noqa: F811
 def shown(page):  # noqa: F811
     """The drawing without what follows the pointer."""
     page.wait_for_timeout(60)
+    # A change is drawn in the next frame, and a slow computer can take longer than the wait above to get there.
+    page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
     return page.evaluate(
         "[...svg.children].filter((g) => !g.matches('.over')).map((g) => g.innerHTML).join('')"
         ".replace(/clip-\\w+-\\d+/g, 'clip')"
