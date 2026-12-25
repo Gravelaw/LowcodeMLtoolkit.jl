@@ -20,7 +20,7 @@ function fill(node, props, children) {
 }
 
 /** Whether a column called this, such as customer_id, only tells rows apart. `names_rows` in data.py asks the same. */
-export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$/.test(column);
+export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column);
 
 // ---- requests
 
@@ -658,8 +658,8 @@ export async function upload(project, file, say) {
     jobs.changed();
   }
 }
-export async function start(project, kind, params, title, say) {
+export async function start(project, kind, params, title, say) { // the job keeps its title, for when the page is loaded again
   // A profile only fills in numbers for reading, so it makes way for work the person asked for.
   if (kind !== "profile") for (const j of jobs.going.values()) if (j.quiet) j.cancel().catch(() => {});
-  return asking(project, async () => follow(project, await post(`projects/${url(project)}/jobs`, { kind, params }), title, say));
+  return asking(project, async () => follow(project, await post(`projects/${url(project)}/jobs`, { kind, params, title }), title, say));
 }

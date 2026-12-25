@@ -6,6 +6,7 @@ one in LOWCODEML_TEST_BROWSER. CI sets LOWCODEML_NEED_BROWSER, so there it canno
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -116,7 +117,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     field("Show").select_option("dots")
     click("Show the largest errors")
     page.get_by_label("Largest errors").get_by_role("button").first.click()
-    expect(page.locator(".lead")).to_contain_text('Chance of "yes" for id')
+    expect(page.locator(".lead", has_text="Chance of")).to_contain_text('Chance of "yes" for id')
     field("Column").select_option("age")
     expect(page.get_by_role("figure", name="How age changes the prediction")).to_be_visible()
     field("Column").select_option("city")
@@ -190,7 +191,7 @@ def test_target_inputs_and_test_rows_in_a_wide_table(page, workbench, tmp_path):
 
     # Columns that should not be learned from, one action for each kind.
     expect(box).to_contain_text("Learn from 59 of 59 columns")
-    box.get_by_role("button", name="Leave out after").click()
+    box.get_by_role("button", name="No, leave after out").click()
     box.get_by_role("button", name="Leave out same").click()
     expect(box).to_contain_text("Learn from 57 of 59 columns")
     box.get_by_role("button", name="Choose which are codes…").click()
@@ -252,7 +253,7 @@ def test_a_target_with_three_classes(page, workbench, tmp_path):
     expect(errors).to_contain_text("Chance given to the real one")
     page.locator('label.field:has(> span:text-is("Class to explain")) > select').select_option("gold")
     errors.get_by_role("button").first.click()
-    expect(page.locator(".lead")).to_contain_text('Chance of "gold" for id')
+    expect(page.locator(".lead", has_text="Chance of")).to_contain_text('Chance of "gold" for id')
     page.locator('label.field:has(> span:text-is("Column")) > select').select_option("points")
     page.locator('label.field:has(> span:text-is("Class to follow")) > select').select_option("silver")
     expect(page.get_by_role("figure", name="How points changes the prediction")).to_contain_text("silver")
@@ -286,7 +287,7 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
 
     take(page, "Model", "Stack of several models")
-    page.get_by_label("Gradient-boosted trees (LightGBM)", exact=True).uncheck()
+    page.get_by_label("LightGBM (gradient-boosted trees)", exact=True).uncheck()
     page.get_by_label("Support vector machine", exact=True).check()
     page.get_by_text("Settings: Random forest", exact=True).click()
     field("Trees").fill("20")
@@ -522,10 +523,13 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     page.get_by_role("button", name="Why is id 7 unusual?").click()
     expect(page.get_by_role("figure", name="Why id 7 is unusual")).to_contain_text("spend = 900")
     page.get_by_role("link", name="Answer for new rows").click()
+    page.get_by_role("combobox", name="Rows").select_option(
+        "shoppers"
+    )  # it learned from these, so they are not proposed
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("heading", name="600 predictions for shoppers")).to_be_visible(timeout=60_000)
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    expect(page.get_by_text("This project answers questions about data")).to_be_visible()
+    expect(page.get_by_text("So far this project answers questions about data")).to_be_visible()
     assert not problems
 
 
@@ -1446,6 +1450,7 @@ def test_a_model_in_use(page, tmp_path, workbench, csv):
     page.goto(workbench)
     page.goto(workbench.split("#")[0] + "#/live/deploy")
     expect(page.get_by_text("Nothing recorded yet.")).to_be_visible()
+    page.get_by_role("combobox", name="Rows").select_option("people")
     page.get_by_label("Count these rows as real use of the model").check()
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("figure", name="Rows in use")).to_be_visible()
@@ -1475,7 +1480,7 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="homes").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    take(page, "Model", "Gradient-boosted trees")
+    take(page, "Model", "LightGBM")
     page.get_by_text("Settings of this model", exact=True).click()
     field("Trees").fill("10")
     field("Leaves per tree").fill("2, 3, 4, 8, 16")
@@ -1758,7 +1763,8 @@ def test_a_model_that_is_no_use_is_not_scored_next(page, workbench, tmp_path):
     assert all(r["summary"]["log_loss"]["mean"] > r["baseline"]["log_loss"]["mean"] for r in runs)
     page.goto(workbench)
     page.get_by_role("link", name="coins").first.click()
-    expect(page.get_by_role("link", name="No model beats a simple guess yet")).to_be_visible()
+    expect(page.get_by_text("No model beats the average by log loss yet.")).to_be_visible()
+    expect(page.get_by_role("link", name="Try another model")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     expect(page.get_by_role("button", name="Score test rows…")).not_to_have_class("main")
     expect(page.get_by_role("cell", name="% worse").first).to_be_visible()
@@ -2002,3 +2008,87 @@ def test_the_words_for_the_report_stay_after_a_visit_to_another_page(page, workb
     expect(page.get_by_label("a is used as", exact=True)).to_be_visible()
     page.goto(f"{home}/report")
     expect(page.get_by_label("Summary")).to_have_value("What matters most")
+
+
+def test_a_column_that_may_give_the_answer_away_holds_up_the_test_rows(page, workbench, tmp_path):
+    """The question comes with the inputs and again on the run. The next step waits for the answer, which is kept."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng = np.random.default_rng(0)
+    responds = rng.random(400) < 0.6
+    reason = np.where(~responds & (rng.random(400) < 0.5), "Death", rng.choice(["Completed", "Moved"], 400))
+    columns = {"visit_id": range(400), "dose": rng.normal(size=400) + 2 * responds, "reason": reason}
+    pl.DataFrame({**columns, "response": np.where(responds, "yes", "no")}).write_csv(tmp_path / "trial.csv")
+    p = lc.create(tmp_path / "projects" / "trial", task="classification")
+    p.add(tmp_path / "trial.csv")
+    p.roles("trial", response="target")
+    p.split("trial")
+    p.train("logistic")
+    page.goto(workbench)
+    page.get_by_role("link", name="trial").first.click()
+    following = page.locator(".next")
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    run = page.locator('[data-run="0001"]')
+    expect(run).to_contain_text('When this model says "yes", it is right in')
+    expect(run).to_contain_text("Do you know reason before response?")
+    expect(run.get_by_role("button", name="Score test rows…")).not_to_have_class("main")
+
+    # The step is on this very page, so its link leads to the button instead of nowhere.
+    following.get_by_role("link", name="Say whether you know reason before the outcome").click()
+    expect(run.get_by_role("button", name="Yes, I know reason before")).to_be_focused()
+    run.get_by_role("button", name="No, leave reason out").click()
+    expect(following).to_contain_text("Train again without reason")
+    following.get_by_role("link").click()
+    train = page.locator(".panel").get_by_role("button", name="Train", exact=True)
+    expect(train).to_be_focused()
+
+    # How often a model is trained stands beside the button before it starts.
+    page.get_by_text("Settings of this model", exact=True).click()
+    page.get_by_label("Freedom to fit the rows").fill("0.1, 1")
+    expect(
+        page.get_by_text("2 combinations, 10 trainings. Cancelling loses the finished ones.")
+    ).to_be_visible()
+    train.click()
+    expect(page.locator('[data-run="0002"]')).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("row", name="0002")).to_contain_text("What differs: without reason")
+    expect(page.get_by_role("row", name="0001")).to_contain_text("May know the answer beforehand")
+    expect(following).to_contain_text("Score the test rows once")
+    expect(page.get_by_role("button", name="Score test rows…")).to_have_class("main")
+
+    # The predictions stand beside the column that names the rows, and the file is named after table and run.
+    page.locator('[data-run="0002"]').get_by_role("link", name="Predict new rows").click()
+    expect(page.get_by_role("combobox", name="Rows")).to_have_value("")  # it learned from the only table
+    page.get_by_role("combobox", name="Rows").select_option("trial")
+    page.locator(".panel").get_by_role("button", name="Predict", exact=True).click()
+    result = page.locator(".says").last
+    expect(result).to_contain_text("trial-run-0002.csv", timeout=60_000)
+    expect(result).to_contain_text("of these rows taught the model")
+    expect(result.get_by_role("columnheader").first).to_contain_text("visit_id")
+    assert not problems
+
+
+def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_path):
+    """The dialog names both versions. When somebody was faster, nothing moves and the page shows how it stands."""
+    split.register(split.train("logistic"), "churn")
+    split.register(1, "churn")
+    split.register(1, "churn")
+    for version in (1, 2, 3):
+        split.promote("churn", version, by="Ada", reason=f"number {version}", waive=True)
+    shutil.copytree(split.store.path, tmp_path / "projects" / "demo")
+    there = lc.open(tmp_path / "projects" / "demo")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Deploy").click()
+    expect(page.get_by_text("Version 3 went live on")).to_contain_text("number 3")
+    expect(page.get_by_text("Version 3 went live on")).to_contain_text("set aside: final evaluation")
+    page.get_by_role("button", name="Roll back…").click()
+    box = page.get_by_role("dialog")
+    expect(box).to_contain_text("Production goes from 3 back to 2")
+    there.rollback("churn", by="Tomas", reason="quicker")
+    box.get_by_label("Your name").fill("Ada")
+    box.get_by_label("Reason").fill("too late")
+    box.get_by_role("button", name="Roll back").click()
+    expect(box).to_contain_text("Production is now version 2, not 3.")
+    assert there.models()[0]["production"] == 2
+    box.get_by_role("button", name="Cancel").click()
+    expect(page.get_by_text("Version 2 was put back on")).to_be_visible()

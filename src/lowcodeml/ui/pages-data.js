@@ -99,6 +99,7 @@ export function removeTable(app, name) {
   const effects = [
     aside?.table === name && "The test rows set aside from it are no longer in use. Training needs a new split.",
     made.length > 0 && `${made.join(", ")} ${made.length === 1 ? "was" : "were"} made from it. The rows stay, but can no longer be updated from this table.`,
+    ...app.view.models.filter((m) => m.versions.some((v) => v.production && app.view.runs.some((r) => r.id === v.run && r.table === name))).map((m) => `${m.name}, in production, was trained on it and keeps working.`),
     runs > 0 && `${plural(runs, "run")} used it, and ${runs === 1 ? "keeps" : "keep"} working until you delete its files under Disk space.`,
   ].filter(Boolean);
   const { box, close } = dialog(`Remove ${name}?`, form("Remove table", async () => {
@@ -214,7 +215,7 @@ function columnsView(app, name, info, measured, tabs) {
     c ? edit(c, change) : edits.delete(column);
   }
   const words = !model ? ROW_WORDS : app.view.task === "forecasting" ? SERIES_WORDS : ROLE_WORDS;
-  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : model ? "Input (automatic)" : namesRows(c.column) ? "Not used (names the rows)" : "Used (automatic)");
+  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : namesRows(c.column) && app.view.task !== "forecasting" ? "Not used (names the rows)" : model ? (info.left_out[c.column] ? "Not used (from the same rows as the target)" : "Input (automatic)") : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const typeOptions = Object.keys(app.info.types).map((k) => [k, k.replaceAll("_", " ")]);
 

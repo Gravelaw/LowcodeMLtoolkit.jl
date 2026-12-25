@@ -260,7 +260,7 @@ function recentJobs() {
   const load = async () => {
     const found = (await get(`${app.home()}/jobs`)).filter((j) => j.kind !== "profile").slice(0, 10);
     if (found.length) box.replaceChildren(table([
-      { key: "kind", label: "Job", render: (j) => jobWords(j.kind) }, { key: "created", label: "Started", render: (j) => when(j.created) },
+      { key: "kind", label: "Job", render: (j) => (j.run && j.state === "succeeded" ? h("a", { href: app.runAddress({ id: j.run }) }, named(j)) : named(j)) }, { key: "created", label: "Started", render: (j) => when(j.created) },
       { key: "state", label: "State", wrap: true, render: (j) => h("span", { class: j.state === "failed" || j.state === "interrupted" ? "bad" : "" }, j.error ? `${j.state}: ${j.error.message}` : j.state) },
     ], found));
   };
@@ -273,16 +273,23 @@ const JOBS = {
   find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
-const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " ");
+const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " "), named = (job) => job.title ?? jobWords(job.kind);
 /** Pick up jobs that were already going when the page was opened. */
 const resumed = new Set();
 async function resume(id) {
   if (resumed.has(id)) return;
   resumed.add(id);
-  for (const job of await get(`projects/${url(id)}/jobs`)) {
+  const all = await get(`projects/${url(id)}/jobs`), told = new Set(JSON.parse(localStorage.getItem("interrupted") ?? "[]"));
+  // A job that ended because the app closed is told once. The list of jobs keeps it.
+  const cut = all.filter((j) => j.state === "interrupted" && j.kind !== "profile" && !told.has(j.id));
+  if (cut.length) {
+    localStorage.setItem("interrupted", JSON.stringify([...told, ...cut.map((j) => j.id)].slice(-200)));
+    toast(`${named(cut[0])}: interrupted, because the app closed. Nothing was written. Start it again if you still need it.`, true);
+  }
+  for (const job of all) {
     // The page that shows a profile asks for it itself. Following it here too would draw the page again under the user's hands.
     if (job.kind !== "profile" && ["queued", "running"].includes(job.state) && !jobs.going.has(job.id)) {
-      const title = jobWords(job.kind);
+      const title = named(job);
       follow(id, job, title).then(({ result }) => {
         toast(`${result ? "Done" : "Cancelled"}: ${title}.`, false, job.kind === "train" && result ? app.address("model", { run: result.id }, id) : null);
         if (app.id === id) app.reload();

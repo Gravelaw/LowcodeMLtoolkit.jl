@@ -1,4 +1,4 @@
-// Deploy, "In use": what a watched model was asked and answered over time, and how right it was.
+// Deploy, "Record of use": what a watched model was asked and answered over time, and how right it was.
 import { bars, chart, heatmap, legendOf, timeline } from "./charts.js";
 import { field, fold, form, h, notice, num, pct, plural, section, select, table, toast } from "./core.js";
 import { metricName } from "./pages-model.js";
@@ -7,6 +7,7 @@ const TONE = { warning: "warn", alert: "bad" };
 const PERIOD = [["", "Automatic"], ["day", "Per day"], ["week", "Per week"], ["month", "Per month"]];
 
 export function liveSection(app, model) {
+  const [name, version] = model.split("@"), shown = version ?? app.view.models.find((m) => m.name === name).production; // the record belongs to one version
   const holder = h("div", { class: "form" }), every = select(PERIOD, "", () => draw(), { "aria-label": "Period", style: { width: "auto" } });
   let latest = 0;
   const draw = async () => {
@@ -21,7 +22,7 @@ export function liveSection(app, model) {
   };
   app.liveChanged = draw;
   draw();
-  return section(`In use: ${model}`, every, holder);
+  return section(`Record of use: ${name}, version ${shown}`, every, holder);
 }
 
 function liveResult(app, model, r, redraw) {
@@ -49,9 +50,10 @@ const titled = (title, drawing) => h("div", { class: "form" }, h("h3", null, tit
 
 function verdicts(r) {
   const drift = r.drift && { ok: "The newest rows look like the training rows.", warning: "Some columns of the newest rows changed.", alert: "The newest rows clearly differ from the training rows. Check before you trust the answers." }[r.drift.status];
+  const most = r.drift && r.drift.status !== "ok" && r.columns.filter((c) => c.psi != null).sort((a, b) => b.psi - a.psi)[0];
   const right = r.accuracy && { ok: r.expected == null ? "Outcomes are known." : "Where outcomes are known, the model is about as good as in validation.", warning: "The newest answers with a known outcome were worse than in validation.", alert: "The model has been worse than in validation for two periods in a row. Train again on newer rows." }[r.accuracy.status];
   const waits = [!r.drift && r.task !== "forecasting" && `No verdict on drift yet: that takes ${num(r.limits.rows)} rows in one ${r.every}.`, !r.accuracy && r.outcome && `No verdict on accuracy yet: that takes ${r.limits.known} rows with a known outcome in one ${r.every}.`].filter(Boolean);
-  return [right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift), waits.length > 0 && h("p", null, waits.join(" "))];
+  return [right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
 }
 
 function accuracyChart(r, names, at, over, columns, keep) {
