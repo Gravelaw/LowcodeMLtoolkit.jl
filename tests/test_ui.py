@@ -661,7 +661,7 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     page.get_by_role("radio", name="Summarize them").check()
     page.get_by_role("radio", name="Leave them out").check()
     expect(page.locator(".lead")).to_contain_text("The result has 2 rows")
-    page.get_by_role("button", name="Save as table").click()
+    page.get_by_role("button", name="Save as a new table").click()
     expect(page.get_by_role("link", name="Change the combination")).to_be_visible()
     assert p.frame("players_track").height == 2
 
@@ -679,6 +679,117 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     page.get_by_text("For experts: the SQL behind this").click()
     page.get_by_role("button", name="Change it as SQL").click()
     expect(page.locator("textarea")).to_have_value(re.compile("UNION ALL BY NAME"))
+    assert not problems
+
+
+def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
+    """Several kinds of tables at once: suggested lines, lines drawn with the mouse and the keyboard, and saving."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "league")
+    for name, text in {
+        "players": "nfl_id,name,coach\n9,Ann,1\n7,Bo,2\n6,Di,2\n",
+        "plays": "play,nfl_id,game_id,yards\n1,7,1,5\n2,7,2,7\n3,9,2,2\n",
+        "games": "game_id,week\n1,3\n2,4\n",
+        "trainers": "person,years\n1,10\n2,20\n",
+    }.items():
+        (tmp_path / f"{name}.csv").write_text(text)
+        p.add(tmp_path / f"{name}.csv")
+
+    def column(table, name):
+        return page.get_by_role("group", name=table, exact=True).get_by_role("button", name=name, exact=True)
+
+    page.goto(workbench)
+    page.get_by_role("link", name="league").first.click()
+    page.get_by_role("link", name="players").first.click()
+    page.get_by_role("link", name="Combine tables").click()
+    for name in ("plays", "games", "trainers"):
+        page.get_by_role("checkbox", name=re.compile(f"^{name}")).check()
+    line = page.get_by_role("button", name=re.compile("^Remove the line"))
+    expect(page.get_by_text("trainers is not linked to the other tables, so it is left out.")).to_be_visible()
+    expect(line).to_have_count(2)  # plays to players, and games to plays
+    expect(page.get_by_text("66% match")).to_be_visible()
+
+    # With the mouse.
+    column("players", "coach").scroll_into_view_if_needed()
+    start, end = column("trainers", "person").bounding_box(), column("players", "coach").bounding_box()
+    page.mouse.move(start["x"] + 20, start["y"] + 8)
+    page.mouse.down()
+    page.mouse.move(start["x"] - 30, start["y"] - 10, steps=3)
+    page.mouse.move(end["x"] + 20, end["y"] + 8, steps=5)
+    page.mouse.up()
+    expect(page.locator(".lead")).to_contain_text("one row for each row of players")
+    expect(line).to_have_count(3)
+    expect(page.get_by_label("Column of players, match 1")).to_have_value("coach")
+
+    # Take a line away, and draw it again with the keyboard.
+    page.get_by_role("button", name="Remove the line between nfl_id and nfl_id").click()
+    expect(page.get_by_text("plays and games are not linked")).to_be_visible()
+    column("players", "nfl_id").press("Enter")
+    expect(page.get_by_text("Now choose the column of another table")).to_be_visible()
+    column("plays", "nfl_id").press("Enter")
+    expect(line).to_have_count(3)
+    expect(page.get_by_label("average of week", exact=True)).to_be_checked()  # passed on by games
+    page.get_by_label("highest of week", exact=True).check()
+    preview = page.get_by_role("region", name="Preview of the result")
+    expect(preview.get_by_role("columnheader", name="highest_week")).to_be_visible()
+    page.get_by_role(
+        "button", name=re.compile("^trainers")
+    ).click()  # the settings are those of the chosen table
+    expect(page.get_by_role("group", name="Columns to add from trainers")).to_be_visible()
+    page.get_by_role("button", name="Save as a new table").click()
+    page.get_by_role("link", name="Change the combination").click()
+    expect(line).to_have_count(3)
+    wide = p.query("SELECT name, number_of_plays, highest_week, years FROM players_combined")
+    assert wide.rows() == [("Ann", 1, 4, 10), ("Bo", 2, 4, 20), ("Di", 0, None, 20)]
+    assert not problems
+
+
+def test_a_combination_is_tried_on_rows_that_the_user_chooses(page, workbench, tmp_path):
+    """First, random and certain rows of the result, before anything is saved."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "league")
+    for name, text in {
+        "players": "nfl_id,name\n" + "".join(f"{i},Player {i}\n" for i in range(300)),
+        "plays": "nfl_id,yards\n" + "".join(f"{i % 300},{i}\n" for i in range(900)),
+    }.items():
+        (tmp_path / f"{name}.csv").write_text(text)
+        p.add(tmp_path / f"{name}.csv")
+
+    page.goto(workbench)
+    page.get_by_role("link", name="league").first.click()
+    page.get_by_role("link", name="players").first.click()
+    page.get_by_role("link", name="Combine tables").click()
+    page.get_by_role("checkbox", name=re.compile("^plays")).check()
+    preview = page.get_by_role("region", name="Preview of the result")
+    expect(page.get_by_text("The first 100 rows of players.")).to_be_visible()
+    expect(preview.locator("tbody tr")).to_have_count(100)
+    page.get_by_role("radio", name="Random rows of players").check()
+    expect(page.get_by_text("100 random rows of players.")).to_be_visible()
+    before = preview.inner_text()
+    page.get_by_role("button", name="Other random rows").click()
+    expect(preview).not_to_have_text(before, use_inner_text=True)
+    page.get_by_role("spinbutton", name="How many rows").fill("250")
+    page.get_by_role("spinbutton", name="How many rows").press("Enter")
+    expect(page.get_by_text("Rows 1 to 100 of 250")).to_be_visible()
+    page.get_by_role("button", name="Next").click()
+    expect(page.get_by_text("Rows 101 to 200 of 250")).to_be_visible()
+    page.get_by_role("radio", name="Rows with certain values").check()
+    page.locator('label.field:has(> span:text-is("Column")) select').select_option("name")
+    page.get_by_label("Values, one per line").fill("player 7\nPlayer 290\nNobody")
+    page.get_by_role("button", name="Show these rows").click()
+    expect(page.get_by_text("2 rows of players with player 7 or Player 290 in name.")).to_be_visible()
+    expect(page.get_by_text("players has no Nobody in name.")).to_be_visible()
+    expect(preview.locator("tbody tr")).to_have_count(2)
+    page.get_by_role("radio", name="Leave them out").check()  # the sample stays when the combination changes
+    expect(page.get_by_text("This makes a new table with all 300 rows, not only the sample.")).to_be_visible()
+    expect(preview.locator("tbody tr")).to_have_count(2)
+    page.get_by_role("button", name="Save as a new table").click()
+    expect(page.get_by_role("link", name="Change the combination")).to_be_visible()
+    assert p.frame("players_plays").height == 300
     assert not problems
 
 
@@ -920,6 +1031,7 @@ def test_blanks_in_a_wide_table_are_decided_per_group(page, workbench, tmp_path)
     click("Do not use these columns")
     expect(dialog).to_contain_text("40 columns that you do not use are not counted.")
     click("What to do about blanks in lab1, lab2, lab3 and lab4")
+    dialog.get_by_role("radio", name="Leave them blank").check()
     click("Leave as it is")
     click("Fill in one value by hand…")
     expect(dialog.get_by_label("Only columns with blanks")).to_be_checked()
@@ -930,7 +1042,23 @@ def test_blanks_in_a_wide_table_are_decided_per_group(page, workbench, tmp_path)
     expect(dialog.locator(".lead")).to_have_text(
         "50 values in lab1, lab2, lab3 and lab4 would change. No row is lost."
     )
-    click("Close")
+    click("← All fixes")
+
+    # Statistics come before typing: a suggestion per column with its reason, and what it does to the values.
+    click("What to do about blanks in lab1, lab2, lab3 and lab4")
+    expect(dialog.get_by_role("radio", name="Fill them by statistics (suggested)")).to_be_checked()
+    click("See the suggestions")
+    expect(dialog.get_by_role("figure", name="with its blanks filled")).to_be_visible()
+    click(re.compile("^Change how lab1"))
+    dialog.get_by_role("radio", name="Zero").check()
+    click("None")
+    dialog.get_by_label("lab1", exact=True).check()
+    click("Choose this")
+    expect(dialog.get_by_role("region", name="Zero: lab1")).to_contain_text("You chose this")
+    click("Use this for new models")
+    expect(dialog).to_have_count(0)
+    prep = p.store.table_entry("train")["prep"]
+    assert prep == {"numeric_missing": "auto", "columns": {"lab1": {"numeric_missing": "zero"}}}
     roles = p.store.table_entry("train")["roles"]
     assert sum(r == "ignore" for r in roles.values()) == 43
     assert not problems

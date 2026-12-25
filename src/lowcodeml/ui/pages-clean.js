@@ -2,6 +2,7 @@
 import { ApiError, button, closer, dialog, field, fold, form, h, input, notice, num, pct, picks, plural, problem, select, table, toast } from "./core.js";
 import { bars, blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
+import { fillDialog } from "./pages-fill.js";
 import { prepForm, prepResult } from "./prep.js";
 
 const refuse = (text) => { throw new ApiError({ title: text }); };
@@ -109,7 +110,7 @@ const FIXES = {
     const value = input("", { required: true });
     const all = of(context, "number", "text", "date", "yes/no").filter((c) => context.roles[c] !== "id");
     const picked = pickColumns(context, "Columns", all, start.columns ?? [], { blanksOnly: true });
-    return [() => ({ op: "fill", columns: some(picked), value: value.value.trim() }), h("p", null, "Only when you know what a blank means. A guess here looks like a measured value to everyone who uses the table. ", context.app.view.task !== "analysis" && context.app.view.task !== "forecasting" && ["For an average or a middle value, use ", button("Preparation…", context.prepare, "text"), ", which works it out from the training rows."]),
+    return [() => ({ op: "fill", columns: some(picked), value: value.value.trim() }), h("p", null, "Only when you know what a blank means. A guess here looks like a measured value to everyone who uses the table. ", context.app.view.task !== "analysis" && context.app.view.task !== "forecasting" && ["For numbers that were not measured, use ", button("Fill blanks by statistics…", () => context.fills(start.columns), "text"), " instead."]),
       picked, field("Fill blanks with", value, 'Such as 0 or "none", when nothing happened.')];
   } },
   blank: { group: "Blanks", title: "Turn wrong values into blanks", needs: ["number", "text", "date"], make(context, start) {
@@ -281,11 +282,11 @@ export function cleanDialog(app, name, start = {}) {
     }
     const target = app.view.task === "forecasting" ? null : Object.keys(info.roles).find((c) => info.roles[c] === "target");
     let counted;
-    const blanks = () => (counted ??= app.act("count_blanks", { table: name })), prepare = () => {
+    const blanks = () => (counted ??= app.act("count_blanks", { table: name })), away = (open) => {
       close();
-      prepDialog(app, name);
-    };
-    const context = { app, name, kinds, columns: Object.keys(kinds), target, roles: info.roles, blanks, prepare };
+      open();
+    }, prepare = () => away(() => prepDialog(app, name)), fills = (columns = []) => away(() => fillDialog(app, name, columns));
+    const context = { app, name, kinds, columns: Object.keys(kinds), target, roles: info.roles, blanks, fills };
     const models = !["analysis", "forecasting"].includes(app.view.task);
     const usable = ([key, fix]) => fix.group && (key !== "python" || app.view.has_code) && (!fix.needs || of(context, ...fix.needs).length);
     const groups = Object.groupBy(Object.entries(FIXES).filter(usable), ([, fix]) => fix.group);
@@ -296,7 +297,7 @@ export function cleanDialog(app, name, start = {}) {
       app.view.split?.table === name && !app.view.split.stale && notice("warn", "Test rows are already set aside. After a new step you have to set them aside again."),
       h("h3", null, "Found in this table"), found,
       h("h3", null, start.columns?.length ? `Choose a fix for ${brief(start.columns)}` : "Or choose a fix"),
-      h("div", { class: "fixes" }, Object.entries(groups).map(([group, fixes]) => h("div", null, h("h4", null, group), models && group === "Blanks" && button("Fill blanks for models…", prepare, "text"), fixes.map(([key, fix]) => button(`${fix.title}…`, () => go(key), "text"))))),
+      h("div", { class: "fixes" }, Object.entries(groups).map(([group, fixes]) => h("div", null, h("h4", null, group), models && group === "Blanks" && button("Fill blanks by statistics…", () => fills(), "text"), fixes.map(([key, fix]) => button(`${fix.title}…`, () => go(key), "text"))))),
       app.view.task !== "forecasting" && h("p", null, h("small", null, "Scaling, filling with averages, turning labels into numbers and limiting extreme numbers are not here. ", app.view.task === "analysis" ? "Models need those, and this project only explores. " : "They are in "), app.view.task !== "analysis" && button("Preparation…", prepare, "text"))].filter(Boolean));
     box.querySelector("button")?.focus({ preventScroll: true });
     await look(context, found, go);
@@ -325,10 +326,10 @@ export function cleanDialog(app, name, start = {}) {
   /** What to do about the blanks of one group of columns. Every choice says what it costs. */
   function decide(context, group, rows, go) {
     const { columns } = group, many = columns.length > 1, these = many ? "these columns" : "this column", models = !["analysis", "forecasting"].includes(app.view.task);
-    const best = models && group.share >= 0.95 ? "unused" : "leave", said = (key, words) => (key === best ? `${words} (suggested)` : words);
+    const best = models && group.share >= 0.95 ? "unused" : models && group.share < 0.5 ? "prepare" : "leave", said = (key, words) => (key === best ? `${words} (suggested)` : words);
     const act = {
       leave: ["Leave them blank", app.view.task === "analysis" ? "Averages and counts skip blanks, and nobody mistakes a guess for a measured value." : app.view.task === "forecasting" ? "The table keeps showing what was not measured." : "Models fill blanks by themselves while they learn, from the training rows only.", "Leave as it is", home],
-      prepare: models && ["Choose how models fill them", "With the middle value, the average or zero, and a mark where a value was missing. The table keeps its blanks.", "Open Preparation", context.prepare],
+      prepare: models && ["Fill them by statistics", "The app compares ways to fill each column, such as the average or an estimate from the other columns, and shows the effect. Learned from training rows only.", "See the suggestions", () => context.fills(columns)],
       mark: group.together && ["Add one yes/no column", `Says for each row whether ${many ? "they were" : "it was"} filled in. Useful when a blank means "did not happen".`, "Continue", () => go("mark", { columns })],
       unused: app.view.task !== "analysis" && [`Do not use ${these}`, `${group.share >= 0.95 ? "Almost everything is blank, so there is little to learn from. " : ""}${many ? "They stay" : "It stays"} in the table, but models skip ${many ? "them" : "it"}.`, `Do not use ${these}`, () => leaveOut(columns)],
       rows: ["Remove the rows", `${rowCost(group.rows, rows)}${group.rows / rows >= 0.2 ? " That is a large part of the table." : ""}`, "Show what changes", () => go("drop_missing", { columns, now: true })],

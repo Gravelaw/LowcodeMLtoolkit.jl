@@ -134,6 +134,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="how to summarize a column when several rows match",
     )
     p.add_argument("--ignore-case", action="store_true", help="ignore capitals and spaces when matching")
+    p.add_argument(
+        "--alike",
+        action="store_true",
+        help="put all added tables under each other first, though columns differ",
+    )
+    p.add_argument("--rows", type=int, help="rows of the preview, up to 10000 (default: 20)")
+    p.add_argument("--random", action="store_true", help="preview random rows, not the first ones")
+    p.add_argument(
+        "--where", type=_pair, metavar="column=value,value", help="preview the rows with these values"
+    )
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
 
     p = command("types", "Show or change column types")
@@ -150,6 +160,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file", nargs="?")
 
     p = command("clean", "Show what may need cleaning, with a ready step for each finding")
+    p.add_argument("table")
+
+    p = command("fills", "Suggest how models should fill the blanks of each column, and why")
     p.add_argument("table")
 
     p = command("profile", "Describe every column and warn about leakage")
@@ -492,12 +505,23 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "repeats": "each" if args.every_row else None,
                 "measures": {c: m.split(",") for c, m in args.measure} or None,
                 "loose": args.ignore_case,
+                "alike": args.alike or None,
             }
-        elif args.on or args.matching or args.every_row or args.measure or args.ignore_case:
-            raise PipelineError("--stack only takes tables and --save.", "usage")
+        elif args.on or args.matching or args.every_row or args.measure or args.ignore_case or args.alike:
+            raise PipelineError("--stack only takes tables, --save and the rows of the preview.", "usage")
+        if args.random and args.where:
+            raise PipelineError("Choose either --random or --where.", "usage")
+        sample: dict = {"rows": args.rows, "how": "random" if args.random else None}
+        if args.where:
+            sample |= {"column": args.where[0], "values": args.where[1].split(",")}
+        sample = {k: v for k, v in sample.items() if v is not None}
         if args.save:
+            if sample:
+                raise PipelineError(
+                    "A saved table has all rows. Leave out --rows, --random and --where.", "usage"
+                )
             return combine.save(store, args.save, **recipe), 0
-        return combine.check(store, **recipe), 0
+        return combine.check(store, **recipe, sample=sample), 0
     if name == "types":
         if args.types:
             data.set_types(store, args.table, dict(args.types), accept_blanks=args.accept_blanks)
@@ -521,6 +545,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.disk_space(), 0
     if name == "clean":
         return project.suggest_cleaning(args.table), 0
+    if name == "fills":
+        return project.suggest_fills(args.table), 0
     if name == "profile":
         return project.profile(args.table, scoring_table=args.scoring_table), 0
     if name == "split":
@@ -987,20 +1013,23 @@ def show_clustermap(result: dict) -> str:
 def show_combined(result: dict) -> str:
     """What a combination would give: how rows match, what to watch and the first rows."""
     recipe, lines = result["recipe"], [result["sentence"]]
-    if recipe["on"]:
-        lines.append(f"Matched on: {', '.join(a if a == b else f'{a} = {b}' for a, b in recipe['on'])}")
-    for side in filter(None, (result.get("left"), result.get("right"))):
-        if side["examples"]:
-            lines.append(f"Only in {side['table']}, for example: {', '.join(side['examples'])}")
+    several = "links" in recipe
+    for link, facts in zip(recipe.get("links", [recipe]), result.get("links", []), strict=False):
+        if several and "sentence" in facts:
+            lines += ["", facts["sentence"]]
+        if link["on"]:
+            lines.append(f"Matched on: {', '.join(a if a == b else f'{a} = {b}' for a, b in link['on'])}")
+        for side in filter(None, (facts.get("left"), facts.get("right"))):
+            if side["examples"]:
+                lines.append(f"Only in {side['table']}, for example: {', '.join(side['examples'])}")
     lines += [f"note: {w}" for w in result["warnings"]]
     if result["ready"]:
         shown = {
             **result["preview"],
             "more": False,
-            "note": "Add --save NAME to keep the table.",
-            "notes": [],
+            "note": "Add --save NAME to keep the table with all its rows.",
         }
-        lines += ["", show_rows(shown)]
+        lines += ["", result["preview"]["about"], show_rows(shown)]
     return "\n".join(lines)
 
 

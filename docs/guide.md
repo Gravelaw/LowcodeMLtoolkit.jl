@@ -165,6 +165,10 @@ Write a column name with spaces as `[Total due]`.
 
 **Blanks.** The same dialog draws which rows are blank in which columns, and sorts the columns into mostly, partly and hardly blank. Columns that are blank in the same rows are one line, and so are numbered columns such as `visit_1` to `visit_40`. "What to do…" offers, per line, to leave the blanks, to choose how models fill them, to add one yes/no column that marks them, not to use the columns, to remove the rows, or as a last resort to type a value. It says how many rows would go before you choose.
 
+**Fill blanks by statistics.** `p.suggest_fills("passengers")`, or `ithax-ml fills passengers`, says for each column how a model should fill it, and why. It hides one known value in five, guesses it with the average, the middle value and an estimate from the other columns, and compares the errors. The estimate is taken when it misses by at least 10% less than the average. Otherwise a long tail gets the middle value and an even spread the average. Columns with two values get the most common one, and labels keep "missing" as an answer of their own. A column that is mostly blank is not estimated. Ids and the target are never filled.
+
+The table keeps its blanks. `p.prep("passengers", {"numeric_missing": "auto"})` applies the suggestions to new models: each run learns the values again from its own training rows. Tree models get the blanks as they are. In the browser: "Clean this table…", "Fill blanks by statistics…", which also draws the values before and after. The `fill` step, which puts one typed value in the table, is for blanks whose meaning you know.
+
 **Choosing among many columns.** Wherever you choose several columns, there is a search, numbered columns can be ticked as a whole, and what you chose stays in view above the list.
 
 Filling with an average, scaling (standardizing) and encoding are not steps, because they learn from many rows. They are under "4 Prepare for models" on the same page, and learn from the training rows only.
@@ -240,9 +244,11 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `groups` | 0, or 2 to 50 | puts similar rows together and tells the model which group a row is in |
 | `unusual` | yes or no | tells the model how unusual the whole row is compared with the training rows |
 | `pca` | a share or a number | mixes the numbers into fewer components |
-| `numeric_missing`, `missing_flag`, `scale`, `max_categories`, `max_words` | | filling, marking, scaling, and how many labels and words to keep |
+| `numeric_missing` | `median`, `mean`, `common`, `zero`, `estimate`, `auto`, `keep` | fills blank numbers. `estimate` works out a likely value from up to 10 other columns. `auto` decides per column, see below. `keep` leaves them, for tree models only |
+| `label_missing` | `own`, `common` | a blank label counts as an answer of its own, or as the most common label |
+| `missing_flag`, `scale`, `max_categories`, `max_words` | | marking blanks, scaling, and how many labels and words to keep |
 
-`outliers`, `transform`, `bins`, `categories`, `text` and `numeric_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+`outliers`, `transform`, `bins`, `categories`, `text`, `numeric_missing` and `label_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
 
 **Keep the preparation with the table.** `p.prep("passengers", "auto")` stores the settings, and every new run that brings none of its own uses them. In the browser: Data page, "4 Prepare for models". `p.prep("passengers", None)` goes back to the standard ones, and `prep={}` uses the standard ones for one run.
 
@@ -465,14 +471,26 @@ For anyone with more than one file. Open Data and then "Combine tables".
 
 | You want | Choose | Example |
 | --- | --- | --- |
-| more facts about the same people or things | Add columns from another table | results next to players |
+| more facts about the same people or things | Add columns from other tables | results next to players |
 | more rows of the same kind | Put tables under each other | a file per year |
 
 1. Choose the table to start from. Its rows are the rows of the result.
-2. Tick the table to add. Tick several only if they are of one kind, such as a table per year. They are put under each other first.
-3. Check the suggested match. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
-4. Read the sentence and the picture on the right: how many rows match, and examples of those that do not.
-5. Save. The new table remembers its sources. When one of them changes, it shows "Update this table".
+2. Tick the tables to add. Each one appears as a box on the diagram, with a line to the table it belongs to. Tables of one kind, such as a table per year, share a box, because they are put under each other first.
+3. Check the suggested lines. Columns are suggested if their names say the same (`nfl_id` and `nflId`, or `customer_id` and the `id` of customers) and their values occur in both tables. Prices and other decimals are never suggested, because they can be equal by chance.
+4. Click a box to see how many rows match, examples of those that do not, and what the table adds.
+5. Under "Try it on a sample", choose rows that you know. See below.
+6. Save. This always makes a new table with all rows; your other tables stay as they are. The new table remembers its sources. When one of them changes, it shows "Update this table".
+
+**The diagram.** Drag from a column to the one that holds the same thing in another table. Or click one and then the other, which also works with Tab and Enter. The × takes a line away. A table can be linked to an added one: games have no player number, but plays do, so games hang on the plays and pass their week on to the players. A second line between the same two tables means that both must match. A table without a line is left out, and the page says so. In step 3 you can do the same with lists instead of lines.
+
+**Try it on a sample.** The preview shows the first rows, random rows, or rows with certain values, such as `Ann` and `Bo` in `name`. Choose 100 to 10,000 rows. Averages and totals in the preview use all rows that belong to them, so they are the ones that will be saved. With "Keep them all", a sample shows several matches of each row. In Python:
+
+```python
+p.combine("players", "tracking_2024", sample={"rows": 500, "how": "random"})
+p.combine("players", "tracking_2024", sample={"column": "name", "values": ["Ann", "Bo"]})
+```
+
+On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
 **Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
 
@@ -481,6 +499,15 @@ For anyone with more than one file. Open Data and then "Combine tables".
 **Values written differently.** A number and a text are compared as numbers, so 7 and 007 are the same. For names, tick "Ignore capitals and spaces".
 
 On the command line, `--on nfl_id` or `--on nfl_id=player` sets the match, `--measure s=average,highest` the summaries, `--every-row` keeps all rows, and `--matching` leaves out rows without a match. Without `--save` you only see the result.
+
+Several kinds of tables work there too: `ithax-ml combine players plays games` finds a link for each. To set each link yourself, use Python:
+
+```python
+p.combine("players", [], save="wide", links=[
+    {"tables": ["plays"], "on": [["nfl_id", "nfl_id"]], "repeats": "summary"},
+    {"tables": ["games"], "to": "plays", "on": [["game_id", "game_id"]]},
+])
+```
 
 The query behind it is under "For experts: the SQL behind this". Use it as a start for your own.
 

@@ -79,22 +79,35 @@ class _Part:
     def touched(self, columns: set[str]) -> tuple[list[int], list[dict], list[str]]:
         """Matrix columns that depend on these inputs, the entries of the preparation that make them, and the
         other inputs those need. Nothing when the model never looks at them."""
-        hit = [s["kind"] not in ("empty", "dropped") and bool(_inputs(s) & columns) for s in self.prep]
+        numbers = {s["name"]: s for s in self.prep if s["kind"] == "number"}
+        reads = [_reads(s, numbers) for s in self.prep]
+        hit = [
+            s["kind"] not in ("empty", "dropped") and bool(r & columns)
+            for s, r in zip(self.prep, reads, strict=True)
+        ]
         places = [j for h, at in zip(hit, self.places, strict=True) if h for j in at]
         if not self.used[places].any():
             return [], [], []
         mixed = [_inputs(s) for h, s in zip(hit, self.prep, strict=True) if h and "of" in s]
-        needed = set().union(*mixed) - columns
+        mixes = set().union(*mixed)
         entries = [
             s if h else {**s, "hidden": True, "flag": False}  # read for a mixture, without a place of its own
             for h, s in zip(hit, self.prep, strict=True)
-            if h or (s["kind"] == "number" and s["name"] in needed)
+            if h or (s["kind"] == "number" and s["name"] in mixes)
         ]
+        needed = set().union(*(_reads(s, numbers) for s in entries)) - columns
         return places, entries, sorted(needed)
 
 
 def _inputs(entry: dict) -> set[str]:
     return set(entry["of"]) if "of" in entry else {entry["name"]}
+
+
+def _reads(entry: dict, numbers: dict[str, dict]) -> set[str]:
+    """Every column an entry looks at, also those that a blank in it is estimated from."""
+    own = _inputs(entry)
+    found = [numbers.get(name) for name in own] if "inner" not in entry else []
+    return own.union(*({e["name"] for e in s["estimate"]["from"]} for s in found if s and s.get("estimate")))
 
 
 def _network(model: dict, x: np.ndarray) -> np.ndarray:

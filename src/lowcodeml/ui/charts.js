@@ -214,7 +214,10 @@ function merged(edges, counts, by) {
   if (counts.length % by) kept.push(edges[counts.length]);
   return { edges: kept, counts: kept.slice(1).map((_, k) => counts.slice(k * by, (k + 1) * by).reduce((a, b) => a + b, 0)) };
 }
-/** With `from`, the bars from that value on get the second colour. */
+/**
+ * With `from`, the bars from that value on get the second colour. With `given.known`, how many rows of each bar were
+ * measured, the rest of the bar is gold: blanks that were filled in.
+ */
 export function histogram(title, given, name, small = false, from = Infinity) {
   if (small) {
     const { counts } = given, wide = 120 / counts.length, top = Math.max(...counts, 1);
@@ -222,7 +225,7 @@ export function histogram(title, given, name, small = false, from = Infinity) {
       counts.map((c, i) => c > 0 && s("rect", { x: i * wide + 0.5, y: 33 - (c / top) * 32, width: Math.max(wide - 1, 0.6), height: Math.max((c / top) * 32, 1), style: color("--c1") })));
   }
   return plot(title, (view) => {
-    const { edges, counts } = merged(given.edges, given.counts, view.join), n = counts.length, dated = typeof edges[0] === "string", toneOf = (i) => (edges[i] >= from ? "--c2" : "--c1");
+    const { edges, counts } = merged(given.edges, given.counts, view.join), n = counts.length, dated = typeof edges[0] === "string", toneOf = (i) => (edges[i] >= from ? "--c2" : "--c1"), known = given.known && merged(given.edges, given.known, view.join).counts;
     const place = (i) => (dated ? i : edges[i]), shown = (i) => counts[i] > 0 && seen(view, toneOf(i));
     const highest = ([a, b]) => Math.max(1, ...counts.filter((_, i) => shown(i) && place(i + 1) > a && place(i) < b));
     const { x, y, box, height, parts, most, t } = frame(view, dated ? [0, n] : [edges[0], edges[n]], [0, highest([-Infinity, Infinity])], 250, { x: name, y: "Rows" }, { names: dated ? edges : null, least: { y: 1 }, yOf: (part) => [0, highest(part)] });
@@ -232,10 +235,10 @@ export function histogram(title, given, name, small = false, from = Infinity) {
       if (!shown(i) || b < box[0] || a > box[2]) return null;
       const span = dated ? `${edges[i]} to ${edges[i + 1]}` : `${num(edges[i])} to ${num(edges[i + 1])}`, high = y(c), width = Math.max(b - a - 2, 1);
       const seenFrom = Math.max(a, box[0]), text = short(c);
-      targets.push({ box: [seenFrom, box[1], Math.min(b, box[2]) - seenFrom, box[3] - box[1]], at: [(a + b) / 2, Math.max(high, box[1])], tip: `${span}\n${num(c)} rows`, tone: toneOf(i), row: 0, col: targets.length });
-      return [s("path", { d: barPath(a + 1, high, width, Math.max(floor - high, 1), "up"), style: color(toneOf(i)) }), view.values && width > text.length * 6 * t && s("text", { class: "value", x: (a + b) / 2, y: Math.max(high - 4, box[1] + 10), "text-anchor": "middle" }, text)];
+      targets.push({ box: [seenFrom, box[1], Math.min(b, box[2]) - seenFrom, box[3] - box[1]], at: [(a + b) / 2, Math.max(high, box[1])], tip: `${span}\n${num(c)} rows${known ? `, ${num(c - known[i])} filled in` : ""}`, tone: toneOf(i), row: 0, col: targets.length });
+      return [s("path", { d: barPath(a + 1, high, width, Math.max(floor - high, 1), "up"), style: color(known && known[i] < c ? "--gold" : toneOf(i)) }), known && known[i] > 0 && known[i] < c && s("rect", { x: a + 1, y: y(known[i]), width, height: Math.max(floor - y(known[i]), 0), style: color(toneOf(i)) }), view.values && width > text.length * 6 * t && s("text", { class: "value", x: (a + b) / 2, y: Math.max(high - 4, box[1] + 10), "text-anchor": "middle" }, text)];
     });
-    return { height, box, axes: { x, y }, targets, fills: true, tones: [["Bars", "--c1"]], marks: [parts, inside([box[0], 0, box[2], box[3]], marks), most], cut: !y.log && y.low > 0, can: { values: "off", join: given.counts.length >= 8, tall: true } };
+    return { height, box, axes: { x, y }, targets, fills: true, tones: known ? [["Known values", "--c1"], ["Blanks, filled in", "--gold"]] : [["Bars", "--c1"]], marks: [parts, inside([box[0], 0, box[2], box[3]], marks), most], cut: !y.log && y.low > 0, can: { values: "off", join: given.counts.length >= 8, tall: true } };
   });
 }
 

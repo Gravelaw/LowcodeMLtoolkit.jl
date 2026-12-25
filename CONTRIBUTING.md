@@ -57,6 +57,8 @@ The app is **Ithax-ML** and its command is `ithax-ml`. The Python package is sti
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
+| `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
+| `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |
 | `ui/charts.js` | one function per kind of chart; `chart-plot.js` has the scales, `chart-view.js` zoom, keys and settings, `chart-file.js` images and the report |
 | `mcp_server.py` | the tools for AI assistants; the only file that imports the `mcp` package |
 | `cli.py` | the command line |
