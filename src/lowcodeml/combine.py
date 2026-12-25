@@ -101,6 +101,8 @@ def check(
                 found["preview"] = _shown(connection, plan, sample, Path(folder))
     if how == "columns" and store.manifest()["task"] != "analysis":
         found["warnings"] += _split_notes(store, plan, found)
+    if apart := data.rows_apart(store, names):
+        found["sentence"] += f" {apart}"
     return {"recipe": plan.recipe, "scope": {"note": scope}, **found}
 
 
@@ -886,9 +888,7 @@ class _Link:
                 continue
             if passed.get(column) in _GOES_ON:
                 out[column] = [passed[column]]
-            elif passed.get(column):  # an average of averages is another figure than the average of all rows
-                continue
-            elif column in own:
+            elif passed.get(column) or column in own:  # an average of averages is not the average of all rows
                 continue
             elif _is_id(column):
                 out[column] = ["different"]

@@ -1,5 +1,5 @@
 // Cleaning one table: what was found in it, fixes to pick without a formula, and the preparation for models.
-import { ApiError, button, closer, dialog, field, fold, form, h, input, jobs, notice, num, pct, picks, plural, problem, select, table, tell, toast } from "./core.js";
+import { ApiError, asStored, button, closer, dialog, field, fold, form, h, input, jobs, notice, num, pct, picks, plural, problem, select, table, tell, toast } from "./core.js";
 import { bars, blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { fillDialog } from "./pages-fill.js";
@@ -82,6 +82,8 @@ const pickOne = (options, wanted = [], onchange) => {
 const math = { "+": "plus", "-": "minus", "*": "times", "/": "divided by" };
 const PARTS = { year: "Year", month: "Month (1 to 12)", day: "Day of the month", weekday: "Day of the week (Monday is 1)", hour: "Hour" };
 
+/** A formula as it was typed. A spreadsheet begins one with "=", which is no part of it. */
+const formulaOf = (box) => box.value.trim().replace(/^=(?!=)\s*/, "");
 /** Columns that the import read as percentages. Its note says so; a formula has to know. */
 export const percents = (info) => info.notes.flatMap((n) => n.match(/^'(.+)' is in percent:/)?.[1] ?? []);
 const formulaHelp = (app) => fold("How formulas work", h("p", null, "Use column names as they are, or in square brackets when they contain spaces."),
@@ -219,11 +221,11 @@ const FIXES = {
   } },
   derive: { group: "New column", title: "Write a formula", make(context) {
     const name = newName(context, ""), formula = h("textarea", { rows: 3, required: true, class: "mono" });
-    return [() => ({ op: "derive", name: name.read(), formula: formula.value.trim() }), field("New column", name.box), field("Formula", formula), formulaHelp(context.app)];
+    return [() => ({ op: "derive", name: name.read(), formula: formulaOf(formula) }), field("New column", name.box), field("Formula", formula), formulaHelp(context.app)];
   } },
   where: { group: "Rows", title: "Keep rows by a formula", make(context) {
     const formula = h("textarea", { rows: 3, required: true, class: "mono" });
-    return [() => ({ op: "filter", formula: formula.value.trim() }), field("Keep rows where", formula, "Only removes rows to learn from. New rows to predict always get an answer."), formulaHelp(context.app)];
+    return [() => ({ op: "filter", formula: formulaOf(formula) }), field("Keep rows where", formula, "Only removes rows to learn from. New rows to predict always get an answer."), formulaHelp(context.app)];
   } },
   python: { group: "New column", title: "Run my Python function", make() {
     const name = input("", { required: true });
@@ -275,9 +277,18 @@ export async function lookThrough(app, name, say = () => {}) {
   if (result) looked.set(key, result);
   return result;
 }
-const CARD_WORDS = { spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text" };
+/** What was found in the values of each column, as {kind, evidence}. The list of columns says the same as the Clean card. */
+export function foundIn(app, name) {
+  const each = new Map();
+  for (const { kind, columns, text, why } of looked.get(lookedAt(app, name))?.found ?? []) {
+    if (CARD_WORDS[kind]) for (const c of columns) each.set(c, [...(each.get(c) ?? []), { column: c, kind, evidence: `${text}. ${why}` }]);
+  }
+  return each;
+}
+export const CARD_WORDS = { spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text" };
 /** What was found in a few words, or nothing. Blanks and columns without content are told elsewhere on the page. */
-export function foundWords(app, name) {
+export const foundWords = (app, name) => (foundParts(app, name).length ? `Found: ${foundParts(app, name).join(", ")}.` : "");
+export function foundParts(app, name) {
   const kinds = new Map(), parts = [];
   for (const item of looked.get(lookedAt(app, name))?.found ?? []) {
     if (item.kind === "repeated rows") parts.push(plural(item.rows, "repeated row"));
@@ -285,7 +296,7 @@ export function foundWords(app, name) {
     if (words) kinds.set(words, [...new Set([...(kinds.get(words) ?? []), ...item.columns])]);
   }
   for (const [words, columns] of kinds) parts.push(`${words} in ${brief(columns)}`);
-  return parts.length ? `Found: ${parts.join(", ")}.` : "";
+  return parts;
 }
 /** The next step while something was found that nobody has looked at yet, as in `nextStep`, or null. */
 export const cleanFirst = (app, name) => (foundWords(app, name) && !seen.has(lookedAt(app, name)) ? [`Look at what was found in ${name}`, app.address("data", { table: name, choose: "clean" })] : null);
@@ -470,7 +481,7 @@ export function cleanDialog(app, name, start = {}) {
     }
     if (open) seen.add(key);
     const { found: items, note, rows, limits } = looked.get(key), blanks = items.find((i) => i.kind === "blanks");
-    const scope = h("small", null, `Looked at ${note} for repeated rows, blanks, codes for “not known”, different spellings and numbers kept as text. ${limits}`);
+    const scope = h("small", null, `Looked at ${note}. ${limits}`);
     if (fresh) tell(items.length ? `${plural(items.length, "thing")} found in ${name}.` : `Nothing stands out in ${name}.`);
     const line = (text, why, ...tools) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tools));
     const lines = items.filter((i) => i !== blanks).map((item) => {
@@ -562,7 +573,7 @@ function effect(app, name, step, seen) {
     const rows = [...f.top.map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
     return h("div", null, h("h4", null, title), chart({ title, keep, svg: bars(title, rows), data: { columns: [{ key: "label", label: seen.column }, { key: "value", label: "rows", num: true }], rows }, note: `Blank in ${plural(f.missing, "row")}.` }));
   };
-  const examples = seen.examples.length ? table(Object.keys(seen.examples[0]).map((key) => ({ key, label: key === "after" ? (fresh ? seen.column : `${seen.column} after`) : key === "before" ? `${seen.column} before` : key, num: typeof seen.examples[0][key] === "number", render: (r) => (r[key] == null ? h("i", null, "blank") : r[key] === true ? "yes" : r[key] === false ? "no" : String(r[key])) })), seen.examples, { label: "Examples" }) : null;
+  const examples = seen.examples.length ? table(Object.keys(seen.examples[0]).map((key) => ({ key, label: key === "after" ? (fresh ? seen.column : `${seen.column} after`) : key === "before" ? `${seen.column} before` : key, num: typeof seen.examples[0][key] === "number", render: (r) => (r[key] == null ? h("i", null, "blank") : r[key] === true ? "yes" : r[key] === false ? "no" : asStored(r[key])) })), seen.examples, { label: "Examples" }) : null;
   return [h("p", { class: "lead" }, lead), examples && h("h4", null, rowsOnly ? "Some of the rows that go" : "Examples"), examples,
     !rowsOnly && many.length > 0 && h("div", { class: "pair" }, picture(fresh ? seen.column : `${seen.column} before`, fresh ? seen.after : seen.before), !fresh && picture(`${seen.column} after`, seen.after)),
     h("small", null, `Counted in ${seen.note}.`)].filter(Boolean);

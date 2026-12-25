@@ -32,11 +32,7 @@ SCALE_CODES = (
 FEWEST_CODES = 5  # rows with such a code
 FAMILY = 3  # so many numbered columns count as one group
 # What the search does not see. Said once, below everything that was found.
-LIMITS = (
-    "Codes such as 999 are only found when they lie far from all other values, and -9, -8 and -7 only in three or "
-    "more numbered columns with answers on a short scale, such as 0 to 4. Codes in yes/no answers of 0 and 1, scales "
-    "up to 10, ages and small tables can be missed. A look at the lowest and highest value of a column shows them."
-)
+LIMITS = "Codes close to real values can be missed, so look at the lowest and highest value of a column too."
 MANY_VALUES = 50_000  # a text column with more different values than this is not searched for spellings
 MOST_SPELLINGS = 200
 MOST_ANSWERS = 12  # a column with more different values than this does not hold a few answers

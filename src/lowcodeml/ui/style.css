@@ -1792,6 +1792,28 @@ dialog .changes li > .tools {
   background: var(--tint);
   text-decoration: none;
 }
+/* Beside the tabs, on one line, so that the list does not move when the measuring ends. */
+.measuring {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.measuring > .stage {
+  flex-wrap: nowrap;
+}
+.measuring > .stage > [role="status"] {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.measuring progress {
+  flex: 0 1 80px;
+  min-width: 30px;
+}
+/* Two lines from the start, so that the table below stays where it is when something was found. */
+.found-line {
+  min-height: 3.2em;
+}
 /* Room for what is still being worked out, so that nothing below it moves under the mouse. */
 .looking {
   align-content: start;

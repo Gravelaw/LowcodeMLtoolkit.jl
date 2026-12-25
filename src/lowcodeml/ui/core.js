@@ -626,6 +626,9 @@ export const copyText = (text) => navigator.clipboard.writeText(text).then(() =>
 
 // ---- tables
 
+/** A value as the table holds it. Beyond 15 digits there is only the rounding of the computer, as in 0.30000000000000004. */
+export const asStored = (value) => (typeof value === "number" ? String(Number(value.toPrecision(15))) : String(value));
+
 const YEARS = /(^|[^A-Za-z])(year|yr)$|[a-z]Year$/i;
 /** One precision for a whole column, so digits line up. A year or a number that names something has no comma. */
 function precision(values, name) {

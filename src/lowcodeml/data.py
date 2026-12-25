@@ -166,7 +166,7 @@ def add_table(
         sha256=meta["source"]["sha256"],
         rows=meta["rows"],
     )
-    return {"table": name, **meta}
+    return {"table": name, **meta, "now_outdated": now_outdated(store, name)}
 
 
 def _layout_notes(store: Store, model: str, present: set[str]) -> list[str]:
@@ -878,6 +878,20 @@ def outdated(store: Store, table: str, seen: frozenset[str] = frozenset()) -> li
     ]
 
 
+def now_outdated(store: Store, changed: str) -> list[str]:
+    """The tables that were made from this one, also over others, and do not have its new rows."""
+
+    def reaches(table: str, seen: frozenset[str] = frozenset()) -> bool:
+        source = table_meta(store, table)["source"]
+        made_from = {**source.get("inputs", {}), **source.get("made_from", {})}
+        known = store.manifest()["tables"]
+        return changed in made_from or any(
+            n in known and n not in seen and reaches(n, seen | {table}) for n in made_from
+        )
+
+    return [t for t in store.manifest()["tables"] if t != changed and reaches(t) and outdated(store, t)]
+
+
 def outdated_note(store: Store, table: str) -> list[str]:
     changed = outdated(store, table)
     if not changed:
@@ -1283,6 +1297,21 @@ def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, li
     if without := table_meta(store, table)["source"].get("without"):
         note += f", made without the {' and '.join(without)}"
     return path, [ROW], {"scope": "all rows", "total": rows, "note": note}
+
+
+def rows_apart(store: Store, tables: list[str]) -> str:
+    """Which rows of these tables no query reads, in one sentence: the locked test rows and those without a target."""
+    from .training import get_split
+
+    active = store.manifest().get("active_split")
+    if not active or active["table"] not in tables:
+        return ""
+    split = get_split(store, active["id"])
+    test, bare = split["rows"]["test"], 0 if split["stale"] else split.get("excluded", 0)
+    parts = [f"{test:,} locked test rows"] * (test > 0) + [f"{bare:,} without a {split['target']}"] * (bare > 0)
+    if not parts:
+        return ""
+    return f"{test + bare:,} rows of {active['table']} are left out: {' and '.join(parts)}."
 
 
 def learn_file(view: Path, split_id: str) -> Path:
