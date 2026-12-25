@@ -164,6 +164,10 @@ def rows_view(result: dict) -> dict:
     return {**result, "rows": [[row[n] for n in names] for row in result["rows"]]}
 
 
+def _link_view(link: dict) -> dict:
+    return {k: link[k] for k in ("tables", "to", "linked", "sentence", "own") if k in link}
+
+
 _IMPORT_CUT = ("source.sha256", "dialect", "options", "id", "file", "columns")
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
@@ -176,6 +180,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
             for k in ("ready", "sentence", "warnings", "recipe", "rows", "left", "right", "partly")
             if k in r
         }
+        | ({"links": [_link_view(x) for x in r["links"]]} if len(r.get("links", [])) > 1 else {})
         | ({"preview": rows_view(r["preview"])} if "preview" in r else {"options": r.get("options")})
     ),
     "query": rows_view,
@@ -279,6 +284,29 @@ Prep = Annotated[
 ]
 
 
+class Link(BaseModel):
+    """How one added table, or several of one kind, is matched."""
+
+    tables: Annotated[
+        list[str], Field(description="One table, or several of one kind, such as a table per year")
+    ]
+    to: Annotated[
+        str | None, Field(description="The table it is matched with: base, or a table of another link")
+    ] = None
+    on: Annotated[
+        list[list[str]] | None,
+        Field(description="Pairs of columns: [[column of `to`, column of these tables]]"),
+    ] = None
+    keep: Annotated[Literal["all", "matching"], Field(description="As in the recipe")] = "all"
+    repeats: Annotated[Literal["summary", "each"] | None, Field(description="As in the recipe")] = None
+    measures: Annotated[dict[str, list[str]] | None, Field(description="As in the recipe")] = None
+    columns: Annotated[list[str] | None, Field(description="As in the recipe")] = None
+    loose: Annotated[bool, Field(description="As in the recipe")] = False
+    renew: Annotated[
+        bool, Field(description="Suggest again what to do with columns that come from tables behind this one")
+    ] = False
+
+
 class Recipe(BaseModel):
     """How to put tables together."""
 
@@ -291,8 +319,10 @@ class Recipe(BaseModel):
     base: Annotated[str | None, Field(description="With columns: the table whose rows are kept")] = None
     tables: Annotated[
         list[str],
-        Field(description="The other tables. Several must be of one kind, such as a table per year"),
-    ]
+        Field(
+            description="The other tables. Tables of one kind, such as one per year, are put under each other first"
+        ),
+    ] = []
     on: Annotated[
         list[list[str]] | None,
         Field(description="Pairs of columns to match: [[column of base, column of other]]"),
@@ -312,6 +342,29 @@ class Recipe(BaseModel):
         None
     )
     loose: Annotated[bool, Field(description="Ignore capitals and spaces when matching text")] = False
+    links: Annotated[
+        list[Link] | None,
+        Field(
+            description="Settings for each added table on its own. Then only base goes beside it, no tables"
+        ),
+    ] = None
+    alike: Annotated[
+        bool | None,
+        Field(
+            description="True: the added tables are of one kind although their columns differ. Ask the user"
+        ),
+    ] = None
+
+
+class Sample(BaseModel):
+    """Which rows a preview shows."""
+
+    rows: Annotated[int, Field(ge=1, le=200)] = combine.SHOWN
+    how: Literal["first", "random", "chosen"] = "first"
+    column: Annotated[
+        str | None, Field(description="With chosen: a column of the first table, or of any with how=rows")
+    ] = None
+    values: Annotated[list[str] | None, Field(description="With chosen: the values to look for")] = None
 
 
 class Server:
@@ -696,10 +749,14 @@ def _projects_and_data(app: Server) -> None:
         return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like)
 
     @app.tool("Try a combination of tables", reads=True)
-    async def try_combine(project: Project, recipe: Recipe, ctx: Context) -> dict:
-        """Put tables together without SQL. Shows how many rows match, warnings and the first rows; nothing is
-        saved. Leave settings out to have them suggested, and tell the user what was suggested."""
-        return await app.job(ctx, project, "combine", **recipe.model_dump())
+    async def try_combine(
+        project: Project, recipe: Recipe, ctx: Context, sample: Sample | None = None
+    ) -> dict:
+        """Put tables together without SQL. Shows how many rows match, warnings and a few rows, which `sample`
+        can choose; nothing is saved. Leave settings out to have them suggested, and tell the user what was
+        suggested. With tables of different kinds the recipe comes back with `links`, one for each kind."""
+        rows = sample.model_dump() if sample else None
+        return await app.job(ctx, project, "combine", **recipe.model_dump(), sample=rows)
 
     @app.tool("Save a combination as a table", risky=True)
     async def save_combine(

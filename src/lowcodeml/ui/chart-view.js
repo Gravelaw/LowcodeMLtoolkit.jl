@@ -58,7 +58,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   view.pins = [];
   view.refs = [];
   view.hidden = new Set();
-  let made = plot.made, current = null, held = false, frameAsked = 0;
+  let made = plot.made, current = null, held = false, frameAsked = 0, drawn = {};
 
   const tip = h("div", { class: "tip", hidden: true }), said = h("div", { class: "unseen", role: "status" });
   const over = s("g", { class: "over" });
@@ -80,6 +80,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     cancelAnimationFrame(frameAsked);
     frameAsked = 0;
     made = plot.made = plot.draw(view);
+    drawn = { x: view.x, y: view.y };
     svg.append(over);
     over.replaceChildren();
     whole.disabled = !zoomed();
@@ -169,6 +170,8 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   }
   /** Zoom by `factor` around a place of the drawing. Returns whether there was anything left to do. */
   function zoom(factor, [px, py], only, by = [0, 0]) {
+    // Keys and wheels can be faster than the drawing. An axis that shows everything again must not start from its old range.
+    if ((drawn.x && !view.x) || (drawn.y && !view.y)) draw();
     const next = {};
     for (const [key, p, shift] of [["x", px, by[0]], ["y", py, by[1]]]) {
       const axis = made.axes[key];

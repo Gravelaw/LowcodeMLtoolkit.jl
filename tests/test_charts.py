@@ -76,8 +76,6 @@ def show(page, workbench):  # noqa: F811
 def shown(page):  # noqa: F811
     """The drawing without what follows the pointer."""
     page.wait_for_timeout(60)
-    # A change is drawn in the next frame, and a slow computer can take longer than the wait above to get there.
-    page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
     return page.evaluate(
         "[...svg.children].filter((g) => !g.matches('.over')).map((g) => g.innerHTML).join('')"
         ".replace(/clip-\\w+-\\d+/g, 'clip')"
@@ -284,6 +282,18 @@ def test_area_axes_colours_and_legend(page, strict, show):  # noqa: F811
     box.get_by_role("button", name="Use these colours").click()
     show(KINDS["bars"])
     assert page.evaluate("svg.plot.view.colors['--c2']") == "#ff0088"
+
+
+def test_keys_faster_than_the_drawing_still_reach_the_whole_chart(page, strict, show):  # noqa: F811
+    show(KINDS["heatmap"])
+    before = shown(page)
+    press = """(keys) => { const stage = document.querySelector("[role=application]");
+      for (const key of keys) stage.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles: true})); }"""
+    for times in range(2, 9):
+        page.evaluate(press, ["+"])
+        assert shown(page) != before
+        page.evaluate(press, ["-"] * times)  # all within one frame
+        assert shown(page) == before, times
 
 
 def test_bars_are_sorted_and_say_when_they_are_cut(page, strict, show):  # noqa: F811
