@@ -76,7 +76,11 @@ async function outcomes(app, name, info, box) {
   const target = Object.keys(info.roles).find((c) => info.roles[c] === "target");
   if (!target || info.types[target] === "number") return false;
   const { rows } = await app.act("summarize", { table: name, by: [target], how: "rows", limit: 4 }), values = rows.map((r) => r[target]).filter((v) => v != null);
-  if (values.length === 2) box.append(...values.map((v) => h("option", { value: String(v) }, v === true ? "yes (true)" : v === false ? "no (false)" : String(v))));
+  if (values.length === 2) { // the one that is taken when nobody chooses, the last in the alphabet, is named instead of explained
+    const [other, usual] = values.toSorted((a, b) => (String(a) < String(b) ? -1 : 1)), words = (v) => (v === true ? "yes (true)" : v === false ? "no (false)" : String(v));
+    box.options[0].text = words(usual);
+    box.append(h("option", { value: String(other) }, words(other)));
+  }
   return values.length === 2;
 }
 

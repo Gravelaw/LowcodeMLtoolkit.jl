@@ -1,5 +1,5 @@
 // Cleaning one table: what was found in it, fixes to pick without a formula, and the preparation for models.
-import { ApiError, button, closer, dialog, field, fold, form, h, input, notice, num, pct, picks, plural, problem, select, table, toast } from "./core.js";
+import { ApiError, button, closer, dialog, field, fold, form, h, input, jobs, notice, num, pct, picks, plural, problem, select, table, toast } from "./core.js";
 import { bars, blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { fillDialog } from "./pages-fill.js";
@@ -57,7 +57,7 @@ function conditions({ app, kinds, columns }, first) {
   return { nodes: [box, joined, h("p", null, button("+ Another condition", () => add(columns[0]), "text"))], formula: () => lines.map((l) => (lines.length > 1 ? `(${l.read()})` : l.read())).join(` ${join.value} `) };
 }
 
-// ---- the fixes. Each one gives [read, ...fields]; read() returns the step or says what is missing.
+// ---- the fixes. Each one gives [read, ...fields]; read() returns the step or says what is missing. `many`: it takes several columns.
 
 const of = (context, ...wanted) => context.columns.filter((c) => wanted.includes(context.kinds[c]) && c !== context.target);
 const newName = (context, start) => {
@@ -72,8 +72,13 @@ const pickColumns = (context, legend, options, start, more) => {
   context.blanks().then(({ rows, each }) => picker.blanks(Object.fromEntries(Object.entries(each).map(([c, n]) => [c, n / Math.max(rows, 1)])))).catch(() => {}); // it also works without
   return picker;
 };
+const KIND_WORDS = { number: "numbers", text: "text", date: "dates", "yes/no": "yes or no" };
 const some = (picked) => (picked.chosen.length ? picked.chosen : refuse("Tick at least one column."));
-const pickOne = (options, wanted, onchange, more) => select(options, options.includes(wanted) ? wanted : options[0], onchange, more);
+/** One column. Nothing is chosen when another one was asked for, or several: a fix must not land on a column nobody meant. */
+const pickOne = (options, wanted = [], onchange) => {
+  const right = !wanted.length || (wanted.length === 1 && options.includes(wanted[0]));
+  return select(right ? options : [["", "Choose a column"], ...options], right ? wanted[0] ?? options[0] : "", onchange, { required: true });
+};
 const math = { "+": "plus", "-": "minus", "*": "times", "/": "divided by" };
 const PARTS = { year: "Year", month: "Month (1 to 12)", day: "Day of the month", weekday: "Day of the week (Monday is 1)", hour: "Hour" };
 
@@ -81,7 +86,7 @@ const formulaHelp = (app) => fold("How formulas work", h("p", null, "Use column 
   h("pre", null, '[Total due] / items\nif_else(age < 18, "child", "adult")\nsignup >= "2024-01-01" and country == "NO"\nextract(Name, ", ([A-Za-z ]+)[.]")'), h("small", null, `Functions: ${app.info.functions.join(", ")}`));
 
 const FIXES = {
-  drop_missing: { group: "Blanks", title: "Remove rows with blanks", make(context, start) {
+  drop_missing: { group: "Blanks", many: true, title: "Remove rows with blanks", make(context, start) {
     const picked = pickColumns(context, "Remove a row when any of these is blank", context.columns, start.columns ?? [], { blanksOnly: true });
     const cost = h("p", { class: "lead", role: "status" });
     let asked = 0, wait;
@@ -107,30 +112,30 @@ const FIXES = {
     // All these columns are blank in the same rows, so the first one speaks for them.
     return [() => ({ op: "derive", name: name.read(), formula: `if_else(is_missing(${names(context.app, columns[0])}), "no", "yes")` }), h("p", null, `Adds one column that says "no" in rows where ${brief(columns)} ${columns.length > 1 ? "are" : "is"} blank, and "yes" in all others. Nothing else changes.`), field("Name of the new column", name.box)];
   } },
-  fill: { group: "Blanks", title: "Fill in one value by hand", needs: ["number", "text", "date", "yes/no"], make(context, start) {
+  fill: { group: "Blanks", many: true, title: "Fill in one value by hand", needs: ["number", "text", "date", "yes/no"], make(context, start) {
     const value = input("", { required: true });
     const all = of(context, "number", "text", "date", "yes/no").filter((c) => context.roles[c] !== "id");
     const picked = pickColumns(context, "Columns", all, start.columns ?? [], { blanksOnly: true });
     return [() => ({ op: "fill", columns: some(picked), value: value.value.trim() }), h("p", null, "Only when you know what a blank means. A guess here looks like a measured value to everyone who uses the table. ", context.app.view.task !== "analysis" && context.app.view.task !== "forecasting" && ["For numbers that were not measured, use ", button("Fill blanks by statistics…", () => context.fills(start.columns), "text"), " instead."]),
       picked, field("Fill blanks with", value, 'Such as 0 or "none", when nothing happened.')];
   } },
-  blank: { group: "Blanks", title: "Turn wrong values into blanks", needs: ["number", "text", "date"], make(context, start) {
-    const holder = h("div", { class: "form" });
-    let read;
-    const options = of(context, "number", "text", "date");
-    const show = (column) => {
-      const numbers = context.kinds[column] !== "text";
-      const values = input(start.step?.values.join(", ") ?? "", { placeholder: numbers ? "999, -1" : "unknown, not available" }), below = input(""), above = input("");
-      read = () => {
-        const split = values.value.split(",").map((v) => v.trim()).filter(Boolean);
-        const step = { op: "blank", columns: [column], ...(split.length ? { values: split } : {}), ...(below.value.trim() ? { below: below.value.trim() } : {}), ...(above.value.trim() ? { above: above.value.trim() } : {}) };
-        return Object.keys(step).length > 2 ? step : refuse("Say which values are wrong.");
-      };
-      holder.replaceChildren(field("Values that mean 'not known'", values, "Separate them with commas."), ...(numbers ? [h("div", { class: "two" }, field("Also everything below", below), field("Also everything above", above))] : []));
+  blank: { group: "Blanks", many: true, title: "Turn wrong values into blanks", needs: ["number", "text", "date"], make(context, start) {
+    const options = of(context, "number", "text", "date"), picked = columnPicker("Columns", options, start.columns ?? []);
+    const values = input(start.step?.values.join(", ") ?? ""), below = input(""), above = input(""), limits = h("div", { class: "two" }, field("Also everything below", below), field("Also everything above", above));
+    /** A limit needs columns that all hold numbers, or all hold dates. */
+    const fit = () => {
+      const kinds = new Set(picked.chosen.map((c) => context.kinds[c]));
+      limits.hidden = kinds.size !== 1 || kinds.has("text");
+      values.placeholder = kinds.has("text") ? "unknown, not available" : "999, -1";
     };
-    const column = pickOne(options, start.columns?.[0], show);
-    show(column.value);
-    return [() => read(), field("Column", column), holder];
+    picked.addEventListener("change", fit);
+    fit();
+    const read = () => {
+      const columns = some(picked), split = values.value.split(",").map((v) => v.trim()).filter(Boolean), limit = (box) => (limits.hidden ? "" : box.value.trim());
+      const step = { op: "blank", columns, ...(split.length ? { values: split } : {}), ...(limit(below) ? { below: limit(below) } : {}), ...(limit(above) ? { above: limit(above) } : {}) };
+      return Object.keys(step).length > 2 ? step : refuse("Say which values are wrong.");
+    };
+    return [read, picked, field("Values that mean 'not known'", values, "Separate them with commas."), limits];
   } },
   filter: { group: "Rows", title: "Keep or remove rows", make(context, start) {
     const what = select([["keep", "Keep only the rows where"], ["remove", "Remove the rows where"]], "keep"), tests = conditions(context, start.columns?.[0]);
@@ -142,27 +147,28 @@ const FIXES = {
     const same = columnPicker("Rows are the same when these match", context.columns, [], { hint: "None ticked means that everything must match. The first row stays." });
     return [() => ({ op: "dedupe", ...(same.chosen.length ? { columns: same.chosen } : {}) }), same];
   } },
-  replace: { group: "Values", title: "Replace values", needs: ["text"], make(context, start) {
-    const column = pickOne(of(context, "text"), start.columns?.[0]);
+  replace: { group: "Values", many: true, title: "Replace values", needs: ["text"], make(context, start) {
+    const picked = columnPicker("Columns", of(context, "text"), start.columns ?? []);
     const given = Object.entries(start.step?.values ?? {}).map(([a, b]) => `${a} = ${b}`);
     const pairs = h("textarea", { rows: Math.min(10, Math.max(4, given.length)), required: true, placeholder: "N.Y. = New York\nNYC = New York", value: given.join("\n") });
     const read = () => {
-      if (given.length && pairs.value === given.join("\n")) return { ...start.step, column: column.value }; // exact spaces are kept
+      const columns = some(picked), where = columns.length > 1 ? { columns } : { column: columns[0] };
+      if (given.length && pairs.value === given.join("\n")) return { op: "replace", ...where, values: start.step.values }; // exact spaces are kept
       const lines = pairs.value.split("\n").filter((l) => l.trim());
       const wrong = lines.find((l) => !l.includes("="));
       if (wrong) refuse(`Write "old = new" on every line. This line has no "=": ${wrong}`);
-      return { op: "replace", column: column.value, values: Object.fromEntries(lines.map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()])) };
+      return { op: "replace", ...where, values: Object.fromEntries(lines.map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()])) };
     };
-    return [read, field("Column", column), field("Old = new, one per line", pairs)];
+    return [read, picked, field("Old = new, one per line", pairs)];
   } },
-  tidy: { group: "Values", title: "Tidy up text", needs: ["text"], make(context, start) {
+  tidy: { group: "Values", many: true, title: "Tidy up text", needs: ["text"], make(context, start) {
     const all = of(context, "text"), picked = columnPicker("Columns", all, start.columns ?? []);
     const letters = select([["", "Leave as they are"], ["title", "First Letter Large"], ["lower", "all small"], ["upper", "ALL LARGE"]], start.step?.case ?? "");
     return [() => ({ op: "tidy", columns: some(picked), ...(letters.value ? { case: letters.value } : {}) }), picked, field("Letters", letters, "So that Oslo, OSLO and oslo count as the same."), h("small", null, "Extra spaces are removed as well.")];
   } },
   math: { group: "New column", title: "Calculate with two columns", needs: ["number"], make(context, start) {
     const { app } = context, all = context.columns.filter((c) => context.kinds[c] === "number" && c !== context.target), name = newName(context, "");
-    const first = pickOne(all, start.columns?.[0], () => propose()), sign = select(Object.entries(math), "/", () => propose());
+    const first = pickOne(all, start.columns, () => propose()), sign = select(Object.entries(math), "/", () => propose());
     const second = select([...all, ["", "a fixed number"]], all.find((c) => c !== first.value) ?? "", () => propose()), fixed = input("", { inputmode: "decimal", oninput: () => propose() }), number = field("Fixed number", fixed);
     const propose = () => {
       number.hidden = second.value !== "";
@@ -174,13 +180,13 @@ const FIXES = {
   } },
   date: { group: "New column", title: "Take a part of a date", needs: ["date"], make(context, start) {
     const name = newName(context, ""), propose = () => name.propose(`${column.value} ${part.value}`);
-    const column = pickOne(of(context, "date"), start.columns?.[0], () => propose()), part = select(Object.entries(PARTS), "year", () => propose());
+    const column = pickOne(of(context, "date"), start.columns, () => propose()), part = select(Object.entries(PARTS), "year", () => propose());
     propose();
     return [() => ({ op: "derive", name: name.read(), formula: `${part.value}(${names(context.app, column.value)})` }), field("Date", column), field("Part", part), field("Name of the new column", name.box)];
   } },
   between: { group: "New column", title: "Time between two dates", needs: ["date"], make(context, start) {
     const { app } = context, all = of(context, "date"), name = newName(context, "");
-    const from = pickOne(all, start.columns?.[0], () => propose()), to = select([...all.map((c) => [c, c]), ["", "a fixed date"]], all.find((c) => c !== from.value) ?? "", () => propose());
+    const from = pickOne(all, start.columns, () => propose()), to = select([...all.map((c) => [c, c]), ["", "a fixed date"]], all.find((c) => c !== from.value) ?? "", () => propose());
     const fixed = input("", { placeholder: "2024-02-01" }), day = field("Fixed date", fixed), unit = select(["years", "days"], "years", () => propose());
     const propose = () => {
       day.hidden = to.value !== "";
@@ -195,7 +201,7 @@ const FIXES = {
   } },
   groups: { group: "New column", title: "Put numbers into groups", needs: ["number"], make(context, start) {
     const { app } = context, name = newName(context, ""), propose = () => name.propose(`${column.value} group`);
-    const column = pickOne(of(context, "number"), start.columns?.[0], () => propose()), cuts = input("", { required: true, placeholder: "18, 40, 65" });
+    const column = pickOne(of(context, "number"), start.columns, () => propose()), cuts = input("", { required: true, placeholder: "18, 40, 65" });
     propose();
     const read = () => {
       const at = cuts.value.split(",").map((v) => v.trim()).filter(Boolean).map((v) => (Number.isFinite(Number(v)) ? Number(v) : refuse(`"${v}" is not a number.`)));
@@ -233,7 +239,7 @@ export const describeStep = (step, full = false) => {
     filter: () => `keep rows where ${step.formula}`,
     replace: () => {
       const pairs = Object.entries(step.values ?? {});
-      return `in ${step.column}, replace ${pairs.slice(0, 3).map(([a, b]) => `"${a}" with "${b}"`).join(", ")}${pairs.length > 3 ? ` and ${pairs.length - 3} more` : ""}`;
+      return `in ${step.columns ? listed : step.column}, replace ${pairs.slice(0, 3).map(([a, b]) => `"${a}" with "${b}"`).join(", ")}${pairs.length > 3 ? ` and ${pairs.length - 3} more` : ""}`;
     },
     fill: () => `fill blanks in ${listed} with ${step.value}`,
     blank: () => `make blank in ${listed}: ${[step.values?.join(", "), step.below != null && `below ${step.below}`, step.above != null && `above ${step.above}`].filter(Boolean).join(", ")}`,
@@ -244,10 +250,45 @@ export const describeStep = (step, full = false) => {
   }[step.op]();
 };
 
-// ---- the dialog
+// ---- what was found, for the dialog, the Clean card and the next step
 
 // Looking through a large table takes a while, so the answer is kept until the table changes.
-const looked = new Map();
+const looked = new Map(), looking = new Map(), seen = new Set();
+const lookedAt = (app, name) => {
+  const { rows, counted, log, ...info } = app.view.tables[name]; // these are only known once the steps have run
+  return JSON.stringify([app.id, name, info, app.view.split?.id, app.view.split?.stale, app.view.task]);
+};
+/** Look through a table once, however many parts of the page ask. Resolves with undefined when it was stopped. */
+export async function lookThrough(app, name, say = () => {}) {
+  const key = lookedAt(app, name);
+  if (looked.has(key)) return looked.get(key);
+  let going = looking.get(key);
+  if (!going) {
+    going = {};
+    going.done = app.run("suggest_cleaning", { table: name }, `Look through ${name}`, { always: true, say: (...now) => going.say(...now) }).finally(() => looking.delete(key));
+    looking.set(key, going);
+  }
+  going.say = say;
+  const result = await going.done;
+  if (result) looked.set(key, result);
+  return result;
+}
+const CARD_WORDS = { spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text" };
+/** What was found in a few words, or nothing. Blanks and columns without content are told elsewhere on the page. */
+export function foundWords(app, name) {
+  const kinds = new Map(), parts = [];
+  for (const item of looked.get(lookedAt(app, name))?.found ?? []) {
+    if (item.kind === "repeated rows") parts.push(plural(item.rows, "repeated row"));
+    const words = CARD_WORDS[item.kind];
+    if (words) kinds.set(words, [...new Set([...(kinds.get(words) ?? []), ...item.columns])]);
+  }
+  for (const [words, columns] of kinds) parts.push(`${words} in ${brief(columns)}`);
+  return parts.length ? `Found: ${parts.join(", ")}.` : "";
+}
+/** The next step while something was found that nobody has looked at yet, as in `nextStep`, or null. */
+export const cleanFirst = (app, name) => (foundWords(app, name) && !seen.has(lookedAt(app, name)) ? [`Look at what was found in ${name}`, app.address("data", { table: name, choose: "clean" })] : null);
+
+// ---- the dialog
 
 /** `start`: {columns} to begin with these columns. */
 export function cleanDialog(app, name, start = {}) {
@@ -304,8 +345,11 @@ export function cleanDialog(app, name, start = {}) {
     }, prepare = () => away(() => prepDialog(app, name)), fills = (columns = []) => away(() => fillDialog(app, name, columns));
     const context = { app, name, kinds, columns: Object.keys(kinds), target, roles: info.roles, blanks, fills };
     const models = !["analysis", "forecasting"].includes(app.view.task);
-    const usable = ([key, fix]) => fix.group && (key !== "python" || app.view.has_code) && (!fix.needs || of(context, ...fix.needs).length);
-    const groups = Object.groupBy(Object.entries(FIXES).filter(usable), ([, fix]) => fix.group);
+    const several = start.columns?.length > 1, usable = ([key, fix]) => fix.group && (key !== "python" || app.view.has_code) && (!fix.needs || of(context, ...fix.needs).length);
+    const fixes = Object.entries(FIXES).filter(usable);
+    /** Buttons for the fixes, by group. */
+    const buttons = (some, blanks = models) => h("div", { class: "fixes" }, Object.entries(Object.groupBy(some, ([, fix]) => fix.group)).map(([group, fixes]) => h("div", null, h("h4", null, group),
+      blanks && group === "Blanks" && [button("Fill blanks by statistics…", () => fills(several ? start.columns : []), "text"), h("small", null, "Only for models. The table keeps its blanks.")], fixes.map(([key, fix]) => button(`${fix.title}…`, () => go(key), "text")))));
     const found = h("div", { class: "form" });
     const go = (key, from = {}) => edit(context, key, { ...start, ...from });
     box.replaceChildren(...[
@@ -314,8 +358,9 @@ export function cleanDialog(app, name, start = {}) {
       app.view.split?.table === name && !app.view.split.stale && notice("warn", "Test rows are already set aside. After a new step you have to set them aside again."),
       h("h3", null, "Found in this table"), found,
       h("h3", null, start.columns?.length ? `Choose a fix for ${brief(start.columns)}` : "Or choose a fix"),
-      h("div", { class: "fixes" }, Object.entries(groups).map(([group, fixes]) => h("div", null, h("h4", null, group), models && group === "Blanks" && button("Fill blanks by statistics…", () => fills(), "text"), fixes.map(([key, fix]) => button(`${fix.title}…`, () => go(key), "text"))))),
-      app.view.task !== "forecasting" && h("p", null, h("small", null, "Scaling, filling with averages, turning labels into numbers and limiting extreme numbers are not here. ", app.view.task === "analysis" ? "Models need those, and this project only explores. " : "They are in "), app.view.task !== "analysis" && button("Preparation…", prepare, "text"))].filter(Boolean));
+      buttons(several ? fixes.filter(([, fix]) => fix.many) : fixes),
+      several && [h("h3", null, "Fixes for one column, or for whole rows"), buttons(fixes.filter(([, fix]) => !fix.many), false)],
+      app.view.task !== "forecasting" && h("p", null, h("small", null, "Scaling, filling with averages, turning labels into numbers and limiting extreme numbers are not here. ", app.view.task === "analysis" ? "Models need those, and this project only explores. " : "They are in "), app.view.task !== "analysis" && button("Preparation…", prepare, "text"))].flat().filter(Boolean));
     box.querySelector("button")?.focus({ preventScroll: true });
     await look(context, found, go);
     atHome = true;
@@ -327,7 +372,7 @@ export function cleanDialog(app, name, start = {}) {
     stop?.();
     if (atHome) scrolled = frame.scrollTop;
     atHome = false;
-    box.replaceChildren(h("p", null, button("← All fixes", home, "text")), h("h3", null, title), ...body);
+    box.replaceChildren(h("p", null, button("← All fixes", home, "text")), h("h3", null, title), ...body.filter(Boolean));
     frame.scrollTop = 0;
   }
   async function leaveOut(columns) {
@@ -394,24 +439,25 @@ export function cleanDialog(app, name, start = {}) {
   }
 
   async function look(context, found, go) {
-    const key = JSON.stringify([app.id, name, info, app.view.split?.id, app.view.split?.stale, app.view.task]);
+    const key = lookedAt(app, name);
     if (!looked.has(key)) {
       const said = h("p", { role: "status" }, "Looking through the table…");
       found.replaceChildren(said);
       let result;
+      for (const j of jobs.going.values()) if (j.kind === "profile") j.cancel().catch(() => {}); // somebody waits for this one
       try {
-        result = await app.run("suggest_cleaning", { table: name }, `Look through ${name}`, { always: true, say: (text, cancel) => {
+        result = await lookThrough(app, name, (text, cancel) => {
           stop = text ? cancel : null;
           if (text) said.textContent = text === "Waiting" ? "Looking through the table…" : `${text}…`;
-        } });
+        });
       } catch (error) {
         return found.replaceChildren(problem(error));
       }
       if (!result) return found.replaceChildren(h("p", null, "Stopped before the end."));
-      looked.set(key, result);
     }
-    const { found: items, note, rows } = looked.get(key), blanks = items.find((i) => i.kind === "blanks");
-    if (!items.length) return found.replaceChildren(h("p", null, `Nothing stands out. Looked at ${note} for repeated rows, blanks, stand-ins for "unknown", different spellings and numbers kept as text.`));
+    if (open) seen.add(key);
+    const { found: items, note, rows, limits } = looked.get(key), blanks = items.find((i) => i.kind === "blanks");
+    const scope = h("small", null, `Looked at ${note} for repeated rows, blanks, codes for “not known”, different spellings and numbers kept as text. ${limits}`);
     const line = (text, why, ...tools) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tools));
     const lines = items.filter((i) => i !== blanks).map((item) => {
       if (item.steps) return line(item.text, item.why, button("Fix…", () => (item.steps[0].op === "dedupe" ? go("dedupe", { step: item.steps[0], now: true }) : go(item.steps[0].op, { columns: item.columns, step: item.steps[0], now: true })), "", { "aria-label": `Fix: ${item.text}` }));
@@ -419,17 +465,18 @@ export function cleanDialog(app, name, start = {}) {
         await app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision });
         await changed(`Saved. ${item.columns[0]} is now a number.`);
       }));
+      if (item.kind === "perhaps the same") return line(item.text, item.why, button("Replace…", () => go("replace", { columns: item.columns }), "", { "aria-label": `Replace values in ${item.columns[0]}` }));
       if (!item.roles) return line(item.text, item.why);
       const { columns } = item, many = columns.length > 1, what = many ? `${brief(columns)}. ${item.why}` : item.why;
       return line(item.text, what, many && button("Choose…", () => chooseUnused(context, columns, item.text, item.why), "", { "aria-label": `Choose which of these: ${item.text}` }),
         button(many ? `Do not use these ${columns.length}` : "Do not use it", () => leaveOut(columns), "", { "aria-label": `Do not use ${brief(columns)}` }));
     });
-    found.replaceChildren(...[lines.length > 0 && h("ul", { class: "found" }, firstFew(lines, 8)), blanks && blanksPart(context, blanks, rows, go), h("small", null, `Looked at ${note}.`)].filter(Boolean));
+    found.replaceChildren(...[lines.length > 0 ? h("ul", { class: "found" }, firstFew(lines, 8)) : h("p", null, blanks ? "Nothing but blanks stands out." : "Nothing stands out."), blanks && blanksPart(context, blanks, rows, go), scope].filter(Boolean));
   }
 
   function edit(context, key, from) {
     const fix = FIXES[key], result = h("div", { class: "form", "aria-live": "polite" });
-    const [read, ...fields] = fix.make(context, from);
+    const [read, ...fields] = fix.make(context, from), unfit = fix.needs ? (from.columns ?? []).filter((c) => !of(context, ...fix.needs).includes(c)) : [];
     let asked = 0;
     const clear = () => {
       asked++;
@@ -459,7 +506,7 @@ export function cleanDialog(app, name, start = {}) {
     }, fields);
     entry.addEventListener("input", clear);
     entry.addEventListener("change", clear);
-    view(fix.title, entry, result);
+    view(fix.title, unfit.length > 0 && notice("warn", `${brief(unfit)} cannot get this fix. It is for columns with ${fix.needs.length > 1 ? `${fix.needs.slice(0, -1).map((k) => KIND_WORDS[k]).join(", ")} or ${KIND_WORDS[fix.needs.at(-1)]}` : KIND_WORDS[fix.needs[0]]}${unfit.includes(context.target) ? ", and never for the column to predict" : ""}.`), entry, result);
     entry.querySelector("select, input, textarea")?.focus();
     if (from.now) entry.requestSubmit();
   }

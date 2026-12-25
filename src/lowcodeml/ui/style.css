@@ -30,8 +30,8 @@
   --gold: #f2b134;
   --gold-bg: #fdf1d6;
   --gold-ink: #704700;
-  --warn: #704700;
-  --warn-bg: #fdf1d6;
+  --warn: #7a3300; /* not the gold of the target, blanks and test rows */
+  --warn-bg: #ffe6d3;
   --bad: #a5342c;
   --bad-bg: #fce8e7;
   --side: #0e3038;
@@ -58,8 +58,8 @@
   --gold: #f2b134;
   --gold-bg: #3a2f14;
   --gold-ink: #f6cf7c;
-  --warn: #f6cf7c;
-  --warn-bg: #3a2f14;
+  --warn: #ffb88a;
+  --warn-bg: #46260f;
   --bad: #ff9e92;
   --bad-bg: #45211f;
   --side: #081418;
@@ -229,6 +229,13 @@ textarea {
   background: var(--bg);
   border: 1px solid var(--control);
   border-radius: 8px;
+}
+select {
+  text-overflow: ellipsis;
+}
+.turns [aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--accent);
 }
 input[type="file"] {
   padding: 8px;
@@ -578,9 +585,7 @@ summary::marker {
 .adding {
   display: grid;
   gap: 10px;
-  max-height: 46vh;
   padding: 0;
-  overflow: auto;
   list-style: none;
 }
 .adding li {
@@ -632,7 +637,7 @@ summary::marker {
   color: #dbe9eb;
 }
 #top :focus-visible {
-  outline-color: var(--gold);
+  outline-color: #9fdce8;
 }
 .first {
   display: flex;
@@ -699,7 +704,7 @@ summary::marker {
   font-weight: 650;
 }
 .side[aria-current] .icon {
-  color: var(--gold);
+  color: #9fdce8;
 }
 .project > .side {
   border: 1px solid #3f6771;
@@ -791,10 +796,39 @@ summary::marker {
     padding-right: 42px;
   }
 }
+/* Room for three tables, and for four when there are more. */
+.tables:has(li:nth-child(3)) {
+  min-height: 170px;
+}
+.tables:has(li:nth-child(4)) {
+  min-height: 204px;
+}
 .tail {
   display: grid;
   gap: 2px;
   margin-top: auto;
+}
+/* On a low screen the last three are icons on one line, which leaves the room to the tables. */
+@media (width >= 1000px) and (height < 800px) {
+  #top {
+    gap: 12px;
+  }
+  :root:not([data-menu="folded"]) .tail {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  :root:not([data-menu="folded"]) #jobs {
+    grid-column: 1 / -1;
+  }
+  :root:not([data-menu="folded"]) .tail > .side {
+    justify-content: center;
+  }
+  :root:not([data-menu="folded"]) .tail > .side > :is(span, kbd) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 #jobs:has(.going) {
   display: grid;
@@ -907,6 +941,10 @@ section,
   padding: 0 0 0 10px;
   overflow: hidden;
   white-space: nowrap;
+}
+.strip-bar > span > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .strip-bar > :first-child {
   border-radius: 7px 0 0 7px;
@@ -1405,7 +1443,7 @@ dialog section,
 /* ---- tables */
 
 .scroll.beyond {
-  mask-image: linear-gradient(to left, rgb(0 0 0 / 25%), #000 36px);
+  box-shadow: inset -14px 0 10px -10px var(--control);
 }
 .scroll {
   max-width: 100%;
@@ -1638,10 +1676,11 @@ dialog.large {
   background: var(--accent);
   color: var(--on-accent);
 }
-/* Stays in sight below a long list, with what was chosen so far. */
+/* The foot of a dialog: the main button, Close beside it, and the progress. It stays in sight below a long list. */
 .onward {
   position: sticky;
   bottom: -26px;
+  z-index: 1;
   padding: 12px 0;
   background: var(--bg);
   border-top: 1px solid var(--line);

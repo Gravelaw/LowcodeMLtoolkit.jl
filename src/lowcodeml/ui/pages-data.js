@@ -1,9 +1,9 @@
 // Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
-import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tick, toast, url, when } from "./core.js";
+import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tick, toast, typeWords, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
-import { cleanDialog, prepDialog, prepWords } from "./pages-clean.js";
+import { cleanDialog, cleanFirst, foundWords, lookThrough, prepDialog, prepWords } from "./pages-clean.js";
 import { combinePage } from "./pages-combine.js";
 import { beforeAfter, changesList, changesOf, saveAsDialog, sinceImport, whereDialog } from "./pages-saved.js";
 import { spacePage } from "./pages-space.js";
@@ -20,15 +20,35 @@ export async function dataPage(app) {
   const combine = to({ view: "combine", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("join"), "Combine tables"]), sql = to({ view: "sql", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("sql"), "Query with SQL"]);
   if (app.query.view === "combine") return { title: "Combine tables", about: "Put columns or rows of several tables together. Nothing is saved until you say so.", actions: sql, body: combinePage(app) };
   if (app.query.view === "sql") return { title: "Query with SQL", about: "Ask your tables anything. A query only reads, so it cannot change them.", actions: combine, body: sqlPage(app) };
-  const count = plural(Object.keys(info.types).length + info.derived.length, "column"), blanks = h("p", { hidden: true });
+  const count = plural(Object.keys(info.types).length + info.derived.length, "column"), blanks = h("p", { hidden: true }), things = h("div", { hidden: true });
   const tabs = h("nav", { class: "tabs", "aria-label": "Show" }, to({ table: name }, count, view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows"));
-  const cards = made(app, name, info, blanks), known = profiles.get(stateOf(app, name));
+  const cards = made(app, name, info, blanks, things), known = profiles.get(stateOf(app, name));
   if (app.query.choose) { // a link that opens the dialog. The address forgets it, so the same link works twice.
     const at = app.query.choose;
     delete app.query.choose;
     history.replaceState(null, "", app.address("data", app.query));
-    if (app.view.task !== "analysis") setTimeout(() => document.querySelector("dialog") || targetDialog(app, name, at));
+    if (at === "clean" || app.view.task !== "analysis") setTimeout(() => document.querySelector("dialog") || (at === "clean" ? cleanDialog(app, name) : targetDialog(app, name, at)));
   }
+  /** Say on the Clean card what else was found, and name it as the next step. Large tables wait until somebody asks. */
+  let asked = false;
+  const look = (say) => lookThrough(app, name, say).then((result) => {
+    if (!result) return offer();
+    const words = foundWords(app, name), next = cleanFirst(app, name), link = things.isConnected && next && document.querySelector("#main .next a");
+    things.hidden = !words;
+    things.replaceChildren(h("p", null, words));
+    if (link?.textContent === "Set test rows aside") Object.assign(link, { href: next[1], textContent: next[0] });
+  });
+  const offer = () => {
+    const { node, say } = progress();
+    things.hidden = false;
+    things.replaceChildren(button("Look for problems", () => look(say), "text"), node);
+  };
+  const findings = () => {
+    if (asked) return;
+    asked = true;
+    if (info.rows > QUICK && !foundWords(app, name)) offer();
+    else look().catch(() => {}); // the dialog looks again, and says what went wrong
+  };
   /** Say on the Clean card how many columns have blanks, once they are counted. */
   const measured = (profile) => {
     if (!info.counted && !recounted.has(stateOf(app, name))) { // measuring ran the steps, so the rows are known now
@@ -40,20 +60,22 @@ export async function dataPage(app) {
     blanks.hidden = !holes.length;
     blanks.textContent = `${holes.length === 1 ? "1 column has" : `${holes.length} columns have`} blanks, most in ${holes[0]?.name}.${empty ? ` ${empty === 1 ? "1 more is" : `${empty} more are`} empty.` : ""}`;
     blanks.parentElement.classList.toggle("gold", holes.length > 0 && !info.steps.length);
+    findings(); // after the measuring, which has the list of columns to fill
   };
   if (known) measured(known);
+  else if (view === "rows" || info.rows > QUICK) findings();
   return {
     title: name,
     about: `${plural(info.rows, "row")} and ${count}${sinceImport(info)}`,
     actions: [combine, sql, button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "main")],
     table: name,
-    body: [h("div", { class: "steps" }, cards), h("section", null, ...(view === "rows" ? [h("header", null, tabs), await rowsView(app, name)] : columnsView(app, name, info, measured, tabs)))],
+    body: [h("div", { class: "steps" }, cards), h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs)))],
   };
 }
 
 // ---- how the table is made
 
-function made(app, name, info, blanks) {
+function made(app, name, info, blanks, things) {
   const mine = app.view.split?.table === name ? app.view.split : null;
   const said = h("div"), made = info.options.combine;
   const update = async () => {
@@ -72,7 +94,7 @@ function made(app, name, info, blanks) {
     h("div", { class: "part" }, step(1, made ? "Combined tables" : info.source.inputs ? "SQL query" : info.source.copied ? "Copy" : "File"), h("p", null, info.source.name),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${made ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, made && button("Update this table", update)),
       info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.original.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => whereDialog(app, name, () => removeTable(app, name)), "text")),
-    h("div", { class: "part" }, step(2, "Clean"), blanks,
+    h("div", { class: "part" }, step(2, "Clean"), blanks, things,
       any ? [beforeAfter(info), changes] : h("small", null, "Fill blanks, fix spellings, remove rows, add columns. Nothing is changed yet."),
       button("See what to clean…", () => cleanDialog(app, name), "text"),
       count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),
@@ -122,28 +144,56 @@ export function removeTable(app, name) {
 
 // ---- its rows
 
+/** Where somebody was in the rows of a table, and how they are sorted, for a page that is drawn again. */
+const turned = new Map();
 const WIDE = 40; // columns of the rows that are drawn at first: hundreds take a second and nobody reads them all
 async function rowsView(app, name) {
   const holder = h("div"), many = 100, imported = app.query.as === "imported", { count } = changesOf(app.view.tables[name]);
   const which = count || imported ? field("Show", select([["", "As it is now, with your changes"], ["imported", "As it was imported"]], imported ? "imported" : "", (as) => app.go("data", { table: name, view: "rows", as }))) : null;
   const find = input("", { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => draw(), style: { width: "200px" } });
-  let page, all = false, draw = () => {};
-  async function open(offset) {
-    page = await get(`${app.home()}/tables/${url(name)}/rows?offset=${offset}&limit=${many}${imported ? "&imported=true" : ""}`);
-    const grid = h("div");
+  const place = JSON.stringify([app.id, name, imported]), said = h("p", { role: "status", class: "unseen" });
+  let page, all = false, draw = () => {}, turn = 0, order = turned.get(place)?.order ?? {};
+  /** All rows are sorted, not only those that are shown. */
+  async function sorting(next) {
+    said.textContent = "Sorting…";
+    grid.style.opacity = 0.45;
+    try {
+      await open(0, next);
+    } finally {
+      grid.style.opacity = 1;
+    }
+    said.textContent = order.key ? `All ${plural(page.total, "row")} are sorted by ${order.key}, ${order.down ? "highest" : "lowest"} first. Blanks are last.` : "The rows are in the order of the table.";
+  }
+  const grid = h("div");
+  async function open(offset, sorted = order) {
+    const mine = ++turn, found = await get(`${app.home()}/tables/${url(name)}/rows?${new URLSearchParams({ offset, limit: many, ...(imported ? { imported } : {}), ...(sorted.key ? { sort: sorted.key, down: sorted.down } : {}) })}`);
+    if (mine !== turn) return;
+    if (!found.rows.length && offset > 0) return open(0, sorted); // rows were removed since
+    page = found;
+    order = sorted;
+    turned.set(place, { offset, order });
     draw = () => {
       const wanted = find.value.trim().toLowerCase(), hits = page.columns.filter((c) => c.toLowerCase().includes(wanted)), few = all ? hits : hits.slice(0, WIDE);
-      grid.replaceChildren(few.length ? table(few.map((key) => ({ key, num: page.rows.some((r) => typeof r[key] === "number") })), page.rows, { label: `Rows of ${name}` }) : h("p", null, "No column matches."),
+      grid.replaceChildren(few.length ? table(few.map((key) => ({ key, num: page.rows.some((r) => typeof r[key] === "number") })), page.rows, { label: `Rows of ${name}`, order, sorting }) : h("p", null, "No column matches."),
         ...(few.length < hits.length ? [h("p", null, h("small", null, `The first ${WIDE} of ${plural(hits.length, "column")}. `), button("Show all", () => { all = true; draw(); }, "text"))] : []));
     };
-    draw();
-    holder.replaceChildren(...[which, section(`Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}`, [
+    const show = () => holder.replaceChildren(...[which, section(`Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}${order.key ? `, by ${order.key}, ${order.down ? "highest" : "lowest"} first` : ""}`, [
       page.columns.length > 12 && find,
       button("Previous", () => open(Math.max(0, offset - many)), "", { disabled: offset === 0 }), button("Next", () => open(offset + many), "", { disabled: offset + many >= page.total }),
     ], page.note && h("p", null, h("small", null, page.note)), grid)].filter(Boolean));
+    steady(holder, () => {
+      draw();
+      show();
+    });
   }
-  await open(0);
-  return holder;
+  const { offset = 0 } = turned.get(place) ?? {};
+  try {
+    await open(offset);
+  } catch (error) {
+    if (!order.key) throw error;
+    await open(0, {}); // the column it was sorted by is gone
+  }
+  return [holder, said];
 }
 
 // ---- its columns
@@ -153,7 +203,8 @@ const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "G
 /** Without anything to predict, a role only says what to leave out when rows are compared. */
 const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used" };
 const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with the target", missing: "Not in the rows to score", "new values": "New values", empty: "Empty", constant: "Never changes", "repeated id": "Repeated identifier", identifier: "Almost all different" };
-const SHOWN = 300, QUICK = 2_000_000;
+const SHOWN = 300;
+export const QUICK = 2_000_000; // larger tables are only measured and looked through when somebody asks
 // Profiles take time on large tables, so one is kept per table state while the page is open.
 const profiles = new Map(), measuring = new Map(), recounted = new Set();
 /** What somebody changed in the list of columns and did not save yet, how it is sorted and what was searched, per table. */
@@ -216,7 +267,7 @@ function columnsView(app, name, info, measured, tabs) {
   const words = !model ? ROW_WORDS : app.view.task === "forecasting" ? SERIES_WORDS : ROLE_WORDS;
   const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : model ? "Input (automatic)" : namesRows(c.column) ? "Not used (names the rows)" : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
-  const typeOptions = Object.keys(app.info.types).map((k) => [k, k.replaceAll("_", " ")]);
+  const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
 
   const draw = () => steady(grid, drawAll);
   /** One column was changed: only its line is drawn anew, so nothing else moves. */
