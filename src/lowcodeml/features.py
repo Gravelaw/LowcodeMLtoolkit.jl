@@ -11,6 +11,7 @@ from .portable import FOLD, ROW, PipelineError
 from .project import Store
 
 MAX_SHOWN = 15  # labels and words per column
+SAMPLE = 20_000  # rows behind the pictures of groups and unusual rows
 
 
 def preview(
@@ -87,6 +88,8 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
         "words": [],
         "products": [],
         "components": [],
+        "groups": None,
+        "unusual": None,
         "matrix_columns": len(core.prep_names(state)),
     }
     chosen = any("gain" in s for s in state) or any(s["kind"] == "dropped" for s in state)
@@ -106,6 +109,12 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
                     "weights": [{"column": c, "weight": w} for c, w in weights],
                 }
             )
+            continue
+        if kind == "group":
+            out["groups"] = _row_groups(df, s, truth, folds)
+            continue
+        if kind == "unusual":
+            out["unusual"] = _unusual_rows(df, s, truth)
             continue
         row = {"column": name, "kept": kind not in ("dropped", "empty"), "did": _words_for(s, spec)}
         if chosen:
@@ -128,6 +137,59 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
             )
     out["numbers"].sort(key=lambda n: -abs(n["skew_before"]))
     return out
+
+
+def _row_groups(df: pl.DataFrame, s: dict, truth: np.ndarray | None, folds: list[list[dict]] | None) -> dict:
+    """The groups that became an input: size, average outcome, what sets each apart, and whether they last."""
+    rows = core.some_rows(df.height, SAMPLE, 0)
+    sample, truth = df[rows], None if truth is None else truth[rows]
+
+    def numbers(entry: dict) -> np.ndarray:
+        x = core.apply_prep(sample, entry["inner"])[0]
+        return core.group_numbers(core.predict_patterns(entry["model"], x))
+
+    x, own = core.apply_prep(sample, s["inner"])[0], numbers(s)
+    names, spread = core.prep_names(s["inner"]), x.std(axis=0)
+    away = (np.array(s["model"]["centers"]) - x.mean(axis=0)) / np.where(spread > 0, spread, 1.0)
+    shown = np.argsort(-np.abs(away).max(axis=0), kind="stable")[:MAX_SHOWN]
+    groups = []
+    for i, share in enumerate(s["sizes"]):
+        here = own == i + 1
+        average = float(truth[here].mean()) if truth is not None and here.any() else None
+        groups.append({"group": f"group {i + 1}", "share": share, "average": average})
+    out = {
+        "groups": groups,
+        "columns": [names[j] for j in shown],
+        "away": away[:, shown].tolist(),
+        "parts": _by_share(s),
+        "stability": None,
+    }
+    if folds:
+        from sklearn.metrics import adjusted_rand_score
+
+        others = [e for f in folds for e in f if e["kind"] == "group"]
+        if others:
+            out["stability"] = float(np.mean([adjusted_rand_score(own, numbers(e)) for e in others]))
+    return out
+
+
+def _unusual_rows(df: pl.DataFrame, s: dict, truth: np.ndarray | None) -> dict:
+    """The score that became an input, in ten equal parts from the most ordinary to the most unusual rows."""
+    rows = core.some_rows(df.height, SAMPLE, 0)
+    score = core.predict_patterns(s["model"], core.apply_prep(df[rows], s["inner"])[0])
+    parts = []
+    for part in np.array_split(np.argsort(score, kind="stable"), 10):
+        if len(part):
+            average = None if truth is None else float(truth[rows][part].mean())
+            parts.append(
+                {"from": float(score[part].min()), "to": float(score[part].max()), "average": average}
+            )
+    return {"histogram": _histogram(score), "tenths": parts, "parts": _by_share(s)}
+
+
+def _by_share(s: dict) -> list[dict]:
+    pairs = sorted(zip(s["of"], s["parts"], strict=True), key=lambda p: -p[1])
+    return [{"column": c, "share": v} for c, v in pairs]
 
 
 def _steady(folds: list[list[dict]] | None, name: str, kind: str | None) -> dict:

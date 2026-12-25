@@ -708,7 +708,8 @@ def _by_feature(fitted: dict, values: np.ndarray) -> np.ndarray:
     """Values per matrix column, added up per input column along the last axis.
 
     An input can become several matrix columns. A product or a component is made from several inputs, so its
-    value is shared: equally for a product, by squared weight (these add up to 1) for a component.
+    value is shared: equally for a product, by squared weight (these add up to 1) for a component, and for a
+    group of rows by how much each input sets the groups apart.
     """
     features = fitted["spec"]["features"]
     out, place = np.zeros((*values.shape[:-1], len(features))), 0
@@ -719,7 +720,7 @@ def _by_feature(fitted: dict, values: np.ndarray) -> np.ndarray:
         if state["kind"] == "component":
             shares = np.array(state["weights"]) ** 2
         else:
-            shares = np.ones(len(state.get("of", [None])))
+            shares = np.array(state.get("parts") or np.ones(len(state.get("of", [None]))))
         for name, share in zip(state.get("of", [state["name"]]), shares / shares.sum(), strict=True):
             out[..., features.index(name)] += total * share
     return out

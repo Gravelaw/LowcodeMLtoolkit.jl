@@ -2,7 +2,7 @@
 import { button, checkbox, checks, closer, copyTable, dialog, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
-import { prepForm, prepResult } from "./prep.js";
+import { prepForm, prepResult, prepTries } from "./prep.js";
 
 const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "f1", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro"]);
 const METRIC = {
@@ -135,15 +135,17 @@ function trainForm(app, now, info, old) {
       shown.replaceWith(problem(error));
     }
   });
+  const tries = prepTries(app.info.prep.standard, triedPreps(old));
   return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}.`), form("Train", async (say) => {
+    const chosen = prep.read(), asked = read(), grid = { ...asked.grid, ...(model.value === "baseline" ? {} : tries.grid(chosen)) };
     const run = await app.run("train", {
-      model: model.value, ...read(), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
-      prep: prep.read(),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      prep: chosen,
       ...(several ? {} : task === "classification" ? { threshold: threshold.value === "best_f1" ? "best_f1" : 0.5 } : { log_target: logTarget.checked }),
     }, `Train ${app.info.models[model.value].label}`, { say, at: app.address("model") });
     if (run) app.go("model", { run: run.id, reuse: 1 }); // the form keeps these settings, so one can be changed at a time
   }, field("Model", model), holder, field("Choose by", metric), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
-  prep.node,
+  prep.node, tries.node,
   fold("More", field("Name of this run", name), several ? null : task === "classification" ? field("Yes or no", threshold) : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)))];
 }
 
@@ -243,17 +245,29 @@ function detail(app, run) {
     run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from")))),
     run.preparation && fold("How the columns were prepared", prepResult(run.preparation, run.spec.target, keepPrep(app, run.table, `${run.label}, run ${run.id}`, "All rows the final model learned from"))),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, why.coefficients[0]?.class != null && { key: "class", label: "Class" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients), h("small", null, why.coefficients[0]?.class != null && "Compared with the average of all classes. ", why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
-    run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([{ key: "trial", label: "#", num: true }, ...triedKeys(run.trials).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), { key: "mean", label: metricName(run.metric), num: true, sort: true }, { key: "sd", label: "±", num: true }], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
+    run.trials.length > 1 && fold(`${run.trials.length} settings tried`, trialResult(run, keep)),
     fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
 }
 
 /** Columns with a value of their own in almost every row. Scores by such a column would be scores of single rows. */
 const tellsApart = ({ roles, types }, c) => roles[c] === "id" || (!roles[c] && (namesRows(c) || types[c] === "text"));
 
-/** The settings worth a column: all of them when there are few, otherwise those that differ. */
-function triedKeys(trials) {
-  const keys = Object.keys(trials[0].params);
-  return keys.length <= 8 ? keys : keys.filter((k) => new Set(trials.map((t) => String(t.params[k]))).size > 1);
+/** Settings of a trial by name. The ones of the preparation have "prep." in front, as on the command line. */
+const settingsOf = (t) => ({ ...t.params, ...Object.fromEntries(Object.entries(t.prep ?? {}).map(([k, v]) => [`prep.${k}`, v])) });
+/** The values of each preparation setting that a run tried. */
+function triedPreps(run) {
+  const out = {};
+  for (const t of run?.trials ?? []) for (const [k, v] of Object.entries(t.prep ?? {})) (out[k] ??= []).push(v);
+  return out;
+}
+
+/** Every trial in a table, and which value of each setting did well. */
+function trialResult(run, keep) {
+  const rows = run.trials.map((t) => ({ ...settingsOf(t), trial: t.trial, mean: t.mean, sd: t.sd })), keys = Object.keys(settingsOf(run.trials[0])), name = metricName(run.metric);
+  const differ = keys.filter((k) => new Set(rows.map((r) => String(r[k]))).size > 1), title = "Score by setting", words = (v) => (v === true ? "yes" : v === false ? "no" : String(v));
+  const lanes = differ.flatMap((k) => [...new Map(rows.map((r) => [String(r[k]), r[k]])).values()].map((v) => ({ label: `${k.replace("prep.", "")} = ${words(v)}`, points: rows.filter((r) => String(r[k]) === String(v)).map((r) => ({ x: r.mean, tone: r.trial === run.best_trial ? "--c2" : "--c1", tip: `Trial ${r.trial}: ${num(r.mean)} ± ${num(r.sd)}\n${differ.map((d) => `${d.replace("prep.", "")} = ${words(r[d])}`).join("\n")}` })) })));
+  return h("div", { class: "form" }, lanes.length > 0 && lanes.length <= 40 && chart({ title, keep: keep(title, `${plural(rows.length, "trial")} on the same folds.`), legend: legendOf([["A trial", "--c1"], ["The best trial", "--c2"]]), svg: swarm(title, lanes, name, { zero: false }), data: { columns: [{ key: "trial", label: "#", num: true }, ...differ.map((key) => ({ key })), { key: "mean", label: name, num: true }], rows }, note: `Each line holds every trial with that value. ${HIGHER.has(run.metric) ? "Further right" : "Further left"} is better. When two lines look alike, the setting matters little. Between folds the best trial varies by ±${num(rows.find((r) => r.trial === run.best_trial)?.sd)}, so smaller gaps can be luck.` }),
+    table([{ key: "trial", label: "#", num: true }, ...(keys.length <= 8 ? keys : differ).map((key) => ({ key, num: true, sort: true, render: (t) => words(t[key]) })), { key: "mean", label: name, num: true, sort: true }, { key: "sd", label: "±", num: true }], rows, { picked: (t) => t.trial === run.best_trial }));
 }
 
 /** How much each model counts in a stack, and whether the stack beats its own models. */

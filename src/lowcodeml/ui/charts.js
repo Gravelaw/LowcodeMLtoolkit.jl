@@ -368,13 +368,13 @@ export function heatmap(title, { rows, columns, values, row_tree: rowTree, colum
 }
 
 /** One line of dots per column, a dot per row of data. lanes: [{label, points: [{x, tone, tip}]}] */
-export function swarm(title, lanes, label) {
+export function swarm(title, lanes, label, { zero = true } = {}) {
   const step = 32, height = lanes.length * step + 46, left = 16 + Math.max(...lanes.map((l) => Math.min(l.label.length, 24))) * 6.8;
-  const [low, high] = padded([0, ...lanes.flatMap((l) => l.points.map((p) => p.x))]);
+  const [low, high] = padded([...(zero ? [0] : []), ...lanes.flatMap((l) => l.points.map((p) => p.x))]);
   const x = scale(low, high, left, W - 12);
   return drawing(height, title,
     ticks(low, high, 5).map((t) => [s("path", { class: "grid", d: `M${x(t)},0V${height - 42}` }), s("text", { x: x(t), y: height - 26, "text-anchor": "middle" }, short(t))]),
-    s("path", { class: "axis", d: `M${x(0)},0V${height - 42}` }),
+    zero && s("path", { class: "axis", d: `M${x(0)},0V${height - 42}` }),
     lanes.map((lane, i) => {
       const middle = i * step + step / 2, stacks = new Map();
       for (const p of lane.points) {

@@ -343,6 +343,15 @@ def saved_prep(store: Store, table: str, chosen: list[str]) -> dict:
     return {**prep, "columns": own} if own else {k: v for k, v in prep.items() if k != "columns"}
 
 
+def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:
+    """The settings of the model, and those of the preparation, which are written as `prep.name`."""
+    grid = grid or {}
+    prep = {k.removeprefix("prep."): v for k, v in grid.items() if k.startswith("prep.")}
+    if "columns" in prep:
+        raise PipelineError("Settings for single columns cannot be tried in a grid.", "usage")
+    return {k: v for k, v in grid.items() if not k.startswith("prep.")} or None, prep
+
+
 def prep_settings(prep: dict | str | None) -> dict:
     if prep == "auto":
         return dict(core.AUTO_PREP)
@@ -433,7 +442,8 @@ def train(
     """Cross-validate one setting, or every combination in `grid`, then refit the best on all development rows.
 
     `threshold` is a number, or "best_f1" to choose it from out-of-fold predictions. `prep` holds preparation
-    settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide.
+    settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide. The grid can try them
+    too, as in `{"C": [0.1, 1], "prep.groups": [0, 4]}`.
     """
     from . import insight  # it reads runs, so it imports this module
 
@@ -449,6 +459,7 @@ def train(
     multiclass = core.is_multiclass(split)
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
         raise PipelineError("seed must be a whole number from 0 to 4,294,967,295.")
+    grid, prep_grid = split_grid(grid)
     trials_params = _combinations({**(params or {})}, grid)
     if model == "stack" and "models" in (grid or {}):
         trials_params = _own_settings(trials_params)
@@ -461,7 +472,7 @@ def train(
     else:
         cores = threads
     if split["settings"]["strategy"] == "horizon":
-        if features or prep or threshold != 0.5:
+        if features or prep or prep_grid or threshold != 0.5:
             raise PipelineError(
                 "Forecasts learn from past values and the calendar. Inputs, preparation and a threshold do not apply."
             )
@@ -483,6 +494,13 @@ def train(
     if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
         notes.append(f"Used the preparation saved for '{split['table']}'.")
     prep = core.check_prep(prep_settings(prep), chosen)
+    if prep_grid and model == "baseline":
+        raise PipelineError("The average uses no columns, so there is no preparation to try.")
+    preps = [core.check_prep(one, chosen) for one in _combinations(prep, prep_grid)]
+    if len(preps) * len(trials_params) > MAX_TRIALS:
+        raise PipelineError(
+            f"The grid has {len(preps) * len(trials_params)} combinations; the limit is {MAX_TRIALS}."
+        )
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")
     inputs, steps = scoring_plan(
@@ -514,11 +532,17 @@ def train(
     wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *moment, *chosen])
     rows = tables.split_file(store, split["id"], "dev")
     df = pl.read_parquet(rows, columns=list(wanted), glob=False)
-    k, total = split["settings"]["folds"], len(trials_params)
+    k, total = split["settings"]["folds"], len(trials_params) * len(preps)
 
     with PeakMemory() as memory:
-        trials, best, learned = [], None, {}  # the preparation does not depend on the settings of a trial
-        specs = [{**spec, "params": core.check_model(model, task, one)} for one in trials_params]
+        # The preparation of a fold does not depend on the settings of the model, so trials with the same one share
+        # it. They stand next to each other.
+        trials, best, learned = [], None, {folds.prep_key(p): {} for p in preps}
+        specs = [
+            {**spec, "prep": p, "params": core.check_model(model, task, one)}
+            for p in preps
+            for one in trials_params
+        ]
         took: list[float] = []
         results = folds.run_folds(rows, df, specs, k, cores, learned, took)
         with contextlib.closing(results):  # ends the workers, also when a fold fails
@@ -537,7 +561,7 @@ def train(
 
                 members = _Members(df, trial_spec)
                 scores, oof, actual, last = core.cross_validate(
-                    df, trial_spec, on_fold, learned, members.add, results
+                    df, trial_spec, on_fold, learned[folds.prep_key(trial_spec["prep"])], members.add, results
                 )
                 summary = core.summarize(scores)
                 if metric not in summary:
@@ -548,6 +572,7 @@ def train(
                     {
                         "trial": number + 1,
                         "params": trial_spec["params"],
+                        "prep": {name: trial_spec["prep"][name] for name in prep_grid},
                         "mean": summary[metric]["mean"],
                         "sd": summary[metric]["sd"],
                         "seconds": round(sum(took[number * k :]), 3),
@@ -583,7 +608,9 @@ def train(
         fitted = core.fit_pipeline(df, spec)
         parts = core.members_of(fitted)
         preparation = (
-            None if model == "baseline" or parts else features_used(df, fitted, list(learned.values()))
+            None
+            if model == "baseline" or parts
+            else features_used(df, fitted, list(learned[folds.prep_key(spec["prep"])].values()))
         )
     if spec["steps"]:
         progress("Checking that raw rows can be scored", None)
