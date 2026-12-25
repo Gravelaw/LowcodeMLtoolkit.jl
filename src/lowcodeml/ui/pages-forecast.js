@@ -1,5 +1,5 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
-import { button, checkbox, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, picks, plural, rowsGone, section, select, table, tick, when } from "./core.js";
+import { button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, plural, rowsGone, section, select, table, tick, when } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { exportRun, register, scoreTest } from "./pages-model.js";
 import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
@@ -71,7 +71,7 @@ export function forecastTrainForm(app, now, old) {
     metric.say();
     holder.replaceChildren(...(rows.length ? [h("div", { class: "two" }, rows.map(([p, box]) => fields[p])), LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination.")].filter(Boolean) : []));
   };
-  const first = all[spec?.model] ? spec.model : "ets", model = picks("Model", "model", Object.entries(all).map((m) => modelPick(m, WHY)), first, show), { settings } = now;
+  const first = all[spec?.model] ? spec.model : "ets", model = choice("Model", Object.entries(all).map((m) => modelPick(m, WHY)), first, show), { settings } = now;
   show(first);
   return [h("h2", null, "New forecast"), old && h("small", null, `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),

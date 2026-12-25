@@ -25,6 +25,8 @@ Left out on purpose: lists that ask for surprise and delight (Android, Mapbox). 
 | Progressive disclosure | Settings with good usual values are folded. They open by themselves when they were changed | `fold` |
 | Require no prior knowledge | Plain words lead, the technical name is below for those who look it up. An empty value is a "blank" everywhere | `SETTINGS` in `pages-model.js` |
 | Highlight, don't determine, with colour | Gold is for the target, blanks and test rows. Better and worse are words too | `style.css` |
+| Visibility | The panel at the left stays in sight while the answer moves. Its button is always on the screen, also with every setting open. What concerns the whole page, such as the table, is at the top right | `split` in `core.js`, `--below` in `style.css` |
+| Users set their own workspace | Every pane folds and stays folded: the menu, the left panel, its steps and the parts of an answer. Folding is never needed to reach the main button | `split`, `step` and `section` in `core.js` bring it along; a folded step says what was chosen (third argument of `step`) |
 | Conserve attention | Buttons of a chart are quiet until the reader turns to it | `charts.css` |
-| Smart organization reduces cognitive load | Nobody scrolls through 295 names. A long list has a search, many columns have the column picker | `select` in `core.js`, `columnPicker` in `columns.js` |
+| Smart organization reduces cognitive load | Nobody scrolls through 295 names. A long list has a search, many columns have the column picker. A choice in the left panel shows what is chosen and opens the rest as cards; `picks` is for a few cards in a dialog | `select` and `choice` in `core.js`, `columnPicker` in `columns.js` |
 | Great design is invisible | Movement is short, only shows where something came from, and is off for people who ask their computer for less movement | the end of `style.css` |

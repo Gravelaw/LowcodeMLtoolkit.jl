@@ -54,6 +54,12 @@ def workbench(tmp_path):
     process.wait(10)
 
 
+def take(page, legend, name):
+    """Open the choice in the left panel and take one of its cards."""
+    page.get_by_role("button", name=re.compile(f"^{legend}: ")).click()
+    page.get_by_role("group", name=legend, exact=True).get_by_role("button", name=name).first.click()
+
+
 def test_from_a_file_to_a_tested_model(page, workbench, csv):
     problems = []
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
@@ -83,13 +89,13 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     expect(page.locator(".savebar")).to_have_count(0)
 
     go("Explore")
-    page.get_by_label("Is a difference real?").check()
+    take(page, "Question", "Is a difference real?")
     field("Number").select_option("income")
     click("Test")
     expect(page.locator(".lead")).to_contain_text("left = no averages")
     click("Add to report")
 
-    page.get_by_label("Summarize and chart").check()
+    take(page, "Question", "Summarize and chart")
     field("Show").select_option("together")
     expect(page.get_by_role("figure", name="Columns that move together")).to_contain_text("income")
     field("Look for").select_option("strength")
@@ -270,7 +276,7 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="demo").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    page.get_by_role("radio", name="Neural network").check()
+    take(page, "Model", "Neural network")
     page.get_by_text("Settings of this model", exact=True).click()
     field("Units per layer").fill("8")
     field("Rounds, at most").fill("20")
@@ -278,7 +284,7 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
     expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
 
-    page.get_by_role("radio", name="Stack of several models").check()
+    take(page, "Model", "Stack of several models")
     page.get_by_label("Gradient-boosted trees (LightGBM)", exact=True).uncheck()
     page.get_by_label("Support vector machine", exact=True).check()
     page.get_by_text("Settings: Random forest", exact=True).click()
@@ -317,7 +323,7 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     page.goto(workbench)
     page.get_by_role("link", name="p", exact=True).first.click()
     go("Explore")
-    page.get_by_label("Is there a trend or a season?").check()
+    take(page, "Question", "Is there a trend or a season?")
     expect(page.locator(".lead")).to_contain_text("highest at April")
     expect(page.get_by_role("figure", name="How sales goes with its own past")).to_be_visible()
     page.get_by_label("Series", exact=True).last.select_option("Oslo")
@@ -357,7 +363,7 @@ def test_a_pattern_in_bursts_offers_a_longer_period(page, workbench, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="p", exact=True).first.click()
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
-    page.get_by_label("Is there a trend or a season?").check()
+    take(page, "Question", "Is there a trend or a season?")
     expect(page.get_by_text("each period is one week here")).to_be_visible()
     period = page.locator('label.field:has(> span:text-is("One period is")) > select')
     period.select_option("15 minutes")
@@ -431,7 +437,7 @@ def test_preparations_are_tried_and_groups_become_inputs(page, workbench, tmp_pa
     page.goto(workbench)
     page.get_by_role("link", name="shop").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    page.get_by_role("radio", name="Logistic regression").check()
+    take(page, "Model", "Logistic regression")
     page.get_by_text("Preparation", exact=True).click()
     page.get_by_label("Tell the model how unusual").check()
     page.get_by_text("Try other preparations too").click()
@@ -499,7 +505,7 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="shop").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
-    page.get_by_label("Which rows are alike?").check()
+    take(page, "Question", "Which rows are alike?")
     page.get_by_role("button", name="Find groups").click()
     expect(page.get_by_role("figure", name="Map of the rows")).to_be_visible(timeout=60_000)
     expect(page.get_by_role("figure", name="How many groups?")).to_be_visible()
@@ -509,7 +515,7 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     profile.locator("xpath=..").get_by_role("button", name="Add to report").click()
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
 
-    page.get_by_label("Which rows are unusual?").check()
+    take(page, "Question", "Which rows are unusual?")
     page.get_by_role("button", name="Find unusual rows").click()
     expect(page.get_by_role("figure", name="Spread of the scores")).to_be_visible(timeout=60_000)
     page.get_by_role("button", name="Why is id 7 unusual?").click()
@@ -831,7 +837,7 @@ def test_a_combination_is_tried_on_rows_that_the_user_chooses(page, workbench, t
     expect(page.get_by_text("players has no Nobody in name.")).to_be_visible()
     expect(preview.locator("tbody tr")).to_have_count(2)
     page.get_by_role("radio", name="Leave them out").check()  # the sample stays when the combination changes
-    expect(page.get_by_text("This makes a new table with all 300 rows, not only the sample.")).to_be_visible()
+    expect(page.get_by_text("All 300 rows, not only the sample.")).to_be_visible()
     expect(preview.locator("tbody tr")).to_have_count(2)
     page.get_by_role("button", name="Save as a new table").click()
     expect(page.get_by_role("link", name="Change the combination")).to_be_visible()
@@ -1130,14 +1136,14 @@ def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
     expect(page.get_by_role("link", name="keep").first).to_be_visible()
     page.goto(f"{base}#/keep/model")
 
-    page.get_by_role("radio", name="Random forest").check()
+    take(page, "Model", "Random forest")
     page.get_by_text("Settings of this model", exact=True).click()
     field("Trees").fill("37")
     page.get_by_text("Preparation", exact=True).click()
     field("Extreme numbers").select_option("iqr")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
-    expect(page.get_by_role("radio", name="Random forest")).to_be_checked()
+    expect(page.get_by_role("button", name="Model: Random forest")).to_be_visible()
     expect(field("Trees")).to_have_value("37")
     expect(field("Extreme numbers")).to_have_value("iqr")
     scores_by = page.get_by_label("Column", exact=True).first
@@ -1231,7 +1237,7 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="homes").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    page.get_by_role("radio", name="Gradient-boosted trees").first.check()
+    take(page, "Model", "Gradient-boosted trees")
     page.get_by_text("Settings of this model", exact=True).click()
     field("Trees").fill("10")
     field("Leaves per tree").fill("2, 3, 4, 8, 16")
@@ -1288,6 +1294,110 @@ def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv)
     assert not problems
 
 
+def test_the_button_of_the_left_panel_is_always_in_reach(page, workbench, csv, tmp_path):
+    """On a laptop, with long settings open, on a phone, and with a message about what is missing."""
+    p = lc.create(tmp_path / "projects" / "reach", task="classification")
+    p.add(csv)
+    p.roles("people", left="target", id="id")
+    p.split("people", folds=3)
+    p.train("logistic")
+    base = workbench.split("#")[0]
+    page.goto(workbench)
+    expect(page.get_by_role("link", name="reach").first).to_be_visible()
+    go = page.locator(".panel form > .go .main")
+
+    for width, height in ((1366, 650), (1920, 950), (390, 800)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto(f"{base}#/reach/explore?q=change")
+        page.locator(".panel summary", has_text="Other periods").wait_for()
+        page.locator(".panel details").evaluate_all("(all) => all.forEach((d) => (d.open = true))")
+        expect(go).to_be_in_viewport(ratio=1)
+        page.goto(f"{base}#/reach/model")
+        expect(page.get_by_role("button", name=re.compile("^Model: "))).to_be_visible()
+        expect(go).to_be_in_viewport(ratio=1)
+
+    # The panel stays beside a long answer, and a message comes into sight.
+    page.set_viewport_size({"width": 1366, "height": 650})
+    page.goto(f"{base}#/reach/model?run=0001")
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    page.evaluate("scrollTo(0, 1500)")
+    expect(go).to_be_in_viewport(ratio=1)
+    page.goto(f"{base}#/reach/explore?q=change")
+    page.locator(".panel").get_by_role("button", name="None", exact=True).click()
+    go.click()
+    expect(page.locator(".panel .notice.bad")).to_be_in_viewport(ratio=0.9)
+
+    # The keyboard opens the questions at the chosen one, moves between them and closes them again.
+    question = page.get_by_role("button", name="Question: Why did a number change?")
+    question.press("Enter")
+    cards = page.get_by_role("group", name="Question", exact=True).get_by_role("button")
+    expect(cards.nth(4)).to_be_focused()
+    page.keyboard.press("ArrowUp")
+    expect(cards.nth(2)).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(question).to_be_focused()
+    question.press("Enter")
+    page.keyboard.press("Home")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("button", name="Question: Summarize and chart")).to_be_visible()
+
+
+def test_panes_fold_and_stay_folded(page, workbench, csv, tmp_path):
+    """The menu, the left panel, a step and a part of the answer: by mouse and keys, also after opening the app again."""
+    p = lc.create(tmp_path / "projects" / "panes")
+    p.add(csv)
+    p.add(csv, name="people_again")
+    base = workbench.split("#")[0]
+    page.set_viewport_size({"width": 1366, "height": 650})
+    page.goto(workbench)
+    expect(page.get_by_role("link", name="panes").first).to_be_visible()
+
+    # Combining tables: saving is in reach from the start, and finished steps fold to a line that says what was chosen.
+    page.goto(f"{base}#/panes/data?view=combine")
+    save = page.get_by_role("button", name="Save as a new table")
+    expect(save).to_be_in_viewport(ratio=1)
+    page.get_by_role("button", name="Fold Which tables?").press("Enter")
+    expect(page.get_by_label("Start from")).to_be_hidden()
+    expect(page.get_by_text("people with people_again", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Fold How the tables belong together").click()
+    expect(page.get_by_text("Drag from a column")).to_be_hidden()
+    page.get_by_role("button", name="The result", exact=True).click()
+    expect(page.get_by_role("region", name="Preview of the result")).to_be_in_viewport()
+    expect(save).to_be_in_viewport(ratio=1)
+
+    # The folded menu keeps its pages, and the tables open from an icon.
+    page.keyboard.press("Control+b")
+    expect(page.get_by_role("button", name="Open the menu")).to_be_visible()
+    assert page.locator("#top").evaluate("(n) => n.offsetWidth") < 80
+    page.get_by_role("button", name="Fold the settings").click()
+    expect(save).to_be_hidden()
+    page.reload()
+    page.get_by_role("button", name="Open the settings").click()
+    expect(page.get_by_role("button", name="Open Which tables?")).to_be_visible()
+    page.get_by_role("button", name="Tables", exact=True).click()
+    page.get_by_role("link", name="people_again").click()
+    expect(page.get_by_role("heading", name="people_again", level=1)).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+
+    # A new answer is never hidden by what was folded before.
+    page.goto(f"{base}#/panes/explore?table=people&q=groups")
+    go = page.get_by_role("button", name="Test", exact=True)
+    go.click()
+    lead = page.locator(".says .lead").first
+    expect(lead).to_be_visible()
+    page.locator(".says .folder").first.click()
+    expect(lead).to_be_hidden()
+    go.click()
+    expect(lead).to_be_visible()
+    page.get_by_role("button", name="Open the menu").click()
+    expect(page.get_by_role("navigation", name="Tables")).to_be_visible()
+
+    # On a phone the panel is above the answer, so it always shows.
+    page.get_by_role("button", name="Fold the settings").click()
+    page.set_viewport_size({"width": 390, "height": 800})
+    expect(go).to_be_visible()
+
+
 def test_what_was_typed_stays_and_nothing_jumps(page, workbench, tmp_path):
     """Unsaved changes, settings, answers and the place on the page survive looking elsewhere and a lost connection."""
     rng = np.random.default_rng(5)
@@ -1341,7 +1451,7 @@ def test_what_was_typed_stays_and_nothing_jumps(page, workbench, tmp_path):
 
     # The settings of a new run stay while runs are compared, and going back returns to the same place.
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    page.get_by_role("radio", name="Random forest").check()
+    take(page, "Model", "Random forest")
     page.get_by_text("Settings of this model", exact=True).click()
     trees = page.locator('label.field:has(> span:text-is("Trees")) > input')
     trees.fill("41")
@@ -1523,7 +1633,7 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
         page.get_by_role("navigation").get_by_role("link", name=name).click()
 
     goto("numbers", "Model")
-    page.get_by_role("radio", name=re.compile("LightGBM")).check()
+    take(page, "Model", "LightGBM")
     expect(page.get_by_label("Level (0.9: 9 in 10 stay below)")).to_be_hidden()
     choose("Choose by", "quantile_90")
     page.get_by_role("button", name="Use it").click()
@@ -1533,7 +1643,7 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
     expect(level).to_contain_text("Aim: 90%", timeout=60_000)
 
     goto("forecasts", "Model")
-    page.get_by_role("radio", name=re.compile("LightGBM")).check()
+    take(page, "Model", "LightGBM")
     choose("Choose by", "quantile_90")
     page.get_by_role("button", name="Use it").click()
     page.get_by_role("button", name="Train", exact=True).click()
@@ -1553,7 +1663,7 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
     assert made["classes"]["gold"] == 9 and made["pairs"] == {"gold": {"silver": 2}}
 
     goto("alike", "Explore")
-    page.get_by_label("Which rows are alike?").check()
+    take(page, "Question", "Which rows are alike?")
     choose("Clearest by", "davies_bouldin")
     page.get_by_role("button", name="Find groups").click()
     figure = page.get_by_role("figure", name="How many groups?")

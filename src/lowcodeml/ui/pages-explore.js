@@ -1,6 +1,7 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { button, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, namesRows, notice, num, pText, pct, picks, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
+import { button, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, namesRows, notice, num, pText, pct, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
 import { columnPicker } from "./columns.js";
+import { icon } from "./icons.js";
 import { cleanDialog } from "./pages-clean.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, chart, heatmap, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
@@ -9,14 +10,14 @@ import { patternForm } from "./pages-patterns.js";
 const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
 const DATES = new Set(["date", "date_dmy", "date_mdy", "datetime"]);
 const QUESTIONS = {
-  chart: ["Summarize and chart", chartForm],
-  pattern: ["Is there a trend or a season?", trendForm],
-  groups: ["Is a difference real?", groupsForm],
-  relate: ["Do two things go together?", relateForm],
-  change: ["Why did a number change?", changeForm],
-  regression: ["What goes with an outcome, all else equal?", regressionForm],
-  alike: ["Which rows are alike?", (context) => patternForm(context, "clustering")],
-  unusual: ["Which rows are unusual?", (context) => patternForm(context, "anomaly")],
+  chart: ["Summarize and chart", chartForm, "Totals, averages and counts, or two numbers against each other."],
+  pattern: ["Is there a trend or a season?", trendForm, "What a number does over time, and what repeats."],
+  groups: ["Is a difference real?", groupsForm, "Tests whether groups differ, or whether it may be chance."],
+  relate: ["Do two things go together?", relateForm, "Tests whether two columns are linked."],
+  change: ["Why did a number change?", changeForm, "Which parts moved a total or an average between two periods."],
+  regression: ["What goes with an outcome, all else equal?", regressionForm, "What each factor does while the others stay the same."],
+  alike: ["Which rows are alike?", (context) => patternForm(context, "clustering"), "Puts rows that resemble each other into groups."],
+  unusual: ["Which rows are unusual?", (context) => patternForm(context, "anomaly"), "Finds rows that differ from the rest, and says in what."],
 };
 
 export async function explorePage(app) {
@@ -24,10 +25,10 @@ export async function explorePage(app) {
   if (!names.length) return { ...page, body: empty("Nothing to explore yet", h("p", null, h("a", { href: app.address("data") }, "Add a data file"), " first. Then you can chart it and test it here.")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const q = QUESTIONS[app.query.q] ? app.query.q : "chart";
-  const questions = Object.entries(QUESTIONS).map(([key, [text]]) => [key, text]);
+  const questions = Object.entries(QUESTIONS).map(([key, [text, , hint]]) => [key, text, hint]);
   const make = () => {
     const holder = h("div", { class: "says" }), log = h("div"), context = { app, name, columns: columnsOf(app.view.tables[name]), holder, log: () => testLog(app, log) };
-    holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns on the left, then press the button. The answer shows up here.")));
+    holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     return { form: QUESTIONS[q][1](context), holder, log };
   };
   // Groups and unusual rows are stored as runs, and the address says which one to show.
@@ -37,11 +38,11 @@ export async function explorePage(app) {
     ...page,
     about: `Ask ${name} a question. The answer comes in plain words, with a chart.`,
     table: name,
-    body: split([
-      names.length > 1 && field("Table", select(names, name, (n) => app.go("explore", { q, table: n }))),
-      picks("Question", "question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, h("hr"), asked,
-      h("hr"), h("p", null, h("small", null, "Blanks, odd values or mixed spellings? "), button("Clean this table…", () => cleanDialog(app, name), "text")),
-    ], [holder, log]),
+    actions: [
+      names.length > 1 && h("label", { class: "beside" }, h("span", null, "Table"), select(names, name, (n) => app.go("explore", { q, table: n }))),
+      button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
+    ],
+    body: split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log]),
   };
 }
 

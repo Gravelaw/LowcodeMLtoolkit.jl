@@ -1,5 +1,5 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
-import { button, checkbox, checks, closer, copyTable, dialog, empty, facts, field, fold, forget, form, get, h, input, jumps, kept, list, modelPick, namesRows, notice, num, pct, picks, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
+import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, facts, field, fold, forget, form, get, h, input, jumps, kept, list, modelPick, namesRows, notice, num, openPanel, pct, plural, problem, range, rowsGone, section, select, split, table, tick, toast, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
@@ -184,7 +184,7 @@ function trainForm(app, now, info, old, done) {
   });
   threshold.addEventListener("change", () => (chosenFor.hidden = threshold.value !== "best"));
   const first = spec && app.info.models[spec.model] ? spec.model : task === "classification" ? "logistic" : "ridge";
-  const model = picks("Model", "model", models.map((m) => modelPick(m, WHY)), first, show);
+  const model = choice("Model", models.map((m) => modelPick(m, WHY)), first, show);
   show(first);
   metric.refresh();
   const prep = prepForm(app.info.prep, spec?.prep ?? info.prep, usable, async () => {
@@ -323,7 +323,7 @@ function detail(app, run) {
   return h("section", null,
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), rows.evaluations.length || !beatsSimple(run) ? "" : "main"), button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run)),
-      h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict"), h("a", { href: app.address("model", { run: run.id, reuse: 1 }) }, "Reuse settings"))),
+      h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict"), h("a", { href: app.address("model", { run: run.id, reuse: 1 }), onclick: openPanel }, "Reuse settings"))),
     rowsGone(run),
     run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)),
     mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}. This is what to expect on new data.`), mine.warning && notice("warn", mine.warning),

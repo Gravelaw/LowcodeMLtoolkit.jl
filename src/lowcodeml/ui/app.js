@@ -134,7 +134,10 @@ async function show(moveFocus = true) {
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
     const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about)), shown.actions && h("div", { class: "acts" }, shown.actions));
     const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
+    // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
+    const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
     moveFocus ? put_() : steady(main, put_);
+    if (asked && main.contains(asked)) asked.closest(".panel").scrollTop = scrolled;
     broken = false;
     titled = `${shown.title} – Ithax-ML`;
     working();
@@ -182,36 +185,49 @@ const menu = (id, label, name, kind, ...body) => [
   h("button", { type: "button", popovertarget: id, "aria-label": name, class: kind }, label),
   h("div", { id, popover: "auto", class: "menu" }, body),
 ];
+/** The menu at the side becomes a narrow line of icons, and the tables open from one of them. */
+function foldMenu() {
+  const { dataset } = document.documentElement, shut = dataset.menu !== "folded";
+  shut ? (dataset.menu = "folded") : delete dataset.menu;
+  localStorage.setItem("menu", shut ? "folded" : "open");
+  const held = document.activeElement?.id === "fold-menu";
+  bar();
+  if (held) document.getElementById("fold-menu").focus();
+}
 const short = (n) => (n < 1e5 ? num(n) : n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
-  const dark = document.documentElement.dataset.theme === "dark", { id, view } = app;
-  const link = (to, text, current, kind) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null }, text);
+  const dark = document.documentElement.dataset.theme === "dark", { id, view } = app, shut = document.documentElement.dataset.menu === "folded";
+  const side = (words) => (shut ? { title: words } : {}); // the names of the icons
+  const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
   const others = app.info.projects.filter((p) => p.id !== id && !p.error).slice(0, 8);
   const names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
   top.dataset.page = app.page ?? "";
   top.replaceChildren(...[
-    h("a", { class: "brand", href: "#/", "aria-label": "Ithax-ML, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "Ithax-ML")),
+    h("div", { class: "first" }, h("a", { class: "brand", href: "#/", "aria-label": "Ithax-ML, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "Ithax-ML")),
+      button(icon("menu"), foldMenu, "side", { id: "fold-menu", "aria-label": shut ? "Open the menu" : "Fold the menu", "aria-expanded": String(!shut), "aria-keyshortcuts": "Control+B", title: `${shut ? "Open" : "Fold"} the menu (Ctrl+B)` })),
     id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), " ▾"], `Project ${id}`, "side",
       link(app.address("project"), "Project settings and log", app.page === "project"),
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
-    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), [icon(key, 19), key === "report" && view.findings ? `${text} (${view.findings})` : text], key === app.page, "side"))
-      : link("#/", [icon("folder", 19), "Projects"], true, "side")),
+    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.address(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text)], key === app.page, "side", side(text)))
+      : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
+    id && shut && h("div", { class: "rail" }, menu("tables", icon("table", 19), "Tables", "side", h("b", null, "Tables"),
+      names.map((n) => link(app.address("data", { table: n }), [n, " ", h("small", null, plural(view.tables[n].rows, "row"))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open)), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
     id && h("nav", { class: "tables", "aria-label": "Tables" }, h("h2", null, "Tables"),
       h("ul", null, names.map((n) => h("li", null, link(app.address("data", { table: n }), [h("span", null, n), h("small", { title: plural(view.tables[n].rows, "row") }, short(view.tables[n].rows))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open, "side"),
         button(icon("bin", 16), () => removeTable(app, n), "", { "aria-label": `Remove the table ${n}`, title: "Remove…" })))),
-      button([icon("plus", 16), "Add data…"], () => addData(app), "side")),
+      button([icon("plus", 16), h("span", null, "Add data…")], () => addData(app), "side", side("Add data…"))),
     h("div", { class: "tail" }, id && [
       h("div", { id: "jobs" }),
-      button([icon("search"), h("span", null, "Search"), h("kbd", { "aria-hidden": "true" }, "Ctrl K")], jump, "side", { "aria-keyshortcuts": "Control+K" }),
-      link(app.address("data", { view: "space" }), [icon("disk"), h("span", null, "Disk space")], app.page === "data" && app.query.view === "space", "side")],
+      button([icon("search"), h("span", null, "Search"), h("kbd", { "aria-hidden": "true" }, "Ctrl K")], jump, "side", { "aria-keyshortcuts": "Control+K", ...side("Search (Ctrl+K)") }),
+      link(app.address("data", { view: "space" }), [icon("disk"), h("span", null, "Disk space")], app.page === "data" && app.query.view === "space", "side", side("Disk space"))],
     button([icon(dark ? "sun" : "moon"), h("span", null, dark ? "Light colours" : "Dark colours")], () => {
       const next = dark ? "light" : "dark";
       document.documentElement.dataset.theme = next;
       localStorage.setItem("theme", next);
       bar();
       top.querySelector(".tail > :last-child").focus();
-    }, "side")),
+    }, "side", side(dark ? "Light colours" : "Dark colours"))),
   ].filter(Boolean));
   const list = top.querySelector(".tables ul"), here = list?.querySelector("[aria-current]")?.parentElement;
   if (list) list.scrollTop = scrolled;
@@ -367,6 +383,10 @@ addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     jump();
+  }
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b" && matchMedia("(width >= 1000px)").matches && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    foldMenu();
   }
 });
 show();
