@@ -7,6 +7,12 @@ const drafts = new Map();
 
 const quoted = (name) => (/^[a-z_][a-z0-9_]*$/i.test(name) ? name : `"${name.replaceAll('"', '""')}"`);
 
+/** Open a query that another page wrote. */
+export function sqlFrom(app, sql) {
+  drafts.set(JSON.stringify([app.id, null]), sql);
+  app.go("data", { view: "sql" });
+}
+
 export function sqlPage(app) {
   const { tables } = app.view, names = Object.keys(tables);
   const from = tables[app.query.from]?.source.inputs ? app.query.from : null;

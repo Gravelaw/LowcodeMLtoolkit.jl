@@ -70,6 +70,7 @@ No requirement has been accepted on the reference machine yet. "Met" therefore m
 | PR-36 AI assistants | An MCP server lets an assistant such as Claude do the work of the workbench in the same projects. Files come from approved folders only. Opening or unlocking the test rows, changing the live model, removing or replacing a table, and deleting files need the user's yes. Long work can be waited for and stopped. | Met | `tests/test_mcp.py` starts the real program and goes from a file to a live model, and tries each risky action with a no, without an answer and in an app without forms. Needs the `mcp` extra. Not offered: stream scoring, the HTTP service, `.lcml` files and charts as pictures. |
 | PR-37 Cleaning without a formula | The Data page finds repeated rows, blanks, stand-ins for "unknown", different spellings and numbers kept as text, and has a form for each common fix. The effect is shown before a fix is saved, and each fix can be removed. The preparation for models is chosen on the same page and kept with the table; it still learns from training rows only. | Met | `tests/test_clean.py`; browser in `tests/test_ui.py`. Tried by the developers only, not yet with a real beginner. |
 | PR-38 Disk space | A project shows its size and the files that no table uses any more: removed or replaced imports, old typed copies, old splits and unfinished files. Each shows its size and what the runs that need it would lose. They are deleted only after a yes, and never while a job runs. Scores, models, predictions and lineage stay. | Met | `tests/test_space.py`; `tests/test_mcp.py`; browser in `tests/test_ui.py`. Runs, models and exports are not offered for deletion. |
+| PR-39 Combine tables | Without SQL, columns of another table are added to a table, or tables are put under each other. The columns to match on are suggested from names and values. Before saving, the user sees how many rows match, are repeated or stay without a match, and the first rows. Several rows for one match can be summarized first. The result remembers its sources and can be updated. | Met | `tests/test_combine.py`; browser in `tests/test_ui.py`; assistants in `tests/test_mcp.py`. Three tables of 7.8 million rows by 12 columns, summarized per player and added to 510 players: shown in 5 s and saved in 3 s. All 23.4 million rows under each other: 9 s. One step at a time, no match by nearest time. |
 
 ## 5. Quality requirements
 
@@ -106,7 +107,7 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 
 ## 7. Not planned
 
-Cloud service, accounts and roles, Kubernetes, a hosted broker, an extension store, a drag-and-drop pipeline canvas, a join editor, rows with several labels at once, custom GPU kernels.
+Cloud service, accounts and roles, Kubernetes, a hosted broker, an extension store, a drag-and-drop pipeline canvas, rows with several labels at once, custom GPU kernels.
 
 Possible later: data larger than memory, export to MLflow, an installer for Windows, a Kafka source.
 
