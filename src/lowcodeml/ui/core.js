@@ -38,7 +38,7 @@ export class ApiError extends Error {
   }
 }
 
-const OFFLINE = { title: "The app is not answering. Check that 'lowcodeml ui' is still running.", code: "offline" };
+const OFFLINE = { title: "The app is not answering. Check that 'ithax-ml ui' is still running.", code: "offline" };
 const signedIn = () => ({ Authorization: `Bearer ${sessionStorage.getItem("token") ?? ""}` });
 async function send(method, path, body) {
   const headers = signedIn();

@@ -1,4 +1,4 @@
-"""Export a run as a small Python project that reproduces it without lowcodeml installed."""
+"""Export a run as a small Python project that reproduces it without Ithax-ML installed."""
 
 from __future__ import annotations
 
@@ -184,7 +184,7 @@ sys.exit(1 if problems else 0)
 README = """\
 # {label}
 
-Exported from the lowcodeml project "{project}", run {run}. It does not need lowcodeml.
+Exported from the Ithax-ML project "{project}", run {run}. It does not need Ithax-ML.
 
     uv run run.py
 

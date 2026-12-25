@@ -1,4 +1,4 @@
-# lowcodeml
+# Ithax-ML
 
 A local workbench for tabular data. You go from a data file to an answer, a tested model or a prediction file, on your own machine.
 
@@ -18,27 +18,29 @@ You need [uv](https://docs.astral.sh/uv/). It installs Python 3.11 or newer if y
 ```
 git clone https://github.com/Gravelaw/LowcodeMLtoolkit.jl
 uv tool install ./LowcodeMLtoolkit.jl
-lowcodeml --version
+ithax-ml --version
 ```
 
-To train on an NVIDIA GPU with XGBoost, install the extra: `uv tool install "./LowcodeMLtoolkit.jl[gpu]"`. Then run `lowcodeml gpu`. It does a small real fit and tells you if the GPU was used. With the setting `device: auto`, XGBoost uses the GPU from about 100,000 rows to learn from, because the CPU is faster on smaller tables.
+The app was called lowcodeml before. Projects, saved models and `.lcml` files from then open as they are, and the `lowcodeml` command still works. In Python the package keeps its name: `import lowcodeml`. If you installed the app under the old name, pull the newest code and run `uv tool install --reinstall ./LowcodeMLtoolkit.jl` once to get the `ithax-ml` command. Name your extras again, such as `"./LowcodeMLtoolkit.jl[gpu,mcp]"`.
+
+To train on an NVIDIA GPU with XGBoost, install the extra: `uv tool install "./LowcodeMLtoolkit.jl[gpu]"`. Then run `ithax-ml gpu`. It does a small real fit and tells you if the GPU was used. With the setting `device: auto`, XGBoost uses the GPU from about 100,000 rows to learn from, because the CPU is faster on smaller tables.
 
 ## Five-minute start: command line
 
 ```
 curl -LO https://raw.githubusercontent.com/datasciencedojo/datasets/master/titanic.csv
-lowcodeml create titanic --task classification
+ithax-ml create titanic --task classification
 cd titanic
 
-lowcodeml add ../titanic.csv --name passengers
-lowcodeml types passengers Pclass=category
-lowcodeml roles passengers Survived=target PassengerId=id
-lowcodeml profile passengers
+ithax-ml add ../titanic.csv --name passengers
+ithax-ml types passengers Pclass=category
+ithax-ml roles passengers Survived=target PassengerId=id
+ithax-ml profile passengers
 
-lowcodeml split passengers
-lowcodeml train logistic
-lowcodeml train lightgbm --grid max_depth=2,4 --grid n_estimators=100,200
-lowcodeml compare 1 2
+ithax-ml split passengers
+ithax-ml train logistic
+ithax-ml train lightgbm --grid max_depth=2,4 --grid n_estimators=100,200
+ithax-ml compare 1 2
 ```
 
 The models are linear, ridge and logistic regression, random forest, support vector machine, neural network, boosted trees (LightGBM, XGBoost), and a stack that combines the ones you pick.
@@ -53,13 +55,13 @@ The models are linear, ridge and logistic regression, random forest, support vec
 Now use the test rows once, then score a file and export the run:
 
 ```
-lowcodeml evaluate 1
-lowcodeml score --run 1 --in ../titanic.csv --out ../predictions.csv
-lowcodeml export 1 --out ../export-1
+ithax-ml evaluate 1
+ithax-ml score --run 1 --in ../titanic.csv --out ../predictions.csv
+ithax-ml export 1 --out ../export-1
 cd ../export-1 && uv run run.py
 ```
 
-The last command repeats the run in a clean environment without lowcodeml. It ends with exit code 0 only if every score matches.
+The last command repeats the run in a clean environment without Ithax-ML. It ends with exit code 0 only if every score matches.
 
 ## Five-minute start: Python
 
@@ -85,9 +87,9 @@ p.predict(run, "titanic.csv", "predictions-py.csv")
 No SQL needed. In the browser, open Data and then "Combine tables". You can add columns from another table, or put tables under each other, such as one file per year. The page suggests the columns that belong together, shows how many rows find a match, and shows the first rows before you save anything.
 
 ```
-lowcodeml combine players tracking_2023 tracking_2024
-lowcodeml combine players tracking_2023 tracking_2024 --save season
-lowcodeml combine tracking_2023 tracking_2024 --stack --save tracking
+ithax-ml combine players tracking_2023 tracking_2024
+ithax-ml combine players tracking_2023 tracking_2024 --save season
+ithax-ml combine tracking_2023 tracking_2024 --stack --save tracking
 ```
 
 If several rows belong to one player, they are summarized first, so no player is repeated. In Python, use `p.combine(...)` and `p.stack(...)`.
@@ -97,8 +99,8 @@ If several rows belong to one player, they are summarized first, so no player is
 Query the tables of a project with SQL. [DuckDB](https://duckdb.org) runs it inside the tool, so there is no database to set up.
 
 ```
-lowcodeml query "SELECT Pclass, count(*) AS people, avg(Fare) AS fare FROM passengers GROUP BY ALL ORDER BY ALL"
-lowcodeml query "SELECT * FROM passengers WHERE Age < 18" --save children
+ithax-ml query "SELECT Pclass, count(*) AS people, avg(Fare) AS fare FROM passengers GROUP BY ALL ORDER BY ALL"
+ithax-ml query "SELECT * FROM passengers WHERE Age < 18" --save children
 ```
 
 `--save` keeps the result as a table you can chart, test and train on. In Python, use `p.query(...)` and `p.save_query(...)`. In the browser, open Data and then "Query with SQL". Test rows stay locked in SQL too.
@@ -108,13 +110,13 @@ lowcodeml query "SELECT * FROM passengers WHERE Age < 18" --save children
 Give a column the role `time` and forecast what follows, for one series or many.
 
 ```
-lowcodeml create demand --task forecasting
+ithax-ml create demand --task forecasting
 cd demand
-lowcodeml add ../sales.csv --name sales
-lowcodeml roles sales units=target day=time shop=group
-lowcodeml split sales --horizon 8 --every week --combine sum
-lowcodeml train ets
-lowcodeml score --run 1 --in ../sales.csv --out ../next-8-weeks.csv
+ithax-ml add ../sales.csv --name sales
+ithax-ml roles sales units=target day=time shop=group
+ithax-ml split sales --horizon 8 --every week --combine sum
+ithax-ml train ets
+ithax-ml score --run 1 --in ../sales.csv --out ../next-8-weeks.csv
 ```
 
 Every model is tested on past windows and compared with repeating the last season. The [guide](docs/guide.md#forecasting) has the details.
@@ -124,8 +126,8 @@ Every model is tested on past windows and compared with repeating the last seaso
 Neither needs a column to predict, and both work in any project.
 
 ```
-lowcodeml groups passengers
-lowcodeml unusual passengers --share 0.02 --save "odd passengers"
+ithax-ml groups passengers
+ithax-ml unusual passengers --share 0.02 --save "odd passengers"
 ```
 
 `groups` puts similar rows together and says what sets each group apart. It also tells you when the groups are no clearer than in shuffled data. `unusual` flags the share of rows you ask for and names the columns that make each one stand out. Both results can score new rows, be registered, served and exported like a model. In the browser they are two questions on Explore.
@@ -133,7 +135,7 @@ lowcodeml unusual passengers --share 0.02 --save "odd passengers"
 ## Browser workbench
 
 ```
-lowcodeml ui my-projects
+ithax-ml ui my-projects
 ```
 
 There are five pages: Data, Explore, Model, Deploy and Report. `my-projects` is an existing folder that holds your projects. The command prints an address with a private token and opens it. The workbench only listens on your own computer. To open data files from another folder, add `--root path/to/folder`.
@@ -144,7 +146,7 @@ Claude and other apps that speak [MCP](https://modelcontextprotocol.io) can do t
 
 ```
 uv tool install "./LowcodeMLtoolkit.jl[mcp]"
-lowcodeml mcp my-projects --setup
+ithax-ml mcp my-projects --setup
 ```
 
 The second command prints what to paste into Claude Code, Claude Desktop or another app. The assistant uses the same engine and the same project folders, so you can follow along in the workbench. You are asked before it opens or unlocks the test rows, changes the live model, or removes or replaces a table.

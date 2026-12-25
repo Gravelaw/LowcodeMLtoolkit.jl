@@ -174,7 +174,7 @@ class Store:
         version = self.manifest().get("format_version")
         if version != FORMAT_VERSION:
             raise PipelineError(
-                f"This project uses format {version}; this version of lowcodeml reads format {FORMAT_VERSION}."
+                f"This project uses format {version}; this version of Ithax-ML reads format {FORMAT_VERSION}."
             )
 
     @classmethod

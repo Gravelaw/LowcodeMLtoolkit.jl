@@ -81,7 +81,7 @@ async function show(moveFocus = true) {
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
     const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about)), shown.actions && h("div", { class: "acts" }, shown.actions));
     main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
-    document.title = `${shown.title} – lowcodeml`;
+    document.title = `${shown.title} – Ithax-ML`;
     if (moveFocus) {
       scrollTo(0, 0);
       title.focus();
@@ -111,7 +111,7 @@ function bar() {
   const names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
   top.dataset.page = app.page ?? "";
   top.replaceChildren(...[
-    h("a", { class: "brand", href: "#/", "aria-label": "lowcodeml, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "lowcodeml")),
+    h("a", { class: "brand", href: "#/", "aria-label": "Ithax-ML, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "Ithax-ML")),
     id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), " ▾"], `Project ${id}`, "side",
       link(app.address("project"), "Project settings and log", app.page === "project"),
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
@@ -251,9 +251,9 @@ async function projectPage() {
         toast("Saved.");
         app.reload();
       }, field("What do you want to do?", purpose, app.view.split && "Changing this clears the current split.")),
-      fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["lowcodeml", version]])),
+      fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
-        h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "lowcodeml ui --root FOLDER"), ".")),
+        h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
     ], section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
       !audit.intact && notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
       table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true }], events))),
