@@ -150,3 +150,12 @@ def test_a_job_cancelled_by_another_app_did_not_fail(split, monkeypatch):
         time.sleep(0.05)
     assert set(seen) == {"cancelled"}
     assert get_job(split.store, job["id"])["state"] == "cancelled"
+
+
+def test_a_job_keeps_the_name_it_was_given_and_links_to_its_run(split):
+    """After the page was loaded again, the list still says which training this was."""
+    job = JobRunner().submit(split.store, "train", {"model": "baseline"}, "Train first try")
+    wait(split.store, job)
+    (shown,) = list_jobs(split.store)
+    assert (shown["title"], shown["run"]) == ("Train first try", "0001")
+    assert "result" not in shown

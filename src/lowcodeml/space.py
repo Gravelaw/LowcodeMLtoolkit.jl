@@ -174,7 +174,7 @@ def _unused(store: Store) -> list[dict]:
                 "paths": record["files"],
                 "runs": [],
                 "loses": f"The drift and accuracy over time of {record['model']} on the Deploy page start again. "
-                "The model keeps working.",
+                "The model keeps working. It cannot be brought back.",
             }
         )
     for item in found:
