@@ -64,7 +64,7 @@ const newName = (context, start) => {
   const box = input(start, { required: true, maxlength: 80 });
   let own = false;
   box.addEventListener("input", () => (own = true));
-  return { box, propose: (text) => own || (box.value = text), read: () => (box.value.trim() === "" ? refuse("Give the new column a name.") : context.columns.includes(box.value.trim()) ? refuse(`There is already a column named "${box.value.trim()}". Choose another name.`) : box.value.trim()) };
+  return { box, propose: (text) => own || (box.value = text.trim()), read: () => (box.value.trim() === "" ? refuse("Give the new column a name.") : context.columns.includes(box.value.trim()) ? refuse(`There is already a column named "${box.value.trim()}". Choose another name.`) : box.value.trim()) };
 };
 /** A column picker that says how much of each column is blank, once that is counted. */
 const pickColumns = (context, legend, options, start, more) => {

@@ -830,6 +830,15 @@ summary::marker {
     clip-path: inset(50%);
   }
 }
+@media (width >= 1000px) and (height < 660px) {
+  #top {
+    gap: 8px;
+    padding-block: 12px 10px;
+  }
+  #top .side {
+    min-height: 34px;
+  }
+}
 #jobs:has(.going) {
   display: grid;
   gap: 4px;
@@ -1443,7 +1452,7 @@ dialog section,
 /* ---- tables */
 
 .scroll.beyond {
-  box-shadow: inset -14px 0 10px -10px var(--control);
+  box-shadow: inset calc(-10px - var(--bar, 0px)) 0 8px -8px var(--control);
 }
 .scroll {
   max-width: 100%;

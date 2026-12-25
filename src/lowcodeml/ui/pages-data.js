@@ -152,16 +152,21 @@ async function rowsView(app, name) {
   const which = count || imported ? field("Show", select([["", "As it is now, with your changes"], ["imported", "As it was imported"]], imported ? "imported" : "", (as) => app.go("data", { table: name, view: "rows", as }))) : null;
   const find = input("", { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => draw(), style: { width: "200px" } });
   const place = JSON.stringify([app.id, name, imported]), said = h("p", { role: "status", class: "unseen" });
-  let page, all = false, draw = () => {}, turn = 0, order = turned.get(place)?.order ?? {};
-  /** All rows are sorted, not only those that are shown. */
-  async function sorting(next) {
+  let page, all = false, draw = () => {}, turn = 0, order = turned.get(place)?.order ?? {}, asked = order;
+  /** All rows are sorted, not only those that are shown: lowest first, highest first, and as in the table. A second click counts while the first is under way. */
+  async function sorting(key) {
+    const next = asked = asked.key !== key ? { key, down: false } : asked.down ? {} : { key, down: true };
     said.textContent = "Sorting…";
     grid.style.opacity = 0.45;
     try {
       await open(0, next);
+    } catch (error) {
+      if (asked === next) asked = order;
+      throw error;
     } finally {
       grid.style.opacity = 1;
     }
+    if (asked !== next) return; // another click came after this one
     said.textContent = order.key ? `All ${plural(page.total, "row")} are sorted by ${order.key}, ${order.down ? "highest" : "lowest"} first. Blanks are last.` : "The rows are in the order of the table.";
   }
   const grid = h("div");
@@ -191,6 +196,7 @@ async function rowsView(app, name) {
     await open(offset);
   } catch (error) {
     if (!order.key) throw error;
+    asked = {};
     await open(0, {}); // the column it was sorted by is gone
   }
   return [holder, said];

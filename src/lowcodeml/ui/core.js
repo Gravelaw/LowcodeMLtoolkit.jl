@@ -522,7 +522,10 @@ function precision(values) {
 const cell = (v) => (v == null ? h("i", null, "blank") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
 
 /** The edge has a shadow where a table goes on to the right. A few hidden pixels hide nothing that must be read. */
-const beyond = (box) => box.classList.toggle("beyond", box.scrollWidth - box.clientWidth - box.scrollLeft > 24);
+const beyond = (box) => {
+  box.classList.toggle("beyond", box.scrollWidth - box.clientWidth - box.scrollLeft > 24);
+  box.style.setProperty("--bar", `${box.offsetWidth - box.clientWidth}px`); // the shadow belongs beside the scrollbar, not under it
+};
 /** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. */
 const sizes = new ResizeObserver((seen) => {
   for (const { target: box } of seen) beyond(box);
@@ -531,7 +534,7 @@ const sizes = new ResizeObserver((seen) => {
 /**
  * columns: [{key, label, num, render, wrap, sort}]; sort: a key or a function of the row. `order` remembers
  * {key, down} for a table that is drawn again. With `sorting`, the rows are a part of a larger table that somebody
- * else sorts: every heading calls it with the next {key, down}, or with {} for the order of the table. The result has again(row), which draws one line anew, and
+ * else sorts: every heading calls it with its key. The result has again(row), which draws one line anew, and
  * listed(), the rows in the order they have now.
  */
 export function table(columns, rows, { picked, label, more, order = {}, sorting } = {}) {
@@ -552,8 +555,7 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
   let first = rows;
   const heads = shown.map((c) => {
     if (sorting) {
-      const mine = order.key === c.key, next = !mine ? { key: c.key, down: false } : order.down ? {} : { key: c.key, down: true };
-      return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": !mine ? "none" : order.down ? "descending" : "ascending" }, button(c.label ?? c.key, () => sorting(next)));
+      return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(c.label ?? c.key, () => sorting(c.key)));
     }
     if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : c.label ?? c.key);
     const of = typeof c.sort === "function" ? c.sort : (r) => r[c.key];
