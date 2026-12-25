@@ -9,17 +9,19 @@ for the whole process, so one fold would change them for another.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import math
 import os
 import pickle
+import platform
 import subprocess
 import sys
 import threading
 import time
 import traceback
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from queue import SimpleQueue
@@ -33,6 +35,13 @@ START_SECONDS = 5.0 if sys.platform == "win32" else 3.0  # about what it takes u
 MEMORY_LIMIT = "LOWCODEML_MEMORY_LIMIT"  # bytes that a background job may use, all its processes together
 
 
+def fitting_threads(model: str) -> int:
+    """Threads for one fit at a time. The threads of these two wait for each other at every step, so one other
+    busy program on one of the cores doubles their time. They leave it a core."""
+    cores = usable_cores()
+    return cores - 1 if cores > 2 and model in ("lightgbm", "xgboost") else cores
+
+
 def usable_cores() -> int:
     """Real cores that this process may use, at most 8. Two threads on one core only get in each other's way."""
     try:
@@ -42,69 +51,111 @@ def usable_cores() -> int:
     return max(1, min(8, allowed, psutil.cpu_count(logical=False) or allowed))
 
 
+def stay(trials: int) -> int:
+    """How many trials go on after their first fold, when weak trials stop early."""
+    return max(3, math.ceil(trials / 3))
+
+
 def prep_key(prep: dict) -> str:
     """Tells preparations apart. Two trials with the same settings learn the same from the same rows."""
     return json.dumps(prep, sort_keys=True)
 
 
 def run_folds(
-    path: Path, df: pl.DataFrame, specs: list[dict], folds: int, cores: int, learned: dict, took: list[float]
+    path: Path,
+    df: pl.DataFrame,
+    specs: list[dict],
+    folds: int,
+    cores: int,
+    learned: dict,
+    took: list[float],
+    choose: Callable[[], list[int]] | None = None,
 ) -> Iterator[dict]:
     """The result of `portable.fit_fold` for every fold of every trial, in order. `df` holds the rows in `path`.
     `learned` holds what each preparation learned per fold, by `prep_key`, for the folds that run here.
     `took` gets the seconds of each fold: side by side, the clock on the wall cannot tell them.
 
+    With `choose`, the first fold of every trial comes first. Then `choose` names the trials that go on, and
+    their other folds follow.
+
     The first fold runs here. Its time and memory tell whether workers are worth starting.
     """
-    todo = [(spec, number) for spec in specs for number in range(folds)]
-    here, workers, tried = 0, 1, set()
-    while here < len(todo):
-        spec, number = todo[here]
-        key = prep_key(spec["prep"])
+    trials = range(len(specs))
+    todo = deque((t, 0) for t in trials) if choose else deque((t, n) for t in trials for n in range(folds))
+    tried: set[str] = set()
+
+    def more() -> bool:
+        nonlocal choose
+        if not todo and choose:
+            todo.extend((t, n) for t in choose() for n in range(1, folds))
+            choose = None
+        return bool(todo)
+
+    while more():
+        trial, number = todo[0]
+        spec, key = specs[trial], prep_key(specs[trial]["prep"])
         with PeakMemory() as memory:
             used = time.process_time()
             found = _fit(df, spec, number, learned.get(key, {}).get(number), took)
             used = time.process_time() - used
-        new, here = key not in tried, here + 1
-        if new and not any(_on_gpu(s) for s in specs):
+        todo.popleft()
+        if not _used_gpu(found):  # a graphics card that is full once stays full
+            specs = [_without_gpu(spec) for spec in specs]
+        workers = 1
+        if key not in tried and not any(_on_gpu(spec) for spec in specs):
             # Another preparation can take much longer than the one before, so each one is asked anew.
             tried.add(key)
-            ahead = specs[(here - 1) // folds :]
+            ahead = [spec, *(specs[t] for t in dict.fromkeys(t for t, _ in todo))]
             need = memory.peak + _more_memory(
                 ahead, len(core.prep_names(found["prep"])), df.height, df.schema
             )
-            workers = _workers(len(todo) - here, took[-1], used / max(took[-1], 1e-9), cores, need)
+            left = len(todo) + (stay(len(specs)) * (folds - 1) if choose else 0)
+            workers = _workers(left, took[-1], used / max(took[-1], 1e-9), cores, need)
         yield found
         if workers > 1:
-            break
-    if here == len(todo):
-        return
+            yield from _side_by_side(path, df, specs, folds, workers, cores, todo, more, took)
+            # If the workers could not go on, the rest runs here: one at a time needs the least memory.
+            tried.update(prep_key(spec["prep"]) for spec in specs)
+
+
+def _side_by_side(
+    path: Path,
+    df: pl.DataFrame,
+    specs: list[dict],
+    folds: int,
+    workers: int,
+    cores: int,
+    todo: deque,
+    more: Callable[[], bool],
+    took: list[float],
+) -> Iterator[dict]:
+    """The results of `todo` from worker processes. What is still in `todo` afterwards has not been done."""
     inner, helpers, idle = max(1, cores // workers), [], SimpleQueue()
     given = str(path), df.columns, [{**s, "threads": min(inner, s["threads"])} for s in specs], folds
 
-    def one(place: int) -> tuple[dict, float]:
+    def one(place: tuple[int, int]) -> tuple[dict, float]:
         helper = idle.get()
         try:
-            return helper.ask(divmod(place, folds))
+            return helper.ask(place)
         finally:
             idle.put(helper)
 
-    done = here
     with ThreadPoolExecutor(workers) as threads:  # these only wait, each for one worker
         try:
             for _ in range(workers):
                 helpers.append(_Helper(inner, given))
                 idle.put(helpers[-1])
-            asked = deque(threads.submit(one, place) for place in range(here, len(todo)))
-            while asked:  # a finished result is let go of as soon as it is used
-                while not asked[0].done():
-                    wait(list(asked)[:1], timeout=0.1)
-                    if _short_of_memory():
-                        raise _LostError
-                result, seconds = asked.popleft().result()
-                took.append(seconds)
-                done += 1
-                yield result
+            while more():
+                asked = deque(threads.submit(one, place) for place in todo)
+                while asked:  # a finished result is let go of as soon as it is used
+                    while not asked[0].done():
+                        wait(list(asked)[:1], timeout=0.1)
+                        if _short_of_memory():
+                            raise _LostError
+                    result, seconds = asked.popleft().result()
+                    took.append(seconds)
+                    todo.popleft()
+                    yield result
         except _LostError:
             pass
         finally:
@@ -114,8 +165,6 @@ def run_folds(
             threads.shutdown()  # the pipes ended, so nobody waits any longer
             for helper in helpers:
                 helper.close()
-    for spec, number in todo[done:]:  # the workers could not go on; one at a time needs the least memory
-        yield _fit(df, spec, number, learned.get(prep_key(spec["prep"]), {}).get(number), took)
 
 
 class _LostError(Exception):
@@ -263,6 +312,18 @@ def _on_gpu(spec: dict) -> bool:
     return any(k.endswith("device") and v != "cpu" for k, v in spec["params"].items())
 
 
+def _used_gpu(found: dict) -> bool:
+    model = found["fitted"]["model"]
+    models = [model, *(member["model"] for member in model.get("members", []))]
+    return any(m.get("device", {}).get("actual", "cpu") != "cpu" for m in models)
+
+
+def _without_gpu(spec: dict) -> dict:
+    """The same work for the processor, when a graphics card was welcome but not there."""
+    params = {k: "cpu" if k.endswith("device") and v == "auto" else v for k, v in spec["params"].items()}
+    return {**spec, "params": params}
+
+
 def tree(pid: int) -> list[psutil.Process]:
     """A process and its children. In a Windows venv the started process is only a launcher for the real one."""
     with contextlib.suppress(psutil.Error):
@@ -288,6 +349,20 @@ def kill_tree(pid: int) -> None:
 # ---- in a worker
 
 
+def _load_lightgbm() -> None:
+    """LightGBM without its wrappers for scikit-learn and pandas, which a worker never uses. They take almost
+    a second. Only for a process of our own: elsewhere somebody may want them."""
+    if platform.machine().lower() not in ("x86_64", "amd64"):
+        return  # some ARM systems need scikit-learn to be loaded first
+    unused = [name for name in ("sklearn", "pandas", "dask", "matplotlib") if name not in sys.modules]
+    sys.modules.update(dict.fromkeys(unused))  # None makes an import fail at once
+    try:
+        importlib.import_module("lightgbm")
+    finally:
+        for name in unused:
+            del sys.modules[name]
+
+
 def _work() -> None:
     """Answer one fold after the other, until the process that asks closes the pipe or ends."""
     source, out, asked = os.fdopen(os.dup(0), "rb"), os.fdopen(os.dup(1), "wb"), SimpleQueue()
@@ -303,6 +378,7 @@ def _work() -> None:
             os._exit(0)  # the process that asks is gone, so nobody needs the fold that is being fitted
 
     threading.Thread(target=listen, daemon=True).start()
+    _load_lightgbm()
     given = rows = None
     learned: dict[tuple[str, int], list[dict]] = {}  # trials with the same preparation share it
     while True:

@@ -17,6 +17,7 @@ import importlib.util
 import itertools
 import json
 import math
+import os
 import re
 import threading
 import warnings
@@ -749,6 +750,7 @@ OTHER, MISSING = "(other)", "(missing)"
 TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes and need no scaling
 MANY_LABELS = 20
 SMOOTHING = 10  # a label needs this many rows before its own average counts as much as the overall one
+SEEN_ROWS = 200_000  # values that tell whether 32 bits are enough; LightGBM makes its steps from as many
 LEARN_ROWS = 20_000  # rows used to choose columns, products and components
 
 
@@ -1187,6 +1189,9 @@ def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.ra
     if model in PATTERNS and column.dtype == pl.Boolean:  # stays 0/1 like labels, or it would outweigh them
         scale = False
     spread = float(np.std(full)) if scale else 1.0
+    center = float(np.mean(full)) if scale else 0.0
+    if tree and _blurred(full):  # XGBoost and large tables use 32 bits, which are finest near 0
+        center = float(np.median(full[np.isfinite(full)]))
     return {
         "name": name,
         "kind": "number",
@@ -1194,7 +1199,7 @@ def _fit_number(column: pl.Series, own: dict, tree: bool, model: str, rng: np.ra
         "fill": None if how == "keep" and had_missing else float(fill),
         "power": power,
         "flag": bool(own["missing_flag"]) and had_missing and how != "keep",
-        "center": float(np.mean(full)) if scale else 0.0,
+        "center": center,
         "spread": spread if spread > 0 else 1.0,
         "plain": plain,
     }
@@ -1438,7 +1443,7 @@ def prep_names(state: list[dict]) -> list[str]:
     return names
 
 
-def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = None):
+def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = None, dtype: type = np.float64):
     """Build the model matrix. Also returns how many values had a label never seen in training.
 
     Use `training_matrix` for the rows the preparation was learned from.
@@ -1446,7 +1451,6 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
     keep_rows = None if mask is None else pl.Series(mask)
     n = df.height if mask is None else int(mask.sum())
     width = len(prep_names(state))
-    dtype = np.float64 if n * width <= 50_000_000 else np.float32
     x = np.zeros((n, width), dtype=dtype, order="F")
     items, unseen, j = {s["name"]: s for s in state if s["kind"] == "number"}, {}, 0
 
@@ -1536,6 +1540,49 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
     return x, unseen
 
 
+def _blurred(values: np.ndarray) -> bool:
+    """Whether 32 bits would give the same number to values that differ. Looks at some of the values."""
+    if len(values) > SEEN_ROWS:
+        values = values[np.random.default_rng(0).integers(0, len(values), SEEN_ROWS)]
+    values = values[np.isfinite(values)]
+    with np.errstate(over="ignore"):
+        short = values.astype(np.float32)
+    return not np.array_equal(short, values) and len(np.unique(short)) < 0.95 * len(np.unique(values))
+
+
+def _learning_type(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None) -> type:
+    """Large tables are learned from in half the memory, if no column loses what tells its values apart."""
+    width = max(1, len(prep_names(state)))
+    rows = df.height if mask is None else int(mask.sum())
+    if rows * width <= LARGE_CELLS:
+        return np.float64
+    some = np.random.default_rng(0).integers(0, rows, min(SEEN_ROWS, LARGE_CELLS // 5 // width))
+    x, _ = apply_prep(df[some if mask is None else np.flatnonzero(mask)[some]], state)
+    return np.float64 if any(_blurred(x[:, j]) for j in range(x.shape[1])) else np.float32
+
+
+def _matrices(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None):
+    """What `apply_prep` gives, for some rows at a time: a large table needs little memory then."""
+    rows = max(1, LARGE_CELLS // 5 // max(1, len(prep_names(state))))
+    if df.height <= rows or (mask is not None and not mask.any()):
+        yield apply_prep(df, state, mask)
+        return
+    for i in range(0, df.height, rows):
+        some = None if mask is None else mask[i : i + rows]
+        if some is None or some.any():
+            yield apply_prep(df.slice(i, rows), state, some)
+
+
+def _in_turn(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None, answer: Any):
+    """The answers to all rows, and how many labels of each column were new."""
+    found, unseen = [], {}
+    for x, new in _matrices(df, state, mask):
+        found.append(answer(x))
+        for name, count in new.items():
+            unseen[name] = unseen.get(name, 0) + count
+    return np.concatenate(found), unseen
+
+
 def training_matrix(
     df: pl.DataFrame,
     state: list[dict],
@@ -1552,7 +1599,7 @@ def training_matrix(
     too much. So here each row gets the average over other rows: the training rows are cut in five, and each
     part uses the averages of the other four. `groups` (for these rows) keeps a group in one part.
     """
-    x, _ = apply_prep(df, state, mask)
+    x, _ = apply_prep(df, state, mask, _learning_type(df, state, mask))
     if not any(s["kind"] == "target" for s in state):
         return x
     rng, n, j = np.random.default_rng([seed, 5]), x.shape[0], 0
@@ -1684,6 +1731,7 @@ _LIMITS = {  # lowest and highest value for each setting
     },
 }
 SVM_ROWS = 20_000  # the time of a curved SVM grows with the square of the rows, or faster
+LARGE_CELLS = 50_000_000  # a matrix with more is learned from in 32 bits, if its values allow it
 KEPT_CELLS = 20_000_000  # largest matrix that waits in memory for the next member of a stack
 WEIGHT_ROWS = 200_000  # rows that decide the shares in a stack
 
@@ -2447,7 +2495,7 @@ def xgb_matrix(model: dict, x: np.ndarray) -> Any:
 def _weighted(x: np.ndarray, weights: np.ndarray, start: np.ndarray) -> np.ndarray:
     """`x @ weights + start`, summed column by column: BLAS results depend on the batch size."""
     total = np.tile(start, (x.shape[0], 1))
-    x, step = x.astype(np.float64, copy=False), np.empty_like(total)
+    step = np.empty_like(total)
     for j, row in enumerate(weights):
         total += np.multiply(x[:, j, None], row, out=step)
     return total
@@ -2525,7 +2573,15 @@ def _average_tree(forest: Any, x: np.ndarray, at_once: int = 32) -> np.ndarray:
 def ask_forest(forest: Any, x: np.ndarray, **what: Any) -> np.ndarray:
     """LightGBM notes inside the model which trees it was asked for, so two threads must not ask at once."""
     with _FOREST_TURN:
-        return forest.predict(x, **what)
+        return forest.predict(x, num_threads=asking_threads(), **what)
+
+
+def asking_threads() -> int:
+    """All threads but one: LightGBM's threads wait for the last of them, which may share its core."""
+    if (given := os.environ.get("OMP_NUM_THREADS", "")).isdigit():
+        return max(1, int(given))
+    found = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    return found - 1 if found > 2 else found
 
 
 def matrix_columns(state: list[dict]) -> list[range]:
@@ -2554,7 +2610,7 @@ def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
         return _predict_forest(model, x)
     booster = load_booster(model, x.shape[1])
     if kind == "lightgbm":
-        return np.asarray(booster.predict(x), dtype=np.float64)
+        return np.asarray(booster.predict(x, num_threads=asking_threads()), dtype=np.float64)
     return booster.predict(xgb_matrix(model, x)).astype(np.float64)
 
 
@@ -2758,15 +2814,19 @@ def _answer(
             values, new = _answer(member, spec, df, mask)
             total, unseen = total + member["share"] * values, unseen | new
         return total, unseen
-    ready = (made or {}).get(id(part["prep"]))
-    x, unseen = ready[1:] if ready else apply_prep(df, part["prep"], mask)
-    if made is not None and x.size <= KEPT_CELLS:
-        made[id(part["prep"])] = part["prep"], x, unseen  # with the preparation, so that its id stays taken
+    prep = part["prep"]
+    if made is not None and df.height * len(prep_names(prep)) <= KEPT_CELLS:
+        if id(prep) not in made:
+            made[id(prep)] = prep, *apply_prep(df, prep, mask)  # with the preparation, so its id stays taken
+        _, x, unseen = made[id(prep)]
+        values = predict_model(model, x)
+    else:
+        values, unseen = _in_turn(df, prep, mask, lambda x: predict_model(model, x))
     if is_multiclass(spec):
-        out = np.zeros((x.shape[0], len(spec["classes"])))
-        out[:, model["seen"]] = predict_model(model, x)
+        out = np.zeros((len(values), len(spec["classes"])))
+        out[:, model["seen"]] = values
         return out, unseen
-    return predict_model(model, x), unseen
+    return values, unseen
 
 
 def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = None):
@@ -2776,8 +2836,7 @@ def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = N
     Without a target: how well each row fits each group, or how unusual each row is.
     """
     if fitted["spec"]["task"] in PATTERN_TASKS:
-        x, unseen = apply_prep(df, fitted["prep"], mask)
-        return predict_patterns(fitted["model"], x), unseen
+        return _in_turn(df, fitted["prep"], mask, lambda x: predict_patterns(fitted["model"], x))
     values, unseen = _answer(fitted, fitted["spec"], df, mask)
     return decode(values, fitted["spec"]), unseen
 
@@ -3079,7 +3138,7 @@ def some_rows(n: int, limit: int, seed: int) -> np.ndarray:
 def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> dict:
     """Learn preparation and groups, or what a usual row looks like. No target is involved."""
     state = fit_prep(df, spec["features"], spec["prep"], spec["model"], mask)
-    x, _ = apply_prep(df, state, mask)
+    x, _ = apply_prep(df, state, mask, _learning_type(df, state, mask))
     if x.shape[1] == 0 or not np.any(np.ptp(x, axis=0) > 0):
         raise PipelineError("Every row has the same values in these columns, so there is nothing to find.")
     params = check_pattern(spec["model"], spec["task"], spec["params"])
