@@ -246,8 +246,16 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")
-    def rows(project: str, table: str, offset: int = 0, limit: int = 100, imported: bool = False) -> dict:
-        return data.preview(workspace.store(project), table, offset, limit, imported)
+    def rows(
+        project: str,
+        table: str,
+        offset: int = 0,
+        limit: int = 100,
+        imported: bool = False,
+        sort: str | None = None,
+        down: bool = False,
+    ) -> dict:
+        return data.preview(workspace.store(project), table, offset, limit, imported, sort, down)
 
     @app.get("/api/projects/{project}/runs")
     def runs(project: str) -> list[dict]:

@@ -1046,10 +1046,12 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
     """A forecast is made from a history that holds the target, so there steps may use it."""
     target = next((c for c, r in roles.items() if r == "target"), None)
     for number, step in enumerate(steps, 1):
-        required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("column", "values")}
+        required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("values",)}
         required |= {"python": ("function",), "drop_missing": ("columns",)}
         required |= {op: ("columns",) for op in core.VALUE_STEPS}
         absent = [k for k in required.get(step.get("op"), ()) if not step.get(k)]
+        if step.get("op") == "replace" and not (step.get("column") or step.get("columns")):
+            absent.insert(0, "column")
         if absent:
             raise PipelineError(f"Step {number} needs: {', '.join(absent)}.")
         if step.get("op") == "fill" and step.get("value") in (None, ""):
@@ -1251,10 +1253,43 @@ def _as_imported(store: Store, table: str) -> tuple[pl.LazyFrame, dict]:
     return lf, {"scope": "imported rows", "total": rows, "note": note}
 
 
-def preview(store: Store, table: str, offset: int = 0, limit: int = 100, imported: bool = False) -> dict:
-    """Some rows of a table as it is now, or as it was when it was `imported`."""
+TOP_ROWS = 100_000  # so many first rows of a sorted table are found without sorting all of it
+_PLACE = "__place"
+
+
+def preview(
+    store: Store,
+    table: str,
+    offset: int = 0,
+    limit: int = 100,
+    imported: bool = False,
+    sort: str | None = None,
+    down: bool = False,
+) -> dict:
+    """Some rows of a table as it is now, or as it was when it was `imported`. `sort` names a column: then all
+    rows are put in its order first, blanks last, and rows with the same value stay as they are in the table."""
     lf, scope = _as_imported(store, table) if imported else scoped_scan(store, table)
-    df = lf.slice(max(offset, 0), min(max(limit, 1), 1000)).collect()
+    offset, limit = max(offset, 0), min(max(limit, 1), 1000)
+    if sort is None:
+        df = lf.slice(offset, limit).collect()
+    else:
+        if sort == ROW or sort not in lf.collect_schema():
+            raise PipelineError(f"No column named {sort}.", "column_missing")
+        # Only this column is sorted, by the place of its rows. The others are read for the rows that are shown.
+        text = lf.collect_schema()[sort] == pl.String
+        value = pl.col(sort).str.to_lowercase() if text else pl.col(sort)  # capitals do not count
+        places = lf.select(value.alias("value"), place=pl.int_range(pl.len(), dtype=pl.UInt32))
+        if offset + limit <= TOP_ROWS:
+            first = places.sort("value", "place", descending=[down, False], nulls_last=True)
+            places = first.slice(offset, limit).collect(engine="streaming")
+        else:
+            places = places.collect(engine="streaming")
+            places = places.sort("value", descending=down, nulls_last=True, maintain_order=True)
+            places = places.slice(offset, limit)
+        order = places.select(pl.col("place").alias(_PLACE))
+        rows = lf.with_row_index(_PLACE).filter(pl.col(_PLACE).is_in(order[_PLACE].implode()))
+        df = order.join(rows.collect(engine="streaming"), on=_PLACE, how="left", maintain_order="left")
+        df = df.drop(_PLACE)
     return {"columns": [c for c in df.columns if c != ROW], "rows": json_rows(df), "offset": offset, **scope}
 
 
