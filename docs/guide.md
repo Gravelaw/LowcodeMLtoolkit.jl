@@ -349,7 +349,63 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 
 `accuracy` hides rare classes. `balanced_accuracy`, `f1_macro` and `roc_auc_macro` count every class the same. `brier` adds up the squared errors of all classes, so it goes up to 2. The usual split needs enough rows of each class for every fold; it names the classes that are too rare.
 
-**Regression options.** `log_target=True` trains on the logarithm and reports scores in the original units. Use the metric `rmsle` for relative errors.
+**Regression options.** `log_target=True` trains on the logarithm and reports scores in the original units. Use the metric `rmsle` or `mape` for relative errors.
+
+## Scores: which one to choose, and your own
+
+The first score in the list is used unless you choose another, with `metric=` or "Choose by". Every run is scored with all of them, so you can rank by another one later. `ithax-ml metric list` shows them all.
+
+| You predict | Scores |
+| --- | --- |
+| yes or no, from the chance | `log_loss`, `roc_auc`, `pr_auc`, `brier` |
+| yes or no, from the answer | `accuracy`, `balanced_accuracy`, `precision`, `recall`, `specificity`, `f1`, `f2`, `f05`, `mcc`, `kappa` |
+| 3 or more classes | `log_loss`, `roc_auc_macro`, `accuracy`, `balanced_accuracy`, `f1_macro`, `f1_weighted`, `f1_micro`, `precision_macro`, `recall_macro`, `top_2_accuracy`, `top_3_accuracy`, `top_5_accuracy`, `mcc`, `kappa`, `brier` |
+| a number | `rmse`, `mae`, `median_ae`, `max_error`, `mape`, `r2`, `rmsle`, `quantile_10`, `quantile_90`, `poisson`, `tweedie` |
+| the next periods | `mae`, `rmse`, `wape`, `smape`, `mase`, `bias`, `quantile_10`, `quantile_90` |
+| groups | `silhouette`, `davies_bouldin`, `calinski_harabasz`, and `bic` for a Gaussian mixture |
+
+A score is left out where it has no meaning: `mape` when a real value is 0, `poisson` and `tweedie` when one is below 0.
+
+**Let the model learn for the score.** Choosing a score only picks the best run. Some models can also learn for it, and the form offers that with "Use it":
+
+```python
+p.train(
+    "lightgbm", metric="quantile_90", params={"objective": "quantile", "quantile": 0.9}
+)  # 9 in 10 stay below
+p.train("quantile", params={"quantile": 0.5})  # a straight line through the middle, ignores outliers
+p.train(
+    "glm", metric="poisson", params={"family": "poisson"}
+)  # counts, or "tweedie" for amounts with many zeros
+p.train("logistic", metric="recall", params={"class_weight": "balanced"})  # a rare outcome counts more
+```
+
+**Choose where yes begins.** With `threshold="best"`, the model says yes from the chance where the chosen score is best on validation rows. The run shows the score for every threshold.
+
+**Make your own score.** There are three ways, and you pick one. In the browser: "Make your own score…" on the Model page. It shows what your latest run would get before you keep it.
+
+```python
+p.add_metric("Cost 5:1", costs={"missed": 5, "false_alarm": 1})  # what mistakes cost, no code
+p.add_metric("Mostly within", formula="quantile(abs(actual - predicted), 0.9)")  # a formula, no code
+p.add_metric("Money lost", function="money_lost", allow_code=True)  # a function in metrics.py
+p.train("lightgbm", metric="Cost 5:1", threshold="best")
+```
+
+- *Costs.* Yes or no: `missed`, `false_alarm`, and `found` and `cleared` if right answers cost or earn something. Classes: `{"classes": {"gold": 9}, "pairs": {"gold": {"silver": 2}}}`. Numbers and forecasts: `too_low` and `too_high` for each unit. The score is the average cost of a row.
+- *Formula.* It can use `actual` and `predicted`, and `chance` for classes. A formula about single rows is averaged. It cannot use other columns of the table.
+- *Python.* Put a `metrics.py` in the project folder. A function gets the real and the predicted values as NumPy arrays and gives one number.
+
+On the command line:
+
+```
+ithax-ml metric add "Cost 5:1" --missed 5 --false-alarm 1
+ithax-ml train lightgbm --metric "Cost 5:1" --threshold best
+ithax-ml metric code     # read metrics.py
+ithax-ml metric allow    # then let it run
+```
+
+Your own score works wherever a score does: choosing, tuning, comparing, stacks, forecasts, the test rows and exports. Runs from before get it too, without training again. A run keeps the meaning a score had when it was trained, and runs with different meanings are never ranked together.
+
+**Python scores run on your computer.** `metrics.py` can do anything you can do, so it only runs after you allowed that exact file on this computer. A project from someone else, or a changed file, asks again. An assistant has to show you the code first. Registered models, the HTTP service and the stream never run it. An export contains a copy, because it repeats the scores: read it like any program you get.
 
 **Your own code.** Put functions in `steps.py` in the project folder and call them with `{"op": "python", "function": "my_step"}`. A function gets a polars table and must return the same rows in the same order.
 
@@ -511,10 +567,15 @@ On the command line, `--on nfl_id` or `--on nfl_id=player` sets the match, `--me
 Several kinds of tables work there too: `ithax-ml combine players plays games` finds a link for each. To set each link yourself, use Python:
 
 ```python
-p.combine("players", [], save="wide", links=[
-    {"tables": ["plays"], "on": [["nfl_id", "nfl_id"]], "repeats": "summary"},
-    {"tables": ["games"], "to": "plays", "on": [["game_id", "game_id"]]},
-])
+p.combine(
+    "players",
+    [],
+    save="wide",
+    links=[
+        {"tables": ["plays"], "on": [["nfl_id", "nfl_id"]], "repeats": "summary"},
+        {"tables": ["games"], "to": "plays", "on": [["game_id", "game_id"]]},
+    ],
+)
 ```
 
 The query behind it is under "For experts: the SQL behind this". Use it as a start for your own.

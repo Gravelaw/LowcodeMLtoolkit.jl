@@ -290,7 +290,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
 
     forecasts = run["task"] == "forecasting"
     engine = ["portable.py", *([Path(pf.__file__).name] if forecasts else [])]
-    for name in (*engine, "steps.py"):
+    for name in (*engine, "steps.py", "metrics.py"):
         if name in engine or (source / name).is_file():
             shutil.copyfile(source / name, out / name)
     write_json(out / "pipeline.json", plan)

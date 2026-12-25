@@ -32,6 +32,16 @@ EXIT = {
 }
 
 
+COSTS = {
+    "missed": "two classes: it was yes, the model said no (default: 1)",
+    "false_alarm": "two classes: it was no, the model said yes (default: 1)",
+    "found": "two classes: a yes that was found; below 0 when it earns something (default: 0)",
+    "cleared": "two classes: a no that was right (default: 0)",
+    "too_low": "numbers and forecasts: each unit that the answer is too low (default: 1)",
+    "too_high": "numbers and forecasts: each unit that the answer is too high (default: 1)",
+}
+
+
 def _value(text: str) -> Any:
     try:
         return json.loads(text)
@@ -231,9 +241,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--feature", action="append", default=None, dest="features")
-    p.add_argument("--metric")
+    p.add_argument("--metric", help="the score to choose by; `metric list` shows them all")
     p.add_argument("--log-target", action="store_true")
-    p.add_argument("--threshold", type=_value, default=0.5)
+    p.add_argument(
+        "--threshold", type=_value, default=0.5, help="a number, or best: the best one for the chosen score"
+    )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
     p.add_argument("--label", default="")
@@ -248,6 +260,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--method", choices=methods, default=methods[0])
         if name == "groups":
             p.add_argument("--groups", type=int, help="how many (default: 2 to 10 are tried)")
+            p.add_argument(
+                "--metric",
+                choices=["silhouette", "davies_bouldin", "calinski_harabasz", "bic"],
+                help="which score chooses how many",
+            )
         else:
             p.add_argument("--share", type=float, default=0.01, help="share of rows to flag (default: 0.01)")
             p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
@@ -257,6 +274,35 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--threads", type=int)
         p.add_argument("--label", default="")
         p.add_argument("--save", metavar="NAME", help="also keep the rows with their answer as a table")
+
+    metric = sub.add_parser("metric", help="List scores, and make your own: costs, a formula or Python")
+    actions = metric.add_subparsers(dest="action", required=True, metavar="action")
+    command("list", "List the scores that fit this project, and your own", actions)
+    p = command("add", "Make a score of your own and work it out for the runs there are", actions)
+    p.add_argument("name")
+    costs = p.add_argument_group("what mistakes cost")
+    for cost, text in COSTS.items():
+        costs.add_argument(f"--{cost.replace('_', '-')}", type=float, metavar="COST", help=text)
+    costs.add_argument(
+        *("--class", "--pair"),
+        action="append",
+        default=[],
+        type=_pair,
+        dest="classes",
+        metavar="REAL=COST",
+        help="three or more classes: cost of missing a class, or of one mix-up as REAL:SAID=COST",
+    )
+    other = p.add_argument_group("or a formula, or Python")
+    other.add_argument("--formula", help='such as "mean(abs(actual - predicted))"')
+    other.add_argument("--function", help="a function in metrics.py in the project folder")
+    other.add_argument("--higher", action="store_true", help="a higher score is better")
+    other.add_argument("--chances", action="store_true", help="Python: give it chances, not answers")
+    other.add_argument("--allow-code", action="store_true", help="I have read metrics.py; let it run here")
+    p = command("remove", "Take a score of your own off the list", actions)
+    p.add_argument("name")
+    command("score", "Work out all scores for earlier runs that do not have them", actions)
+    command("code", "Show metrics.py and whether it may run here", actions)
+    command("allow", "Let metrics.py run on this computer, after you have read it", actions)
 
     command("runs", "List training runs")
     p = command("compare", "Compare runs fold by fold")
@@ -579,13 +625,15 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         options["prep"] = {k: _value(v) for k, v in args.prep}
         options["progress"] = lambda stage, share=None: print(stage, file=sys.stderr)
         if name == "groups":
-            result = project.find_groups(args.table, args.groups, **options)
+            result = project.find_groups(args.table, args.groups, metric=args.metric, **options)
         else:
             params = {k: _value(v) for k, v in args.param}
             result = project.find_unusual(args.table, args.share, params=params, **options)
         if args.save:
             result["saved"] = project.save_result(result, args.save)
         return result, 0
+    if name == "metric":
+        return _run_metric(project, args), 0
     if name == "runs":
         return project.runs(), 0
     if name == "compare":
@@ -680,6 +728,58 @@ def _write_shap(project: Any, args: argparse.Namespace) -> str:
     else:
         values.write_parquet(out)
     return f"Wrote the SHAP values of {values.height:,} rows to {out}."
+
+
+def _run_metric(project: Project, args: argparse.Namespace) -> Any:
+    from . import scores
+
+    store = project.store
+    if args.action == "list":
+        return _metric_lines(store)
+    if args.action == "remove":
+        return project.remove_metric(args.name)
+    if args.action == "score":
+        found = scores.score_runs(store, progress=lambda stage, share=None: print(stage, file=sys.stderr))
+        return f"Scored: {', '.join(found['runs'])}." if found["runs"] else "Every run has all its scores."
+    if args.action in ("code", "allow"):
+        code = scores.metric_code(store, text=True)
+        if not code["exists"]:
+            raise PipelineError(f"There is no metrics.py in {store.path}.", "not_found")
+        if args.action == "allow":
+            scores.allow_code(store, code["sha256"])
+            return f"{code['path']} may run on this computer until it changes."
+        return f"{code['text']}\n# {'allowed' if code['allowed'] else 'not allowed'} on this computer"
+    costs = {k: v for k in COSTS if (v := getattr(args, k)) is not None}
+    for place, cost in args.classes:
+        real, pair, said = place.partition(":")
+        if pair:
+            costs.setdefault("pairs", {}).setdefault(real, {})[said] = _value(cost)
+        else:
+            costs.setdefault("classes", {})[real] = _value(cost)
+    return project.add_metric(
+        args.name,
+        costs=costs or None,
+        formula=args.formula,
+        function=args.function,
+        better="higher" if args.higher else "lower",
+        uses="chances" if args.chances else "answers",
+        allow_code=args.allow_code,
+    )
+
+
+def _metric_lines(store: Store) -> dict:
+    from . import scores
+    from .training import get_split
+
+    manifest = store.manifest()
+    task = manifest["task"]
+    if task == "classification" and manifest.get("active_split") and len(get_split(store)["classes"]) > 2:
+        task = "multiclass"
+    return {
+        "task": task,
+        "metrics": scores.METRICS.get(task, []),
+        "own": scores.list_metrics(store)["metrics"],
+    }
 
 
 def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
@@ -806,6 +906,8 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "own" in result and "metrics" in result:
+        return show_metrics(result)
     if "recipe" in result and "sentence" in result:
         return show_combined(result)
     if "periods" in result and "missed" in result:
@@ -1109,6 +1211,16 @@ def show_space(result: dict) -> str:
         lines.append("Nothing can be deleted: every file is in use.")
     else:
         lines += ["", "Delete with: ithax-ml space --safe, or ithax-ml space --delete ID"]
+    return "\n".join(lines)
+
+
+def show_metrics(result: dict) -> str:
+    lines = [f"Scores for {result['task']}: {', '.join(result['metrics']) or 'none'}"]
+    for name, own in result["own"].items():
+        what = own.get("formula") or own.get("function") or json.dumps(own["costs"], ensure_ascii=False)
+        wrong = "" if own["fits"] else "  (not for the present target)"
+        wrong = wrong or ("" if own.get("ready", True) else "  (metrics.py is not allowed to run here)")
+        lines.append(f"  {name}: {own['kind']} {what}, {own['better']} is better{wrong}")
     return "\n".join(lines)
 
 
