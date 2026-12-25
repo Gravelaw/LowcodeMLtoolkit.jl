@@ -57,6 +57,7 @@ The app is **Ithax-ML** and its command is `ithax-ml`. The Python package is sti
 | `scoring.py`, `stream.py`, `serve.py` | batch, stream and HTTP scoring, one code path |
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
+| `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |
 | `ui/charts.js` | one function per kind of chart; `chart-plot.js` has the scales, `chart-view.js` zoom, keys and settings, `chart-file.js` images and the report |
 | `mcp_server.py` | the tools for AI assistants; the only file that imports the `mcp` package |
 | `cli.py` | the command line |

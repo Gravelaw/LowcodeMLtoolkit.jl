@@ -166,6 +166,7 @@ BACKGROUND: dict[str, Callable] = {
     "query": sql.query,
     "save_query": sql.save_query,
     "combine": combine.check,
+    "combine_sample": combine.try_sample,
     "save_combine": combine.save,
     "profile": profile,
     "suggest_cleaning": clean.suggest,
