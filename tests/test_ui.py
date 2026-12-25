@@ -457,6 +457,98 @@ def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):
     expect(measuring).to_have_count(0)
 
 
+def test_several_files_are_added_at_once(page, workbench, tmp_path):
+    """Drop, choose and tick files; one is broken, one has title rows; then put the years under each other."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    home = tmp_path / "projects"
+    p = lc.create(home / "league")
+    for year in (2023, 2024, 2025):
+        (tmp_path / f"track_{year}.csv").write_text(f"nfl_id,s\n7,{year}\n9,1\n")
+    (tmp_path / "players.csv").write_text("My players\nMade by hand\nnfl_id,name\n7,Bo\n9,Ann\n")
+    (tmp_path / "broken.csv").write_text("nfl_id\n")
+    (home / "files").mkdir()
+    for name in ("track_2022", "track_2025"):
+        (home / "files" / f"{name}.csv").write_text("nfl_id,s\n7,5\n")
+
+    page.goto(workbench)
+    page.get_by_role("link", name="league").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    chosen = dialog.get_by_role("list", name="Chosen files")
+    page.set_input_files("input[type=file]", [tmp_path / f"track_{y}.csv" for y in (2023, 2024)])
+    dialog.evaluate(
+        """box => {
+          const data = new DataTransfer();
+          for (const name of ["track_2025.csv", "notes.pdf"]) data.items.add(new File(["nfl_id,s\\n7,2025\\n9,1\\n"], name));
+          box.querySelector("h2").dispatchEvent(new DragEvent("drop", {dataTransfer: data, bubbles: true, cancelable: true}));
+        }"""
+    )
+    expect(dialog).to_contain_text("Left out: notes.pdf.")
+    dialog.get_by_text("Open from an approved folder").click()
+    dialog.get_by_role("button", name="▸ files").click()
+    dialog.get_by_role("button", name="Choose all 2 files here").click()
+    expect(dialog.get_by_label("Table name for track_2025.csv")).to_have_count(2)
+    expect(dialog.get_by_label("Table name for track_2025.csv").last).to_have_value("track_2025_2")
+    dialog.get_by_role("checkbox", name=re.compile("^track_2025")).uncheck()
+    expect(dialog.get_by_label("Table name for track_2025.csv")).to_have_count(1)
+    page.set_input_files("input[type=file]", [tmp_path / "players.csv", tmp_path / "broken.csv"])
+
+    dialog.get_by_label("Table name for broken.csv").fill("Track_2023")
+    dialog.get_by_role("button", name="Import 6 files").click()
+    expect(dialog).to_contain_text("Two files have the table name")
+    dialog.get_by_label("Table name for broken.csv").fill("broken")
+    dialog.get_by_role("button", name="Import 6 files").click()
+    expect(dialog).to_contain_text("4 of 6 files were added")
+    expect(chosen).to_contain_text("Added, 2 rows")
+    expect(chosen).to_contain_text("The file has no data rows.")
+    expect(page.locator("#top .tables")).to_contain_text("track_2022")  # already in the menu
+    expect(dialog.get_by_label("Row with the column names in players.csv")).to_have_value("3")
+    dialog.get_by_role("button", name="Remove broken.csv").click()
+    dialog.get_by_role("button", name="Import", exact=True).click()
+
+    expect(dialog.get_by_role("heading", name="5 tables added")).to_be_focused()
+    assert p.frame("players")["name"].to_list() == ["Bo", "Ann"]
+    dialog.get_by_role("button", name="Put them under each other…").click()
+    expect(page.get_by_role("radio", name="Put tables under each other")).to_be_checked()
+    expect(page.locator(".lead")).to_contain_text("The result has 7 rows")
+    assert not problems
+
+
+def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
+    """Cancel stops the files that wait. With the dialog closed the import goes on, into the same project."""
+    p, other = (lc.create(tmp_path / "projects" / name) for name in ("one", "two"))
+    for name in "abc":
+        (tmp_path / f"{name}.csv").write_text(f"{name}\n1\n2\n")
+    files = [tmp_path / f"{name}.csv" for name in "abc"]
+    page.goto(workbench)
+    page.get_by_role("link", name="one").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    waiting = []
+    page.route(re.compile(r"/uploads\?name=b"), waiting.append)
+    page.set_input_files("input[type=file]", files)
+    dialog.get_by_role("button", name="Import 3 files").click()
+    expect(dialog.locator(".stage")).to_contain_text("File 2 of 3: Uploading b.csv")
+    expect(dialog.get_by_role("button", name="Remove c.csv")).to_be_disabled()
+    dialog.locator(".stage").get_by_role("button", name="Cancel").click()
+    expect(dialog).to_contain_text("Stopped. 1 of 3 files was added.")
+    assert list(p.store.manifest()["tables"]) == ["a"]
+
+    dialog.get_by_role("button", name="Import 2 files").click()
+    expect(dialog.locator(".stage")).to_contain_text("File 1 of 2: Uploading b.csv")
+    dialog.get_by_role("button", name="Close").click()
+    page.goto(page.url.split("#")[0] + "#/two/data")
+    expect(page.get_by_role("button", name="Project two")).to_be_visible()
+    waiting[-1].continue_()
+    expect(page.locator("#toasts")).to_contain_text("3 files were added.")
+    assert sorted(p.store.manifest()["tables"]) == ["a", "b", "c"]
+    assert not other.store.manifest()["tables"]
+    page.locator("#toasts").get_by_role("link", name="Open").click()
+    expect(page.locator("#top .tables")).to_contain_text("c")
+
+
 def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     """Tick tables, read what matches, change the summary, save, and update after a source changed."""
     problems = []
@@ -530,8 +622,11 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     page.get_by_role("link", name="Back to the tables").click()
 
     page.get_by_role("button", name="Details…").click()
-    page.get_by_text("Remove this table").click()
-    page.get_by_role("button", name="Remove table").click()
+    page.get_by_role("button", name="Remove this table…").click()
+    asked = page.get_by_role("dialog", name="Remove people?")
+    expect(asked).to_contain_text("Training needs a new split")
+    expect(asked).to_contain_text("1 run used it")
+    asked.get_by_role("button", name="Remove table").click()
     page.get_by_role("link", name="Open", exact=True).click()
     kept = page.get_by_role("region", name="Think before you delete")
     expect(kept).to_contain_text("can no longer be")
@@ -549,6 +644,72 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     page.goto(page.url.split("#")[0] + "#/demo/model?run=0001")
     expect(page.get_by_text("The rows behind this run were deleted")).to_be_visible()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+
+
+def test_a_table_is_removed_from_the_menu(page, workbench, csv, tmp_path):
+    """By pointer and by keys, never without a question, and without losing what is typed on the page."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    project = lc.create(tmp_path / "projects" / "demo", task="analysis")
+    for name in ("first", "second", "third"):
+        project.add(csv, name=name)
+    project.save_query("SELECT * FROM second", "copy")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    menu = page.get_by_role("navigation", name="Tables")
+
+    def tables():
+        return project.store.manifest()["tables"]
+
+    def line(name):
+        return menu.get_by_role("listitem").filter(has=page.get_by_role("link", name=name))
+
+    def bin_of(name):
+        return menu.get_by_role("button", name=f"Remove the table {name}")
+
+    menu.get_by_role("link", name="first").click()
+    expect(page.get_by_role("heading", name="first", level=1)).to_be_visible()
+    expect(bin_of("second")).to_have_css("opacity", "0")
+    line("second").hover()
+    expect(bin_of("second")).to_have_css("opacity", "1")
+    bin_of("second").click()
+    asked = page.get_by_role("dialog", name="Remove second?")
+    expect(asked).to_contain_text("copy was made from it")
+    asked.get_by_role("button", name="Cancel").click()
+    assert "second" in tables()
+
+    # The page shows another table, so a change that is not saved yet stays.
+    page.get_by_label("branch is used as").select_option("ignore")
+    line("second").hover()
+    bin_of("second").click()
+    asked.get_by_role("button", name="Remove table").click()
+    expect(line("second")).to_have_count(0)
+    expect(page.get_by_label("branch is used as")).to_have_value("ignore")
+    assert sorted(tables()) == ["copy", "first", "third"]
+
+    # With the keys, and the open table itself: another one takes its place.
+    menu.get_by_role("link", name="first").focus()
+    page.keyboard.press("Tab")
+    expect(bin_of("first")).to_be_focused()
+    expect(bin_of("first")).to_have_css("opacity", "1")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("dialog").get_by_role("button", name="Cancel")).to_be_focused()
+    page.get_by_role("dialog", name="Remove first?").get_by_role("button", name="Remove table").press("Enter")
+    expect(line("first")).to_have_count(0)
+    expect(page.get_by_role("heading", level=1)).to_have_text("third")
+    expect(page.get_by_role("heading", level=1)).to_be_focused()
+
+    # The last ones, from a page that is not about one table.
+    page.get_by_role("link", name="Disk space").click()
+    for name in ("copy", "third"):
+        line(name).hover()
+        bin_of(name).click()
+        page.get_by_role("dialog").get_by_role("button", name="Remove table").click()
+        expect(line(name)).to_have_count(0)
+    expect(page.get_by_role("region", name="Think before you delete")).to_contain_text("third")
+    assert not tables()
+    assert not problems
 
 
 def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
@@ -800,6 +961,10 @@ def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv)
     page.goto(f"{base}#/fit/data")
     tables.get_by_role("link", name="people_again").click()
     expect(page.get_by_role("heading", name="people_again", level=1)).to_be_visible()
+    for name in ("combined_seasons", "all_people_of_all_years"):
+        p.add(csv, name=name)
+    page.goto(f"{base}#/fit/data?table=all_people_of_all_years")
+    expect(tables.get_by_role("link", name="all_people_of_all_years")).to_be_in_viewport(ratio=0.9)
     page.get_by_role("button", name="Search").click()
     expect(page.get_by_role("dialog")).to_be_visible()
     assert not problems

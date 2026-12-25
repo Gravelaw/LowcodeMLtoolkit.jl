@@ -1,7 +1,8 @@
 // Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
-import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, step, table, tick, toast, upload, url, when } from "./core.js";
+import { button, checkbox, closer, dialog, empty, facts, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, step, table, tick, toast, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
+import { addData } from "./pages-add.js";
 import { cleanDialog, describeStep, prepDialog, prepWords } from "./pages-clean.js";
 import { splitForm } from "./pages-model.js";
 import { combinePage } from "./pages-combine.js";
@@ -11,7 +12,7 @@ import { sqlPage } from "./pages-sql.js";
 export async function dataPage(app) {
   const names = Object.keys(app.view.tables), add = (kind) => button([icon("plus"), "Add data…"], () => addData(app), kind);
   if (app.query.view === "space") return { title: "Disk space", about: "Files that no table uses any more, and what would be lost without them.", actions: h("a", { href: app.address("data") }, "Back to the tables"), body: await spacePage(app) };
-  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "A CSV, Excel, Parquet, SQLite or DuckDB file. It is copied into the project, so the original is never changed."), add("main")) };
+  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, Parquet, SQLite or DuckDB files, one or several at once. They are copied into the project, so the originals are never changed."), add("main")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
@@ -95,13 +96,39 @@ async function fileDetails(app, name, info) {
     info.source.inputs && [h("h3", null, "Query"), h("pre", null, info.options.sql)],
     info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes)],
     h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),
-    fold("Remove this table", h("p", null, "It disappears from the project. Its files stay until you delete them under Disk space, because runs may need them."), h("p", null, button("Remove table", async () => {
-      await app.act("remove_table", { table: name });
+    h("p", null, button("Remove this table…", () => {
       close();
-      app.go("data");
-      toast(`${name} is removed. Its files still take up disk space.`, false, app.address("data", { view: "space" }));
-    }))),
+      removeTable(app, name);
+    }, "text")),
   ]);
+}
+
+/** Ask, then take a table out of the project. Opened from the menu beside its name and from its details. */
+export function removeTable(app, name) {
+  const { tables, split: aside } = app.view, project = app.id;
+  const made = Object.keys(tables).filter((n) => name in { ...tables[n].source.inputs, ...tables[n].source.made_from });
+  const runs = [...app.view.runs, ...app.view.patterns].filter((r) => r.table === name).length;
+  const effects = [
+    aside?.table === name && "The test rows set aside from it are no longer in use. Training needs a new split.",
+    made.length > 0 && `${made.join(", ")} ${made.length === 1 ? "was" : "were"} made from it. The rows stay, but can no longer be updated from this table.`,
+    runs > 0 && `${plural(runs, "run")} used it, and ${runs === 1 ? "keeps" : "keep"} working until you delete its files under Disk space.`,
+  ].filter(Boolean);
+  const { box, close } = dialog(`Remove ${name}?`, form("Remove table", async () => {
+    await app.act("remove_table", { table: name });
+    close();
+    if (app.id !== project) return;
+    toast(`${name} is removed. Its files still take up disk space.`, false, app.address("data", { view: "space" }));
+    const { page, query } = app;
+    const shown = query.table ?? aside?.table ?? Object.keys(tables)[0];
+    const other = page === "data" && !["sql", "combine", "space"].includes(query.view) && shown !== name && aside?.table !== name;
+    if (other) await app.menu(); // the page shows another table, where changes may not be saved yet
+    else if (query.table === name || query.from === name) await app.go(page === "explore" ? "explore" : "data");
+    else await app.reload();
+    if (document.activeElement === document.body) document.querySelector("#main h1")?.focus({ preventScroll: true }); // the button that was used is gone
+  }, h("p", null, `Its ${plural(tables[name].rows, "row")} disappear from the project, with its column types, uses and steps. ${tables[name].source.inputs ? "The tables it was made from stay. To get it back, make it again." : "Your original file is not touched. To get the table back, add the file again."}`),
+  effects.length > 0 && notice("warn", "This table is in use.", list(effects)),
+  h("p", null, h("small", null, "The project's own copy stays on the disk until you delete it under Disk space."))), [closer("Cancel")]);
+  box.querySelector(".go > button:not(.main)").focus(); // so that pressing Enter twice removes nothing
 }
 
 // ---- its rows
@@ -274,70 +301,4 @@ function detail(app, p, f, warnings = [], c, edit, draw, info) {
       facts([["Filled in", num(f.count)], ["Missing", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], ["Different values", num(f.unique)],
         ...(f.kind === "number" ? [["Average", num(f.mean)], ["Median", num(f.quantiles["50%"])], ["Middle half", `${num(f.quantiles["25%"])} to ${num(f.quantiles["75%"])}`], ["Spread (SD)", num(f.sd)], ["Zeros", num(f.zeros)]] : []),
         f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]])));
-}
-
-// ---- adding data
-
-export function addData(app) {
-  const names = Object.keys(app.view.tables);
-  const name = input("", { maxlength: 64, required: true });
-  const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "");
-  const sheet = input(""), header = input(1, { type: "number", min: 1 }), sql = h("textarea", { rows: 2, class: "mono" });
-  let source = null;
-  const chosen = h("p", { role: "status" });
-  const choose = (from, label) => {
-    source = from;
-    chosen.textContent = `Chosen: ${label}`;
-    name.value = label.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9 _-]+/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64);
-  };
-  const file = h("input", { type: "file", accept: ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb", "aria-label": "Choose a file", onchange: () => file.files[0] && choose({ upload: file.files[0] }, file.files[0].name) });
-  const drop = h("div", { class: "drop form" }, h("p", null, "Drop a file here, or choose one"), file,
-    fold("Open from an approved folder (best for large files)", browser(app, choose)));
-  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => {
-    e.preventDefault();
-    drop.classList.remove("over");
-    if (e.dataTransfer.files[0]) choose({ upload: e.dataTransfer.files[0] }, e.dataTransfer.files[0].name);
-  });
-  const options = fold("File options", field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table."), field("SQL query (SQLite and DuckDB files only)", sql, "Needed when the file holds more than one table. For other files, import them first and then use Query with SQL."));
-  const { close } = dialog("Add data", form("Import", async (say) => {
-    if (!source) throw new Error("Choose a file first.");
-    const params = { name: name.value, like: like.value || null, sheet: sheet.value || null, header_row: Number(header.value) || 1, sql: sql.value.trim() || null };
-    if (source.upload instanceof Blob) {
-      const sent = await upload(app.id, source.upload, say);
-      if (!sent) return;
-      source = { upload: sent.upload };
-    }
-    try {
-      const result = await app.run("import", { ...params, ...source }, `Import ${name.value}`, { say, at: app.address("data", { table: name.value }) });
-      if (!result) return;
-      close();
-      app.go("data", { table: result.table });
-    } catch (error) {
-      if (error.code === "title_rows") {
-        options.open = true;
-        header.value = error.details?.[0]?.header_row ?? header.value;
-      }
-      throw error;
-    }
-  }, drop, chosen, field("Table name", name), names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."), options), [closer()]);
-}
-
-function browser(app, choose) {
-  const box = h("div", { class: "form" });
-  async function open(root, path) {
-    try {
-      const found = await get(`files?root=${url(root)}&path=${url(path)}`);
-      const inside = (n) => (path ? `${path}/${n}` : n);
-      box.replaceChildren(field("Folder", select(Object.keys(app.info.roots), root, (r) => open(r, ""))), h("small", null, `/${path}`),
-        h("ul", { class: "files" }, path && h("li", null, button("↑ Up", () => open(root, path.split("/").slice(0, -1).join("/")))),
-          found.entries.map((e) => h("li", null, button(e.folder ? `▸ ${e.name}` : `${e.name}, ${size(e.bytes)}`, () => (e.folder ? open(root, inside(e.name)) : choose({ root, file: inside(e.name) }, e.name))))),
-          !found.entries.length && h("li", null, "No data files here.")));
-    } catch (error) {
-      box.replaceChildren(problem(error));
-    }
-  }
-  open(Object.keys(app.info.roots)[0], "");
-  return box;
 }
