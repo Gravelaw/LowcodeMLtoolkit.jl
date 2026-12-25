@@ -363,7 +363,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   // ---- tools
 
   const small = (text, words, act) => button(text, act, "text", { "aria-label": words, title: words });
-  const closer = small("+", "Zoom in", () => zoom(1 / 1.4, middle())), further = small("−", "Zoom out", () => zoom(1.4, middle())), whole = small("Reset zoom", "Show the whole chart", everything);
+  const closer = small("+", "Zoom in", () => zoom(1 / 1.4, middle())), further = small("−", "Zoom out", () => zoom(1.4, middle())), whole = small("Reset zoom", "Reset zoom: show the whole chart", everything);
   const moving = button("Move", () => moving.setAttribute("aria-pressed", String(moving.getAttribute("aria-pressed") !== "true")), "text", { "aria-pressed": "false", title: "Drag moves the chart instead of zooming into an area" });
   const zooms = Boolean(made.axes.x || made.axes.y);
   const file = title.replace(/[^\w -]+/g, "").trim() || "chart";

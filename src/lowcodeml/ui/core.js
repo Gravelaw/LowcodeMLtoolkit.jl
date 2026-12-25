@@ -190,6 +190,16 @@ export const modelPick = ([key, { label }], hints) => {
 /** Left: what you decide. Right: what the data says. */
 export const split = (left, right) => h("div", { class: "split" }, h("aside", { class: "panel" }, left), h("div", { class: "says" }, right));
 
+/** Links to the parts of a long answer. pairs: [words, element or nothing]. */
+export function jumps(pairs) {
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return h("nav", { class: "jumps", "aria-label": "Parts of this answer" }, pairs.filter(([, part]) => part).map(([words, part]) => button(words, () => {
+    part.tabIndex = -1;
+    part.focus({ preventScroll: true });
+    part.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "start" });
+  }, "text")));
+}
+
 export function field(label, control, hint) {
   return h("label", { class: "field" }, h("span", null, label), control, hint && h("small", null, hint));
 }
@@ -201,7 +211,57 @@ export function select(options, value, onchange, more = {}) {
     const [key, label] = Array.isArray(o) ? o : [o, o];
     node.append(h("option", { value: key, selected: key === value }, label));
   }
+  if (options.length > MANY) searchable(node);
   return node;
+}
+const MANY = 30;
+/** A list with hundreds of columns opens as a list with a search. Everything else about it stays a normal select. */
+function searchable(node) {
+  const open = () => {
+    const found = h("ul", { class: "files" }), all = [...node.options];
+    const take = (o) => {
+      close();
+      node.focus();
+      if (o.value === node.value) return;
+      node.value = o.value;
+      for (const kind of ["input", "change"]) node.dispatchEvent(new Event(kind, { bubbles: true }));
+    };
+    const refresh = () => {
+      const wanted = box.value.trim().toLowerCase(), hits = all.filter((o) => o.text.toLowerCase().includes(wanted));
+      if (wanted) hits.sort((a, b) => b.text.toLowerCase().endsWith(wanted) - a.text.toLowerCase().endsWith(wanted)); // x_2 before x_20
+      found.replaceChildren(...(hits.length ? hits.map((o) => h("li", null, button(o.text, () => take(o), "", { "aria-current": o.selected ? "true" : null }))) : [h("li", null, "Nothing matches.")]));
+    };
+    const box = input("", { type: "search", "aria-label": "Search in this list", placeholder: `Search in ${all.length}`, oninput: refresh, onkeydown: (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        found.querySelector("button")?.click();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        found.querySelector("button")?.focus();
+      }
+    } });
+    found.addEventListener("keydown", (e) => {
+      const to = e.key === "ArrowDown" ? "nextElementSibling" : e.key === "ArrowUp" ? "previousElementSibling" : null;
+      if (!to) return;
+      e.preventDefault();
+      (e.target.closest("li")[to]?.querySelector("button") ?? (to === "previousElementSibling" ? box : e.target)).focus();
+    });
+    const { close } = dialog(node.closest("label")?.querySelector("span")?.textContent || node.getAttribute("aria-label") || "Choose one", [box, found], [closer("Cancel")]);
+    refresh();
+    found.querySelector("[aria-current]")?.scrollIntoView({ block: "center" });
+    box.focus();
+  };
+  node.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    node.focus();
+    open();
+  });
+  node.addEventListener("keydown", (e) => {
+    if (!["Enter", " ", "F4"].includes(e.key) && !(e.altKey && e.key === "ArrowDown")) return; // letters and arrows work as in every list
+    e.preventDefault();
+    open();
+  });
 }
 export const input = (value = "", more = {}) => h("input", { value: String(value ?? ""), ...more });
 /** options: values, or [value, label] pairs. */
@@ -320,10 +380,13 @@ function precision(values) {
   return (v) => (typeof v !== "number" || (v !== 0 && Math.abs(v) < 0.5 * 10 ** -digits) || largest >= 1e9 ? num(v)
     : v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 }
-const cell = (v) => (v == null ? h("i", null, "missing") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
+const cell = (v) => (v == null ? h("i", null, "blank") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
 
+/** The edge fades where a table goes on to the right. */
+const beyond = (box) => box.classList.toggle("beyond", box.scrollWidth - box.clientWidth - box.scrollLeft > 4);
 /** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. */
 const sizes = new ResizeObserver((seen) => {
+  for (const { target: box } of seen) beyond(box);
   for (const { target: box } of seen) box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
 });
 /**
@@ -348,7 +411,7 @@ export function table(columns, rows, { picked, label, more, order = {} } = {}) {
   const draw = (list) => body.replaceChildren(...(listed = list).flatMap(made));
   let first = rows;
   const heads = shown.map((c) => {
-    if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label ?? c.key);
+    if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : c.label ?? c.key);
     const of = typeof c.sort === "function" ? c.sort : (r) => r[c.key];
     const sorted = (down) => {
       head.setAttribute("aria-sort", down ? "descending" : "ascending");
@@ -371,6 +434,7 @@ export function table(columns, rows, { picked, label, more, order = {} } = {}) {
   draw(first);
   const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, h("table", null, h("thead", null, h("tr", null, heads)), body));
   sizes.observe(box);
+  box.addEventListener("scroll", () => beyond(box), { passive: true });
   return Object.assign(box, { listed: () => listed, again: (row) => {
     const [line, ...extra] = lines.get(row) ?? [];
     if (!line) return;

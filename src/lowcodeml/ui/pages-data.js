@@ -21,7 +21,7 @@ export async function dataPage(app) {
   if (app.query.view === "sql") return { title: "Query with SQL", about: "Ask your tables anything. A query only reads, so it cannot change them.", actions: combine, body: sqlPage(app) };
   const count = plural(Object.keys(info.types).length + info.derived.length, "column"), blanks = h("p", { hidden: true });
   const tabs = h("nav", { class: "tabs", "aria-label": "Show" }, to({ table: name }, count, view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows"));
-  const cards = made(app, name, info, blanks);
+  const cards = made(app, name, info, blanks), known = profiles.get(stateOf(app, name));
   if (app.query.choose) { // a link that opens the dialog. The address forgets it, so the same link works twice.
     const at = app.query.choose;
     delete app.query.choose;
@@ -35,6 +35,7 @@ export async function dataPage(app) {
     blanks.textContent = `${holes.length === 1 ? "1 column has" : `${holes.length} columns have`} blanks, most in ${holes[0]?.name}.`;
     blanks.parentElement.classList.toggle("gold", holes.length > 0 && !info.steps.length);
   };
+  if (known) measured(known);
   return {
     title: name,
     about: `${plural(info.rows, "row")} and ${count}`,
@@ -76,7 +77,7 @@ function made(app, name, info, blanks) {
         i > 0 && button("Up", () => move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
         i < info.steps.length - 1 && button("Down", () => move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
         button("Remove", () => attempt(info.steps.filter((_, n) => n !== i)), "text", { "aria-label": `Remove step ${i + 1}` })))))
-        : h("small", null, "Fill blanks, fix spellings, remove rows, add columns."), said),
+        : h("small", null, "Fill blanks, fix spellings, remove rows, add columns."), button("See what to clean…", () => cleanDialog(app, name), "text"), said),
     app.view.task !== "analysis" && h("div", { class: "part" }, step(3, "Target and test rows"),
       target ? h("p", null, "Predict ", h("b", null, target), app.view.task === "forecasting" ? "" : ` from ${plural(inputsOf(info).length, "column")}`) : h("p", null, "What do you want to predict, and from which columns?"),
       mine ? [
@@ -135,13 +136,24 @@ export function removeTable(app, name) {
 
 // ---- its rows
 
+const WIDE = 40; // columns of the rows that are drawn at first: hundreds take a second and nobody reads them all
 async function rowsView(app, name) {
   const holder = h("div"), many = 100;
+  const find = input("", { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => draw(), style: { width: "200px" } });
+  let page, all = false, draw = () => {};
   async function open(offset) {
-    const page = await get(`${app.home()}/tables/${url(name)}/rows?offset=${offset}&limit=${many}`);
+    page = await get(`${app.home()}/tables/${url(name)}/rows?offset=${offset}&limit=${many}`);
+    const grid = h("div");
+    draw = () => {
+      const wanted = find.value.trim().toLowerCase(), hits = page.columns.filter((c) => c.toLowerCase().includes(wanted)), few = all ? hits : hits.slice(0, WIDE);
+      grid.replaceChildren(few.length ? table(few.map((key) => ({ key, num: page.rows.some((r) => typeof r[key] === "number") })), page.rows, { label: `Rows of ${name}` }) : h("p", null, "No column matches."),
+        ...(few.length < hits.length ? [h("p", null, h("small", null, `The first ${WIDE} of ${plural(hits.length, "column")}. `), button("Show all", () => { all = true; draw(); }, "text"))] : []));
+    };
+    draw();
     holder.replaceChildren(section(`Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}`, [
+      page.columns.length > 12 && find,
       button("Previous", () => open(Math.max(0, offset - many)), "", { disabled: offset === 0 }), button("Next", () => open(offset + many), "", { disabled: offset + many >= page.total }),
-    ], page.note && h("p", null, h("small", null, page.note)), table(page.columns.map((key) => ({ key, num: page.rows.some((r) => typeof r[key] === "number") })), page.rows, { label: `Rows of ${name}` })));
+    ], page.note && h("p", null, h("small", null, page.note)), grid));
   }
   await open(0);
   return holder;
@@ -184,7 +196,7 @@ export async function factsOf(app, name, say) {
 }
 
 /** What a column holds, at a glance. The words are in the Type column. */
-const KINDS = { category: "Ab", text: "T", boolean: "?" };
+const KINDS = { category: "Ab", text: "T", boolean: "Y/N" };
 const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith("date") ? "31" : "12"));
 
 function columnsView(app, name, info, measured, tabs) {
@@ -250,7 +262,7 @@ function columnsView(app, name, info, measured, tabs) {
       { key: "type", label: "Type", render: (c) => c.type ? select(typeOptions, now(c).type, (type) => { edit(c, { type }); again(c); }, { "aria-label": `Type of ${c.column}`, class: edits.get(c.column)?.type ? "changed" : "" }) : h("i", null, "calculated") },
       { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); role === "target" ? draw() : again(c); }, { "aria-label": `${c.column} is used as`, class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (f.histogram ? histogram("", f.histogram, "", true) : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
-      { key: "missing", label: "Missing", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
+      { key: "missing", label: "Blank", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
       { key: "unique", label: "Different", num: true, sort: value((f) => f.unique), render: (c) => fact(c, (f) => num(f.unique)) },
       { key: "average", label: "Average", num: true, render: (c) => fact(c, (f) => num(f.mean)) },
       profile?.target && { key: "link", label: `Goes with ${profile.target}`, num: true, sort: (c) => link.get(c.column) ?? null, render: (c) => (link.has(c.column) ? link.get(c.column).toFixed(2) : "–") },
@@ -333,17 +345,17 @@ function columnsView(app, name, info, measured, tabs) {
 
 function detail(app, p, f, warnings = [], c, edit, draw, info) {
   const title = `${f.name} in ${p.table}`, unused = info.roles[c.column] === "ignore";
-  const keep = (extra) => app.keep({ title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} missing.`, scope: p.note, ...extra });
+  const keep = (extra) => app.keep({ title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
   const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: f.histogram.edges[i], to: f.histogram.edges[i + 1], rows: n }))
     : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
   return h("div", { class: "form" },
     warnings.map((w) => notice("warn", `${FINDINGS[w.kind] ?? w.kind}. ${w.evidence}`, app.view.task !== "analysis" && !unused && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
     h("div", { class: "row" }, button(`Clean ${f.name}…`, () => cleanDialog(app, p.table, { columns: [f.name] }))),
     h("div", { class: "pair" },
-      !rows.length ? h("p", null, "Every value is missing.") : f.histogram
+      !rows.length ? h("p", null, "Every value is blank.") : f.histogram
         ? chart({ title, keep, svg: histogram(title, f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })
         : chart({ title, keep, svg: bars(title, rows), data: { columns: [{ key: "label", label: f.name }, { key: "value", label: "rows", num: true }], rows } }),
-      facts([["Filled in", num(f.count)], ["Missing", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], ["Different values", num(f.unique)],
+      facts([["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], ["Different values", num(f.unique)],
         ...(f.kind === "number" ? [["Average", num(f.mean)], ["Median", num(f.quantiles["50%"])], ["Middle half", `${num(f.quantiles["25%"])} to ${num(f.quantiles["75%"])}`], ["Spread (SD)", num(f.sd)], ["Zeros", num(f.zeros)]] : []),
         f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]])));
 }

@@ -177,6 +177,22 @@ pre {
 .soft {
   color: var(--soft);
 }
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+kbd {
+  margin-left: auto;
+  color: #9db6bb;
+  font: inherit;
+  font-size: 12.5px;
+}
+.files [aria-current] {
+  background: var(--tint);
+}
 .skip:not(:focus) {
   position: absolute;
   width: 1px;
@@ -831,6 +847,28 @@ section,
 
 /* ---- pages */
 
+/* Links to the parts of a long answer. They stay in sight while the answer moves. */
+.jumps {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  padding: 10px 0;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.jumps ~ * {
+  scroll-margin-top: 60px;
+}
+.jumps ~ * > * {
+  scroll-margin-top: 60px;
+}
+[tabindex="-1"]:focus {
+  outline: none;
+}
+
 #main {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1091,6 +1129,9 @@ dialog section,
 
 /* ---- tables */
 
+.scroll.beyond {
+  mask-image: linear-gradient(to left, rgb(0 0 0 / 25%), #000 36px);
+}
 .scroll {
   max-width: 100%;
   max-height: 76vh;
@@ -1496,7 +1537,8 @@ dialog.large {
     justify-content: center;
   }
   /* Only the icon is left, and the words stay for screen readers. */
-  .tail .side > span {
+  .tail .side > span,
+  .tail kbd {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1615,6 +1657,17 @@ dialog.large {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
+  button,
+  .side,
+  .pick,
+  .acts > a,
+  .cards > li,
+  .tables li > button {
+    transition: background-color 0.12s, border-color 0.12s, opacity 0.12s;
+  }
+  dialog[open],
+  .menu:popover-open,
+  #lost:popover-open,
   .toast {
     animation: rise 0.16s ease-out;
   }

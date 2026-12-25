@@ -131,7 +131,7 @@ connection.changed = async () => {
   }
   lost.replaceChildren(h("b", null, why === "restarted" ? "Ithax-ML was started again, and this tab belongs to the earlier start." : "Ithax-ML is not answering."),
     h("span", null, why === "restarted" ? "Go on in the tab that opened with it, or open the address in its window. Your projects are safe. Copy what you typed here and did not save."
-      : "Is its window still open? This page goes on by itself when the app answers. What you typed here stays."));
+      : "Is its window still open? This page goes on by itself when the app answers, and what you typed stays. If you started the app again, go on in the tab that opened then."));
   if (!lost.matches(":popover-open")) lost.showPopover();
   while (connection.lost === "silent") {
     await new Promise((done) => setTimeout(done, 1500));
@@ -166,7 +166,7 @@ function bar() {
       button([icon("plus", 16), "Add data…"], () => addData(app), "side")),
     h("div", { class: "tail" }, id && [
       h("div", { id: "jobs" }),
-      button([icon("search"), h("span", null, "Search")], jump, "side", { title: "Ctrl K" }),
+      button([icon("search"), h("span", null, "Search"), h("kbd", { "aria-hidden": "true" }, "Ctrl K")], jump, "side", { "aria-keyshortcuts": "Control+K" }),
       link(app.address("data", { view: "space" }), [icon("disk"), h("span", null, "Disk space")], app.page === "data" && app.query.view === "space", "side")],
     button([icon(dark ? "sun" : "moon"), h("span", null, dark ? "Light colours" : "Dark colours")], () => {
       const next = dark ? "light" : "dark";
@@ -261,7 +261,7 @@ function jump() {
       location.hash = to;
     }))) : [h("li", null, "Nothing matches.")]));
   };
-  const box = input("", { "aria-label": "Page, table, column or run", placeholder: "Page, table, column or run", oninput: refresh, onkeydown: (e) => e.key === "Enter" && found.querySelector("button")?.click() });
+  const box = input("", { type: "search", "aria-label": "Page, table, column or run", placeholder: "Page, table, column or run", oninput: refresh, onkeydown: (e) => e.key === "Enter" && found.querySelector("button")?.click() });
   const { close } = dialog("Search", [box, found]);
   refresh();
   box.focus();
