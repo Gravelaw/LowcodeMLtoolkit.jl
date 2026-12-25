@@ -175,7 +175,7 @@ p.steps(
 
 Write a column name with spaces as `[Total due]`.
 
-**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search cannot see. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
+**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search can miss. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
 
 **Without a formula.** In the browser, open the Data page and press "Clean this table…". It lists what was found, and has a form for every common fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save. Every fix is a step under "2 Clean", where you can undo it. The file itself never changes.
 
@@ -583,7 +583,7 @@ p.combine("players", "tracking_2024", sample={"column": "name", "values": ["Ann"
 
 On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
-**Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. A total or a number of rows that comes from a table further away is added up again, so the total of the order lines arrives as the total of the customer. A chosen text arrives as its most common value, and the page names every chosen column that does not arrive. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
+**Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. A total or a number of rows that comes from a table further away is added up again, so the total of the order lines arrives as the total of the customer. Averages and most common values are not summarized a second time, because an average of averages is not the average of all lines. The page names what is left out and the way to get it: combine the order lines with the orders first, starting from the lines, then add that table to the customers. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
 
 **Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added.
 

@@ -1240,7 +1240,7 @@ def show_rows(result: dict) -> str:
     shown = (
         f"The first {len(rows):,} rows. Use --limit for more." if result["more"] else f"{len(rows):,} row(s)."
     )
-    return "\n".join([*out, "", " ".join(filter(None, [shown, result["note"]])), *result["notes"]])
+    return "\n".join([*out, "", " ".join(filter(None, [shown, result["note"], result.get("apart")])), *result["notes"]])
 
 
 def show_live(result: dict) -> str:

@@ -188,6 +188,7 @@ function draw(app) {
       if (mine !== turn) return;
       paper.mark(null);
       choices.fits(result.links ?? []);
+      result = { ...result, notes: [...choices.twice(), ...result.notes] };
       drawLinks(result.links);
       answer.replaceChildren(...[shown(app, sql, result), result.rows.length > 0 && keep(app, sql, from)].filter(Boolean));
       answered = sql.trim();
@@ -330,7 +331,7 @@ function shown(app, sql, result) {
   const title = !result.more ? plural(rows.length, "row") : total ? `${plural(total, "row")}, the first ${num(rows.length)} shown` : `The first ${num(rows.length)} rows`;
   const keepIt = () => app.keep({ title: "SQL query", text: rows.length > KEPT || result.more ? `The first ${Math.min(KEPT, rows.length)} rows of the result.` : "", scope: result.note, notes: result.notes, code: sql, query: true, columns, rows: rows.slice(0, KEPT), rows_total: total ?? (result.more ? null : rows.length) });
   return section(title, rows.length > 0 && [button("Copy", () => copyTable(columns, rows), "text"), button("Add to report", keepIt, "text")],
-    result.notes.map((n) => notice("warn", n)), picture(app, sql, result, columns),
+    result.apart && h("p", null, result.apart), result.notes.map((n) => notice("warn", n)), picture(app, sql, result, columns),
     rows.length ? grid(columns, rows) : h("p", null, "The query works, but no rows match."),
     result.note && h("p", null, h("small", null, `Read from ${result.note}.`)));
 }

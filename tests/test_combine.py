@@ -420,15 +420,30 @@ def test_a_total_stays_a_total_one_table_further(shop):
     shop.combine("customers", [], links=asked, save="wide")
     rows = shop.query("SELECT name, number_of_lines, total_price, highest_price FROM wide").rows()
     assert rows == [("Ann", 4, 14.0, 5.5), ("Bo", 1, 5.5, 5.5)]
-    # The average per order, averaged over the orders, keeps the name that says so.
-    assert "average_average_price" in shop.frame("wide").columns
+    # The average per order, averaged over the orders, is not the average of the lines: 4.67, not 3.5.
+    assert "average_average_price" not in shop.frame("wide").columns
+    chosen = [asked[0] | {"measures": {"average_price": ["average"]}, "renew": False}, asked[1]]
+    warned = shop.combine("customers", [], links=chosen)["warnings"][-1]
+    assert warned.startswith("average_average_price counts every row of orders once")
+
+
+def test_the_way_to_a_summary_of_all_lines_that_the_warning_names(shop):
+    found = shop.combine("customers", ["orders", "lines"])
+    assert not any("average" in c or "common" in c for c in found["preview"]["columns"])
+    assert "combine lines with orders first, starting from lines" in found["warnings"][-1]
+    shop.combine("lines", ["orders"], save="lines_orders")
+    link = {"tables": ["lines_orders"], "on": [["customer_id", "customer_id"]], "measures": {"price": ["average"]}}
+    shop.combine("customers", [], links=[link], save="per_customer")
+    assert shop.query("SELECT average_price FROM per_customer").rows() == [(3.5,), (5.5,)]
 
 
 def test_chosen_columns_do_not_disappear_without_a_word(shop):
     found = shop.combine("customers", ["orders", "lines", "products"])
-    assert "most_common_most_common_kind" in found["preview"]["columns"]
-    assert "since of products is not in the result" in found["warnings"][-1]
-    assert "Choose a summary under lines, or start from lines." in found["warnings"][-1]
+    assert not any("kind" in c for c in found["preview"]["columns"])  # the usual one of usual ones is no fact
+    kinds, dates = found["warnings"][-2:]
+    assert "since of products is not in the result" in dates
+    assert "Choose a summary under lines, or start from lines." in dates
+    assert "most_common_kind of lines are not in the result" in kinds
     assert shop.combine("lines", ["products"])["warnings"] == []
 
 

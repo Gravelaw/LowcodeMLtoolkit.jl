@@ -1,9 +1,9 @@
 // Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
-import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tell, tick, toast, typeWords, url, when } from "./core.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
-import { cleanDialog, cleanFirst, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
+import { cleanDialog, cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
 import { combinePage } from "./pages-combine.js";
 import { beforeAfter, changesList, changesOf, saveAsDialog, sinceImport, whereDialog } from "./pages-saved.js";
 import { spacePage } from "./pages-space.js";
@@ -20,9 +20,9 @@ export async function dataPage(app) {
   const combine = to({ view: "combine", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("join"), "Combine tables"]), sql = to({ view: "sql", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("sql"), "Query with SQL"]);
   if (app.query.view === "combine") return { title: "Combine tables", about: "Put columns or rows of several tables together. Nothing is saved until you say so.", actions: sql, body: combinePage(app) };
   if (app.query.view === "sql") return { title: "Query with SQL", about: "Ask your tables anything. A query only reads, so it cannot change them.", actions: combine, body: sqlPage(app) };
-  const count = plural(Object.keys(info.types).length + info.derived.length, "column"), blanks = h("p", { hidden: true }), things = h("div", { hidden: true });
+  const count = plural(Object.keys(info.types).length + info.derived.length, "column"), things = h("div", { class: "found-line" });
   const tabs = h("nav", { class: "tabs", "aria-label": "Show" }, to({ table: name }, count, view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows"));
-  const cards = made(app, name, info, blanks, things), known = profiles.get(stateOf(app, name));
+  const cards = made(app, name, info, things), known = profiles.get(stateOf(app, name));
   if (app.query.choose) { // a link that opens the dialog. The address forgets it, so the same link works twice.
     const at = app.query.choose;
     delete app.query.choose;
@@ -30,24 +30,31 @@ export async function dataPage(app) {
     if (at === "clean" || app.view.task !== "analysis") setTimeout(() => document.querySelector("dialog") || (at === "clean" ? cleanDialog(app, name) : targetDialog(app, name, at)));
   }
   /** Say on the Clean card what else was found, and name it as the next step. Large tables wait until somebody asks. */
-  let asked = false;
+  let asked = false, ended = false, holes = null, listed = () => {};
+  /** One line that keeps its place, so that the table below does not move while the answer comes in. */
+  const told = () => {
+    const parts = foundParts(app, name), short = parts.join(", ").length < 50;
+    const said = [...(short ? parts : [`${parts.length} kinds of problems`]), holes > 0 && `${plural(holes, "column")} with blanks`].filter(Boolean).join(", ");
+    things.replaceChildren(h("p", null, said ? `Found: ${said}.${ended ? "" : " Looking for more…"}` : ended ? "Nothing stands out." : "Looking for problems…"));
+    things.parentElement?.classList.toggle("gold", said !== "" && !info.steps.length);
+  };
   const look = (say) => lookThrough(app, name, say).then((result) => {
     if (!result) return offer();
-    const words = foundWords(app, name), next = cleanFirst(app, name), link = things.isConnected && next && document.querySelector("#main .next a");
-    things.hidden = !words;
-    things.replaceChildren(h("p", null, words));
+    const next = cleanFirst(app, name), link = things.isConnected && next && document.querySelector("#main .next a");
+    ended = true;
+    told();
+    if (foundIn(app, name).size) listed();
     if (link?.textContent === "Set test rows aside") Object.assign(link, { href: next[1], textContent: next[0] });
   });
   const offer = () => {
     const { node, say } = progress();
-    things.hidden = false;
-    things.replaceChildren(button("Look for problems", () => look(say), "text"), node);
+    things.replaceChildren(holes > 0 && h("p", null, `Found: ${plural(holes, "column")} with blanks.`), button("Look for problems", () => look(say), "text"), node);
   };
   const findings = () => {
     if (asked) return;
     asked = true;
     if (info.rows > QUICK && !foundWords(app, name)) offer();
-    else look().catch(() => {}); // the dialog looks again, and says what went wrong
+    else look().catch(() => things.replaceChildren()); // the dialog looks again, and says what went wrong
   };
   /** Say on the Clean card how many columns have blanks, once they are counted. */
   const measured = (profile) => {
@@ -55,13 +62,12 @@ export async function dataPage(app) {
       recounted.add(stateOf(app, name));
       setTimeout(() => app.page === "data" && !document.querySelector("dialog") && app.reload());
     }
-    const bare = profile.columns.filter((c) => c.missing > 0 && info.roles[c.name] !== "ignore"), empty = bare.filter((c) => !c.count).length;
-    const holes = bare.filter((c) => c.count).sort((a, b) => b.missing - a.missing);
-    blanks.hidden = !holes.length;
-    blanks.textContent = `${holes.length === 1 ? "1 column has" : `${holes.length} columns have`} blanks, most in ${holes[0]?.name}.${empty ? ` ${empty === 1 ? "1 more is" : `${empty} more are`} empty.` : ""}`;
-    blanks.parentElement.classList.toggle("gold", holes.length > 0 && !info.steps.length);
+    if (holes !== null) return; // drawn again, for example while somebody types in Find column
+    holes = profile.columns.filter((c) => c.missing > 0 && info.roles[c.name] !== "ignore").length;
+    if (ended || info.rows <= QUICK) told();
     findings(); // after the measuring, which has the list of columns to fill
   };
+  if (known || info.rows <= QUICK) told();
   if (known) measured(known);
   else if (view === "rows" || info.rows > QUICK) findings();
   return {
@@ -69,13 +75,13 @@ export async function dataPage(app) {
     about: `${plural(info.rows, "row")} and ${count}${sinceImport(info)}`,
     actions: [combine, sql, button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "main")],
     table: name,
-    body: [h("div", { class: "steps" }, cards), h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs)))],
+    body: [h("div", { class: "steps" }, cards), h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
   };
 }
 
 // ---- how the table is made
 
-function made(app, name, info, blanks, things) {
+function made(app, name, info, things) {
   const mine = app.view.split?.table === name ? app.view.split : null;
   const said = h("div"), made = info.options.combine;
   const update = async () => {
@@ -95,8 +101,7 @@ function made(app, name, info, blanks, things) {
       info.source.without && notice("warn", `Made without the ${info.source.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${made ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, made && button("Update this table", update)),
       info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.original.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => whereDialog(app, name, () => removeTable(app, name)), "text")),
-    h("div", { class: "part" }, step(2, "Clean"), blanks, things,
-      any ? [beforeAfter(info), changes] : h("small", null, "Fill blanks, fix spellings, remove rows, add columns. Nothing is changed yet."),
+    h("div", { class: "part" }, step(2, "Clean"), things, any && [beforeAfter(info), changes],
       button("See what to clean…", () => cleanDialog(app, name), "text"),
       count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),
       any && button("Save as a new table or file…", () => saveAsDialog(app, name), "text"),
@@ -181,18 +186,27 @@ async function rowsView(app, name) {
     turned.set(place, { offset, order });
     draw = () => {
       const wanted = find.value.trim().toLowerCase(), hits = page.columns.filter((c) => c.toLowerCase().includes(wanted)), few = all ? hits : hits.slice(0, WIDE);
-      grid.replaceChildren(few.length ? table(few.map((key) => ({ key, num: page.rows.some((r) => typeof r[key] === "number") })), page.rows, { label: `Rows of ${name}`, order, sorting }) : h("p", null, "No column matches."),
+      grid.replaceChildren(few.length ? table(few.map((key) => {
+        const number = page.rows.some((r) => typeof r[key] === "number");
+        return { key, num: number, render: number ? (r) => (r[key] == null ? h("i", null, "blank") : asStored(r[key])) : null };
+      }), page.rows, { label: `Rows of ${name}`, order, sorting: (key) => void sorting(key).catch((error) => toast(error.message, true)) /* a promise would make the heading take no second click */ }) : h("p", null, "No column matches."),
         ...(few.length < hits.length ? [h("p", null, h("small", null, `The first ${WIDE} of ${plural(hits.length, "column")}. `), button("Show all", () => { all = true; draw(); }, "text"))] : []));
     };
-    const show = () => holder.replaceChildren(...[which, section(`Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}${order.key ? `, by ${order.key}, ${order.down ? "highest" : "lowest"} first` : ""}`, [
+    const title = `Rows ${num(offset + 1)} to ${num(offset + page.rows.length)} of ${num(page.total)}${order.key ? `, by ${order.key}, ${order.down ? "highest" : "lowest"} first` : ""}`;
+    const show = () => holder.replaceChildren(...[which, section(title, [
       page.columns.length > 12 && find,
-      button("Previous", () => open(Math.max(0, offset - many)), "", { "aria-disabled": offset === 0 && "true" }), button("Next", () => open(offset + many), "", { "aria-disabled": offset + many >= page.total && "true" }),
+      button("Previous", () => turnTo(Math.max(0, offset - many)), "", { "aria-disabled": offset === 0 && "true" }), button("Next", () => turnTo(offset + many), "", { "aria-disabled": offset + many >= page.total && "true" }),
     ], page.note && h("p", null, h("small", null, page.note)), grid)].filter(Boolean));
     steady(holder, () => {
       draw();
       show();
     });
+    return title;
   }
+  const turnTo = async (offset) => {
+    const title = await open(offset);
+    if (title) tell(`${title}.`);
+  };
   const { offset = 0 } = turned.get(place) ?? {};
   try {
     await open(offset);
@@ -211,6 +225,7 @@ const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "G
 /** Without anything to predict, a role only says what to leave out when rows are compared. */
 const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used" };
 const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with the target", missing: "Not in the rows to score", "new values": "New values", empty: "Empty", constant: "Never changes", "repeated id": "Repeated identifier", identifier: "Almost all different" };
+const FINDING = ({ kind }) => FINDINGS[kind] ?? (CARD_WORDS[kind] ? CARD_WORDS[kind][0].toUpperCase() + CARD_WORDS[kind].slice(1) : kind);
 const SHOWN = 300;
 export const QUICK = 2_000_000; // larger tables are only measured and looked through when somebody asks
 // Profiles take time on large tables, so one is kept per table state while the page is open.
@@ -248,7 +263,7 @@ const CHANGED = { class: "changed", "aria-description": "changed, not saved" };
 const KINDS = { category: "Ab", text: "T", boolean: "Y/N" };
 const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith("date") ? "31" : "12"));
 
-function columnsView(app, name, info, measured, tabs) {
+function columnsView(app, name, info, measured, tabs, redrawn) {
   const model = app.view.task !== "analysis";
   const all = [...Object.entries(info.types).map(([column, type]) => ({ column, type })), ...info.derived.map((column) => ({ column, type: null }))];
   const key = stateOf(app, name);
@@ -268,7 +283,16 @@ function columnsView(app, name, info, measured, tabs) {
     if (next.type === c.type) delete next.type;
     if (next.role === (info.roles[c.column] ?? "")) delete next.role;
     Object.keys(next).length ? edits.set(c.column, next) : edits.delete(c.column);
-    if (change.role === "target") for (const o of all) if (o !== c && now(o).role === "target") edit(o, { role: "" });
+    if (change.role === undefined) return;
+    if (change.role === "target") for (const o of all) if (o !== c && now(o).role === "target") {
+      mine.took = { by: c.column, from: mine.took?.by === o.column ? mine.took.from : o.column };
+      edit(o, { role: "" });
+    }
+    if (change.role !== "target" && mine.took?.by === c.column) { // only passed by, as with the arrow keys: the target goes back
+      const from = all.find((o) => o.column === mine.took.from);
+      mine.took = null;
+      if (from && now(from).role === "" && !all.some((o) => now(o).role === "target")) edit(from, { role: "target" });
+    }
   };
   // Something else may have changed the table since: a column can be gone, or already be what was wanted.
   for (const [column, change] of [...edits]) {
@@ -276,12 +300,14 @@ function columnsView(app, name, info, measured, tabs) {
     c ? edit(c, change) : edits.delete(column);
   }
   const words = !model ? ROW_WORDS : app.view.task === "forecasting" ? SERIES_WORDS : ROLE_WORDS;
-  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : namesRows(c.column) && app.view.task !== "forecasting" ? "Not used (names the rows)" : model ? (info.left_out[c.column] ? "Not used (from the same rows as the target)" : "Input (automatic)") : "Used (automatic)");
+  const apart = (c) => info.left_out[c.column] ?? (namesRows(c.column) && app.view.task !== "forecasting" ? "names rows" : null);
+  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${apart(c) === "same rows" ? "from the same rows as the target" : "names the rows"})` : model ? "Input (automatic)" : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
 
   const draw = () => steady(grid, drawAll);
+  redrawn(() => profile && draw()); // something was found in the values since
   /** One column was changed: only its line is drawn anew, so nothing else moves. */
   const again = (c) => {
     steady(grid, () => lines.again(c));
@@ -292,7 +318,7 @@ function columnsView(app, name, info, measured, tabs) {
     const facts = new Map((profile?.columns ?? []).map((c) => [c.name, c]));
     const link = new Map((profile?.target_relation ?? []).map((r) => [r.column, r.strength]));
     const found = new Map();
-    for (const w of profile?.warnings ?? []) found.set(w.column, [...(found.get(w.column) ?? []), w]);
+    for (const w of [...(profile?.warnings ?? []), ...[...foundIn(app, name).values()].flat()]) found.set(w.column, [...(found.get(w.column) ?? []), w]);
     const wanted = find.value.toLowerCase();
     const rows = all.filter((c) => c.column.toLowerCase().includes(wanted) && (!only.checked || found.has(c.column)));
     const fact = (c, read) => (facts.has(c.column) ? read(facts.get(c.column)) : profile ? "–" : measuring.has(key) ? h("i", null, "…") : ""); // dots only while the numbers are on their way
@@ -308,9 +334,9 @@ function columnsView(app, name, info, measured, tabs) {
       { key: "column", label: "Column", sort: true, head: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
-      }, "text", { "aria-expanded": String(open.has(c.column)) })), (found.get(c.column) ?? []).map((w) => h("small", { class: "warn", title: w.evidence }, FINDINGS[w.kind] ?? w.kind))] },
+      }, "text", { "aria-expanded": String(open.has(c.column)) })), (found.get(c.column) ?? []).map((w) => h("small", { class: "warn", title: w.evidence }, FINDING(w)))] },
       { key: "type", label: "Type", render: (c) => c.type ? [select(typeOptions, now(c).type, (type) => { edit(c, { type }); again(c); }, { "aria-label": `Type of ${c.column}`, ...(edits.get(c.column)?.type ? CHANGED : {}) }), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },
-      { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { edit(c, { role }); role === "target" ? draw() : again(c); }, { "aria-label": `${c.column} is used as`, ...(edits.get(c.column)?.role != null ? CHANGED : {}), class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
+      { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { const target = () => all.find((o) => now(o).role === "target"), before = target(); edit(c, { role }); target() === before ? again(c) : draw(); }, { "aria-label": `${c.column} is used as`, ...(edits.get(c.column)?.role != null ? CHANGED : {}), class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (f.histogram ? [histogram("", f.histogram, "", true), h("span", { class: "unseen" }, `${num(f.min ?? f.histogram.edges[0])} to ${num(f.max ?? f.histogram.edges.at(-1))}`)] : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
       { key: "missing", label: "Blank", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
       { key: "unique", label: "Different", num: true, sort: value((f) => f.unique), render: (c) => fact(c, (f) => num(f.unique)) },
@@ -392,13 +418,13 @@ function columnsView(app, name, info, measured, tabs) {
     }
   }
   const offer = (why) => status.replaceChildren(h("p", null, `${why} `, button("Measure the columns", measure, "text")));
-  const status = h("div");
+  const status = h("div", { class: "measuring" });
   if (!profile && (info.rows <= QUICK || measuring.has(key))) measure();
   else {
     if (!profile) offer(`${plural(info.rows, "row")}: measuring every column takes a while.`);
     draw();
   }
-  return [h("header", null, tabs, top), info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), status, grid, bar];
+  return [h("header", null, tabs, status, top), info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), grid, bar];
 }
 
 function detail(app, p, f, warnings = [], c, edit, draw, info) {
@@ -408,7 +434,7 @@ function detail(app, p, f, warnings = [], c, edit, draw, info) {
   const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: ends[i][0], to: ends[i][1], rows: n }))
     : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
   return h("div", { class: "form" },
-    warnings.map((w) => notice("warn", `${FINDINGS[w.kind] ?? w.kind}. ${w.evidence}`, app.view.task !== "analysis" && !unused && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
+    warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
     h("div", { class: "row" }, button(`Clean ${f.name}…`, () => cleanDialog(app, p.table, { columns: [f.name] }))),
     h("div", { class: "pair" },
       !rows.length ? h("p", null, "Every value is blank.") : f.histogram

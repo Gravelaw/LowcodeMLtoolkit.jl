@@ -166,7 +166,7 @@ def add_table(
         sha256=meta["source"]["sha256"],
         rows=meta["rows"],
     )
-    return {"table": name, **meta}
+    return {"table": name, **meta, "now_outdated": now_outdated(store, name)}
 
 
 def _layout_notes(store: Store, model: str, present: set[str]) -> list[str]:
@@ -822,11 +822,13 @@ def found_columns(meta: dict) -> dict[str, list[str]]:
 
 
 _NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$")  # the last ones: clinical data
+_AMOUNTS = re.compile(r"^(number_of|different|average|total|median|spread)_")  # what "Combine tables" worked out
 
 
 def names_rows(column: str) -> bool:
-    """Whether a column called this, such as customer_id, only tells rows apart. The browser asks the same."""
-    return bool(_NAMES_ROWS.search(column))
+    """Whether a column called this, such as customer_id, only tells rows apart. The number of different ones is an
+    amount like any other. The browser asks the same."""
+    return bool(_NAMES_ROWS.search(column)) and not _AMOUNTS.match(column)
 
 
 def left_out(store: Store, table: str, target: str | None = None) -> dict[str, str]:
@@ -874,6 +876,20 @@ def outdated(store: Store, table: str, seen: frozenset[str] = frozenset()) -> li
         or fingerprint(store, n) != was
         or (n not in seen and bool(outdated(store, n, seen)))
     ]
+
+
+def now_outdated(store: Store, changed: str) -> list[str]:
+    """The tables that were made from this one, also over others, and do not have its new rows."""
+
+    def reaches(table: str, seen: frozenset[str] = frozenset()) -> bool:
+        source = table_meta(store, table)["source"]
+        made_from = {**source.get("inputs", {}), **source.get("made_from", {})}
+        known = store.manifest()["tables"]
+        return changed in made_from or any(
+            n in known and n not in seen and reaches(n, seen | {table}) for n in made_from
+        )
+
+    return [t for t in store.manifest()["tables"] if t != changed and reaches(t) and outdated(store, t)]
 
 
 def outdated_note(store: Store, table: str) -> list[str]:
@@ -1281,6 +1297,21 @@ def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, li
     if without := table_meta(store, table)["source"].get("without"):
         note += f", made without the {' and '.join(without)}"
     return path, [ROW], {"scope": "all rows", "total": rows, "note": note}
+
+
+def rows_apart(store: Store, tables: list[str]) -> str:
+    """Which rows of these tables no query reads, in one sentence: the locked test rows and those without a target."""
+    from .training import get_split
+
+    active = store.manifest().get("active_split")
+    if not active or active["table"] not in tables:
+        return ""
+    split = get_split(store, active["id"])
+    test, bare = split["rows"]["test"], 0 if split["stale"] else split.get("excluded", 0)
+    parts = [f"{test:,} locked test rows"] * (test > 0) + [f"{bare:,} without a {split['target']}"] * (bare > 0)
+    if not parts:
+        return ""
+    return f"{test + bare:,} rows of {active['table']} are left out: {' and '.join(parts)}."
 
 
 def learn_file(view: Path, split_id: str) -> Path:
