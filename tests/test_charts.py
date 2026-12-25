@@ -1,0 +1,352 @@
+"""Every kind of chart in a real browser: read values, zoom, keys, axes, colours, files and saved reports.
+
+The charts get small made-up numbers here, so nothing has to be trained first.
+"""
+
+import csv
+import io
+
+import polars as pl
+import pytest
+from playwright.sync_api import expect
+from test_ui import page, workbench  # noqa: F401  fixtures
+
+import lowcodeml as lc
+from lowcodeml.explore import scatter
+from lowcodeml.portable import PipelineError
+
+KINDS = {
+    "bars": 'c.bars(t, [["Rome", 5], ["Oslo", 9], ["Lima", -2]].map(([label, value]) => ({label, value})))',
+    "shares": 'c.shares(t, [{label: "a", total: 10, parts: [{label: "in", value: 7, tone: "--c1"},'
+    ' {label: "out", value: 3, tone: "--c2"}]}])',
+    "scatter": "c.scatterPlot(t, many.map((i) => ({x: i + 1, y: (i * 7) % 50 + 1, tone: i % 2 ? '--c1' : '--c2',"
+    " tip: `point ${i}`})), {x: 'across', y: 'up'})",
+    "line": "c.line(t, many.map((i) => ({label: `day ${i}`, value: 100 + (i % 9)})), {x: 'day', y: 'sales'})",
+    "curve": "c.curve(t, many.map((i) => ({x: i / 80, y: Math.sqrt(i / 80), tip: `at ${i}`})), {x: 'a', y: 'b'})",
+    "lines": "c.lines(t, ['--c1', '--c2'].map((tone, k) => ({name: `s${k}`, tone, points: many.map((i) =>"
+    " ({x: i, y: i * (k + 1), tip: `p${i}`}))})), {x: 'round', y: 'error'}, {x: 40, text: 'stopped'})",
+    "histogram": "c.histogram(t, {edges: many, counts: many.slice(1).map((i) => i + 1)}, 'income')",
+    "dated": "c.histogram(t, {edges: many.map((i) => `2024-${i}`), counts: many.slice(1)}, 'day')",
+    "intervals": "c.intervals(t, [{label: 'x', estimate: 1, interval: [0.5, 1.5], tip: 'one'},"
+    " {label: 'y', estimate: -1, interval: [-2, 0.1], tip: 'two'}], {label: 'difference'})",
+    "timeline": "c.timeline(t, {times: many.map(String), lines: [{name: 'known', tone: '--ink', points:"
+    " many.map((i) => [i, i % 13])}, {name: 'forecast', tone: '--c1', points: [[78, 3], [79, 4]]}],"
+    " bands: [{points: [[78, 1, 5], [79, 1, 7]]}], marks: [[70, 'cut']]}, {x: 'month', y: 'sales'})",
+    "spikes": "c.spikes(t, many.slice(1, 30).map((lag) => ({lag, value: Math.cos(lag), tip: `lag ${lag}`})),"
+    " 0.2, {x: 'apart', y: 'correlation'})",
+    "heatmap": "c.heatmap(t, {rows: names, columns: names, values: names.map((_, i) => names.map((_, j) =>"
+    " i === 3 && j === 1 ? null : Math.cos(i - j))), row_tree: [{at: [0, 1], height: [0, 0.4, 0.4, 0]"
+    ".slice(0, 2)}], column_tree: []}, {limit: 1, scaleLabel: 'link', tip: (i, j) => `${i} and ${j}`})",
+    "swarm": "c.swarm(t, ['age', 'city'].map((label) => ({label, points: many.map((i) => ({x: Math.sin(i),"
+    " tone: i % 2 ? '--c1' : '--c2', tip: `${label} ${i}`}))})), 'push')",
+}
+FIXED = {"shares"}  # parts of a whole: there is no axis to zoom
+
+
+@pytest.fixture
+def show(page, workbench):  # noqa: F811
+    """show(kind) draws one chart alone on the page and returns its box."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    expect(page.get_by_role("button", name="New project…")).to_be_visible()
+
+    def draw(code, more="{}"):
+        page.evaluate(
+            """async ([code, more]) => {
+              const c = await import("/charts.js"), t = "Test chart", many = Array.from({length: 80}, (_, i) => i);
+              const names = many.slice(0, 12).map((i) => `column ${i}`);
+              const svg = new Function("c", "t", "many", "names", `return ${code}`)(c, t, many, names);
+              const extra = new Function("c", "many", `return ${more}`)(c, many);
+              const data = {columns: [{key: "a", label: "First, one"}, {key: "b", num: true}], rows: [{a: "=1+1", b: 2}]};
+              window.c = c;
+              window.svg = svg;
+              document.getElementById("main").replaceChildren(c.chart({title: t, svg, data, ...extra}));
+              await new Promise((done) => setTimeout(done, 60));
+            }""",
+            [code, more],
+        )
+        return page.locator(".chart-box")
+
+    yield draw
+    assert not problems
+
+
+def shown(page):  # noqa: F811
+    """The drawing without what follows the pointer."""
+    page.wait_for_timeout(60)
+    return page.evaluate(
+        "[...svg.children].filter((g) => !g.matches('.over')).map((g) => g.innerHTML).join('')"
+        ".replace(/clip-\\w+-\\d+/g, 'clip')"
+    )
+
+
+def spot(page):  # noqa: F811
+    """A place on the page where the chart has a value."""
+    return page.evaluate(
+        """() => { const {made} = svg.plot, box = svg.getBoundingClientRect(), k = box.width / svg.viewBox.baseVal.width;
+        const t = made.targets[Math.floor(made.targets.length / 2)];
+        const [x, y] = t.box ? [t.box[0] + t.box[2] / 2, t.box[1] + t.box[3] / 2] : [t.x, t.y];
+        return [box.left + x * k, box.top + y * k]; }"""
+    )
+
+
+@pytest.fixture
+def strict(page):  # noqa: F811
+    """The app's own content policy stops new Function, which only this test needs."""
+
+    def loosen(route):
+        answer = route.fetch()
+        headers = {k: v for k, v in answer.headers.items() if k.lower() != "content-security-policy"}
+        route.fulfill(response=answer, headers=headers)
+
+    page.route("**/*", lambda r: loosen(r) if r.request.resource_type == "document" else r.continue_())
+
+
+@pytest.mark.parametrize("group", [list(KINDS)[i::3] for i in range(3)], ids=["one", "two", "three"])
+def test_every_kind_shows_values_and_zooms(page, strict, show, group):  # noqa: F811
+    for kind in group:
+        box = show(KINDS[kind])
+        tip, before = box.locator(".tip"), shown(page)
+        assert "NaN" not in before and "undefined" not in before, kind
+        page.mouse.move(*spot(page))
+        expect(tip, kind).to_be_visible()
+        words = tip.inner_text()
+        assert words.strip(), kind
+
+        # The same values with the keys, and one of them kept beside its mark.
+        stage = box.get_by_role("application")
+        page.mouse.move(2, 2)
+        stage.focus()
+        page.keyboard.press("ArrowRight")
+        first = tip.inner_text()
+        page.keyboard.press("ArrowRight")
+        assert box.get_by_role("status").last.inner_text().strip(), kind
+        assert kind == "shares" or tip.inner_text() != first, kind
+        page.keyboard.press("Enter")
+        assert page.locator(".plot .pin").count() == 1, kind
+        page.keyboard.press("Enter")
+        page.keyboard.press("Escape")
+        expect(tip).to_be_hidden()
+
+        page.mouse.move(*spot(page))
+        page.keyboard.down("Control")
+        page.mouse.wheel(0, -300)
+        page.keyboard.up("Control")
+        if kind in FIXED:
+            assert shown(page) == before
+            assert box.get_by_role("button", name="Zoom in").count() == 0
+        else:
+            closer = shown(page)
+            assert closer != before and "NaN" not in closer, kind
+            box.get_by_role("button", name="Show the whole chart").click()
+            assert shown(page) == before, kind
+            page.keyboard.press("Tab")
+            stage.focus()
+            page.keyboard.press("+")
+            page.keyboard.press("Shift+ArrowRight")
+            assert shown(page) != before, kind
+            for _ in range(8):
+                page.keyboard.press("-")
+            assert shown(page) == before, kind
+
+        # Every setting that this kind offers can be opened and used.
+        box.get_by_role("button", name="Adjust").click()
+        panel = box.get_by_role("group", name="Adjust Test chart")
+        for tick in panel.get_by_role("checkbox").all():
+            tick.click()
+        for choice in panel.locator("fieldset select").all():
+            choice.select_option(index=choice.locator("option").count() - 1)
+        drawn = shown(page)
+        assert "NaN" not in drawn and "Infinity" not in drawn, kind
+        panel.get_by_role("button", name="Back to the standard look").click()
+        assert shown(page) == before, kind
+        # A file of the chart is a drawing that any program can open.
+        kept = page.evaluate("c.picture(svg, null, {tips: true})")
+        size = page.evaluate(
+            "async (m) => { const i = new Image(); i.src = 'data:image/svg+xml,' + encodeURIComponent(m);"
+            " await i.decode(); return i.width; }",
+            kept,
+        )
+        assert size > 300 and "var(" not in kept and "<title>" in kept, kind
+
+
+def test_area_axes_colours_and_legend(page, strict, show):  # noqa: F811
+    legend = "{legend: c.legendOf([['Even', '--c2'], ['Odd', '--c1']])}"
+    box = show(KINDS["scatter"], legend)
+    dots = page.locator(".plot circle")
+    ends = "[svg.plot.made.axes.x.low, svg.plot.made.axes.x.high]"
+    assert dots.count() == 80
+    box.get_by_role("button", name="Even").click()
+    assert dots.count() == 40
+    box.get_by_role("button", name="Even").click()
+    box.get_by_role("button", name="Odd").dblclick()  # only this one
+    assert dots.count() == 40
+    box.get_by_role("button", name="Odd").dblclick()  # and all of them again
+    assert dots.count() == 80
+
+    # A drag zooms into an area; with Shift it moves the part that is shown.
+    size = page.locator(".plot").bounding_box()
+    left, top = size["x"] + size["width"] * 0.3, size["y"] + size["height"] * 0.3
+    page.mouse.move(left, top)
+    page.mouse.down()
+    page.mouse.move(left + 200, top + 90, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(60)
+    low, high = page.evaluate(ends)
+    assert 15 < low < 30 and 30 < high < 50 and dots.count() < 40
+    page.keyboard.down("Shift")
+    page.mouse.move(left + 200, top)
+    page.mouse.down()
+    page.mouse.move(left + 100, top, steps=4)
+    page.mouse.up()
+    page.keyboard.up("Shift")
+    page.wait_for_timeout(60)
+    moved = page.evaluate(ends)
+    assert moved[0] > low and moved[1] - moved[0] == pytest.approx(high - low)
+    page.locator(".plot").dblclick()
+    page.wait_for_timeout(60)
+    assert dots.count() == 80 and page.locator(".pin").count() == 0
+
+    box.get_by_role("button", name="Adjust").click()
+    box.get_by_label("Horizontal axis from").fill("10")
+    box.get_by_label("Horizontal axis to").fill("20")
+    box.get_by_label("Horizontal axis to").press("Enter")
+    page.wait_for_timeout(60)
+    assert page.evaluate(ends) == [10, 20] and dots.count() == 11
+    box.get_by_label("Horizontal axis to").fill("5")
+    box.get_by_label("Horizontal axis to").press("Enter")
+    expect(page.get_by_text("The axis must end after it starts.")).to_be_visible()
+    box.get_by_role("button", name="Show the whole chart").click()
+    box.get_by_label("Logarithmic").first.check()
+    assert page.evaluate("svg.plot.made.axes.x.log") and dots.count() == 80
+    box.get_by_label("Colour of Even").fill("#ff0088")
+    assert page.evaluate("c.picture(svg)").count("rgb(255, 0, 136)") == 40
+    box.get_by_label("Name of Even").fill("Every other")
+    box.get_by_label("Name of Even").press("Enter")
+    box.get_by_label("At", exact=True).fill("25")
+    box.get_by_label("Text", exact=True).first.fill("Goal")
+    box.get_by_role("button", name="Add line").click()
+    kept = page.evaluate("c.picture(svg, document.querySelector('.legend'))")
+    assert "Every other" in kept and "Goal" in kept
+
+    # The look can become the usual one.
+    box.get_by_role("button", name="Use these colours").click()
+    show(KINDS["bars"])
+    assert page.evaluate("svg.plot.view.colors['--c2']") == "#ff0088"
+
+
+def test_bars_are_sorted_and_say_when_they_are_cut(page, strict, show):  # noqa: F811
+    box = show(KINDS["bars"])
+    box.get_by_role("button", name="Adjust").click()
+    names = "svg.plot.made.targets.map((t) => t.tip.split('\\n')[0])"
+    box.get_by_label("Order").select_option("down")
+    assert page.evaluate(names) == ["Oslo", "Rome", "Lima"]
+    box.get_by_label("Order").select_option("name")
+    assert page.evaluate(names) == ["Lima", "Oslo", "Rome"]
+    expect(box.get_by_text("An axis is cut off")).to_have_count(0)
+    box.get_by_label("Axis from").fill("4")
+    box.get_by_label("Axis from").press("Enter")
+    expect(box.get_by_text("An axis is cut off")).to_be_visible()
+
+    # Zooming into a histogram keeps its bars on the ground and uses the whole height.
+    box = show(KINDS["histogram"])
+    size = page.locator(".plot").bounding_box()
+    page.mouse.move(size["x"] + 100, size["y"] + 80)
+    page.mouse.down()
+    page.mouse.move(size["x"] + 200, size["y"] + 150, steps=3)
+    page.mouse.up()
+    page.wait_for_timeout(60)
+    y = page.evaluate("[svg.plot.made.axes.y.low, svg.plot.made.axes.y.high]")
+    assert y[0] == 0 and 5 < y[1] < 40
+
+
+def test_touch_and_files(page, strict, show):  # noqa: F811
+    box = show(KINDS["scatter"])
+    page.evaluate(
+        """() => { const b = svg.getBoundingClientRect(), send = (kind, id, x) => svg.dispatchEvent(new PointerEvent(kind,
+        {pointerId: id, pointerType: "touch", clientX: b.left + b.width * x, clientY: b.top + 150, bubbles: true, cancelable: true}));
+        send("pointerdown", 1, 0.45); send("pointerdown", 2, 0.55);
+        send("pointermove", 1, 0.3); send("pointermove", 2, 0.7); send("pointerup", 1, 0.3); send("pointerup", 2, 0.7); }"""
+    )
+    page.wait_for_timeout(60)
+    assert page.evaluate("svg.plot.made.axes.x.high - svg.plot.made.axes.x.low") < 40
+    for name, start in (("Image", b"\x89PNG"), ("Drawing", b"<svg"), ("Numbers", b"\xef\xbb\xbf")):
+        box.get_by_role("button", name="Download").click()
+        with page.expect_download() as saved:
+            box.get_by_role("button", name=name).click()
+        assert saved.value.path().read_bytes().startswith(start)
+    rows = list(csv.reader(io.StringIO(saved.value.path().read_text("utf-8-sig"))))
+    assert rows == [["First, one", "b"], ["'=1+1", "2"]]  # a spreadsheet must not run it
+
+
+def test_a_zoom_into_a_large_table_loads_its_rows(page, workbench, tmp_path):  # noqa: F811
+    project = lc.create(tmp_path / "projects" / "big")
+    n = 30_000
+    pl.DataFrame({"a": [i / 100 for i in range(n)], "b": [(i * 37) % 1000 for i in range(n)]}).write_csv(
+        tmp_path / "t.csv"
+    )
+    project.add(tmp_path / "t.csv")
+    whole = scatter(project.store, "t", "a", "b")
+    part = scatter(project.store, "t", "a", "b", within={"x": [10, 12], "y": None})
+    assert whole["usable"] == n and part["usable"] == len(part["points"]) == 201
+    with pytest.raises(PipelineError, match="lowest and a highest"):
+        scatter(project.store, "t", "a", "b", within={"x": [3, 1]})
+
+    page.goto(workbench)
+    page.get_by_role("link", name="big").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    choice = 'label.field:has(> span:text-is("{}")) > select'
+    page.locator(choice.format("Show")).select_option("scatter")
+    page.locator(choice.format("Up")).select_option("b")
+    figure = page.get_by_role("figure", name="b against a")
+    expect(figure).to_be_visible()
+    box = page.locator(".chart-box")
+    box.get_by_role("button", name="Adjust").click()
+    box.get_by_label("Horizontal axis from").fill("10")
+    box.get_by_label("Horizontal axis to").fill("12")
+    box.get_by_label("Horizontal axis to").press("Enter")
+    expect(box.get_by_text("In this area: 201 of 201 points drawn.")).to_be_visible()
+    assert figure.locator(".plot circle").count() == 201
+    box.get_by_role("button", name="Show the whole chart").click()
+    expect(box.get_by_text("In this area")).to_have_count(0)
+
+    # The report keeps the values: in the app, and in the saved file without the app.
+    # Opening the report before the chart is saved must not leave it looking empty.
+    saving = []
+    page.route("**/findings/*", saving.append)
+    box.get_by_role("button", name="Add to report").click()
+    page.get_by_role("navigation").get_by_role("link", name="Report").click()
+    expect(page.get_by_role("heading", name="Your report is empty")).to_be_visible()
+    saving[0].continue_()
+    kept = page.locator("svg.kept")
+    expect(kept).to_be_visible()
+    page.unroute("**/findings/*")
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Save as HTML").click()
+    saved.value.save_as(tmp_path / "report.html")
+    page.goto((tmp_path / "report.html").as_uri())
+    dot = kept.locator("g circle").last
+    dot.hover(force=True)
+    expect(page.locator(".kept-tip")).to_contain_text("a: ")
+    size = kept.get_attribute("viewBox")
+    page.keyboard.down("Control")
+    page.mouse.wheel(0, -200)
+    page.keyboard.up("Control")
+    assert kept.get_attribute("viewBox") != size
+    kept.dblclick()
+    assert kept.get_attribute("viewBox") == size
+
+
+def test_a_kept_picture_cannot_bring_scripts(page, workbench):  # noqa: F811
+    page.goto(workbench)
+    made = page.evaluate(
+        """async () => (await import("/chart-file.js")).drawn(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"
+        onload="alert(1)"><script>alert(1)</script><a href="javascript:alert(1)"><text>x</text></a><image href="https://x.test/"/>
+        <foreignObject><b>y</b></foreignObject><rect width="9" height="9" onclick="alert(1)" fill="url(https://x.test/a)"/>
+        <text>&lt;b&gt;fine</text></svg>`, "t").outerHTML"""
+    )
+    for bad in ("script", "alert", "href", "x.test", "foreignObject", "onclick", "<b>"):
+        assert bad not in made
+    assert "&lt;b&gt;fine" in made

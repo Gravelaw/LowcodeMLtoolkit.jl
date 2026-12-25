@@ -6,6 +6,7 @@ import calendar
 import datetime
 import json
 import keyword
+import math
 import re
 
 import numpy as np
@@ -106,9 +107,20 @@ def summarize(
 
 
 def scatter(
-    store: Store, table: str, x: str, y: str, *, color: str | None = None, where: str | None = None
+    store: Store,
+    table: str,
+    x: str,
+    y: str,
+    *,
+    color: str | None = None,
+    where: str | None = None,
+    within: dict | None = None,
 ) -> dict:
-    """Two numeric columns, with a repeatable sample when there are too many points to draw."""
+    """Two numeric columns, with a repeatable sample when there are too many points to draw.
+
+    `within` = {"x": [low, high], "y": [low, high]} keeps to a part of the chart, so that zooming in shows
+    rows that the sample of the whole table left out. Either axis may be absent or None.
+    """
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
     for c in (x, y, *([color] if color else [])):
@@ -117,7 +129,20 @@ def scatter(
     for c in (x, y):
         if not schema[c].is_numeric():
             raise PipelineError(f"'{c}' is not a number, so it cannot be an axis here.")
-    df = lf.select(list(dict.fromkeys([x, y, *([color] if color else [])]))).drop_nulls([x, y]).collect()
+    df = lf.select(list(dict.fromkeys([x, y, *([color] if color else [])]))).drop_nulls([x, y])
+    for axis, column in (("x", x), ("y", y)):
+        ends = (within or {}).get(axis)
+        if ends is None:
+            continue
+        if not (
+            isinstance(ends, (list, tuple))
+            and len(ends) == 2
+            and all(isinstance(v, (int, float)) and math.isfinite(v) for v in ends)
+            and ends[0] <= ends[1]
+        ):
+            raise PipelineError("A part of the chart needs a lowest and a highest number per axis.")
+        df = df.filter(pl.col(column).is_between(*ends))
+    df = df.collect()
     drawn = df.sample(MAX_POINTS, seed=0) if df.height > MAX_POINTS else df
     note = f"{drawn.height:,} of {df.height:,} points drawn"
     return {
