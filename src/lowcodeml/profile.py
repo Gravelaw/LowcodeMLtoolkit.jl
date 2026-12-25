@@ -221,6 +221,20 @@ def _strength(values: np.ndarray, target: np.ndarray) -> float:
     return float(max(map(abs, links), default=0.0))
 
 
+def _told_apart(values: np.ndarray, outcome: np.ndarray) -> float:
+    """How often a row of one outcome lies on its own side of a row of the other: 0.5 by chance, 1 when one
+    limit splits them (the area under the ROC curve). 0 with fewer than 10 rows of either outcome.
+    A rank correlation cannot say this, because with two outcomes it stays below 0.87 even then."""
+    from scipy.stats import rankdata
+
+    high = outcome == outcome.max()
+    n, others = int(high.sum()), int((~high).sum())
+    if min(n, others) < 10:
+        return 0.0
+    share = (rankdata(values)[high].sum() - n * (n + 1) / 2) / (n * others)
+    return float(max(share, 1 - share))
+
+
 def _explained(labels: pl.Series, goal: np.ndarray) -> float:
     """Share of the variation of `goal` that the averages per label explain."""
     means = pl.DataFrame({"k": labels, "y": goal}).with_columns(pl.col("y").mean().over("k").alias("m"))
@@ -265,7 +279,7 @@ def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None
     goal, found = _target_numbers(df[target]), []
     if np.ptp(goal, axis=0).max() == 0:
         return []
-    several = df[target].n_unique() > 2
+    two = df[target].n_unique() == 2
 
     def warn(column: str, kind: str, evidence: str) -> None:
         found.append({"column": column, "kind": kind, "evidence": evidence})
@@ -294,8 +308,13 @@ def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None
                     "id",
                     f"This identifier goes with the target (rank correlation {link:.2f}). Row order may leak.",
                 )
-        # A number can stand for each of several classes without going up and down with any of them.
-        if not core._is_numeric(column.dtype) or (several and not (found and found[-1]["column"] == name)):
+            elif two and not whole:
+                sure = _told_apart(core._as_float(column.filter(present)), goal[present, 0])
+                if sure > 0.98:  # strong measurements that are known before the outcome stay below this
+                    text = f"Its value alone tells the two outcomes apart (right for {sure:.1%} of pairs of rows)."
+                    warn(name, "answer", text)
+        # A number can be a code for the outcome without going up and down with it.
+        if not (found and found[-1]["column"] == name):
             pairs = pl.DataFrame({"k": column.cast(pl.String), "y": df[target].cast(pl.String)}).drop_nulls()
             levels = pairs["k"].n_unique()
             if levels <= pairs.height / 5:

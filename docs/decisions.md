@@ -134,6 +134,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 131 | Models in a stack keep their usual goal and weights | The shares of a stack assume averages and real chances. A level or weighted chances would make the mix wrong | Allowing it with a warning | Metrics |
 | 133 | Target, inputs and test rows are chosen in one dialog with three steps. The list of columns still sets a use per column | The owner could not find where to choose them in a table with 295 columns: the next-step link led to the page already open, and the choice was in a menu on one of the rows | Only a better hint; a page of its own | Owner asked, design |
 | 134 | The app asks which whole numbers with 3 to 20 values are codes, and changes nothing by itself | A number cannot tell whether 1, 2, 3 are names, counts or a scale. With two values it makes no difference | Making them categories on import; no warning | Design |
+| 135 | With two outcomes, a number is reported as perhaps the answer when it is right for more than 98% of pairs of rows, with at least 10 rows of each outcome | The old limit was a rank correlation of 0.95, which two outcomes can never reach. On the breast cancer data the best real measurement is right for 97.5% of pairs and stays silent, as do 200 random columns with 1% yes | A lower limit, which calls good inputs a leak; leaving the column out by itself | Found while building decision 133 |
 
 ## Dropped from the old project
 

@@ -571,3 +571,45 @@ def test_profile_guesses_the_target_and_asks_about_codes(tmp_path):
     project.split("t")
     project.types("t", region="category")
     assert project.profile("t")["maybe_codes"] == []
+
+
+def test_a_number_that_gives_away_a_yes_or_no_is_found(tmp_path):
+    """A rank correlation with two outcomes never reaches 0.95, even when one limit splits them."""
+    rng, n = np.random.default_rng(1), 1000
+    sick = rng.random(n) < 0.3
+    columns = {
+        "after": np.where(sick, 5.0, 1.0) + rng.normal(0, 0.5, n),  # measured after the outcome
+        "lower": np.where(sick, 1.0, 5.0) + rng.normal(0, 0.5, n),
+        "status": np.where(sick, 2, rng.choice([1, 3], n)),  # a code in the middle
+        "strong": np.where(sick, 2.0, 0.0) + rng.normal(0, 1, n),  # right for 92% of pairs: a good input
+        **{f"noise_{i}": rng.normal(size=n) for i in range(40)},
+    }
+    for name, outcome in (("words", np.where(sick, "yes", "no")), ("codes", np.where(sick, 2, 1))):
+        pl.DataFrame({"outcome": outcome, **columns}).write_csv(tmp_path / f"{name}.csv")
+        project = lc.create(tmp_path / f"p_{name}", task="classification")
+        project.add(tmp_path / f"{name}.csv")
+        project.roles(name, outcome="target")
+        found = {
+            w["column"]: w["evidence"] for w in project.profile(name)["warnings"] if w["kind"] == "answer"
+        }
+        assert set(found) == {"after", "lower", "status"}
+        assert "tells the two outcomes apart" in found["after"]
+
+
+def test_strong_real_measurements_are_not_called_the_answer(tmp_path):
+    """Breast cancer: the best single measurement is right for 97.5% of pairs. Also with rare outcomes."""
+    from sklearn.datasets import load_breast_cancer
+
+    real = load_breast_cancer()
+    rng, n = np.random.default_rng(2), 1100
+    rare = {f"n{i}": rng.normal(size=n) for i in range(200)}
+    tables = {
+        "cancer": {"outcome": real.target, **{f"m{i}": real.data[:, i] for i in range(30)}},
+        "rare": {"outcome": (np.arange(n) % 100 == 0).astype(int), **rare},
+    }
+    for name, columns in tables.items():
+        pl.DataFrame(columns).write_csv(tmp_path / f"{name}.csv")
+        project = lc.create(tmp_path / f"p_{name}", task="classification")
+        project.add(tmp_path / f"{name}.csv")
+        project.roles(name, outcome="target")
+        assert [w for w in project.profile(name)["warnings"] if w["kind"] == "answer"] == []
