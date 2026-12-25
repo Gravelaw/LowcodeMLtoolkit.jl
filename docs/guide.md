@@ -65,6 +65,8 @@ p.profile("passengers")
 | Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps |
 
+**Add several files.** "Add data…" in the browser takes any number of files, by choosing, dropping or ticking them in an approved folder. You can change each table name before you import. A file that cannot be read says why in its own line, and the others still go in. On the command line, name the files after each other: `ithax-ml add a.csv b.csv`. There the first file that cannot be read stops the rest.
+
 **Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month.
 
 ```python

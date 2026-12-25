@@ -457,6 +457,98 @@ def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):
     expect(measuring).to_have_count(0)
 
 
+def test_several_files_are_added_at_once(page, workbench, tmp_path):
+    """Drop, choose and tick files; one is broken, one has title rows; then put the years under each other."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    home = tmp_path / "projects"
+    p = lc.create(home / "league")
+    for year in (2023, 2024, 2025):
+        (tmp_path / f"track_{year}.csv").write_text(f"nfl_id,s\n7,{year}\n9,1\n")
+    (tmp_path / "players.csv").write_text("My players\nMade by hand\nnfl_id,name\n7,Bo\n9,Ann\n")
+    (tmp_path / "broken.csv").write_text("nfl_id\n")
+    (home / "files").mkdir()
+    for name in ("track_2022", "track_2025"):
+        (home / "files" / f"{name}.csv").write_text("nfl_id,s\n7,5\n")
+
+    page.goto(workbench)
+    page.get_by_role("link", name="league").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    chosen = dialog.get_by_role("list", name="Chosen files")
+    page.set_input_files("input[type=file]", [tmp_path / f"track_{y}.csv" for y in (2023, 2024)])
+    dialog.evaluate(
+        """box => {
+          const data = new DataTransfer();
+          for (const name of ["track_2025.csv", "notes.pdf"]) data.items.add(new File(["nfl_id,s\\n7,2025\\n9,1\\n"], name));
+          box.querySelector("h2").dispatchEvent(new DragEvent("drop", {dataTransfer: data, bubbles: true, cancelable: true}));
+        }"""
+    )
+    expect(dialog).to_contain_text("Left out: notes.pdf.")
+    dialog.get_by_text("Open from an approved folder").click()
+    dialog.get_by_role("button", name="▸ files").click()
+    dialog.get_by_role("button", name="Choose all 2 files here").click()
+    expect(dialog.get_by_label("Table name for track_2025.csv")).to_have_count(2)
+    expect(dialog.get_by_label("Table name for track_2025.csv").last).to_have_value("track_2025_2")
+    dialog.get_by_role("checkbox", name=re.compile("^track_2025")).uncheck()
+    expect(dialog.get_by_label("Table name for track_2025.csv")).to_have_count(1)
+    page.set_input_files("input[type=file]", [tmp_path / "players.csv", tmp_path / "broken.csv"])
+
+    dialog.get_by_label("Table name for broken.csv").fill("Track_2023")
+    dialog.get_by_role("button", name="Import 6 files").click()
+    expect(dialog).to_contain_text("Two files have the table name")
+    dialog.get_by_label("Table name for broken.csv").fill("broken")
+    dialog.get_by_role("button", name="Import 6 files").click()
+    expect(dialog).to_contain_text("4 of 6 files were added")
+    expect(chosen).to_contain_text("Added, 2 rows")
+    expect(chosen).to_contain_text("The file has no data rows.")
+    expect(page.locator("#top .tables")).to_contain_text("track_2022")  # already in the menu
+    expect(dialog.get_by_label("Row with the column names in players.csv")).to_have_value("3")
+    dialog.get_by_role("button", name="Remove broken.csv").click()
+    dialog.get_by_role("button", name="Import", exact=True).click()
+
+    expect(dialog.get_by_role("heading", name="5 tables added")).to_be_focused()
+    assert p.frame("players")["name"].to_list() == ["Bo", "Ann"]
+    dialog.get_by_role("button", name="Put them under each other…").click()
+    expect(page.get_by_role("radio", name="Put tables under each other")).to_be_checked()
+    expect(page.locator(".lead")).to_contain_text("The result has 7 rows")
+    assert not problems
+
+
+def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
+    """Cancel stops the files that wait. With the dialog closed the import goes on, into the same project."""
+    p, other = (lc.create(tmp_path / "projects" / name) for name in ("one", "two"))
+    for name in "abc":
+        (tmp_path / f"{name}.csv").write_text(f"{name}\n1\n2\n")
+    files = [tmp_path / f"{name}.csv" for name in "abc"]
+    page.goto(workbench)
+    page.get_by_role("link", name="one").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    waiting = []
+    page.route(re.compile(r"/uploads\?name=b"), waiting.append)
+    page.set_input_files("input[type=file]", files)
+    dialog.get_by_role("button", name="Import 3 files").click()
+    expect(dialog.locator(".stage")).to_contain_text("File 2 of 3: Uploading b.csv")
+    expect(dialog.get_by_role("button", name="Remove c.csv")).to_be_disabled()
+    dialog.locator(".stage").get_by_role("button", name="Cancel").click()
+    expect(dialog).to_contain_text("Stopped. 1 of 3 files was added.")
+    assert list(p.store.manifest()["tables"]) == ["a"]
+
+    dialog.get_by_role("button", name="Import 2 files").click()
+    expect(dialog.locator(".stage")).to_contain_text("File 1 of 2: Uploading b.csv")
+    dialog.get_by_role("button", name="Close").click()
+    page.goto(page.url.split("#")[0] + "#/two/data")
+    expect(page.get_by_role("button", name="Project two")).to_be_visible()
+    waiting[-1].continue_()
+    expect(page.locator("#toasts")).to_contain_text("3 files were added.")
+    assert sorted(p.store.manifest()["tables"]) == ["a", "b", "c"]
+    assert not other.store.manifest()["tables"]
+    page.locator("#toasts").get_by_role("link", name="Open").click()
+    expect(page.locator("#top .tables")).to_contain_text("c")
+
+
 def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     """Tick tables, read what matches, change the summary, save, and update after a source changed."""
     problems = []

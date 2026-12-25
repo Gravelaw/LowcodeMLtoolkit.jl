@@ -123,6 +123,23 @@ def test_files_with_title_rows(cli, csv, tmp_path):
     assert cli(*score, "--header-row", "2")[0] == 0
 
 
+def test_several_files_are_added_in_one_go(tmp_path, monkeypatch, capsys):
+    for year in (2023, 2024):
+        (tmp_path / f"game_{year}.csv").write_text(f"id,year\n1,{year}\n2,{year}\n")
+    (tmp_path / "bad.csv").write_text("id\n")
+    files = [str(tmp_path / f"game_{year}.csv") for year in (2023, 2024)]
+    assert main(["create", str(tmp_path / "p")]) == 0
+    monkeypatch.chdir(tmp_path / "p")
+    capsys.readouterr()
+    assert main(["add", *files]) == 0
+    assert "game_2024: 2 rows, 2 columns" in capsys.readouterr().out
+    assert main(["add", files[0], str(tmp_path / "bad.csv"), files[1]]) == 3
+    assert "bad.csv: The file has no data rows. Added before it: game_2023." in capsys.readouterr().err
+    assert main(["add", *files, "--name", "x"]) == 3
+    assert main(["add", files[0], files[0]]) == 3
+    assert "both become the table 'game_2023'" in capsys.readouterr().err
+
+
 def test_a_stream_may_not_write_into_its_input(cli, tmp_path):
     cli("train", "logistic")
     cli("model", "register", "1", "m")

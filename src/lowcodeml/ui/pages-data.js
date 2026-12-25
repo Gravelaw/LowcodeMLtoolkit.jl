@@ -1,7 +1,8 @@
 // Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
-import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, step, table, tick, toast, upload, url, when } from "./core.js";
+import { button, checkbox, closer, dialog, empty, facts, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, step, table, tick, toast, url, when } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
+import { addData } from "./pages-add.js";
 import { cleanDialog, describeStep, prepDialog, prepWords } from "./pages-clean.js";
 import { splitForm } from "./pages-model.js";
 import { combinePage } from "./pages-combine.js";
@@ -11,7 +12,7 @@ import { sqlPage } from "./pages-sql.js";
 export async function dataPage(app) {
   const names = Object.keys(app.view.tables), add = (kind) => button([icon("plus"), "Add data…"], () => addData(app), kind);
   if (app.query.view === "space") return { title: "Disk space", about: "Files that no table uses any more, and what would be lost without them.", actions: h("a", { href: app.address("data") }, "Back to the tables"), body: await spacePage(app) };
-  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "A CSV, Excel, Parquet, SQLite or DuckDB file. It is copied into the project, so the original is never changed."), add("main")) };
+  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, Parquet, SQLite or DuckDB files, one or several at once. They are copied into the project, so the originals are never changed."), add("main")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
@@ -274,70 +275,4 @@ function detail(app, p, f, warnings = [], c, edit, draw, info) {
       facts([["Filled in", num(f.count)], ["Missing", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], ["Different values", num(f.unique)],
         ...(f.kind === "number" ? [["Average", num(f.mean)], ["Median", num(f.quantiles["50%"])], ["Middle half", `${num(f.quantiles["25%"])} to ${num(f.quantiles["75%"])}`], ["Spread (SD)", num(f.sd)], ["Zeros", num(f.zeros)]] : []),
         f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]])));
-}
-
-// ---- adding data
-
-export function addData(app) {
-  const names = Object.keys(app.view.tables);
-  const name = input("", { maxlength: 64, required: true });
-  const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "");
-  const sheet = input(""), header = input(1, { type: "number", min: 1 }), sql = h("textarea", { rows: 2, class: "mono" });
-  let source = null;
-  const chosen = h("p", { role: "status" });
-  const choose = (from, label) => {
-    source = from;
-    chosen.textContent = `Chosen: ${label}`;
-    name.value = label.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9 _-]+/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64);
-  };
-  const file = h("input", { type: "file", accept: ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb", "aria-label": "Choose a file", onchange: () => file.files[0] && choose({ upload: file.files[0] }, file.files[0].name) });
-  const drop = h("div", { class: "drop form" }, h("p", null, "Drop a file here, or choose one"), file,
-    fold("Open from an approved folder (best for large files)", browser(app, choose)));
-  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => {
-    e.preventDefault();
-    drop.classList.remove("over");
-    if (e.dataTransfer.files[0]) choose({ upload: e.dataTransfer.files[0] }, e.dataTransfer.files[0].name);
-  });
-  const options = fold("File options", field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table."), field("SQL query (SQLite and DuckDB files only)", sql, "Needed when the file holds more than one table. For other files, import them first and then use Query with SQL."));
-  const { close } = dialog("Add data", form("Import", async (say) => {
-    if (!source) throw new Error("Choose a file first.");
-    const params = { name: name.value, like: like.value || null, sheet: sheet.value || null, header_row: Number(header.value) || 1, sql: sql.value.trim() || null };
-    if (source.upload instanceof Blob) {
-      const sent = await upload(app.id, source.upload, say);
-      if (!sent) return;
-      source = { upload: sent.upload };
-    }
-    try {
-      const result = await app.run("import", { ...params, ...source }, `Import ${name.value}`, { say, at: app.address("data", { table: name.value }) });
-      if (!result) return;
-      close();
-      app.go("data", { table: result.table });
-    } catch (error) {
-      if (error.code === "title_rows") {
-        options.open = true;
-        header.value = error.details?.[0]?.header_row ?? header.value;
-      }
-      throw error;
-    }
-  }, drop, chosen, field("Table name", name), names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."), options), [closer()]);
-}
-
-function browser(app, choose) {
-  const box = h("div", { class: "form" });
-  async function open(root, path) {
-    try {
-      const found = await get(`files?root=${url(root)}&path=${url(path)}`);
-      const inside = (n) => (path ? `${path}/${n}` : n);
-      box.replaceChildren(field("Folder", select(Object.keys(app.info.roots), root, (r) => open(r, ""))), h("small", null, `/${path}`),
-        h("ul", { class: "files" }, path && h("li", null, button("↑ Up", () => open(root, path.split("/").slice(0, -1).join("/")))),
-          found.entries.map((e) => h("li", null, button(e.folder ? `▸ ${e.name}` : `${e.name}, ${size(e.bytes)}`, () => (e.folder ? open(root, inside(e.name)) : choose({ root, file: inside(e.name) }, e.name))))),
-          !found.entries.length && h("li", null, "No data files here.")));
-    } catch (error) {
-      box.replaceChildren(problem(error));
-    }
-  }
-  open(Object.keys(app.info.roots)[0], "");
-  return box;
 }
