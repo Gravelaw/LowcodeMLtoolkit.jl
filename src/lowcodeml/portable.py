@@ -19,7 +19,9 @@ import json
 import math
 import re
 import warnings
+from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,10 @@ FOLD = "__fold"
 TEST = -1  # fold number of rows set aside for the final evaluation
 
 NULL_TOKENS = ["", "na", "n/a", "nan", "null", "none", "#n/a", "-", "?"]
+# Every way to write them in small and capital letters: looking a value up is faster than changing its case.
+_NULL_SPELLINGS = sorted(
+    {"".join(s) for token in NULL_TOKENS for s in itertools.product(*({c, c.upper()} for c in token))}
+)
 TYPES = {
     "integer": "whole numbers",
     "number": "decimal numbers",
@@ -89,7 +95,29 @@ def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
 
 def clean_text(name: str) -> pl.Expr:
     value = pl.col(name).cast(pl.String).str.strip_chars()
-    return pl.when(value.str.to_lowercase().is_in(NULL_TOKENS)).then(None).otherwise(value)
+    return pl.when(value.is_in(_NULL_SPELLINGS)).then(None).otherwise(value)
+
+
+def _first_fit(value: pl.Expr, attempts: list[Callable[[pl.Expr], pl.Expr]], dtype: Any) -> pl.Expr:
+    """What the first attempt that can read a value makes of it. Each attempt only sees the values that the
+    earlier ones could not read, so a column written in one way is read once."""
+
+    def read(column: pl.Series) -> pl.Series:
+        rest, places = column.alias("v").to_frame(), None
+        if column.len() <= 10_000:  # too few to win back the cost of asking several times
+            return rest.select(pl.coalesce(attempt(pl.col("v")) for attempt in attempts).alias("v"))["v"]
+        out = pl.Series("v", [], dtype=dtype)
+        for number, attempt in enumerate(attempts):
+            found = rest.select(attempt(pl.col("v")).alias("v"))["v"]
+            out = found if places is None else out.scatter(places, found)
+            failed = (found.is_null() & rest["v"].is_not_null()).arg_true()
+            if not failed.len() or number == len(attempts) - 1:
+                break
+            places = failed if places is None else places.gather(failed)
+            rest = rest[failed]
+        return out
+
+    return value.map_batches(read, return_dtype=dtype, is_elementwise=True)
 
 
 def _plain_number(value: pl.Expr, comma: bool) -> pl.Expr:
@@ -112,8 +140,27 @@ SHORT_YEARS = ("%d/%m/%y", "%d-%m-%y", "%d.%m.%y")  # day first
 def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
     """Dates in one of these forms. `%Y` alone would also read the year 24 as the year 0024, so years need four
     digits, or `%y`: 00 to 69 are this century, 70 to 99 the last one."""
-    long = pl.when(value.str.contains(r"(^|\D)\d{4}(\D|$)")).then(value)
-    return pl.coalesce([(value if "%y" in f else long).str.to_date(f, strict=False) for f in formats])
+
+    def as_date(form: str, v: pl.Expr) -> pl.Expr:
+        long = v if "%y" in form else pl.when(v.str.contains(r"(^|\D)\d{4}(\D|$)")).then(v)
+        return long.str.to_date(form, strict=False)
+
+    return _first_fit(value, [partial(as_date, f) for f in formats], pl.Date)
+
+
+def _parse_moments(value: pl.Expr) -> pl.Expr:
+    def plain(form: str, v: pl.Expr) -> pl.Expr:
+        return v.str.to_datetime(form, strict=False, time_unit="us")
+
+    def zoned(form: str, v: pl.Expr) -> pl.Expr:
+        moment = plain(form, v.str.replace(r"Z$", "+0000"))
+        return moment.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+
+    forms = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
+    attempts = [partial(plain, f) for f in forms]
+    attempts += [partial(zoned, f) for f in ("%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S%.f%z")]
+    attempts.append(lambda v: v.str.to_date("%Y-%m-%d", strict=False).cast(pl.Datetime("us")))
+    return _first_fit(value, attempts, pl.Datetime("us"))
 
 
 def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
@@ -165,17 +212,7 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
     elif kind == "date_mdy":
         out = _parse_dates(value, ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d", "%m/%d/%y", "%m-%d-%y"])
     elif kind == "datetime":
-        plain = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
-        zoned = value.str.replace(r"Z$", "+0000")
-        attempts = [value.str.to_datetime(f, strict=False, time_unit="us") for f in plain]
-        attempts += [
-            zoned.str.to_datetime(f, strict=False, time_unit="us")
-            .dt.convert_time_zone("UTC")
-            .dt.replace_time_zone(None)
-            for f in ("%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S%.f%z")
-        ]
-        attempts.append(value.str.to_date("%Y-%m-%d", strict=False).cast(pl.Datetime("us")))
-        out = pl.coalesce(attempts)
+        out = _parse_moments(value)
     else:
         out = value
     return out.alias(name)
@@ -2630,11 +2667,18 @@ def load_for_scoring(
 
 
 def prepare_for_scoring(lf: pl.LazyFrame, spec: dict, code: Path | None = None) -> pl.DataFrame:
-    require_columns(lf.collect_schema(), spec["inputs"])
-    failures = cast_failures(lf, spec["inputs"])
-    if failures:
+    schema, inputs = lf.collect_schema(), spec["inputs"]
+    require_columns(schema, inputs)
+    # One pass gives the typed rows and how many values there were. A second look is only needed for the message.
+    checked = [c for c, k in inputs.items() if k not in ("text", "category")]
+    present = lf.select(_had_value(c, schema[c]).sum().alias(c) for c in checked)
+    df, *counts = pl.collect_all(
+        [cast_table(lf, inputs), *([present] if checked else [])], engine="streaming"
+    )
+    if any(df[c].count() != n for table in counts for c, n in table.row(0, named=True).items()):
+        failures = cast_failures(lf, inputs)
         details = [
-            {"row": e["row"], "column": c, "message": f"does not fit type {spec['inputs'][c]}"}
+            {"row": e["row"], "column": c, "message": f"does not fit type {inputs[c]}"}
             for c, f in failures.items()
             for e in f["examples"]
         ]
@@ -2642,7 +2686,6 @@ def prepare_for_scoring(lf: pl.LazyFrame, spec: dict, code: Path | None = None) 
         raise PipelineError(
             f"Some values do not fit the training types ({summary}).", "type_mismatch", details
         )
-    df = cast_table(lf, spec["inputs"]).collect()
     return apply_steps(df, spec["steps"], scoring=True, code=code)[0]
 
 

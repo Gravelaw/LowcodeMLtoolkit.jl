@@ -34,6 +34,7 @@ from .project import (
 )
 
 CHUNK = 8 << 20
+LARGE = 20_000  # rows; below this, checking every type at once is as fast as guessing first
 TEXT_FILES = {".csv", ".tsv", ".txt"}
 EXCEL_FILES = {".xlsx", ".xlsm", ".xls", ".xlsb", ".ods"}
 DATABASE_FILES = {".sqlite", ".sqlite3", ".db", ".duckdb", ".ddb"}  # the content says which of the two it is
@@ -119,7 +120,12 @@ def add_table(
             meta["columns"] = columns
             comma = meta["dialect"].get("separator") == ";"  # used where the comma is the decimal mark
             progress(f"Working out the types from {meta['rows']:,} rows")
-            meta["types"], notes = infer_types(lf, meta["rows"], prefer_comma=comma)
+            view = work / "typed.parquet"
+            meta["types"], notes = infer_types(lf, meta["rows"], prefer_comma=comma, view=view)
+            if view.exists():  # keep it under the name that a table with these types looks for
+                kept = work / _view_name(meta["types"], [], "")
+                view.replace(kept)
+                write_json(kept.with_suffix(".json"), [])
         except pl.exceptions.PolarsError as error:
             message = f"The file could not be read: {_first_line(error)}."
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
@@ -518,11 +524,12 @@ def _first_line(error: Exception) -> str:
 
 
 def infer_types(
-    lf: pl.LazyFrame, rows: int, *, prefer_comma: bool = False
+    lf: pl.LazyFrame, rows: int, *, prefer_comma: bool = False, view: Path | None = None
 ) -> tuple[dict[str, str], list[str]]:
     """Pick the narrowest type that fits every value in the file, not just the first rows.
 
-    `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways.
+    `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways. When all types of a large file are
+    clear at once, the typed rows are also written to `view`, because they have been read anyway.
     """
     schema = lf.collect_schema()
     types, notes, to_check = {}, [], {}
@@ -565,6 +572,16 @@ def infer_types(
     for i, column in enumerate(text_columns):
         present = likely[f"{i}|any"]
         to_check[column] = [k for k in candidates if likely[f"{i}|{k}"] >= 0.95 * present]
+    if rows >= LARGE:
+        guesses = {}
+        for i, column in enumerate(text_columns):
+            fitting = [k for k in to_check[column] if likely[f"{i}|{k}"] == likely[f"{i}|any"] > 0]
+            guesses[column] = _guess(to_check[column], fitting, prefer_comma)
+        whole = len(text_columns) == len(schema) - 1 and all(guesses.values())
+        types |= _settle(lf, rows, {c: g for c, g in guesses.items() if g}, view if whole else None)
+        text_columns = [c for c in text_columns if c not in types]
+        if not text_columns:
+            return _in_order(types, schema), notes
     expressions = []
     for i, column in enumerate(text_columns):
         value = core.clean_text(column)
@@ -624,6 +641,78 @@ def infer_types(
             bad = present - full[f"{i}|{nearly[0]}"]
             notes.append(f"'{column}' looks like {nearly[0]}, but {bad:,} value(s) do not fit. Kept as text.")
     return _in_order(types, schema), notes
+
+
+def _guess(likely: list[str], fitting: list[str], prefer_comma: bool) -> str | None:
+    """The type that the first rows point to, when it is one that `_settle` can confirm."""
+    if not likely:
+        return "text"
+    if fitting and fitting[0] in ("boolean", "integer", "number") and "number" in fitting:
+        return None if prefer_comma else "integer" if "integer" in fitting else "number"
+    if "date" in fitting and not {"boolean", "integer", "number"} & set(likely):
+        return "date"
+    return "datetime" if fitting == likely == ["datetime"] else None
+
+
+def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | None) -> dict[str, str]:
+    """Check guessed types on every row in one pass, trying one type per column instead of all.
+
+    Returns the types of the columns whose guess holds without anything to report. The others need the full
+    test. The result is the same as that test gives, only sooner.
+    """
+    if not guesses:
+        return {}
+    names = list(guesses)
+    clean = lf.select(ROW, *(core.clean_text(c).alias(f"{i}") for i, c in enumerate(names)))
+    typed = clean.with_columns(
+        core.cast_expr(f"{i}", guesses[c], pl.String()).alias(f"{i}|typed")
+        for i, c in enumerate(names)
+        if guesses[c] != "text"
+    )
+    ask = []
+    for i, column in enumerate(names):
+        value, guess = pl.col(f"{i}"), guesses[column]
+        if guess == "text":
+            ask += [
+                value.approx_n_unique().alias(f"{i}|unique"),
+                value.count().alias(f"{i}|any"),
+                value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
+            ]
+            continue
+        ask += [value.count().alias(f"{i}|any"), pl.col(f"{i}|typed").count().alias(f"{i}|fit")]
+        if guess in ("integer", "number"):
+            ask += [
+                value.cast(pl.Int64, strict=False).count().alias(f"{i}|integer"),
+                core.cast_expr(f"{i}", "number", pl.String()).count().alias(f"{i}|number"),
+                value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
+                value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
+            ]
+    plans = [typed.select(ask)]
+    if view:
+        final = [
+            pl.col(f"{i}" if guesses[c] == "text" else f"{i}|typed").alias(c) for i, c in enumerate(names)
+        ]
+        plans.append(typed.select(ROW, *final).sink_parquet(view, lazy=True))
+    found = pl.collect_all(plans, engine="streaming")[0].row(0, named=True)
+    types = {}
+    for i, column in enumerate(names):
+        guess, present = guesses[column], found[f"{i}|any"]
+        if guess == "text":
+            if not found[f"{i}|digits"]:
+                few = found[f"{i}|unique"] <= max(50, min(0.05 * rows, 1000))
+                types[column] = "category" if few else "text"
+        elif guess in ("integer", "number"):
+            if found[f"{i}|zeros"] or found[f"{i}|number"] < present:
+                continue
+            if found[f"{i}|integer"] == present:
+                types[column] = "integer"
+            elif not found[f"{i}|digits"]:
+                types[column] = "number"
+        elif found[f"{i}|fit"] == present:
+            types[column] = guess
+    if view and any((types.get(c) != g and g != "text") or c not in types for c, g in guesses.items()):
+        view.unlink()  # some column turned out to have another type
+    return types
 
 
 def _typed_losses(lf: pl.LazyFrame, schema: pl.Schema, types: dict[str, str]) -> list[str]:
@@ -888,13 +977,19 @@ def _steps_file(store: Store) -> Path:
 
 def view_file(store: Store, table: str, steps: list[dict]) -> Path:
     """Where the typed rows of a table are kept. The name changes with everything that shapes them."""
-    meta, types = table_meta(store, table), table_types(store, table)
     code = _steps_file(store)
     uses_code = any(s.get("op") == "python" for s in steps)
-    key = digest(
-        [types, steps, core.sha256_file(code) if uses_code and code.is_file() else "", pl.__version__]
+    sha = core.sha256_file(code) if uses_code and code.is_file() else ""
+    return (
+        store.path
+        / "data"
+        / table_meta(store, table)["id"]
+        / _view_name(table_types(store, table), steps, sha)
     )
-    return store.path / "data" / meta["id"] / f"view-{key}.parquet"
+
+
+def _view_name(types: dict[str, str], steps: list[dict], code_sha256: str) -> str:
+    return f"view-{digest([types, steps, code_sha256, pl.__version__])}.parquet"
 
 
 def _view(store: Store, table: str, steps: list[dict]) -> Path:

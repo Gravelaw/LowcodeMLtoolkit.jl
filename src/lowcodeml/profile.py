@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
 import numpy as np
 import polars as pl
 
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
-from .project import Progress, Store, silent
+from .project import Progress, Store, digest, read_json, silent, write_json
 
 SAMPLE = 200_000  # rows used for relationships between columns; column facts always use every row
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
+_VERSION = digest([core.sha256_file(__file__), pl.__version__, np.__version__], 8)
 
 
 def profile(
@@ -22,7 +27,7 @@ def profile(
     scoring_table: str | None = None,
     progress: Progress = silent,
 ) -> dict:
-    """Describe each column from all rows in scope, one column at a time to keep memory low."""
+    """Describe each column from all rows in scope. The facts are kept next to the rows, so asking again is free."""
     progress("Reading the table")
     lf, scope = tables.scoped_scan(store, table)
     schema = lf.collect_schema()
@@ -31,11 +36,8 @@ def profile(
     if unknown:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
     types = tables.table_types(store, table)
-    facts = []
-    for done, name in enumerate(names):
-        progress(f"Column {done + 1} of {len(names)}: {name}", done / len(names))
-        column = lf.select(name).collect().to_series()
-        facts.append({"name": name, "type": types.get(name, "derived"), **describe(column)})
+    measured = _measure(tables.scoped_file(store, table)[0], lf, names, progress)
+    facts = [{"name": n, "type": types.get(n, "derived"), **measured[n]} for n in names]
     roles = store.table_entry(table)["roles"]
     target = next((c for c, r in roles.items() if r == "target"), None)
     out = {"table": table, **scope, "columns": facts, "target": target, "warnings": []}
@@ -47,35 +49,43 @@ def profile(
     return out
 
 
+def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress) -> dict[str, dict]:
+    """The facts of these columns. Files with rows never change, so facts that were found once stay true."""
+    kept = rows.with_suffix(".facts")
+    stored = read_json(kept) if kept.is_file() else {}
+    known = stored["columns"] if stored.get("version") == _VERSION else {}
+    missing = [n for n in names if n not in known]
+    if not missing:
+        return known
+
+    def look(name: str) -> dict:
+        return describe(lf.select(name).collect().to_series())
+
+    # Two at a time: more would hold more whole columns in memory for little extra speed.
+    with ThreadPoolExecutor(2) as pool:
+        found = [pool.submit(look, n) for n in missing]
+        try:
+            for done, (name, one) in enumerate(zip(missing, found, strict=True)):
+                progress(f"Column {done + 1} of {len(missing)}: {name}", done / len(missing))
+                known[name] = one.result()
+        finally:
+            pool.shutdown(cancel_futures=True)
+    with contextlib.suppress(OSError):  # only a shortcut: without it the next call measures again
+        write_json(kept, {"version": _VERSION, "columns": known})
+    return known
+
+
 def describe(column: pl.Series) -> dict:
     total, missing = column.len(), column.null_count()
     out = {"count": total - missing, "missing": missing, "missing_pct": 100 * missing / max(total, 1)}
     present = column.drop_nulls()
-    out["unique"] = present.n_unique()
     if present.len() == 0:
-        return {**out, "kind": "empty"}
+        return {**out, "unique": 0, "kind": "empty"}
     dtype = column.dtype
     if dtype.is_numeric():
-        values = present.cast(pl.Float64).to_numpy()
-        mean, sd = float(values.mean()), float(values.std(ddof=1)) if len(values) > 1 else None
-        low, high = float(values.min()), float(values.max())
-        skew = float(np.mean(((values - mean) / sd) ** 3)) if sd else None
-        bins = min(20, out["unique"]) if out["unique"] > 1 else 1
-        counts, edges = np.histogram(values, bins=bins)
-        cuts = np.quantile(values, QUANTILES)
-        return {
-            **out,
-            "kind": "number",
-            "min": low,
-            "max": high,
-            "mean": mean,
-            "sd": sd,
-            "skew": skew,
-            "zeros": int((values == 0).sum()),
-            "quantiles": {f"{int(q * 100)}%": float(v) for q, v in zip(QUANTILES, cuts, strict=True)},
-            "histogram": {"edges": edges.tolist(), "counts": counts.tolist()},
-        }
+        return {**out, **_describe_numbers(present)}
     if dtype.is_temporal():
+        out["unique"] = present.n_unique()
         days = core._as_float(present)
         counts, edges = np.histogram(days, bins=min(20, max(out["unique"], 1)))
         labels = (
@@ -88,19 +98,49 @@ def describe(column: pl.Series) -> dict:
             "max": str(present.max()),
             "histogram": {"edges": labels.to_list(), "counts": counts.tolist()},
         }
-    top = (
-        present.cast(pl.String)
-        .alias("value")
-        .value_counts(sort=True)
-        .sort(["count", "value"], descending=[True, False])
-    )
-    shown = top.head(10)
+    texts = present.cast(pl.String).alias("value").to_frame().lazy()
+    counts = texts.group_by("value").agg(pl.len().alias("count")).collect(engine="streaming")
+    # Sorting every label is slow when there are many, so first keep those that can be among the ten.
+    top = counts.filter(pl.col("count") >= counts["count"].top_k(10).min())
+    shown = top.sort(["count", "value"], descending=[True, False]).head(10)
     return {
         **out,
+        "unique": counts.height,
         "kind": "category",
         "top": [{"value": v, "count": c} for v, c in shown.iter_rows()],
         "other": int(present.len() - shown["count"].sum()),
-        "longest": int(present.cast(pl.String).str.len_chars().max()),
+        "longest": int(counts["value"].str.len_chars().max()),
+    }
+
+
+def _describe_numbers(present: pl.Series) -> dict:
+    """Sorts once, and reads the quantiles, the bars and the number of different values from that."""
+    values = present.cast(pl.Float64).to_numpy()
+    order = np.sort(values)
+    # Whole numbers beyond 2^53 can differ and still be the same decimal number.
+    exact = np.abs(order[[0, -1]]).max() <= 2**53 if present.dtype.is_integer() else not np.isnan(order[-1])
+    unique = 1 + int(np.count_nonzero(order[1:] != order[:-1])) if exact else present.n_unique()
+    mean, sd = float(values.mean()), float(values.std(ddof=1)) if len(values) > 1 else None
+    skew = None
+    if sd:
+        z = (values - mean) / sd
+        skew = float(np.mean(z * z * z))
+    edges = np.histogram_bin_edges(order[[0, -1]], bins=min(20, unique) if unique > 1 else 1)
+    below = np.append(np.searchsorted(order, edges[:-1], side="left"), len(order))
+    return {
+        "unique": unique,
+        "kind": "number",
+        "min": float(order[0]),
+        "max": float(order[-1]),
+        "mean": mean,
+        "sd": sd,
+        "skew": skew,
+        "zeros": int(np.count_nonzero(values == 0)),
+        "quantiles": {
+            f"{int(q * 100)}%": float(v)
+            for q, v in zip(QUANTILES, np.quantile(order, QUANTILES), strict=True)
+        },
+        "histogram": {"edges": edges.tolist(), "counts": np.diff(below).tolist()},
     }
 
 
