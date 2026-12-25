@@ -1,6 +1,7 @@
 // The row strip: which rows are used for what, drawn once at the top of every page, and the one next step.
 import { h, num, plural } from "./core.js";
 import { icon } from "./icons.js";
+import { beatsSimple } from "./pages-model.js";
 
 /** The first thing that still has to happen, as [text, address], or null. `shown` is the table on the page. */
 export function nextStep(app, shown) {
@@ -15,6 +16,8 @@ export function nextStep(app, shown) {
   const runs = view.runs.filter((r) => r.split === view.split.id && r.model !== "baseline");
   if (!runs.length) return ["Train a model", app.address("model")];
   if (view.models.some((m) => m.production)) return null;
+  // Opening the test rows for a model that is no use would only spend them.
+  if (!view.models.length && !runs.some(beatsSimple)) return ["No model beats a simple guess yet. Try another model or other columns", app.address("model")];
   const waiting = runs.find((r) => view.models.some((m) => m.versions.some((v) => v.run === r.id && !v.test)));
   if (waiting && view.split.rows.test) return [`Score the test rows with run ${waiting.id} before you promote it`, app.address("model", { run: waiting.id })];
   if (view.models.length) return ["Promote a version", app.address("deploy")];

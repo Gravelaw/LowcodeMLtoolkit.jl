@@ -271,8 +271,9 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     page.get_by_role("link", name="demo").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     page.get_by_role("radio", name="Neural network").check()
-    field("units").fill("8")
-    field("max_epochs").fill("20")
+    page.get_by_text("Settings of this model", exact=True).click()
+    field("Units per layer").fill("8")
+    field("Rounds, at most").fill("20")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
     expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
@@ -281,9 +282,9 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     page.get_by_label("Gradient-boosted trees (LightGBM)", exact=True).uncheck()
     page.get_by_label("Support vector machine", exact=True).check()
     page.get_by_text("Settings: Random forest", exact=True).click()
-    field("n_estimators").fill("20")
+    field("Trees").fill("20")
     page.get_by_text("Settings: Support vector machine", exact=True).click()
-    field("kernel").select_option("linear")
+    field("Shape of the border").select_option("linear")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=90_000)
     params = p.runs()[1]["spec"]["params"]
@@ -454,7 +455,6 @@ def test_preparations_are_tried_and_groups_become_inputs(page, workbench, tmp_pa
     assert (best["groups"], best["unusual"]) == (4, True)
 
     page.get_by_text("Reuse settings").click()
-    page.get_by_text("Try other preparations too").click()
     expect(page.get_by_role("checkbox", name="4 groups of similar rows")).to_be_checked()
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
@@ -1131,14 +1131,14 @@ def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
     page.goto(f"{base}#/keep/model")
 
     page.get_by_role("radio", name="Random forest").check()
-    field("n_estimators").fill("37")
+    page.get_by_text("Settings of this model", exact=True).click()
+    field("Trees").fill("37")
     page.get_by_text("Preparation", exact=True).click()
     field("Extreme numbers").select_option("iqr")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
     expect(page.get_by_role("radio", name="Random forest")).to_be_checked()
-    expect(field("n_estimators")).to_have_value("37")
-    page.get_by_text("Preparation", exact=True).click()
+    expect(field("Trees")).to_have_value("37")
     expect(field("Extreme numbers")).to_have_value("iqr")
     scores_by = page.get_by_label("Column", exact=True).first
     expect(scores_by.locator("option", has_text="city")).to_have_count(1)
@@ -1232,8 +1232,9 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     page.get_by_role("link", name="homes").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     page.get_by_role("radio", name="Gradient-boosted trees").first.check()
-    field("n_estimators").fill("10")
-    field("num_leaves").fill("2, 3, 4, 8, 16")
+    page.get_by_text("Settings of this model", exact=True).click()
+    field("Trees").fill("10")
+    field("Leaves per tree").fill("2, 3, 4, 8, 16")
     page.get_by_label("Save time").check()
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
@@ -1285,6 +1286,133 @@ def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv)
     page.get_by_role("button", name="Search").click()
     expect(page.get_by_role("dialog")).to_be_visible()
     assert not problems
+
+
+def test_what_was_typed_stays_and_nothing_jumps(page, workbench, tmp_path):
+    """Unsaved changes, settings, answers and the place on the page survive looking elsewhere and a lost connection."""
+    rng = np.random.default_rng(5)
+    rows = {f"lab_{i}": rng.normal(size=300).round(3) for i in range(1, 61)}
+    rows["ill"] = np.where(rows["lab_3"] + 0.3 * rng.normal(size=300) > 0, "yes", "no")
+    pl.DataFrame(rows).write_csv(tmp_path / "labs.csv")
+    p = lc.create(tmp_path / "projects" / "labs", task="classification")
+    p.add(tmp_path / "labs.csv")
+    p.roles("labs", ill="target")
+    p.split("labs", folds=3)
+    p.train("logistic")
+    p.train("baseline")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    base = workbench.split("#")[0]
+    page.goto(workbench)
+    expect(page.get_by_role("link", name="labs").first).to_be_visible()
+
+    def settled():
+        """How far the page is scrolled, once it stands still."""
+        last = None
+        while (now := page.evaluate("scrollY")) != last:
+            last = now
+            page.wait_for_timeout(300)
+        return now
+
+    # A change far down a sorted list leaves the list, the order and the keyboard where they were.
+    page.goto(f"{base}#/labs/data")
+    page.get_by_role("button", name="Different").click()
+    use = page.get_by_label("lab_40 is used as", exact=True)
+    use.scroll_into_view_if_needed()
+    grid = page.get_by_role("region", name="Columns of labs")
+    before = grid.evaluate("(n) => n.scrollTop")
+    assert before > 0
+    use.focus()
+    use.select_option("ignore")
+    assert grid.evaluate("(n) => n.scrollTop") == before
+    expect(use).to_be_focused()
+    expect(grid.locator("[aria-sort]")).to_contain_text("Different")
+
+    # It is still there after a look at another page, and the browser asks before the tab closes.
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_role("heading", name="Model", exact=True)).to_be_visible()
+    page.go_back()
+    expect(page.get_by_text("1 unsaved change")).to_be_visible()
+    expect(use).to_have_value("ignore")
+    asked = page.evaluate("!dispatchEvent(new Event('beforeunload', { cancelable: true }))")
+    assert asked
+    page.get_by_role("button", name="Undo").click()
+    assert page.evaluate("dispatchEvent(new Event('beforeunload', { cancelable: true }))")
+
+    # The settings of a new run stay while runs are compared, and going back returns to the same place.
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("radio", name="Random forest").check()
+    page.get_by_text("Settings of this model", exact=True).click()
+    trees = page.locator('label.field:has(> span:text-is("Trees")) > input')
+    trees.fill("41")
+    page.get_by_label("Compared with").select_option(index=1)
+    expect(page.get_by_text("compared with this one")).to_be_visible()
+    expect(page).to_have_url(re.compile("against="))
+    expect(trees).to_have_value("41")
+    page.get_by_role("button", name="One column", exact=True).click()
+    place = settled()
+    assert place > 800
+    page.get_by_role("navigation").get_by_role("link", name="Deploy").click()
+    expect(page.get_by_role("heading", name="Deploy", exact=True)).to_be_visible()
+    assert page.evaluate("scrollY") == 0
+    page.go_back()
+    expect(trees).to_have_value("41")
+    assert abs(settled() - place) < 80
+
+    # A long list opens with a search.
+    column = page.locator('label.field:has(> span:text-is("Column")) > select')
+    column.click()
+    page.get_by_role("searchbox", name="Search in this list").fill("LAB_4")
+    page.keyboard.press("Enter")
+    expect(column).to_have_value("lab_4")
+
+    # A score made beside the form is chosen in it, and the rest of the form stays.
+    page.locator("main section").filter(has=page.get_by_role("region", name="Runs")).get_by_role(
+        "button", name="Make your own score…"
+    ).first.click()
+    page.get_by_role("dialog").get_by_label('A missed "yes" costs').fill("8")
+    page.get_by_role("dialog").get_by_role("button", name="Keep this score").click()
+    choose = page.locator('label.field:has(> span:text-is("Choose by")) > select')
+    expect(choose).to_have_value("Cost 8:1")
+    expect(trees).to_have_value("41")
+
+    # Escape asks once more when something was filled in, and its message can be read above the dialog.
+    page.get_by_role("navigation").get_by_role("link", name="Data").click()
+    page.get_by_role("button", name="Change split…").click()
+    page.get_by_label("Test rows (%)").fill("30")
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog").get_by_text("Press Escape again")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+
+    # Without the app the page says so and goes on by itself.
+    page.context.set_offline(True)
+    page.get_by_role("navigation").get_by_role("link", name="Report").click()
+    expect(page.get_by_text("Ithax-ML is not answering.")).to_be_visible()
+    page.context.set_offline(False)
+    expect(page.get_by_role("heading", name="Report", exact=True)).to_be_visible()
+    expect(page.get_by_text("Ithax-ML is not answering.")).to_be_hidden()
+    assert not problems
+
+
+def test_a_model_that_is_no_use_is_not_scored_next(page, workbench, tmp_path):
+    """When no model beats a simple guess, the next step is a better model, not opening the test rows."""
+    rng = np.random.default_rng(0)
+    pl.DataFrame(
+        {"luck": rng.normal(size=200), "more": rng.normal(size=200), "coin": rng.integers(0, 2, 200)}
+    ).write_csv(tmp_path / "coins.csv")
+    p = lc.create(tmp_path / "projects" / "coins", task="classification")
+    p.add(tmp_path / "coins.csv")
+    p.roles("coins", coin="target")
+    p.split("coins")
+    runs = [p.train("lightgbm"), p.train("lightgbm", params={"num_leaves": 7})]
+    assert all(r["summary"]["log_loss"]["mean"] > r["baseline"]["log_loss"]["mean"] for r in runs)
+    page.goto(workbench)
+    page.get_by_role("link", name="coins").first.click()
+    expect(page.get_by_role("link", name="No model beats a simple guess yet")).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_role("button", name="Score test rows…")).not_to_have_class("main")
+    expect(page.get_by_role("cell", name="% worse").first).to_be_visible()
 
 
 CODE = '''def money_lost(actual, predicted):
