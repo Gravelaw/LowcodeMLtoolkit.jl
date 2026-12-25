@@ -344,6 +344,48 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     assert not problems
 
 
+def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
+    """Remove a table that a run needs, read the warning, delete the files, and still open the run."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    project = lc.create(tmp_path / "projects" / "demo", task="classification")
+    project.add(csv)
+    project.steps("people", [{"op": "filter", "formula": "income > 10"}])
+    project.steps("people", [])
+    project.frame("people")
+    project.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    project.split("people")
+    project.train("logistic")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("link", name="Disk space").click()
+    expect(page.get_by_role("region", name="Safe to delete")).to_contain_text("Old working copies")
+    expect(page.get_by_label("Select Old working copies")).to_be_checked()
+    page.get_by_role("link", name="Back to the tables").click()
+
+    page.get_by_role("button", name="Details…").click()
+    page.get_by_text("Remove this table").click()
+    page.get_by_role("button", name="Remove table").click()
+    page.get_by_role("link", name="Open", exact=True).click()
+    kept = page.get_by_role("region", name="Think before you delete")
+    expect(kept).to_contain_text("can no longer be")
+    page.get_by_label("Select people").check()
+    page.get_by_role("button", name="Delete for good…").click()
+    sure = page.get_by_label("I understand that these runs lose their rows")
+    page.get_by_role("dialog").get_by_role("button", name="Delete for good").click()
+    expect(page.get_by_role("dialog")).to_be_visible()  # nothing happens before the box is ticked
+    sure.check()
+    page.get_by_role("dialog").get_by_role("button", name="Delete for good").click()
+    expect(page.get_by_text("Nothing to clean up")).to_be_visible()
+    assert project.disk_space()["items"] == []
+    assert not problems
+
+    page.goto(page.url.split("#")[0] + "#/demo/model?run=0001")
+    expect(page.get_by_text("The rows behind this run were deleted")).to_be_visible()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+
+
 def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     """What a beginner does: open the table, see what is wrong, fix it, add a column, choose the preparation."""
     problems = []

@@ -17,7 +17,7 @@ from typing import Any
 from . import Project, __version__
 from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import TASKS, Store
+from .project import TASKS, Store, size_words
 
 EXIT = {
     "usage": 2,
@@ -128,6 +128,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("profile", "Describe every column and warn about leakage")
     p.add_argument("table")
     p.add_argument("--scoring-table")
+
+    p = command("space", "Show what can be deleted to free disk space, and delete it")
+    p.add_argument("--delete", nargs="+", metavar="ID", help="delete these for good (ids are in the list)")
+    p.add_argument("--safe", action="store_true", help="delete everything that can be made again")
+    p.add_argument("--accept-losses", action="store_true", help="also delete rows that runs still need")
 
     p = command("clustermap", "Show which columns move together, or how groups differ")
     p.add_argument("table")
@@ -429,6 +434,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 store, args.table, json.loads(Path(args.file).read_text(encoding="utf-8"))
             ), 0
         return store.table_entry(args.table)["steps"], 0
+    if name == "space":
+        wanted = list(args.delete or [])
+        if args.safe:
+            wanted += [i["id"] for i in project.disk_space()["items"] if i["safe"]]
+        if args.delete or wanted:
+            return project.free_space(wanted, args.accept_losses), 0
+        return project.disk_space(), 0
     if name == "clean":
         return project.suggest_cleaning(args.table), 0
     if name == "profile":
@@ -642,6 +654,12 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "can_be_freed" in result:
+        return show_space(result)
+    if "still_open" in result:
+        text = f"Freed {size_words(result['freed'])}."
+        still = ", ".join(result["still_open"])
+        return text + (f" Not deleted, because another program has it open: {still}." if still else "")
     if "checks" in result and "status" in result:
         lines = [
             f"{c['status']:5} {c['check']}: expected {c['expected']}, found {c['actual']}"
@@ -857,6 +875,26 @@ def show_rows(result: dict) -> str:
         f"The first {len(rows):,} rows. Use --limit for more." if result["more"] else f"{len(rows):,} row(s)."
     )
     return "\n".join([*out, "", " ".join(filter(None, [shown, result["note"]])), *result["notes"]])
+
+
+def show_space(result: dict) -> str:
+    lines = [
+        f"The project takes up {size_words(result['project'])}. Free on this disk: {size_words(result['disk_free'])}."
+    ]
+    for safe, title in (
+        (True, "Can be made again:"),
+        (False, "Gone for good, unless you import the file again:"),
+    ):
+        items = [i for i in result["items"] if i["safe"] == safe]
+        lines += ["", title] if items else []
+        for item in items:
+            lines.append(f"  {size_words(item['bytes']):>9}  {item['id']}  {item['title']}: {item['about']}")
+            lines += [f"             {item['loses']}"] if item["loses"] else []
+    if not result["items"]:
+        lines.append("Nothing can be deleted: every file is in use.")
+    else:
+        lines += ["", "Delete with: lowcodeml space --safe, or lowcodeml space --delete ID"]
+    return "\n".join(lines)
 
 
 def show_line(item: Any) -> str:

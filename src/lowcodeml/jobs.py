@@ -39,6 +39,15 @@ def list_jobs(store: Store, limit: int = 50) -> list[dict]:
     return [{k: v for k, v in j.items() if k != "result"} for j in jobs[:limit]]
 
 
+def busy_elsewhere(store: Store) -> dict | None:
+    """A job of this project that is running in another process than this one."""
+    for job in list_jobs(store, 10_000):
+        elsewhere = job["state"] == "running" and job.get("pid") != os.getpid()
+        if elsewhere and _same_process(job.get("pid"), job.get("process_started")):
+            return job
+    return None
+
+
 class JobRunner:
     """Runs jobs one after another, because two trainings at once would only slow each other down."""
 

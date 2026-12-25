@@ -500,7 +500,7 @@ def _check_explainable(scorer: Scorer) -> None:
 
 
 def _dev(store: Store, run: dict) -> pl.LazyFrame:
-    return pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
+    return pl.scan_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
 
 
 def _sample(store: Store, run: dict, rows: int, columns: list[str] | None = None) -> pl.DataFrame:

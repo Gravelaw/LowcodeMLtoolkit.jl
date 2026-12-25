@@ -1,6 +1,6 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { button, checks, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, section, select, table, toast, when } from "./core.js";
+import { button, checks, closer, dialog, facts, field, fold, form, get, h, input, list, notice, num, pct, plural, rowsGone, section, select, table, toast, when } from "./core.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { exportRun, register } from "./pages-model.js";
 
@@ -52,7 +52,7 @@ const part = (title, ...body) => h("div", { class: "form" }, h("h3", null, title
 const heading = (app, run, title, lead, words) => section(title, [
   button("Keep as a table…", () => keepTable(app, run)), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Answer for new rows"),
   button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run)),
-], h("p", { class: "lead" }, lead), h("p", null, words), run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)));
+], rowsGone(run), h("p", { class: "lead" }, lead), h("p", null, words), run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)));
 
 function keepTable(app, run) {
   const name = input(`${run.table} ${run.task === "clustering" ? "groups" : "scores"}`.slice(0, 64), { required: true });

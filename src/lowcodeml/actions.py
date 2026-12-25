@@ -23,6 +23,7 @@ from . import (
     insight,
     patterns,
     registry,
+    space,
     sql,
     stats,
     training,
@@ -80,7 +81,7 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision: int | 
 
 
 def remove_table(store: Store, table: str) -> dict:
-    """Take a table out of the project. Its files stay, because runs may refer to them."""
+    """Take a table out of the project. Its files stay until `space.free_space`, because runs may need them."""
     store.table_entry(table)
 
     def change(manifest: dict) -> None:
@@ -163,6 +164,7 @@ BACKGROUND: dict[str, Callable] = {
     "register": registry.register,
     "score": score,
     "drift": drift_check,
+    "free_space": space.free_space,
 }
 IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
@@ -172,6 +174,7 @@ IMMEDIATE: dict[str, Callable] = {
     "prep": set_prep,
     "kinds": clean.kinds,
     "remove_table": remove_table,
+    "disk_space": space.disk_space,
     "summarize": explore.summarize,
     "scatter": explore.scatter,
     "clustermap": cluster.clustermap,

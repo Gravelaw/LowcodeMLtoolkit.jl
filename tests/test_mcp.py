@@ -12,6 +12,7 @@ from mcp.types import ElicitResult
 
 import lowcodeml as lc
 from lowcodeml import mcp_server
+from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
 from lowcodeml.jobs import JobRunner, get_job
@@ -160,6 +161,9 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
     p.register(run, "churn")
     p.promote("churn", 2, by="Ada", reason="second")
     other = p.train("baseline")["id"]
+    p.add(home / "shared" / "people.csv", "copy", header_row=2)
+    run_action(p.store, "remove_table", {"table": "copy"})
+    [unused] = p.disk_space()["items"]
     before = p.store.audit_log()
     client, asked = connect(server(home).mcp, reply, mode)
     async with client:
@@ -169,6 +173,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             "promote_model": {"name": "churn", "version": 1, "reason": "I like it"},
             "rollback_model": {"name": "churn", "reason": "I like it"},
             "remove_table": {"table": "people"},
+            "free_disk_space": {"items": [unused["id"]]},
             "import_file": {"folder": "shared", "file": "people.csv", "table": "people", "replace": True},
             "set_project_task": {"task": "analysis"},
             "split_data": {"table": "people", "seed": 7},
@@ -178,6 +183,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             assert words in await call.refused(tool, project="demo", **arguments), tool
         assert len(asked) == (len(risky) if reply else 0)
     assert p.store.audit_log() == before
+    assert p.disk_space()["items"] == [unused]
     assert p.models()[0]["production"] == 2
     assert p.frame("people").width == 8  # with the row number
 
@@ -203,6 +209,21 @@ async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
         call = Assistant(client, asked)
         assert (await call("promote_model", **go, waive=True))["waived"] == ["final evaluation"]
         assert "WARNING" in asked[0]
+
+
+async def test_disk_space_is_freed_after_a_yes(home):
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "people.csv", "people")
+    run_action(p.store, "remove_table", {"table": "people"})
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        [item] = (await call("disk_space", project="demo"))["items"]
+        await call.refused("free_disk_space", project="demo", items=["data:nothing"])
+        assert asked == []
+        assert (await call("free_disk_space", project="demo", items=[item["id"]]))["freed"] > 0
+        assert "for good? people (" in asked[0]
+    assert p.disk_space()["items"] == []
 
 
 async def test_the_model_cannot_answer_for_the_user(home):
