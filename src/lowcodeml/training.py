@@ -20,6 +20,7 @@ from . import cluster, folds, forecasting
 from . import data as tables
 from . import portable as core
 from .answers import Answers
+from .data import MAX_CLASSES
 from .features import describe as features_used
 from .folds import PeakMemory
 from .portable import FOLD, ROW, TEST, PipelineError
@@ -32,7 +33,6 @@ METRICS = {
     "regression": ["rmse", "mae", "r2", "rmsle"],
     "forecasting": forecasting.METRICS,
 }
-MAX_CLASSES = 100
 MAX_TRIALS = 200
 SMALL_TABLE = 10_000  # rows
 

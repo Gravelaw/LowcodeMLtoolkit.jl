@@ -1254,6 +1254,48 @@ dialog > * + * {
 dialog.large {
   width: min(860px, calc(100vw - 24px));
 }
+/* The steps of a dialog. The open one is dark, the others can be opened. */
+.path {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 26px;
+  max-width: none;
+  padding: 0 0 14px;
+  border-bottom: 1px solid var(--line);
+  list-style: none;
+}
+.path li {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  color: var(--soft);
+}
+.path [aria-current] {
+  color: var(--ink);
+  font-weight: 600;
+}
+.path [aria-current] .number {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.finder {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+.finder input {
+  max-width: 240px;
+}
+/* Stays in sight below a long list, with what was chosen so far. */
+.onward {
+  position: sticky;
+  bottom: -26px;
+  padding: 12px 0;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
 .fixes {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

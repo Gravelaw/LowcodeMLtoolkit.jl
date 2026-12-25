@@ -36,6 +36,7 @@ from .project import (
 )
 
 CHUNK = 8 << 20
+MAX_CLASSES = 100  # different values that a target may have in a classification project
 LARGE = 20_000  # rows; below this, checking every type at once is as fast as guessing first
 TEXT_FILES = {".csv", ".tsv", ".txt"}
 EXCEL_FILES = {".xlsx", ".xlsm", ".xls", ".xlsb", ".ods"}

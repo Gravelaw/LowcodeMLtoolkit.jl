@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,11 +12,13 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from .data import MAX_CLASSES
 from .portable import ROW, PipelineError
 from .project import Progress, Store, digest, read_json, silent, write_json
 
 SAMPLE = 200_000  # rows used for relationships between columns; column facts always use every row
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
+_TARGET_NAMES = re.compile(r"(^|[^a-z])(target|label|outcome|response|class|y)$", re.IGNORECASE)
 _VERSION = digest([core.sha256_file(__file__), pl.__version__, np.__version__], 8)
 
 
@@ -46,7 +49,50 @@ def profile(
         out["warnings"] = leakage_warnings(store, lf, schema, target, roles, scope["total"], scoring_table)
         out["target_relation"] = _relations(lf, schema, target, scope["total"])
     out["warnings"] += _shape_warnings(facts, roles, scope["total"])
+    task = store.manifest()["task"]
+    for fact in facts:
+        if task != "analysis" and (why := _unfit_target(fact, task)):
+            fact["unfit_target"] = why
+    out["likely_targets"] = _likely_targets(facts, task)
+    out["maybe_codes"] = _maybe_codes(facts, roles)
     return out
+
+
+def _unfit_target(fact: dict, task: str) -> str | None:
+    """Why this column cannot be predicted in a project of this kind, or None when it can."""
+    if fact["unique"] < 2:
+        return "Every row has the same value." if fact["count"] else "Every value is missing."
+    if task == "classification" and fact["unique"] > MAX_CLASSES:
+        return f"{fact['unique']:,} different values. At most {MAX_CLASSES} outcomes can be predicted."
+    if task in ("regression", "forecasting") and fact["kind"] != "number":
+        return "It does not hold numbers."
+    return None
+
+
+def _likely_targets(facts: list[dict], task: str) -> list[dict]:
+    """Columns that people often want to predict, by their name or place. A guess: the values cannot tell."""
+    if task == "analysis":
+        return []
+    named = [(f, "Its name says so.") for f in facts if _TARGET_NAMES.search(f["name"])]
+    last = [(f, "It is the last column, where the answer often is.") for f in facts[-1:]]
+    found: dict[str, dict] = {}
+    for fact, why in named + last:
+        if "unfit_target" not in fact and not tables.names_rows(fact["name"]):
+            found.setdefault(fact["name"], {"column": fact["name"], "why": why})
+    return list(found.values())[:5]
+
+
+def _maybe_codes(facts: list[dict], roles: dict) -> list[str]:
+    """Whole numbers with few different values may stand for names, such as 1 = Asian. They may also be counts
+    or steps on a scale, so this is only a question for the user. With two values it makes no difference."""
+    return [
+        f["name"]
+        for f in facts
+        if f["type"] == "integer"
+        and f["kind"] == "number"
+        and 3 <= f["unique"] <= min(20, f["count"] / 20)
+        and roles.get(f["name"]) in (None, "feature")
+    ]
 
 
 def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress) -> dict[str, dict]:

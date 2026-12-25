@@ -4,10 +4,10 @@ import { bars, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
 import { cleanDialog, describeStep, prepDialog, prepWords } from "./pages-clean.js";
-import { splitForm } from "./pages-model.js";
 import { combinePage } from "./pages-combine.js";
 import { spacePage } from "./pages-space.js";
 import { sqlPage } from "./pages-sql.js";
+import { inputsOf, targetDialog, targetOf } from "./pages-target.js";
 
 export async function dataPage(app) {
   const names = Object.keys(app.view.tables), add = (kind) => button([icon("plus"), "Add data…"], () => addData(app), kind);
@@ -22,6 +22,12 @@ export async function dataPage(app) {
   const count = plural(Object.keys(info.types).length + info.derived.length, "column"), blanks = h("p", { hidden: true });
   const tabs = h("nav", { class: "tabs", "aria-label": "Show" }, to({ table: name }, count, view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows"));
   const cards = made(app, name, info, blanks);
+  if (app.query.choose) { // a link that opens the dialog. The address forgets it, so the same link works twice.
+    const at = app.query.choose;
+    delete app.query.choose;
+    history.replaceState(null, "", app.address("data", app.query));
+    if (app.view.task !== "analysis") setTimeout(() => document.querySelector("dialog") || targetDialog(app, name, at));
+  }
   /** Say on the Clean card how many columns have blanks, once they are counted. */
   const measured = (profile) => {
     const holes = profile.columns.filter((c) => c.missing > 0 && info.roles[c.name] !== "ignore").sort((a, b) => b.missing - a.missing);
@@ -60,13 +66,7 @@ function made(app, name, info, blanks) {
     next.splice(i + by, 0, ...next.splice(i, 1));
     return attempt(next);
   };
-  const target = Object.keys(info.roles).find((c) => info.roles[c] === "target");
-  const change = () => {
-    const { close } = dialog(mine ? "Change the split" : "Set test rows aside", splitForm(app, name, info, () => {
-      close();
-      app.reload();
-    }), [closer("Cancel")]);
-  };
+  const target = targetOf(info), choose = (at) => () => targetDialog(app, name, at);
   return [
     h("div", { class: "part" }, step(1, made ? "Combined tables" : info.source.inputs ? "SQL query" : "File"), h("p", null, info.source.name),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${made ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, made && button("Update this table", update)),
@@ -77,13 +77,14 @@ function made(app, name, info, blanks) {
         i < info.steps.length - 1 && button("Down", () => move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
         button("Remove", () => attempt(info.steps.filter((_, n) => n !== i)), "text", { "aria-label": `Remove step ${i + 1}` })))))
         : h("small", null, "Fill blanks, fix spellings, remove rows, add columns."), said),
-    app.view.task !== "analysis" && h("div", { class: "part" }, step(3, "Test rows"),
+    app.view.task !== "analysis" && h("div", { class: "part" }, step(3, "Target and test rows"),
+      target ? h("p", null, "Predict ", h("b", null, target), app.view.task === "forecasting" ? "" : ` from ${plural(inputsOf(info).length, "column")}`) : h("p", null, "What do you want to predict, and from which columns?"),
       mine ? [
         h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`),
         mine.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
         mine.warnings.length > 0 && notice("warn", mine.warnings.join(" ")),
-      ] : h("small", null, target ? "None yet. They keep the final score honest." : "First choose the column to predict: set it to Target in the list."),
-      target && button(mine ? "Change split…" : "Set test rows aside…", change, mine ? "text" : "")),
+      ] : target && h("small", null, "No test rows yet. They keep the final score honest."),
+      target ? h("div", { class: "row" }, button(app.view.task === "forecasting" ? "Change target…" : "Change target or columns…", choose("target"), "text"), button(mine ? "Change split…" : "Set test rows aside…", choose("rows"), mine ? "text" : "")) : button("Choose what to predict…", choose("target"))),
     ["classification", "regression"].includes(app.view.task) && h("div", { class: "part" }, step(4, "Prepare for models"), h("p", null, prepWords(app, info)[0]), h("small", null, prepWords(app, info)[1]),
       button("Scale, fill, encode…", () => prepDialog(app, name), "text")),
   ];
@@ -155,6 +156,22 @@ const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with
 const SHOWN = 300, QUICK = 2_000_000;
 // Profiles take time on large tables, so one is kept per table state while the page is open.
 const profiles = new Map(), measuring = new Map();
+const stateOf = (app, name) => JSON.stringify([app.id, app.view.task, name, app.view.tables[name], app.view.split?.id]);
+/** What was measured of each column, or undefined when that was cancelled. Shares the work with the list of columns. */
+export async function factsOf(app, name, say) {
+  const key = stateOf(app, name), going = measuring.get(key), pass = (stage, ...more) => say(`Looking at the columns. ${stage}`, ...more);
+  if (!profiles.has(key)) {
+    if (going) {
+      const { show } = going;
+      going.show = (...now) => (show(...now), pass(...now));
+      pass(...going.said);
+    }
+    const result = await (going?.done ?? app.run("profile", { table: name }, `Measure ${name}`, { always: true, say: pass }));
+    if (!result) return undefined;
+    profiles.set(key, result);
+  }
+  return profiles.get(key);
+}
 
 /** What a column holds, at a glance. The words are in the Type column. */
 const KINDS = { category: "Ab", text: "T", boolean: "?" };
@@ -163,7 +180,7 @@ const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith(
 function columnsView(app, name, info, measured, tabs) {
   const model = app.view.task !== "analysis";
   const all = [...Object.entries(info.types).map(([column, type]) => ({ column, type })), ...info.derived.map((column) => ({ column, type: null }))];
-  const key = JSON.stringify([app.id, name, info, app.view.split?.id]);
+  const key = stateOf(app, name);
   const edits = new Map(), ticked = new Set(), open = new Set(app.query.find ? [app.query.find] : []);
   const grid = h("div", { class: "wide" }), bar = h("div"), top = h("div", { class: "tools" });
   const find = input(app.query.find ?? "", { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => draw(), style: { width: "200px" } });
