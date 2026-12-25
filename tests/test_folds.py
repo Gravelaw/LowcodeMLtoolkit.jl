@@ -1,6 +1,7 @@
 """Folds side by side, and importance without repeated work: faster, and the same numbers."""
 
 import pickle
+import platform
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -276,3 +277,78 @@ def same_as_the_pipeline(fitted, new, choices):
         for table_, found in zip(others, answers.with_other(others), strict=True):
             expected = core.predict_pipeline(fitted, new.with_columns(table_.get_columns()))[0]
             np.testing.assert_allclose(found, expected, rtol=near, err_msg=str(columns))
+
+
+@pytest.mark.parametrize("model", ["lightgbm", "logistic", "stack"])
+def test_a_large_table_answered_in_parts_gets_the_same_answers(monkeypatch, model):
+    params = {"models": ["lightgbm", "logistic"]} if model == "stack" else {}
+    df, spec = table(), spec_for(model, params=params)
+    mask = np.arange(df.height) >= 170  # leaves out the whole first part
+    fitted = core.fit_pipeline(df, spec)
+    whole, unseen = core.predict_pipeline(fitted, df, mask)
+    monkeypatch.setattr(core, "LARGE_CELLS", 2000)
+    parts, new = core.predict_pipeline(fitted, df, mask)
+    assert parts.tolist() == whole.tolist()
+    assert new == unseen
+
+
+def test_long_numbers_stay_exact_in_a_large_table(monkeypatch):
+    monkeypatch.setattr(core, "LARGE_CELLS", 100)
+    game = 2024090100 + np.arange(200)
+    df = pl.DataFrame({"game": game, "yards": np.arange(200) / 7, "short": np.arange(200)})
+    for name, kind in (("game", np.float64), ("yards", np.float32), ("short", np.float32)):
+        state = core.fit_prep(df, [name], {}, "lightgbm", None, None)
+        assert core.training_matrix(df, state, None, None).dtype == kind
+
+
+def fake_card(monkeypatch, fits_on_the_card):
+    """Let the first fits run "on the card" and note what each fit was asked for."""
+    asked, real = [], folds._fit
+
+    def fit(df, spec, number, state, took):
+        asked.append(spec["params"]["device"])
+        found = real(df, {**spec, "params": {**spec["params"], "device": "cpu"}}, number, state, took)
+        there = len(asked) <= fits_on_the_card and asked[-1] != "cpu"
+        found["fitted"]["model"]["device"] = {"actual": "cuda" if there else "cpu"}
+        return found
+
+    monkeypatch.setattr(folds, "_fit", fit)
+    return asked
+
+
+def test_a_missing_or_full_graphics_card_is_asked_for_once(rows, monkeypatch):
+    pytest.importorskip("xgboost")
+    path, df = rows
+    params = core.check_model("xgboost", "classification", {**QUICK, "device": "auto"})
+    spec = {**one(), "model": "xgboost", "params": params}
+    for good, expected in (
+        (0, ["auto", *["cpu"] * 5]),
+        (2, ["auto"] * 3 + ["cpu"] * 3),
+        (9, ["auto"] * 6),
+    ):
+        with monkeypatch.context() as patch:
+            workers(patch, 1)
+            asked = fake_card(patch, good)
+            list(folds.run_folds(path, df, [spec, spec], 3, 4, {}, []))
+        assert asked == expected
+
+
+def test_boosted_trees_leave_a_core_to_other_programs(monkeypatch):
+    for cores, threads in ((1, 1), (2, 2), (4, 3), (8, 7)):
+        monkeypatch.setattr(folds, "usable_cores", lambda cores=cores: cores)
+        assert folds.fitting_threads("lightgbm") == threads
+        assert folds.fitting_threads("random_forest") == cores
+
+
+def test_workers_load_only_what_they_need():
+    code = """
+import sys
+from lowcodeml import folds
+folds._load_lightgbm()
+print("pandas" in sys.modules, "lightgbm" in sys.modules)
+import sklearn.metrics, lightgbm
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    if platform.machine().lower() in ("x86_64", "amd64"):
+        assert done.stdout.split() == ["False", "True"]

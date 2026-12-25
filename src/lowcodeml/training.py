@@ -457,7 +457,7 @@ def train(
         cores = folds.usable_cores()
         # A random forest uses each thread for its own trees, so it gains on small tables too.
         small = split["rows"]["dev"] < SMALL_TABLE and model != "random_forest"
-        threads = 1 if small else cores
+        threads = 1 if small else folds.fitting_threads(model)
     else:
         cores = threads
     if split["settings"]["strategy"] == "horizon":

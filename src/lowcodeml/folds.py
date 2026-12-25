@@ -9,9 +9,11 @@ for the whole process, so one fold would change them for another.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import math
 import os
 import pickle
+import platform
 import subprocess
 import sys
 import threading
@@ -30,6 +32,13 @@ from . import portable as core
 
 START_SECONDS = 5.0 if sys.platform == "win32" else 3.0  # about what it takes until the workers can begin
 MEMORY_LIMIT = "LOWCODEML_MEMORY_LIMIT"  # bytes that a background job may use, all its processes together
+
+
+def fitting_threads(model: str) -> int:
+    """Threads for one fit at a time. The threads of these two wait for each other at every step, so one other
+    busy program on one of the cores doubles their time. They leave it a core."""
+    cores = usable_cores()
+    return cores - 1 if cores > 2 and model in ("lightgbm", "xgboost") else cores
 
 
 def usable_cores() -> int:
@@ -57,10 +66,15 @@ def run_folds(
     need = memory.peak + _more_memory(specs, len(core.prep_names(first["prep"])), df.height)
     yield first
     left = todo[1:]
+    if not _used_gpu(first):
+        specs = [_without_gpu(spec) for spec in specs]
     workers = _workers(len(left), took[0], used / max(took[0], 1e-9), cores, need)
     if workers == 1 or any(_on_gpu(spec) for spec in specs):
+        no_gpu = not _used_gpu(first)
         for spec, number in left:
-            yield _fit(df, spec, number, learned.get(number), took)
+            found = _fit(df, _without_gpu(spec) if no_gpu else spec, number, learned.get(number), took)
+            no_gpu = no_gpu or not _used_gpu(found)  # a graphics card that is full once stays full
+            yield found
         return
     inner, helpers, idle = max(1, cores // workers), [], SimpleQueue()
     given = str(path), df.columns, [{**s, "threads": min(inner, s["threads"])} for s in specs], folds
@@ -229,6 +243,18 @@ def _on_gpu(spec: dict) -> bool:
     return any(k.endswith("device") and v != "cpu" for k, v in spec["params"].items())
 
 
+def _used_gpu(found: dict) -> bool:
+    model = found["fitted"]["model"]
+    models = [model, *(member["model"] for member in model.get("members", []))]
+    return any(m.get("device", {}).get("actual", "cpu") != "cpu" for m in models)
+
+
+def _without_gpu(spec: dict) -> dict:
+    """The same work for the processor, when a graphics card was welcome but not there."""
+    params = {k: "cpu" if k.endswith("device") and v == "auto" else v for k, v in spec["params"].items()}
+    return {**spec, "params": params}
+
+
 def tree(pid: int) -> list[psutil.Process]:
     """A process and its children. In a Windows venv the started process is only a launcher for the real one."""
     with contextlib.suppress(psutil.Error):
@@ -254,6 +280,20 @@ def kill_tree(pid: int) -> None:
 # ---- in a worker
 
 
+def _load_lightgbm() -> None:
+    """LightGBM without its wrappers for scikit-learn and pandas, which a worker never uses. They take almost
+    a second. Only for a process of our own: elsewhere somebody may want them."""
+    if platform.machine().lower() not in ("x86_64", "amd64"):
+        return  # some ARM systems need scikit-learn to be loaded first
+    unused = [name for name in ("sklearn", "pandas", "dask", "matplotlib") if name not in sys.modules]
+    sys.modules.update(dict.fromkeys(unused))  # None makes an import fail at once
+    try:
+        importlib.import_module("lightgbm")
+    finally:
+        for name in unused:
+            del sys.modules[name]
+
+
 def _work() -> None:
     """Answer one fold after the other, until the process that asks closes the pipe or ends."""
     source, out, asked = os.fdopen(os.dup(0), "rb"), os.fdopen(os.dup(1), "wb"), SimpleQueue()
@@ -269,6 +309,7 @@ def _work() -> None:
             os._exit(0)  # the process that asks is gone, so nobody needs the fold that is being fitted
 
     threading.Thread(target=listen, daemon=True).start()
+    _load_lightgbm()
     given = rows = None
     learned: dict[int, list[dict]] = {}  # the preparation of a fold is the same for every trial
     while True:
