@@ -332,7 +332,7 @@ def _direction(level: np.ndarray | None, push: np.ndarray) -> float | None:
 
 def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dict]:
     """Validation rows the model got most wrong while they were held out: the first ones worth explaining."""
-    run = get_model_run(store, run_id)
+    run = _table_run(store, run_id)
     spec = run["spec"]
     folder = store.path / "runs" / run["id"]
     oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
@@ -443,6 +443,20 @@ def _grid(present: pl.Series, points: int) -> pl.Series:
 # ---- shared
 
 
+def _table_run(store: Store, run_id: str | int) -> dict:
+    run = get_model_run(store, run_id)
+    _refuse_forecast(run)
+    return run
+
+
+def _refuse_forecast(about: dict) -> None:
+    if about["task"] == "forecasting":
+        raise PipelineError(
+            "A forecast comes from a whole history, not from one row. Look at its backtest and at what it relies on.",
+            "usage",
+        )
+
+
 def _named(store: Store, reference: str | int) -> tuple[dict, Scorer]:
     """A run by its number, or a registered model such as `churn@2` together with the run it came from."""
     if str(reference).isdigit():
@@ -459,12 +473,13 @@ def _named(store: Store, reference: str | int) -> tuple[dict, Scorer]:
 def _open(store: Store, reference: str | int) -> tuple[dict, Scorer]:
     """The same, for questions that only a model with a target can answer."""
     run, scorer = _named(store, reference)
-    get_model_run(store, run["id"])
+    _table_run(store, run["id"])
     _check_explainable(scorer)
     return run, scorer
 
 
 def _check_explainable(scorer: Scorer) -> None:
+    _refuse_forecast(scorer.spec)
     if scorer.spec["model"] == "baseline" or not core.prep_names(scorer.fitted["prep"]):
         raise PipelineError("This model gives every row the same answer, so there is nothing to explain.")
 

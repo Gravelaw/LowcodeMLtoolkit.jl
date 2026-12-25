@@ -130,6 +130,12 @@ class Project:
 
         return regression(self.store, table, outcome, factors, **options)
 
+    def time_pattern(self, table: str, value: str, time: str, **options: Any) -> dict:
+        """Trend, season and autocorrelation. Options: group, series, every, combine, gaps, where."""
+        from .forecasting import time_pattern
+
+        return time_pattern(self.store, table, value, time, **options)
+
     def find_groups(self, table: str, groups: int | None = None, **options: Any) -> dict:
         """Put similar rows together. Options: method, features, prep, seed. The result scores like a run."""
         from .patterns import find_groups
@@ -156,6 +162,7 @@ class Project:
     # ---- models
 
     def split(self, table: str, strategy: str | None = None, **options: Any) -> dict:
+        """Set test rows aside. Forecasting projects: horizon, every, combine, gaps and season."""
         from .training import make_split
 
         return make_split(self.store, table, strategy, **options)
@@ -199,6 +206,23 @@ class Project:
         from .insight import explain_row
 
         return explain_row(self.store, _run_id(run), **which)
+
+    def backtest(self, run: dict | str | int, series: str | None = None) -> dict:
+        """What a forecasting run said for each window of one series, beside what really happened."""
+        from .forecasting import backtest_view
+
+        return backtest_view(self.store, _run_id(run), series)
+
+    def forecast(self, run: dict | str | int, source: str | Path) -> pl.DataFrame:
+        """The next periods after the end of a table or file, with a range around each value."""
+        import tempfile
+
+        import polars as pl
+
+        with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
+            out = Path(folder) / "forecast.parquet"
+            self.predict(run, source, out)
+            return pl.read_parquet(out)
 
     def explain_rows(self, run: dict | str | int, **options: Any) -> dict:
         """SHAP values of many rows, summarized. Options: table, outcome, rows."""
@@ -297,7 +321,7 @@ def _run_id(run: dict | str | int) -> str | int:
 
 
 def create(path: str | Path, task: str = "analysis", name: str | None = None) -> Project:
-    """Start a project in a new folder. Task: analysis, classification or regression."""
+    """Start a project in a new folder. Task: analysis, classification, regression or forecasting."""
     Store.create(path, task, name)
     return Project(path)
 

@@ -52,6 +52,11 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 46 | A column is dropped when it cannot beat a shuffled copy of itself in small LightGBM models | It sees curves and combinations, and the chart can show the level of luck. Members of an added product are kept. | Correlation or F tests, which miss combinations | Feature engineering work |
 | 47 | Automatic preparation is a choice, not the default | A plain model is the honest first comparison, and older settings keep their meaning | Switching it on for everyone | Feature engineering work |
 | 48 | Explanations credit the input columns: half of a product to each, and a component by squared weight | People know their columns, not the components. The parts still add up. The share is a convention, not an exact value. | Listing products and components as if they were inputs | Feature engineering work |
+| 49 | Forecasting is a project task with its own split: the last periods are the test, the windows before them the validation | A random or grouped split would let a model see the future. The task keeps the lock, the runs and the registry the same. | A forecasting option inside regression | Owner asked for time-series forecasting |
+| 50 | The calculations are in a second portable file, `portable_forecast.py` | Forecasts need whole histories, not rows. Runs that do not forecast stay as small as before. | One larger `portable.py` | Forecasting work |
+| 51 | Exponential smoothing is our own code, over a fixed grid of settings, and is compared with statsmodels in the tests | It must run in an export without statsmodels and on many series at once. On five known shapes of series it was as accurate or better, except for one, where it was 11% worse. | statsmodels inside every export; ARIMA, which is slow for many series | Forecasting work |
+| 52 | The range of a forecast comes from the errors in the validation windows, per step ahead | It works for every model and assumes no bell curve | Formulas that differ per model | Forecasting work |
+| 53 | For a forecaster, drift means accuracy on newer periods | Series grow and have seasons, so new values always differ from old ones. A comparison of distributions would give an alert every month. | PSI on the values | Forecasting work |
 
 ## Dropped from the old project
 

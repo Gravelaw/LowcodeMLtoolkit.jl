@@ -89,6 +89,22 @@ lowcodeml query "SELECT * FROM passengers WHERE Age < 18" --save children
 
 `--save` keeps the result as a table you can chart, test and train on. In Python, use `p.query(...)` and `p.save_query(...)`. In the browser, open Data and then "Query with SQL". Test rows stay locked in SQL too.
 
+## Forecasting
+
+Give a column the role `time` and forecast what follows, for one series or many.
+
+```
+lowcodeml create demand --task forecasting
+cd demand
+lowcodeml add ../sales.csv --name sales
+lowcodeml roles sales units=target day=time shop=group
+lowcodeml split sales --horizon 8 --every week --combine sum
+lowcodeml train ets
+lowcodeml score --run 1 --in ../sales.csv --out ../next-8-weeks.csv
+```
+
+Every model is tested on past windows and compared with repeating the last season. The [guide](docs/guide.md#forecasting) has the details.
+
 ## Groups and unusual rows
 
 Neither needs a column to predict, and both work in any project.

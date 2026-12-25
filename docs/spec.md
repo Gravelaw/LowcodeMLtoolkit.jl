@@ -65,6 +65,8 @@ No requirement has been accepted on the reference machine yet. "Met" therefore m
 | PR-31 Groups | Similar rows are put into groups, in any project and without a target: k-means or a Gaussian mixture. The number is given, or 2 to 10 are tried. The result shows what sets each group apart, how stable the groups are and whether shuffled data gives groups as clear. | Met | `tests/test_patterns.py`; browser in `tests/test_ui.py` |
 | PR-32 Unusual rows | Rows are ranked by how unusual they are and a chosen share is flagged, with the columns that make each one stand out: Mahalanobis distance or an isolation forest. | Met | `tests/test_patterns.py` compares the forest with scikit-learn and the distance with SciPy. Rows that lie between two groups are not found by either method. |
 | PR-33 Patterns downstream | Groups and unusual rows are stored like runs. Batch, stream and HTTP scoring, versions, gates, drift, lineage, the report and the export work with them. Test rows that were set aside stay out. | Met | `tests/test_patterns.py`. Not for groups: an explanation of one row. Not for either: grids, comparison and the final evaluation, which need a target. |
+| PR-34 Forecasting | The next periods of one or many series, with a range around each value. Dates become regular periods, with a stated rule for gaps and repeated rows. The last periods are the locked test and earlier windows the validation. Models: last season, last value, exponential smoothing, ridge and boosted trees on past values and the calendar. Trend, season and autocorrelation can be seen before any model. | Met | `tests/test_forecasting.py`; browser in `tests/test_ui.py`. Past values and the calendar are the only inputs: no prices or promotions, and no ARIMA. |
+| PR-35 Forecasts downstream | Tuning, comparison, one final evaluation, importance, report, versions, gates, batch and HTTP scoring, lineage and the export work with forecasts. Drift becomes a check of the accuracy on newer periods. | Met | `tests/test_forecasting.py` runs an export and a registered model. Not for forecasts: stream scoring, reasons per row and output contracts. |
 
 ## 5. Quality requirements
 
@@ -91,7 +93,7 @@ Reference machine: 16 GB of memory, 8 cores, SSD, no GPU, Windows 11 or Ubuntu 2
 ## 6. Architecture rules
 
 - One Python package and one engine. The command line, the Python API, the HTTP API and the browser only call it.
-- `portable.py` holds all calculations of a run, imports nothing from the package and is copied into every run and export.
+- `portable.py` holds all calculations of a run, imports nothing from the package and is copied into every run and export. `portable_forecast.py` does the same for forecasts and uses only `portable.py`.
 - Heavy work from the browser runs in its own process, so it can be cancelled and limited.
 - SQL runs in DuckDB, inside the process. Only the parsed forms on a short list are run, with file access off except for the tables in the query.
 - `project.toml` is the only file that changes by editing. A change made on an old revision is refused.

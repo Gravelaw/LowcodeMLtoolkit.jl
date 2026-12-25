@@ -1,5 +1,6 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
 import { button, checks, copyTable, copyText, facts, field, fold, form, h, input, list, notice, num, pText, pct, plural, problem, range, section, select, split, table, tick, when } from "./core.js";
+import { trendForm } from "./pages-forecast.js";
 import { bars, chart, heatmap, intervals, legendOf, line, picture, scatterPlot } from "./charts.js";
 import { patternForm } from "./pages-patterns.js";
 
@@ -7,6 +8,7 @@ const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
 const DATES = new Set(["date", "date_dmy", "date_mdy", "datetime"]);
 const QUESTIONS = {
   chart: ["Summarize and chart", chartForm],
+  pattern: ["Is there a trend or a season?", trendForm],
   groups: ["Is a difference real?", groupsForm],
   relate: ["Do two things go together?", relateForm],
   change: ["Why did a number change?", changeForm],

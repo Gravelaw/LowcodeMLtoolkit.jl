@@ -1,0 +1,859 @@
+"""Forecasting in a project: time windows, backtests, the final test, and the views the charts are drawn from.
+
+The calculations of a run are in portable_forecast.py. This file connects them to the project.
+"""
+
+from __future__ import annotations
+
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from . import data as tables
+from . import portable as core
+from . import portable_forecast as pf
+from .portable import FOLD, ROW, PipelineError
+from .project import Store, now, read_json, write_json
+
+METRICS = ["mae", "rmse", "wape", "mase"]
+MAX_WINDOWS = 5
+USUAL_HORIZON = {
+    **{"15 minutes": 96, "30 minutes": 48, "hour": 24, "day": 14, "weekday": 10},
+    **{"week": 8, "month": 6, "quarter": 4},
+}
+MAX_POINTS = 600  # periods in a chart
+
+
+# ---- before training: windows
+
+
+def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tuple[dict, list[str]]:
+    """Which periods are the test, and which windows before them are used for validation."""
+    if "time" not in roles:
+        raise PipelineError("A forecast needs a date. Give the date column the use 'time'.", "no_time")
+    target, moment = roles["target"], df[roles["time"]]
+    if moment.null_count():
+        raise PipelineError(f"Time column '{roles['time']}' has missing values.", "missing_time")
+    horizon, folds, combine = options["horizon"], options["folds"], options["combine"]
+    if combine not in (None, *pf.COMBINE):
+        raise PipelineError(f"Unknown way to combine '{combine}'. Use one of: {', '.join(pf.COMBINE)}.")
+    if options["gaps"] not in ("missing", "zero"):
+        raise PipelineError("gaps must be missing or zero.")
+    settings = {
+        "strategy": "horizon",
+        **pf.period_settings(moment, options["every"]),
+        "time": roles["time"],
+        "group": roles.get("group"),
+        "combine": combine,
+        "gaps": options["gaps"],
+        "seed": options["seed"],
+    }
+    season = pf.EVERY[settings["every"]][0] if options["season"] is None else int(options["season"])
+    if not 1 <= season <= 400:
+        raise PipelineError("A season has 1 to 400 periods. Use 1 for no season.")
+    settings["season"] = season
+    panel = pf.build_panel(df, settings, target)
+    y, every = panel["y"], settings["every"]
+    periods = y.shape[1]
+    if horizon is None:
+        horizon = max(1, min(USUAL_HORIZON.get(every, 3), periods // 6))
+    horizon = int(horizon)
+    if horizon < 1:
+        raise PipelineError("Forecast at least one period ahead.")
+    locked = 1 if options["test_size"] else 0
+    room = periods // horizon - locked  # windows that fit when no history is left
+    wanted = max(2 * season + 1 if season > 1 else 0, horizon, 6)
+    if folds is None:
+        folds = min(MAX_WINDOWS, max((periods - wanted) // horizon - locked, 2))
+    if not 2 <= folds <= 50:
+        raise PipelineError("Use 2 to 50 windows.")
+    history = periods - horizon * (folds + locked)
+    if history < max(horizon, 4):
+        most = min((periods - 4) // (folds + locked), periods // (folds + locked + 1))
+        raise PipelineError(
+            f"{periods:,} periods of one {every} are too few for {folds} windows{' and a test' if locked else ''} of "
+            f"{horizon} each. "
+            + (f"Forecast at most {most} ahead" if most > 0 else "Add more history")
+            + (", or use fewer windows." if folds > 2 and room > 2 else "."),
+            "too_few",
+        )
+    settings |= {"horizon": horizon, "folds": int(folds), "test_size": horizon / periods if locked else 0}
+    settings["last"] = pf.last_period(panel)
+
+    notes = pf.partial_period(df, settings)
+    if season > 1 and history < 2 * season:
+        notes.append(
+            f"The first window has {history} periods before it, less than two seasons of {season}. Models cannot "
+            "learn the season well there."
+        )
+    first = np.where(np.isnan(y).all(axis=1), periods, np.argmax(~np.isnan(y), axis=1))
+    started = np.arange(periods) >= first[:, None]
+    gaps = int((np.isnan(y) & started).sum())
+    if gaps:
+        notes.append(
+            f"{gaps:,} of {int(started.sum()):,} periods have no value. They count as unknown. If no rows means "
+            "nothing happened, count gaps as zero."
+        )
+    late = int((first >= history).sum())
+    if late:
+        notes.append(
+            f"{late:,} of {len(first):,} series start after the first window, so it leaves them out."
+        )
+    ended = int(np.isnan(y[:, -max(horizon, season) :]).all(axis=1).sum())
+    if ended:
+        notes.append(f"{ended:,} of {len(first):,} series have no recent values and get no forecast.")
+    return settings, notes
+
+
+def history_plan(steps: list[dict], needed: set[str], types: dict[str, str]) -> tuple[dict, list[dict]]:
+    """The raw columns and table steps that lead to a history. Filters stay, unlike when rows are scored."""
+    kept: list[dict] = []
+    needed, everything = set(needed), False
+    for step in reversed(steps):
+        reads = core.step_columns(step)
+        if reads is None or (step["op"] == "dedupe" and not reads):  # may depend on any column
+            needed |= set(types)
+            everything = True
+        elif step["op"] in core.ROW_REMOVING:
+            needed |= reads
+        elif step["op"] == "derive" and (everything or step["name"] in needed):
+            needed = (needed - {step["name"]}) | reads
+        elif (not everything and not reads & needed) or step["op"] == "derive":
+            continue
+        kept.append(step)
+    return {c: types[c] for c in types if c in needed}, kept[::-1]
+
+
+# ---- training
+
+
+def _panel(store: Store, split: dict) -> dict:
+    """The development periods. Periods without any row at their end still count as time that passed."""
+    settings = split["settings"]
+    columns = [settings["time"], split["target"], *filter(None, [settings["group"]])]
+    df = pl.read_parquet(store.path / "splits" / split["id"] / "dev.parquet", columns=columns, glob=False)
+    end = settings["last"] - (settings["horizon"] if settings["test_size"] else 0)
+    return pf.reach(pf.build_panel(df, settings, split["target"]), end, settings)
+
+
+def train(
+    store: Store,
+    split: dict,
+    model: str,
+    *,
+    trials: list[dict],
+    metric: str | None,
+    log_target: bool,
+    seed: int,
+    threads: int,
+    label: str,
+    progress,
+) -> dict:
+    """Test one setting or each in `trials` on every window, then learn from all development periods."""
+    from .training import PeakMemory, _beats, _code_sha, environment, get_run
+
+    started, clock = now(), time.perf_counter()
+    metric = metric or "mae"
+    if metric not in METRICS:
+        raise PipelineError(f"Unknown metric '{metric}' for forecasting. Use one of: {', '.join(METRICS)}.")
+    settings, target = split["settings"], split["target"]
+    needed = {target, settings["time"], *filter(None, [settings["group"]])}
+    inputs, steps = history_plan(split["steps"], needed, split["types"])
+    spec = {
+        "task": "forecasting",
+        "target": target,
+        "target_type": split["types"].get(target, "number"),
+        "classes": None,
+        "labels": None,
+        "id": None,
+        "features": [],
+        "inputs": inputs,
+        "steps": steps,
+        "prep": {},
+        "model": model,
+        "log_target": log_target,
+        "threshold": None,
+        "split": settings,
+        "seed": seed,
+        "threads": threads,
+    }
+    code = (store.path / "steps.py").read_bytes() if split["code_sha256"] else None
+    if code is not None and _code_sha(store, split["steps"]) != split["code_sha256"]:
+        raise PipelineError("steps.py changed after this split was made. Create a new split.", "stale_split")
+    progress("Loading rows", None)
+    panel = _panel(store, split)
+    k, total = settings["folds"], len(trials)
+
+    with PeakMemory() as memory:
+        log, best = [], None
+        for number, params in enumerate(trials, 1):
+            trial = {**spec, "params": pf.check_forecaster(model, params)}
+            begun = time.perf_counter()
+
+            def on_fold(done: int, of: int, number: int = number) -> None:
+                stage = f"Window {done} of {of}"
+                progress(
+                    f"Trial {number} of {total}, {stage.lower()}" if total > 1 else stage,
+                    ((number - 1) * k + done) / (total * k + 1),
+                )
+
+            tested = pf.backtest(panel, trial, on_fold)
+            summary = core.summarize(tested["scores"])
+            if metric not in summary:
+                raise PipelineError(f"{metric} cannot be computed on every window. Use another metric.")
+            mean, sd = summary[metric]["mean"], summary[metric]["sd"]
+            seconds = round(time.perf_counter() - begun, 3)
+            log.append(
+                {"trial": number, "params": trial["params"], "mean": mean, "sd": sd, "seconds": seconds}
+            )
+            if best is None or mean < best["summary"][metric]["mean"]:
+                best = {"number": number, "spec": trial, "tested": tested, "summary": summary}
+        spec, tested, summary = best["spec"], best["tested"], best["summary"]
+        progress("Explaining on the last window", None)
+        explanation = _explain(panel, tested["last"])
+        progress("Learning from all development periods", None)
+        fitted = pf.fit_final(panel, spec, tested)
+        base = pf.backtest(panel, {**spec, "model": "baseline", "params": {}, "log_target": False})
+        if spec["steps"]:
+            progress("Checking that raw rows give the same history", None)
+            _check_history(store, split, spec, panel, code)
+        if model == "ets":
+            explanation["forms"] = pf.forecast(fitted, panel)[1][:500]
+
+    baseline = core.summarize(base["scores"])
+    notes = list(fitted["model"]["notes"])
+    if total > 1:
+        notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
+    if model != "baseline" and not _beats(summary, baseline, metric):
+        notes.append("This model is not better than repeating the last season.")
+    if fitted["range"] is None:
+        notes.append("There are too few errors to give a range around the forecast. Use more windows.")
+    unused = [c for c, r in store.table_entry(split["table"])["roles"].items() if r == "feature"]
+    if unused:
+        notes.append(
+            f"Forecasts use past values and the calendar only. Not used: {', '.join(sorted(unused))}."
+        )
+
+    with store.new_folder("runs") as work:
+        engine = Path(core.__file__).read_bytes()
+        (work / "portable.py").write_bytes(engine)
+        (work / "portable_forecast.py").write_bytes(Path(pf.__file__).read_bytes())
+        if code is not None:
+            (work / "steps.py").write_bytes(code)
+        write_json(work / "model.json", fitted)
+        oof = _window_table(panel, spec, tested)
+        oof.write_parquet(work / "oof.parquet")
+        write_json(
+            work / "run.json",
+            {
+                "created": started,
+                "label": label or pf.FORECASTERS[model]["label"],
+                "task": "forecasting",
+                "model": model,
+                "metric": metric,
+                "split": split["id"],
+                "split_checksum": split["checksum"],
+                "strategy": "horizon",
+                "table": split["table"],
+                "snapshot": split["snapshot"],
+                "source_sha256": split["source_sha256"],
+                "spec": spec,
+                "summary": summary,
+                "folds": tested["scores"],
+                "baseline": baseline,
+                "trials": log,
+                "best_trial": best["number"],
+                "suggested_threshold": None,
+                "explanation": explanation,
+                "curves": _curves(oof, tested, base, panel),
+                "rows": split["rows"]["dev"],
+                "test_exposed": bool(split["evaluations"]),
+                "device": fitted["model"].get(
+                    "device", {"requested": "cpu", "actual": "cpu", "reason": None}
+                ),
+                "seconds": round(time.perf_counter() - clock, 2),
+                "peak_memory_mb": round(memory.peak / 2**20),
+                "environment": environment(),
+                "portable_sha256": core.hashlib.sha256(engine).hexdigest(),
+                "notes": notes,
+            },
+        )
+    return get_run(store, store.last_folder)
+
+
+def _check_history(store: Store, split: dict, spec: dict, panel: dict, code: bytes | None) -> None:
+    """Prove that raw rows lead to the history the model learned from, as they must when it is used."""
+    from .training import raw_inputs
+
+    rows = pl.read_parquet(store.path / "splits" / split["id"] / "dev.parquet", columns=[ROW], glob=False)
+    problem = "they give another history"
+    with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
+        steps = Path(folder) / "steps.py"
+        steps.write_bytes(code or b"")
+        try:
+            raw = raw_inputs(store, split, spec["inputs"], rows[ROW])
+            df = core.apply_steps(raw, spec["steps"], code=steps)[0]
+            again = pf.reach(
+                pf.build_panel(df, spec["split"], spec["target"]), pf.last_period(panel), spec["split"]
+            )
+            if again["names"] == panel["names"] and np.allclose(again["y"], panel["y"], equal_nan=True):
+                return
+        except Exception as error:  # a python step is the user's own code
+            problem = str(error)
+    raise PipelineError(
+        f"This model could not read new rows: {problem.rstrip('.')}. A table step must work on each row alone.",
+        "not_scorable",
+    )
+
+
+def _window_table(panel: dict, spec: dict, tested: dict) -> pl.DataFrame:
+    """Every validation forecast beside the real value. The range of a window comes from the other windows,
+    so checking how often it holds is a fair test."""
+    settings, errors = spec["split"], tested["errors"]
+    windows, series, horizon = errors.shape
+    half = np.full(errors.shape, np.nan)
+    for f in range(windows):
+        others = np.delete(errors, f, axis=0).reshape(-1, horizon)
+        if (widths := pf.range_widths(others)) is not None:
+            half[f] = np.array(widths) * tested["unit"][f]
+    low, high = tested["predicted"] - half, tested["predicted"] + half
+    floor = ~(panel["y"] < 0).any(axis=1)
+    low[:, floor] = np.maximum(low[:, floor], 0.0)
+    steps = np.arange(1, horizon + 1)
+    numbers = np.array(tested["origins"])[:, None] + steps
+    out = pl.DataFrame(
+        {
+            FOLD: np.repeat(np.arange(1, windows + 1), series * horizon),
+            pf.SERIES: np.tile(np.repeat(np.array(panel["names"], dtype=object), horizon), windows).tolist(),
+            pf.TIME: pf.period_dates(np.repeat(numbers, series, axis=0).ravel(), settings),
+            pf.STEP: np.tile(steps, windows * series),
+            "actual": tested["actual"].ravel(),
+            "predicted": tested["predicted"].ravel(),
+            "low": low.ravel(),
+            "high": high.ravel(),
+        }
+    )
+    return out.fill_nan(None).filter(pl.col("predicted").is_not_null())
+
+
+def _curves(oof: pl.DataFrame, tested: dict, base: dict, panel: dict) -> dict:
+    """Plot-ready summaries: error by distance, how often the range held, and scores per series."""
+
+    def means(values: np.ndarray, axis: tuple[int, ...]) -> np.ndarray:
+        known = np.isfinite(values)
+        total = np.where(known, values, 0).sum(axis=axis)
+        return np.where(known.any(axis=axis), total / np.maximum(known.sum(axis=axis), 1), np.nan)
+
+    gap, plain = (np.abs(t["predicted"] - t["actual"]) for t in (tested, base))
+    held = oof.filter(pl.col("actual").is_not_null() & pl.col("low").is_not_null()).with_columns(
+        held=pl.col("actual").is_between("low", "high")
+    )
+    by_step = dict(held.group_by(pf.STEP).agg(pl.col("held").mean()).iter_rows())
+    real, model, simple = np.isfinite(gap).sum(axis=(0, 1)), means(gap, (0, 1)), means(plain, (0, 1))
+    steps = [
+        {
+            "step": s + 1,
+            "mae": _number(model[s]),
+            "baseline": _number(simple[s]),
+            "held": by_step.get(s + 1),
+            "rows": int(real[s]),
+        }
+        for s in range(gap.shape[2])
+    ]
+    actual = np.abs(tested["actual"])
+    size, error, unit = means(actual, (0, 2)), means(gap, (0, 2)), means(np.abs(tested["errors"]), (0, 2))
+    order = np.argsort(-np.nan_to_num(size), kind="stable")[:200]
+    known = np.isfinite(gap).sum(axis=(0, 2))
+    difference = (tested["predicted"] - tested["actual"])[np.isfinite(gap)]
+    return {
+        "steps": steps,
+        "in_range": _number(held["held"].mean()) if held.height else None,
+        "range_level": pf.LEVEL,
+        "bias": _number(difference.mean()),
+        "series": [
+            {
+                "series": panel["names"][i],
+                "rows": int(known[i]),
+                "mae": _number(error[i]),
+                "wape": _number(error[i] / size[i]) if size[i] else None,
+                "mase": _number(unit[i]),
+            }
+            for i in order
+            if known[i]
+        ],
+        "series_total": len(panel["names"]),
+    }
+
+
+def _number(value) -> float | None:
+    return float(value) if value is not None and np.isfinite(value) else None
+
+
+_GROUPS = {
+    "value ": "recent values",
+    "same season": "the same season earlier",
+    "average": "recent average and change",
+    "change": "recent average and change",
+    "steps": "how far ahead",
+}
+
+
+def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
+    """What a model that learns from past values relies on, on periods it was not trained on."""
+    spec, model = fitted["spec"], fitted["model"]
+    out: dict = {"metric": "mase", "rows": 0, "permutation": []}
+    if spec["model"] not in pf.LEARNERS:
+        return out
+    settings, horizon = spec["split"], spec["split"]["horizon"]
+    work = pf._to_log(panel, spec)
+    y = work["y"]
+    start = pf.window_origins(settings)[-1] - panel["first"]
+    origins = np.arange(start, y.shape[1] - 1)
+    series, at = (a.ravel() for a in np.meshgrid(np.arange(len(y)), origins, indexing="ij"))
+    limit = max(20_000 // horizon, 1)
+    rng = np.random.default_rng(spec["seed"])
+    if len(series) > limit:
+        chosen = np.sort(rng.choice(len(series), limit, replace=False))
+        series, at = series[chosen], at[chosen]
+    x, names, level, unit = pf.past_features(work, settings, model["lags"], series, at)
+    ahead = np.pad(y, ((0, 0), (0, horizon)), constant_values=np.nan)
+    real = ahead[series[:, None], at[:, None] + np.arange(1, horizon + 1)]
+    usual = pf.usual_change(y[:, : start + 1], settings["season"])[series][:, None]
+
+    def error(matrix: np.ndarray) -> float:
+        made = pf._answer(fitted, matrix).reshape(real.shape) * unit[:, None] + level[:, None]
+        gap = np.abs(made - real) / usual
+        return float(gap[np.isfinite(gap)].mean())
+
+    known = int((np.isfinite(real) & np.isfinite(level[:, None])).sum())
+    if known >= 20:
+        reference, groups = error(x), {}
+        for j, name in enumerate(names):
+            group = next((g for start, g in _GROUPS.items() if name.startswith(start)), "the calendar")
+            groups.setdefault(group, []).append(j)
+        for group, columns in groups.items():
+            worse = []
+            for _ in range(repeats):
+                mixed = x.copy()
+                mixed[:, columns] = x[rng.permutation(len(x))][:, columns]
+                worse.append(error(mixed) - reference)
+            row = {"feature": group, "importance": float(np.mean(worse)), "sd": float(np.std(worse))}
+            out["permutation"].append(row)
+        out["permutation"].sort(key=lambda r: -r["importance"])
+        out["rows"] = known
+    if "gain" in model:
+        total = sum(model["gain"]) or 1.0
+        shares = sorted(zip(model["columns"], model["gain"], strict=True), key=lambda i: -i[1])
+        out["gain"] = [{"feature": n, "share": g / total} for n, g in shares]
+    elif "coef" in model:
+        pairs = sorted(zip(model["columns"], model["coef"], strict=True), key=lambda i: -abs(i[1]))
+        out["coefficients"] = [{"term": n, "coefficient": c} for n, c in pairs[:200]]
+        out["scaled"] = True
+    return out
+
+
+# ---- the final test
+
+
+def test_forecast(store: Store, split: dict, fitted: dict) -> dict:
+    """Forecast the locked periods from the development periods, then compare. Opens the test rows."""
+    settings = split["settings"]
+    history = _panel(store, split)
+    folder = store.path / "splits" / split["id"]
+    columns = [settings["time"], split["target"], *filter(None, [settings["group"]])]
+    parts = [pl.read_parquet(folder / f"{p}.parquet", columns=columns, glob=False) for p in ("dev", "test")]
+    whole = pf.reach(pf.build_panel(pl.concat(parts), settings, split["target"]), settings["last"], settings)
+    places = [whole["names"].index(n) for n in history["names"]]
+    actual = whole["y"][places][:, -settings["horizon"] :]
+    predicted, _ = pf.forecast(fitted, history)
+    low, high = pf.with_range(fitted, history, predicted)
+    known = np.isfinite(actual) & np.isfinite(low)
+    return {
+        "names": history["names"],
+        "actual": actual,
+        "predicted": predicted,
+        "low": low,
+        "high": high,
+        "scores": pf.forecast_metrics(actual, predicted, pf.usual_change(history["y"], settings["season"])),
+        "in_range": float(((actual >= low) & (actual <= high))[known].mean()) if known.any() else None,
+        "new_series": len(whole["names"]) - len(history["names"]),
+    }
+
+
+test_forecast.__test__ = False  # not a pytest test
+
+
+# ---- charts
+
+
+def _rows(times: pl.Series, **columns: np.ndarray) -> list[dict]:
+    values = {k: pl.Series(k, np.asarray(v, dtype=float)).fill_nan(None) for k, v in columns.items()}
+    return tables.json_rows(pl.DataFrame({pf.TIME: times, **values}))
+
+
+def _pick(names: list[str], y: np.ndarray, wanted: str | None) -> tuple[int, list[str]]:
+    """The place of the wanted series, or of the largest. Also names to choose from, largest first."""
+    size = np.where(np.isnan(y), 0, np.abs(y)).sum(axis=1)
+    order = [names[i] for i in np.argsort(-size, kind="stable")]
+    if wanted is not None and wanted not in names:
+        raise PipelineError(f"There is no series '{wanted}'.", "not_found")
+    return names.index(wanted if wanted is not None else order[0]), order[:500]
+
+
+def backtest_view(store: Store, run_id: str | int, series: str | None = None) -> dict:
+    """One series with the forecast of every window beside what really happened. After the final evaluation
+    the test window is included."""
+    from .training import get_run, get_split
+
+    run = _forecasting_run(store, run_id)
+    split = get_split(store, run["split"])
+    settings, panel = split["settings"], _panel(store, split)
+    place, names = _pick(panel["names"], panel["y"], series)
+    name, y = panel["names"][place], panel["y"][place]
+    horizon, k = settings["horizon"], settings["folds"]
+    shown = min(len(y), max(horizon * k + max(3 * settings["season"], 2 * horizon, 24), 60), MAX_POINTS)
+    numbers = panel["first"] + np.arange(len(y))
+    history = _rows(pf.period_dates(numbers[-shown:], settings), value=y[-shown:])
+    oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
+    mine = oof.filter(pl.col(pf.SERIES) == name)
+    windows = [
+        {"window": int(f), "points": tables.json_rows(part.drop(FOLD, pf.SERIES))}
+        for (f,), part in mine.partition_by(FOLD, as_dict=True, maintain_order=True).items()
+    ]
+    test = None
+    if any(e["run"] == run["id"] and "scores" in e for e in split["evaluations"]):
+        fitted = read_json(store.path / "runs" / get_run(store, run["id"])["id"] / "model.json")
+        found = test_forecast(store, split, fitted)
+        at = found["names"].index(name)
+        when = pf.period_dates(pf.last_period(panel) + np.arange(1, horizon + 1), settings)
+        test = _rows(when, **{c: found[c][at] for c in ("actual", "predicted", "low", "high")})
+    return {
+        "run": run["id"],
+        "series": name,
+        "names": names if settings["group"] else [],
+        "series_total": len(panel["names"]),
+        "target": split["target"],
+        "every": settings["every"],
+        "history": history,
+        "windows": windows,
+        "test": test,
+        "level": pf.LEVEL,
+    }
+
+
+def _forecasting_run(store: Store, run_id: str | int) -> dict:
+    from .training import get_run
+
+    run = get_run(store, run_id)
+    if run["task"] != "forecasting":
+        raise PipelineError(f"Run {run['id']} is not a forecast.", "usage")
+    return run
+
+
+def forecast_view(
+    store: Store,
+    source: str,
+    *,
+    run: str | int | None = None,
+    model: str | None = None,
+    series: str | None = None,
+) -> dict:
+    """The next periods after the end of a table, with the recent past of one series, for a chart."""
+    from . import registry
+    from .scoring import Scorer
+    from .training import get_split
+
+    if run is not None:
+        folder = store.path / "runs" / _forecasting_run(store, run)["id"]
+    elif model:
+        folder = registry.resolve(store, model)
+    else:
+        raise PipelineError("Choose a run or a registered model.")
+    scorer = Scorer(folder)
+    if not scorer.forecasts:
+        raise PipelineError("This model does not forecast.", "usage")
+    settings = scorer.spec["split"]
+    out, panel, notes = pf.forecast_rows(scorer.fitted, scorer.frame(tables.source_scan(store, source)))
+    if not panel["names"]:
+        raise PipelineError("No series has recent values, so there is nothing to forecast.", "empty")
+    place, names = _pick(panel["names"], panel["y"], series)
+    name, y = panel["names"][place], panel["y"][place]
+    last = pf.last_period(panel)
+    # Looking at a chart must not be a secret look at the locked periods.
+    active = store.manifest().get("active_split")
+    split = get_split(store) if active else None
+    if (
+        split
+        and split["settings"]["strategy"] == "horizon"
+        and split["rows"]["test"]
+        and not split["evaluations"]
+        and split.get("origins", {}).keys() & tables.origins(tables.table_meta(store, source)).keys()
+    ):
+        locked = max(last - (split["settings"]["last"] - split["settings"]["horizon"]), 0)
+        if locked:
+            y = y[: max(len(y) - locked, 0)]
+            notes.append(
+                "The latest known values are test rows. The forecast uses them, but they are not shown before the final "
+                "evaluation."
+            )
+    shown = min(len(y), max(4 * settings["horizon"], 3 * settings["season"], 24), MAX_POINTS)
+    numbers = panel["first"] + np.arange(len(y) - shown, len(y))
+    horizon, target = settings["horizon"], scorer.spec["target"]
+    part = out[place * horizon : (place + 1) * horizon]
+    names_of = {
+        settings["time"]: pf.TIME,
+        target: "predicted",
+        f"{target}_low": "low",
+        f"{target}_high": "high",
+    }
+    part = part.select([pl.col(c).alias(n) for c, n in names_of.items() if c in part.columns])
+    return {
+        "series": name,
+        "names": names if settings["group"] else [],
+        "series_total": len(panel["names"]),
+        "target": target,
+        "every": settings["every"],
+        "history": _rows(pf.period_dates(numbers, settings), value=y[-shown:] if shown else y[:0]),
+        "forecast": tables.json_rows(part),
+        "level": pf.LEVEL,
+        "notes": notes,
+    }
+
+
+def time_pattern(
+    store: Store,
+    table: str,
+    value: str,
+    time: str,
+    *,
+    group: str | None = None,
+    series: str | None = None,
+    every: str | None = None,
+    combine: str | None = "sum",
+    gaps: str = "missing",
+    where: str | None = None,
+) -> dict:
+    """Trend, season and autocorrelation of a number over time, for all rows together or one series."""
+    from statsmodels.tsa.seasonal import STL
+    from statsmodels.tsa.stattools import acf
+
+    from .explore import filtered
+
+    lf, scope = filtered(store, table, where)
+    schema = lf.collect_schema()
+    for column in filter(None, (value, time, group)):
+        if column not in schema:
+            raise PipelineError(f"No column named '{column}'.", "column_missing")
+    if not schema[value].is_numeric():
+        raise PipelineError(f"'{value}' is not a number, so it has no trend.")
+    df = lf.select(list(dict.fromkeys(filter(None, (time, value, group))))).collect()
+    names: list[str] = []
+    if group:
+        sizes = df.group_by(pl.col(group).cast(pl.String)).agg(pl.col(value).abs().sum().alias("n"))
+        names = (
+            sizes.drop_nulls(group).sort(["n", group], descending=[True, False])[group].head(500).to_list()
+        )
+        if series is not None:
+            df = df.filter(pl.col(group).cast(pl.String) == series)
+            if not df.height:
+                raise PipelineError(f"There is no series '{series}'.", "not_found")
+    df = df.drop_nulls([time, value])
+    if not df.height:
+        raise PipelineError("There are no rows with both a date and a value.", "empty")
+    settings = {**pf.period_settings(df[time], every), "time": time, "combine": combine, "gaps": gaps}
+    panel = pf.build_panel(df, settings, value)
+    y = panel["y"][0]
+    season = pf.EVERY[settings["every"]][0]
+    notes, n = pf.partial_period(df, settings), len(y)
+    if n < 8:
+        raise PipelineError(
+            f"{n} periods of one {settings['every']} are too few to see a pattern.", "too_few"
+        )
+    known = ~np.isnan(y)
+    if not known.all():
+        notes.append(
+            f"{int((~known).sum()):,} of {n:,} periods have no value. A straight line fills them for this analysis."
+        )
+        y = np.interp(np.arange(n), np.flatnonzero(known), y[known])
+    seasonal = season > 1 and n >= 2 * season + 1
+    numbers = panel["first"] + np.arange(n)
+    times = pf.period_dates(numbers, settings)
+    if seasonal:
+        parts = STL(y, period=season, robust=True).fit()
+        trend, cycle, rest = parts.trend, parts.seasonal, parts.resid
+    else:
+        from statsmodels.nonparametric.smoothers_lowess import lowess
+
+        trend = lowess(y, np.arange(n), frac=0.4, return_sorted=False)
+        cycle, rest = np.zeros(n), y - trend
+        if season > 1:
+            notes.append(f"{n:,} periods are less than two full seasons of {season}, so no season is shown.")
+
+    def strength(part: np.ndarray) -> float:
+        whole = float(np.var(part + rest))
+        return max(0.0, 1 - float(np.var(rest)) / whole) if whole > 0 else 0.0
+
+    places = _places(times, settings["every"], season)
+    effects = [
+        {"place": p, "effect": float(cycle[[i for i, q in enumerate(places) if q == p]].mean())}
+        for p in dict.fromkeys(sorted(places, key=_place_order))
+    ]
+    varies = float(np.ptp(y)) > 0
+    lags = min(max(2 * season + 1, 12), n // 2, 200)
+    related = acf(y, nlags=lags, fft=True)[1:] if varies else np.zeros(0)
+    found = {"trend": strength(trend), "season": strength(cycle) if seasonal else None}
+    show = slice(-MAX_POINTS, None)
+    if n > MAX_POINTS:
+        notes.append(
+            f"The chart shows the last {MAX_POINTS} of {n:,} periods. The analysis uses all of them."
+        )
+    return {
+        "value": value,
+        "time": time,
+        "every": settings["every"],
+        "season": season,
+        "season_name": pf.EVERY[settings["every"]][1],
+        "series": series,
+        "names": names,
+        "periods": n,
+        "points": _rows(times[show], value=y[show], trend=trend[show], season=cycle[show], rest=rest[show]),
+        "effects": effects if seasonal else [],
+        "autocorrelation": [{"lag": i, "value": float(v)} for i, v in enumerate(related, 1)],
+        "chance_limit": float(1.96 / np.sqrt(n)),
+        "strength": found,
+        "sentence": _sentence(value, settings["every"], trend, found, effects if seasonal else []),
+        "scope": scope,
+        "notes": notes,
+    }
+
+
+_WORDS = {
+    "month": [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ],
+    "weekday": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+}
+
+
+def _place_order(place: str) -> tuple:
+    for names in _WORDS.values():
+        if place in names:
+            return names.index(place), place
+    return int("".join(c for c in place if c.isdigit()) or 0), place
+
+
+def _places(times: pl.Series, every: str, season: int) -> list[str]:
+    """The name of each period's place in the season, such as March or Monday."""
+    if season == 1:
+        return ["1"] * times.len()
+    if every in ("day", "weekday"):
+        return [_WORDS["weekday"][d - 1] for d in times.dt.weekday()]
+    if every == "month":
+        return [_WORDS["month"][m - 1] for m in times.dt.month()]
+    if every == "quarter":
+        return [f"Q{q}" for q in times.dt.quarter()]
+    if every == "week":
+        return [f"Week {w}" for w in times.dt.week()]
+    return times.dt.strftime("%H:%M").to_list()
+
+
+def _sentence(value: str, every: str, trend: np.ndarray, found: dict, effects: list[dict]) -> str:
+    change = trend[-1] - trend[0]
+    words = "rose" if change > 0 else "fell"
+    out = (
+        f"The trend of {value} {words} from {trend[0]:,.4g} to {trend[-1]:,.4g} over {len(trend):,} periods of one "
+        f"{every}."
+        if found["trend"] >= 0.3
+        else f"{value} shows no clear trend."
+    )
+    if effects and found["season"] >= 0.3:
+        top, bottom = (f(effects, key=lambda e: e["effect"]) for f in (max, min))
+        out += (
+            f" It repeats with the season: highest at {top['place']} ({top['effect']:+,.4g}), lowest at "
+            f"{bottom['place']} ({bottom['effect']:+,.4g})."
+        )
+    elif effects:
+        out += " It has no clear season."
+    return out
+
+
+# ---- in production
+
+
+def known_rows(raw: pl.DataFrame, dev: pl.DataFrame, settings: dict) -> pl.DataFrame:
+    """Input rows of the longest series, to prove that a bundle forecasts the same on another machine."""
+    if group := settings["group"]:
+        counts = dev[group].cast(pl.String).value_counts().sort(["count", group], descending=[True, False])
+        dev = dev.filter(pl.col(group).cast(pl.String) == counts[group][0])
+    rows = dev.sort(settings["time"], ROW)[ROW]
+    if settings["combine"]:
+        rows = rows[np.unique(np.linspace(0, len(rows) - 1, min(200, len(rows))).astype(int)).tolist()]
+    return raw.filter(pl.col(ROW).is_in(rows.tail(200).to_list()))
+
+
+def accuracy_check(scorer, baseline: dict, lf: pl.LazyFrame) -> dict:
+    """Has the model kept its accuracy? The last periods of the new rows are forecast from the rows before
+    them, and the error is compared with the errors from validation."""
+    settings, spec = scorer.spec["split"], scorer.spec
+    df = scorer.frame(lf)
+    panel = pf.build_panel(df, settings, spec["target"])
+    horizon, last = settings["horizon"], pf.last_period(panel)
+    history = pf.cut(panel, last - horizon)
+    base = {"kind": "forecast", "rows": df.height, "columns": [], "checked": now()}
+    least = max(settings["season"], 4)
+    if history["y"].shape[1] < least or not (~np.isnan(history["y"])).any():
+        return {
+            **base,
+            "status": "too few rows",
+            "message": f"{panel['y'].shape[1]} periods are too few. The check needs the last {horizon} periods and at "
+            f"least {least} before them.",
+        }
+    predicted, _ = pf.forecast(scorer.fitted, history)
+    actual = panel["y"][:, -horizon:]
+    unit = pf.usual_change(history["y"], settings["season"])
+    scores = pf.forecast_metrics(actual, predicted, unit)
+    low, high = pf.with_range(scorer.fitted, history, predicted)
+    known = np.isfinite(actual) & np.isfinite(low)
+    held = float(((actual >= low) & (actual <= high))[known].mean()) if known.any() else None
+    usual, worst = float(np.mean(baseline["mase"])), float(np.max(baseline["mase"]))
+    status = "alert" if scores["mase"] > 1.5 * worst else "warning" if scores["mase"] > worst else "ok"
+    if status == "ok" and held is not None and known.sum() >= 10 and held < 0.5:
+        status = "warning"
+    gap = np.abs(predicted - actual) / unit[:, None]
+    per_series = [
+        {"series": n, "mase": float(g[np.isfinite(g)].mean())}
+        for n, g in zip(panel["names"], gap, strict=True)
+        if np.isfinite(g).any()
+    ]
+    per_series.sort(key=lambda r: -r["mase"])
+    dates = pf.period_dates(np.array([last - horizon + 1, last]), settings).cast(pl.String).to_list()
+    notes = pf.partial_period(df, settings)
+    if last - horizon < baseline["trained_until"]:
+        notes.append("Some of these periods were already known when the model was made. Use newer rows.")
+    return {
+        **base,
+        "status": status,
+        "from": dates[0],
+        "to": dates[1],
+        "scores": scores,
+        "usual": usual,
+        "worst": worst,
+        "in_range": held,
+        "range_level": pf.LEVEL,
+        "series": per_series[:50],
+        "notes": notes,
+    }

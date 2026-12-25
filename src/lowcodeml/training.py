@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 import psutil
 
-from . import cluster
+from . import cluster, forecasting
 from . import data as tables
 from . import portable as core
 from .features import describe as features_used
@@ -25,11 +25,12 @@ from .portable import FOLD, ROW, TEST, PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
 
 Progress = Callable[[str, float | None], None]
-DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse"}
+DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse", "forecasting": "mae"}
 METRICS = {
     "classification": ["log_loss", "roc_auc", "pr_auc", "brier", "accuracy", "f1", "precision", "recall"],
     "multiclass": ["log_loss", "accuracy", "balanced_accuracy", "f1_macro", "roc_auc_macro", "brier"],
     "regression": ["rmse", "mae", "r2", "rmsle"],
+    "forecasting": forecasting.METRICS,
 }
 MAX_CLASSES = 100
 MAX_TRIALS = 200
@@ -48,12 +49,22 @@ def make_split(
     table: str,
     strategy: str | None = None,
     *,
-    folds: int = 5,
+    folds: int | None = None,
     test_size: float = 0.2,
     seed: int = 42,
     positive: str | None = None,
+    horizon: int | None = None,
+    every: str | None = None,
+    combine: str | None = None,
+    gaps: str = "missing",
+    season: int | None = None,
 ) -> dict:
-    """Set test rows aside and assign the others to folds. The two parts are written to separate files."""
+    """Set test rows aside and assign the others to folds. The two parts are written to separate files.
+
+    The last five options are for forecasting projects. There the test is the last `horizon` periods, unless
+    `test_size` is 0, and each fold is a window of the same length before it. `every` is the length of a
+    period and is found from the dates. `combine` (sum, mean or last) joins several rows of one period.
+    """
     manifest = store.manifest()
     task = manifest["task"]
     roles = store.table_entry(table)["roles"]
@@ -63,15 +74,24 @@ def make_split(
         raise PipelineError("Choose the target column first: the column you want to predict.", "no_target")
     if task == "analysis":
         raise PipelineError(
-            "Set the project task to classification or regression before splitting.", "no_task"
+            "Set the project task to classification, regression or forecasting before splitting.", "no_task"
         )
+    ahead = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps, "season": season}
+    if task == "forecasting":
+        if strategy not in (None, "horizon"):
+            raise PipelineError(
+                "A forecasting project always tests on the last periods. Leave the strategy out."
+            )
+        strategy = "horizon"
+    elif strategy == "horizon" or any(v not in (None, "missing") for v in ahead.values()):
+        raise PipelineError("Horizon, periods and gaps are settings of a forecasting project.", "usage")
 
     default = "stratified" if task == "classification" else "random"
     natural = "group" if "group" in by_role else "time" if "time" in by_role else default
     strategy = strategy or natural
     warnings = []
     for role in ("group", "time"):
-        if role in by_role and role != strategy:
+        if role in by_role and role != strategy and strategy != "horizon":
             warnings.append(
                 f"'{by_role[role]}' is marked as the {role} column, but the split ignores it. "
                 "Scores can look too good."
@@ -81,7 +101,8 @@ def make_split(
     if strategy == "stratified" and task != "classification":
         raise PipelineError("A stratified split needs a classification target.")
 
-    settings = {"strategy": strategy, "folds": folds, "test_size": test_size, "seed": seed}
+    settings = {"strategy": strategy, "folds": 5 if folds is None else folds}
+    settings |= {"test_size": test_size, "seed": seed}
     if strategy in ("group", "time"):
         settings[strategy] = by_role[strategy]
     view = tables.view_path(store, table)
@@ -96,8 +117,9 @@ def make_split(
     if labels and positive in labels.values():
         positive = next(k for k, v in labels.items() if v == positive)
     classes = _classes(df[target], positive) if task == "classification" else None
-    if task == "regression" and not (df[target].dtype.is_numeric()):
-        raise PipelineError(f"The target '{target}' is not numeric. Change its type or use classification.")
+    if task in ("regression", "forecasting") and not df[target].dtype.is_numeric():
+        advice = " or use classification" if task == "regression" else ""
+        raise PipelineError(f"The target '{target}' is not numeric. Change its type{advice}.")
     if (
         strategy == "time"
         and not df[by_role["time"]].dtype.is_temporal()
@@ -105,7 +127,13 @@ def make_split(
     ):
         raise PipelineError(f"The time column '{by_role['time']}' must be a date or a number.")
 
-    folds_of_rows = core.assign_folds(df, settings, target)
+    if strategy == "horizon":
+        wanted = {**ahead, "folds": folds, "test_size": test_size, "seed": seed}
+        settings, found = forecasting.split_settings(df, by_role, wanted)
+        warnings += found
+        folds_of_rows = forecasting.pf.assign_windows(df, settings)
+    else:
+        folds_of_rows = core.assign_folds(df, settings, target)
     if classes and len(classes) > 2:
         warnings += _missing_classes(df[target], classes, folds_of_rows, settings)
     checksum = core.folds_checksum(df[ROW].to_numpy(), folds_of_rows)
@@ -394,6 +422,18 @@ def train(
     metric = metric or DEFAULT_METRIC[task]
     multiclass = core.is_multiclass(split)
     trials_params = _combinations({**(params or {})}, grid)
+    if threads is None:
+        # Small tables gain nothing from more threads, and idle threads fight with other programs.
+        threads = 1 if split["rows"]["dev"] < SMALL_TABLE else min(8, os.cpu_count() or 1)
+    if split["settings"]["strategy"] == "horizon":
+        if features or prep or threshold != 0.5:
+            raise PipelineError(
+                "Forecasts learn from past values and the calendar. Inputs, preparation and a threshold do not apply."
+            )
+        options = {"metric": metric, "log_target": log_target, "seed": seed, "threads": threads}
+        return forecasting.train(
+            store, split, model, trials=trials_params, label=label, progress=progress, **options
+        )
     core.check_model(model, task, trials_params[0])
     if log_target and task != "regression":
         raise PipelineError("A log target only makes sense for regression.")
@@ -410,9 +450,6 @@ def train(
     inputs, steps = scoring_plan(
         split["steps"], {*chosen, *filter(None, [id_column])}, split["types"], target
     )
-    if threads is None:
-        # Small tables gain nothing from more threads, and idle threads fight with other programs.
-        threads = 1 if split["rows"]["dev"] < SMALL_TABLE else min(8, os.cpu_count() or 1)
     spec = {
         "task": task,
         "target": target,
@@ -812,7 +849,7 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
             row["difference"] = float(diffs.mean())
             better = diffs > 0 if metric in core.HIGHER_IS_BETTER else diffs < 0
             row["better_folds"] = f"{int(better.sum())} of {k}"
-            if diffs.std(ddof=1) > 0 and split["settings"]["strategy"] != "time":
+            if diffs.std(ddof=1) > 0 and split["settings"]["strategy"] not in ("time", "horizon"):
                 error = float(np.sqrt(diffs.var(ddof=1) * (1 / k + 1 / (k - 1))))
                 margin = float(stats.t.ppf(0.975, k - 1)) * error
                 row["interval"] = [row["difference"] - margin, row["difference"] + margin]
@@ -831,6 +868,8 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
 def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dict:
     """Validation scores for each value of a column, for example per hospital or per region."""
     run = get_model_run(store, run_id)
+    if run["task"] == "forecasting":
+        raise PipelineError("A forecast has scores per series and per step instead: see its curves.", "usage")
     oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
     dev = pl.scan_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
     if column not in dev.collect_schema():
@@ -876,12 +915,18 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     opened = dict(entry)
     fitted = read_json(store.path / "runs" / run["id"] / "model.json")
     spec = fitted["spec"]
-    test = pl.read_parquet(folder / "test.parquet", glob=False)
-    predicted, _ = core.predict_pipeline(fitted, test)
-    actual = core.encode_target(test[spec["target"]], {**spec, "log_target": False})
+    if spec["task"] == "forecasting":
+        found = forecasting.test_forecast(store, split, fitted)
+        rows, scores = split["rows"]["test"], found["scores"]
+        entry["in_range"] = found["in_range"]
+    else:
+        test = pl.read_parquet(folder / "test.parquet", glob=False)
+        predicted, _ = core.predict_pipeline(fitted, test)
+        actual = core.encode_target(test[spec["target"]], {**spec, "log_target": False})
+        rows, scores = test.height, core.score_metrics(actual, predicted, spec["task"], spec["threshold"])
     entry |= {
-        "rows": test.height,
-        "scores": core.score_metrics(actual, predicted, spec["task"], spec["threshold"]),
+        "rows": rows,
+        "scores": scores,
         "validation": {m: v["mean"] for m, v in run["summary"].items()},
     }
     if earlier:

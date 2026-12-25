@@ -11,7 +11,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import insight, patterns
+from . import forecasting, insight, patterns
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
@@ -36,22 +36,31 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     split = None if pattern else get_split(store, run["split"])
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        for file in ("model.json", "portable.py", "steps.py"):
+        for file in ("model.json", "portable.py", "portable_forecast.py", "steps.py"):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)
+        dev = None
         if pattern:
             answers = pl.read_parquet(source / "rows.parquet", glob=False)
             rows, answers = answers[ROW], _names(answers["answer"], run["task"])
             if (source / insight.CENTER).is_file():
                 shutil.copyfile(source / insight.CENTER, work / insight.CENTER)
         else:
-            rows = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)[ROW]
+            dev = pl.read_parquet(store.path / "splits" / run["split"] / "dev.parquet", glob=False)
+            rows = dev[ROW]
             answers = pl.read_parquet(source / "oof.parquet", glob=False)["predicted"]
-            write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
+            if not scorer.forecasts:
+                write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
         raw = raw_inputs(store, split or run, scorer.spec["inputs"], rows)
-        write_json(work / "golden.json", _golden(scorer, raw))
-        write_json(work / "baseline.json", make_baseline(raw.drop(ROW), answers))
+        write_json(work / "golden.json", _golden(scorer, raw, dev))
+        baseline = make_baseline(raw.drop(ROW), answers)
+        if scorer.forecasts:
+            until = int(
+                forecasting.pf.period_numbers(dev[scorer.spec["split"]["time"]], scorer.spec["split"]).max()
+            )
+            baseline |= {"mase": [f["mase"] for f in run["folds"]], "trained_until": until}
+        write_json(work / "baseline.json", baseline)
         looks = split["evaluations"] if split else []
         evaluation = next((e for e in looks if e["run"] == run["id"] and "scores" in e), None)
         manifest = {
@@ -65,6 +74,9 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "threshold": scorer.spec["threshold"],
+            "forecast": {k: scorer.spec["split"][k] for k in ("horizon", "every", "time", "group")}
+            if scorer.forecasts
+            else None,
             "metric": run["metric"],
             "validation": {m: v["mean"] for m, v in run["summary"].items()},
             "test": evaluation and evaluation["scores"],
@@ -95,17 +107,26 @@ def _names(answers: pl.Series, task: str) -> pl.Series:
     return answers.cast(pl.String) if task == "clustering" else answers
 
 
-def _golden(scorer: Scorer, raw: pl.DataFrame) -> dict:
+def _golden(scorer: Scorer, raw: pl.DataFrame, dev: pl.DataFrame | None) -> dict:
     """Input rows with known answers, to prove that a bundle predicts the same on another machine.
 
     Each column is shuffled on its own, so no golden row is a real person or record.
     """
     rng = np.random.default_rng(0)
-    mixed = [raw[c][rng.integers(0, raw.height, GOLDEN_ROWS)].alias(c) for c in raw.columns if c != ROW]
+    if scorer.forecasts:  # a history needs its dates in place, so only the other columns are shuffled
+        settings = scorer.spec["split"]
+        raw = forecasting.known_rows(raw, dev, settings)
+        fixed = {settings["time"], settings["group"]}
+        mixed = [
+            raw[c] if c in fixed else raw[c][rng.permutation(raw.height)].alias(c)
+            for c in raw.columns
+            if c != ROW
+        ]
+    else:
+        mixed = [raw[c][rng.integers(0, raw.height, GOLDEN_ROWS)].alias(c) for c in raw.columns if c != ROW]
     rows = tables.json_rows(pl.DataFrame(mixed))
     frame, _ = _records(scorer, rows)
-    predicted, _ = core.predict_pipeline(scorer.fitted, frame)
-    return {"rows": rows, "predicted": predicted.tolist()}
+    return {"rows": rows, "predicted": scorer.values(frame).tolist()}
 
 
 def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
@@ -136,9 +157,15 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
         ]
         top = ", ".join(r["feature"] for r in run["explanation"]["permutation"][:5])
         linked = "; ".join(" + ".join(g["features"]) for g in run["explanation"].get("groups") or [])
-        facts = [f"- Split: {split['settings']}", f"- Relies most on: {top}"]
+        facts = [f"- Split: {split['settings']}"]
+        if top:
+            facts.append(f"- Relies most on: {top}")
         if linked:
             facts.append(f"- Columns that say much the same, so they share importance: {linked}")
+        if ahead := manifest["forecast"]:
+            facts.append(
+                f"- Forecasts {ahead['horizon']} periods of one {ahead['every']} from the rows it is given"
+            )
         warnings = split["warnings"] + manifest["notes"]
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
     return "\n".join(
@@ -194,7 +221,7 @@ def verify(folder: str | Path) -> dict:
     scorer = Scorer(folder, manifest["name"])
     golden = read_json(folder / "golden.json")
     frame, _ = _records(scorer, golden["rows"])
-    predicted, _ = core.predict_pipeline(scorer.fitted, frame)
+    predicted = scorer.values(frame)
     gap = float(np.max(np.abs(predicted - np.array(golden["predicted"])) / np.maximum(1, np.abs(predicted))))
     if gap > 1e-9:
         raise PipelineError(
@@ -305,6 +332,7 @@ def list_models(store: Store) -> list[dict]:
                         k: manifest[k]
                         for k in ("run", "label", "task", "created", "metric", "validation", "test", "inputs")
                     },
+                    "forecast": manifest.get("forecast"),
                 }
             )
         if versions:
@@ -338,7 +366,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         check("final evaluation", first, "Scored once on untouched test rows." if first else mine["warning"])
     metric, run = manifest["metric"], get_run(store, manifest["run"])
     better = _beats(run["summary"], run["baseline"], metric)
-    check("better than the average", better, f"{metric} {manifest['validation'][metric]:.4g}")
+    simple = "repeating the last season" if run["task"] == "forecasting" else "the average"
+    check(f"better than {simple}", better, f"{metric} {manifest['validation'][metric]:.4g}")
     current = _pointer(folder.parent)["production"]
     if current and current != version:
         live = _read_manifest(version_folder(store, name, current))
@@ -525,7 +554,12 @@ def drift(
     alert: float = 0.25,
     min_rows: int = MIN_DRIFT_ROWS,
 ) -> dict:
-    """Compare new rows with the training data. Small samples are refused, because PSI is noisy there."""
+    """Compare new rows with the training data. Small samples are refused, because PSI is noisy there.
+
+    A forecaster is checked on its accuracy instead: dates always move on, so their shift means nothing.
+    """
+    if scorer.forecasts:
+        return forecasting.accuracy_check(scorer, baseline, lf)
     raw = core.cast_table(lf, scorer.spec["inputs"]).collect()
     if raw.height < min_rows:
         return {

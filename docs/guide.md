@@ -240,6 +240,48 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 
 **Hand it over.** `lowcodeml export 1 --out folder` writes a small Python project that repeats the run without lowcodeml. With `--score-table new` it also repeats the prediction file byte for byte. That promise holds for the same package versions, operating system and processor type. Elsewhere, scores agree within 1e-9.
 
+## Forecasting
+
+Use this when the question is "what comes next?" and one column holds dates. The Model page does all of it too.
+
+```python
+import lowcodeml as lc
+
+p = lc.create("demand", task="forecasting")
+p.add("sales.csv", "sales")
+p.roles("sales", units="target", day="time", shop="group")  # the group names the series and is optional
+p.time_pattern("sales", "units", "day", group="shop", every="week")  # trend, season, autocorrelation
+p.split("sales", horizon=8, every="week", combine="sum")
+
+a = p.train("ets")
+b = p.tune("lightgbm", {"max_depth": [3, 5]})
+p.compare(a, b)
+p.backtest(a, "Rome")  # what it said for each window, beside what happened
+p.final_evaluation(a)
+p.forecast(a, "sales")  # the 8 weeks after the last date in the table
+```
+
+**Dates and gaps.** The length of a period is found from the dates, or set it with `every`: 15 or 30 minutes, hour, day, weekday, week, month, quarter, year, or plain numbers. When several rows share a period, say how to combine them: `combine="sum"` for amounts, `"mean"` or `"last"` for prices and levels. Periods without rows count as unknown. Use `gaps="zero"` when no row means nothing was sold.
+
+**The split** has no random part. The last `horizon` periods are the locked test. The windows before them are used for validation, and a model only learns from what lies before each window.
+
+| Model | What it does |
+| --- | --- |
+| `baseline` | repeats the last season; always scored next to the others |
+| `last_value` | repeats the last value |
+| `ets` | exponential smoothing; level, trend and season are chosen per series |
+| `ridge`, `lightgbm`, `xgboost` | one model for all series, from past values, rolling averages, the same season before and the calendar |
+
+**Read the scores.** `mase` below 1 means the forecast is off by less than the usual change from one season to the next. `wape` is the total error as a share of the total. The shaded range is made to hold the real value 8 times in 10; its width comes from the errors in the validation windows.
+
+- When swings grow with the level, train with `log_target=True`.
+- The models know only past values and the calendar. A price or a promotion is not used.
+- Table steps also apply to a new history, so a formula may use the target here.
+
+**In use.** Give the model a history and it forecasts what follows: `lowcodeml score --model demand@production --in sales.csv --out next.csv`. Over HTTP, the rows you send are that history. `lowcodeml drift` works differently for a forecaster: it forecasts the last periods of the new rows from the rows before them, and compares the error with validation. Streams, reasons per row and output contracts do not apply.
+
+On the command line: `lowcodeml pattern sales units day --group shop`, `lowcodeml split sales --horizon 8 --every week --combine sum`, `lowcodeml train ets` and `lowcodeml backtest 1 --series Rome`.
+
 ## MLOps engineer
 
 ```
