@@ -396,7 +396,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   box.addEventListener("fullscreenchange", () => {
     const full = document.fullscreenElement === box;
     larger.textContent = full ? "Leave full screen" : "Full screen";
-    view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (box.scrollHeight - svg.clientHeight) - 24) : undefined;
+    view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (tools.getBoundingClientRect().bottom - box.getBoundingClientRect().top - svg.clientHeight) - 24) : undefined;
     draw();
   });
   // Drawn at the size it has on the page, so letters keep their size. Small changes, such as a scroll bar, do not count.
