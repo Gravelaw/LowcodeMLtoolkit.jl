@@ -662,8 +662,8 @@ const plain = (v) => (typeof v === "number" ? v.toLocaleString("en-US", { maximu
 function howItLearned(app, run, keep) {
   const { learning, training_advice: advice } = run, [title, what] = learningPart(learning, keep), change = Object.entries(advice?.change ?? {});
   const detail = (name, key, y, about) => {
-    const points = learning[key].map((v, i) => ({ x: i + 1, y: v, tip: `round ${i + 1}: ${num(v, 3)}` }));
-    return chart({ title: name, keep: keep(name, about), svg: lines(name, [{ name, tone: "--c1", points }], { x: "Rounds through the training rows", y }), data: { columns: [{ key: "round", label: "Round", num: true }, { key: "value", label: y, num: true }], rows: points.map((p) => ({ round: p.x, value: p.y })) }, note: about });
+    const points = learning[key].map((v, i) => ({ x: i + 1, y: v }));
+    return chart({ title: name, keep: keep(name, about), svg: lines(name, [{ name, tone: "--c1", points }], { x: "Rounds through the training rows", y, head: (i) => `Round ${i}` }), data: { columns: [{ key: "round", label: "Round", num: true }, { key: "value", label: y, num: true }], rows: points.map((p) => ({ round: p.x, value: p.y })) }, note: about });
   };
   return h("div", { class: "form" }, h("h3", null, title),
     advice && h("p", null, advice.said),
@@ -680,10 +680,10 @@ function howItLearned(app, run, keep) {
 /** The error of a neural network, round by round. */
 function learningPart({ training, validation, best, error, refitted }, keep) {
   const title = "How the network learned", y = { log_loss: "Log loss", absolute_error: "Absolute error (scaled target)", huber_error: "Error, extreme ones count less (scaled target)", quantile_error: "Error of the level (scaled target)" }[error] ?? "Squared error (scaled target)";
-  const line = (name, tone, values) => ({ name, tone, points: values.map((v, i) => ({ x: i + 1, y: v, tip: `round ${i + 1}: ${num(v, 3)}` })) });
+  const line = (name, tone, values) => ({ name, tone, points: values.map((v, i) => ({ x: i + 1, y: v })) });
   const series = [line("Rows it learned from", "--c1", training), line("Rows left out", "--c2", validation)];
   const text = `${best < training.length ? `The network stops learning after round ${best}, where the error on left-out rows is lowest. After that it only learns its own rows by heart.` : "The error on left-out rows is lowest in the last round."} A wide gap between the lines means too few rows, or too large a network.${refitted ? " At the end it learned once more from all rows, for as many rounds." : ""}`;
-  return [title, { keep: keep(title, text, "Part of the training rows was left out to watch the error"), svg: lines(title, series, { x: "Rounds through the training rows", y }, { x: best, text: `stopped at ${best}` }), legend: legendOf(series.map((one) => [one.name, one.tone])),
+  return [title, { keep: keep(title, text, "Part of the training rows was left out to watch the error"), svg: lines(title, series, { x: "Rounds through the training rows", y, head: (i) => `Round ${i}` }, { x: best, text: `stopped at ${best}` }), legend: legendOf(series.map((one) => [one.name, one.tone])),
     data: { columns: [{ key: "round", label: "Round", num: true }, { key: "training", label: "Rows it learned from", num: true }, { key: "validation", label: "Rows left out", num: true }], rows: training.map((v, i) => ({ round: i + 1, training: v, validation: validation[i] })) }, note: text }];
 }
 

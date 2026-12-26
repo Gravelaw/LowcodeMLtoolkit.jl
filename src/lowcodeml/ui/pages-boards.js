@@ -166,7 +166,7 @@ function boardOf(app, name) {
   function filterOf(column) {
     const now = () => filters.find((f) => f.column === column), words = h("span"), body = h("div", { class: "form" });
     const sheet = h("div", { class: "menu filter-sheet", popover: "auto" }, body);
-    const opener = button(h("span", null, h("b", null, column), ": ", words), () => {
+    const opener = button([h("span", null, h("b", null, column), ": ", words), h("span", { class: "arrow", "aria-hidden": "true" })], () => {
       sheet.togglePopover();
       beneath(sheet, opener);
     }, "", { "aria-haspopup": "dialog" });

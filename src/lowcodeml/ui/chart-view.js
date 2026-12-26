@@ -114,12 +114,14 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     return x >= left - slack && x <= right + slack && y >= top - slack && y <= bottom + slack;
   };
   function nearest([x, y]) {
+    const close = (t) => (t.x - x) ** 2 + (t.y - y) ** 2, dot = made.targets.filter((t) => t.near && close(t) < 81).sort((a, b) => close(a) - close(b))[0];
+    if (dot) return dot;
     const boxed = made.targets.find(({ box: b }) => b && x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]);
     if (boxed) return boxed;
     if (!inBox([x, y], 8)) return null;
     let best = null, least = made.pick === "x" ? Infinity : 28 ** 2; // near enough is enough: nobody hits a small dot
     for (const t of made.targets) {
-      if (t.box) continue;
+      if (t.box || t.near) continue;
       const far = made.pick === "x" ? Math.abs(t.x - x) : (t.x - x) ** 2 + (t.y - y) ** 2;
       if (far < least) [best, least] = [t, far];
     }
@@ -139,7 +141,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     }
     over.append(...marks);
     const [first, ...rest] = target.tip.split("\n");
-    tip.replaceChildren(h("b", null, first), ...rest.map((line) => h("div", null, line)));
+    tip.replaceChildren(h("b", null, first), ...rest.map((line, i) => h("div", { class: target.keys?.[i + 1] ? "of-series" : null }, target.keys?.[i + 1] && h("i", { class: target.keys[i + 1].dashed ? "dash" : null, style: { "border-top-color": ink(target.keys[i + 1].tone) } }), line)));
     const outer = figure.getBoundingClientRect(), box = svg.getBoundingClientRect(), size = box.width / svg.viewBox.baseVal.width;
     const px = box.left - outer.left + x * size, py = box.top - outer.top + (target.box && !target.at ? target.box[1] : y) * size;
     tip.style.left = `${Math.max(0, Math.min(px - tip.offsetWidth / 2, outer.width - tip.offsetWidth))}px`;
@@ -245,7 +247,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     if (event.pointerType === "touch") {
       touched = current;
       if (fingers.size === 2) {
-        drag = null;
+        drag = touched = null;
         spread = [...fingers.values()];
         event.preventDefault();
       }
@@ -356,8 +358,8 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     if (byRow.length === 1) down ||= along;
     else if (rows.length === 1) along ||= down;
     if (down && rows.length > 1) {
-      const next = rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(current.row) + Math.sign(down)))], line = all.filter((t) => t.row === next), [x] = centre(current);
-      return tell(line.reduce((a, b) => (Math.abs(centre(b)[0] - x) < Math.abs(centre(a)[0] - x) ? b : a)));
+      const next = rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(current.row) + Math.sign(down)))], line = all.filter((t) => t.row === next && Boolean(t.near) === Boolean(current.near)), [x] = centre(current);
+      return tell((line.length ? line : all.filter((t) => t.row === next)).reduce((a, b) => (Math.abs(centre(b)[0] - x) < Math.abs(centre(a)[0] - x) ? b : a)));
     }
     tell(byRow[Math.max(0, Math.min(byRow.length - 1, byRow.indexOf(current) + Math.sign(along || down)))]);
   }

@@ -44,7 +44,7 @@ Every chart in the workbench works the same way.
 | See everything again | Double-click, or **Reset zoom** | `0` |
 | Hide or show a series | Click its name in the legend. Double-click shows only that one | Tab to the name, Enter |
 
-On a touch screen, tap to read a value and use two fingers to zoom and move.
+On a touch screen, tap to read a value, tap it again to keep it, and use two fingers to zoom and move. In a chart with several lines one label names the value of each.
 
 **Adjust** opens the settings: the range and name of each axis, logarithmic axes, colours, names in the legend, the order and number of bars, the size of dots and text, a line at a value of your own, and a title for images. "Use these colours and text for all charts" keeps your look in this browser.
 
