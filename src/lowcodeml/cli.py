@@ -233,7 +233,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--folds", type=int, help="folds, or windows of a forecast (default: 5, or what fits)")
     p.add_argument("--test-size", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--positive", help="with two classes: the one to predict the probability of")
+    p.add_argument(
+        "--positive",
+        help="with two classes: the one to predict the probability of; survival: the value that means it happened",
+    )
     group = p.add_argument_group("forecasting projects")
     group.add_argument("--horizon", type=int, help="how many periods to forecast")
     group.add_argument("--every", choices=EVERY, help="length of a period (default: found from the dates)")
@@ -297,6 +300,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
     p.add_argument("--label", default="")
+    group = p.add_argument_group("survival projects")
+    group.add_argument("--at", type=float, help="the time that chances are about, such as 365")
+    group.add_argument(
+        "--within", metavar="COLUMN", help="also compare rows only within the groups of this column"
+    )
 
     for name, task, text in (
         ("groups", "clustering", "Put similar rows together. No target is needed"),
@@ -706,6 +714,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             label=args.label,
             stop_weak=args.stop_weak,
             search=_search(args),
+            at=args.at,
+            within=args.within,
             progress=lambda stage, share=None: print(stage, file=sys.stderr),
         )
         return result, 0
@@ -1105,11 +1115,13 @@ def show(result: Any) -> str:
         )
         return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
     if "contributions" in result:
-        what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+        what = _said(result)
         lines = [
             f"Row {result['row']}: {what} {result['prediction']:.4g}, starting from {result['start_prediction']:.4g}",
-            f"Pushes up (+) or down (-), in {result['scale']} units:",
+            f"Pushes up (+) or down (-), in {_units(result)}:",
         ]
+        if curve := result.get("curve"):
+            lines.insert(1, f"Chance that it has happened by {curve['at']:g}: {curve['chance']:.1%}")
         lines += [
             f"  {p['contribution']:+10.4g}  {p['feature']} = {p['value']}" for p in result["contributions"]
         ]
@@ -1117,9 +1129,9 @@ def show(result: Any) -> str:
     if "column_tree" in result:
         return show_clustermap(result)
     if "start_prediction" in result and "features" in result:
-        what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+        what = _said(result)
         lines = [
-            f"Average push on the {what}, in {result['scale']} units, over {len(result['rows']):,} of {result['total']:,} rows:"
+            f"Average push on the {what}, in {_units(result)}, over {len(result['rows']):,} of {result['total']:,} rows:"
         ]
         for f in result["features"]:
             way = f["direction"] or 0
@@ -1141,6 +1153,7 @@ def show(result: Any) -> str:
         return "\n".join([*lines, f"shuffled: how much worse {result['metric']} gets on validation rows"])
     if "usual_range" in result:
         what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+        what = f"chance that it has happened by {result['by']:g}" if result.get("by") is not None else what
         points = [(p["value"], p["prediction"]) for p in result["points"]]
         points += [("(missing)", result["missing"])] if result["missing"] is not None else []
         lines = [f"  {value!s:24} {prediction:.4g}" for value, prediction in points]
@@ -1349,6 +1362,17 @@ def show_space(result: dict) -> str:
     else:
         lines += ["", "Delete with: ithax-ml space --safe, or ithax-ml space --delete ID"]
     return "\n".join(lines)
+
+
+def _units(result: dict) -> str:
+    return "logarithms of the risk" if result["scale"] == "risk" else f"{result['scale']} units"
+
+
+def _said(result: dict) -> str:
+    """What a prediction is, for a sentence."""
+    if result["scale"] == "risk":
+        return "risk (1 is usual)"
+    return f"chance of {result['outcome']}" if result["outcome"] else "prediction"
 
 
 def show_metrics(result: dict) -> str:

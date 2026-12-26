@@ -49,11 +49,7 @@ class Answers:
     def _said(self, part: _Part, x: np.ndarray) -> np.ndarray:
         model = part.model
         values = _network(model, x) if model["kind"] == "network" else core.predict_model(model, x)
-        if not core.is_multiclass(self.spec):
-            return values
-        out = np.zeros((len(x), len(self.spec["classes"])))
-        out[:, model["seen"]] = values
-        return out
+        return core.as_answer(model, values, self.spec)
 
     def _together(self, values: list[np.ndarray]) -> np.ndarray:
         if self.shares is None:

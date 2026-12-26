@@ -55,8 +55,9 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
     names = [c for c in schema if c != ROW]
     entry, imported = store.table_entry(table), tables.table_types(store, table)
     roles, task = entry["roles"], store.manifest()["task"]
-    target = next((c for c, r in roles.items() if r == "target"), None)
-    fixed = target if task != "forecasting" else None  # table steps may not change this column
+    # Table steps may not change these columns.
+    fixed = [c for c, r in roles.items() if r == "target" or (r == "event" and task == "survival")]
+    fixed = [] if task == "forecasting" else fixed
     total = lf.select(pl.len()).collect().item()
     found: list[dict] = []
     blanks: dict[tuple[int, int], list[str]] = {}
@@ -84,10 +85,10 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         missing = column[name].is_null()
         count = int(missing.sum())
         if count == total:
-            if task != "analysis" and roles.get(name) not in ("ignore", "target"):
+            if task != "analysis" and roles.get(name) not in ("ignore", "target", "event"):
                 useless["empty"].append(name)
             continue
-        if count and name == fixed:
+        if count and name in fixed:
             found.append(
                 {
                     "kind": "no target",
@@ -106,7 +107,7 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         if not count and task != "analysis" and not roles.get(name) and (values == values[0]).all():
             useless["constant"].append(name)
             continue
-        if name == fixed:
+        if name in fixed:
             continue
         if values.dtype == pl.String:
             found += _in_text(name, values, imported.get(name))
@@ -122,7 +123,8 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         "rows": total,
         "note": note,
         "kinds": kinds,
-        "target": fixed,
+        "target": fixed[0] if fixed else None,
+        "fixed": fixed,
         "found": found,
         "limits": LIMITS,
     }

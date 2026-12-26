@@ -43,17 +43,18 @@ def profile(
     facts = [{"name": n, "type": types.get(n, "derived"), **measured[n]} for n in names]
     roles = store.table_entry(table)["roles"]
     target = next((c for c, r in roles.items() if r == "target"), None)
+    task = store.manifest()["task"]
+    event = next((c for c, r in roles.items() if r == "event"), None) if task == "survival" else None
     out = {"table": table, **scope, "columns": facts, "target": target, "warnings": []}
     if target and target in schema:
         progress(f"Comparing the columns with {target}")
-        found = leakage_warnings(store, lf, schema, target, roles, scope["total"], scoring_table)
+        found = leakage_warnings(store, lf, schema, target, roles, scope["total"], scoring_table, event)
         known = tables.known_before(store, table, target)
         vouched = [w for w in found if w["kind"] == "answer" and w["column"] in known]
         out["warnings"] = [w for w in found if w not in vouched]
         out["answered"] = vouched  # for whoever takes the answer "known before the outcome" back
-        out["target_relation"] = _relations(lf, schema, target, scope["total"])
+        out["target_relation"] = _relations(lf, schema, target, scope["total"], event)
     out["warnings"] += _shape_warnings(facts, roles, scope["total"])
-    task = store.manifest()["task"]
     for fact in facts:
         if task != "analysis" and (why := _unfit_target(fact, task)):
             fact["unfit_target"] = why
@@ -70,6 +71,8 @@ def _unfit_target(fact: dict, task: str) -> str | None:
         return f"{fact['unique']:,} different values. At most {MAX_CLASSES} outcomes can be predicted."
     if task in ("regression", "forecasting") and fact["kind"] != "number":
         return "It does not hold numbers."
+    if task == "survival" and fact["kind"] != "number":
+        return "It does not hold numbers. Choose the column with how long each row was watched."
     return None
 
 
@@ -256,13 +259,21 @@ def _explained(labels: pl.Series, goal: np.ndarray) -> float:
     return float(np.var(means["m"].to_numpy())) / whole if whole else 0.0
 
 
-def _relations(lf: pl.LazyFrame, schema: pl.Schema, target: str, total: int) -> list[dict]:
-    """How strongly each column goes with the target, on a 0 to 1 scale."""
-    names = [c for c in schema if c not in (ROW, target)]
-    df = _sampled(lf, [target, *names], total).drop_nulls(target)
+def _relations(
+    lf: pl.LazyFrame, schema: pl.Schema, target: str, total: int, event: str | None = None
+) -> list[dict]:
+    """How strongly each column goes with the target, on a 0 to 1 scale. With an `event`, the goal is whether it
+    happened sooner or later than usual, because a time that was cut short is not the real one."""
+    both = [target, event] if event in schema else [target]
+    names = [c for c in schema if c not in (ROW, *both)]
+    df = _sampled(lf, [*both, *names], total).drop_nulls(both)
     if df.height < 10:
         return []
     goal, out = _target_numbers(df[target]), []
+    if len(both) == 2 and core._is_numeric(df[target].dtype):
+        value = tables.event_values(df[event])[-1]
+        spec = {"task": "survival", "target": target, "event": {"column": event, "value": value}}
+        goal = core.learning_signal(core.real_values(df, spec))[:, None]
     for name in names:
         column = df[name]
         present = column.is_not_null().to_numpy()
@@ -284,28 +295,41 @@ def _relations(lf: pl.LazyFrame, schema: pl.Schema, target: str, total: int) -> 
     return sorted(out, key=lambda r: -r["strength"])
 
 
-def leakage_warnings(store, lf, schema, target, roles, total, scoring_table=None) -> list[dict]:
+def leakage_warnings(
+    store, lf, schema, target, roles, total, scoring_table=None, event: str | None = None
+) -> list[dict]:
     """Columns that may contain the answer, with the evidence. Nothing is removed automatically."""
-    names = [c for c in schema if c not in (ROW, target) and roles.get(c) != "ignore"]
-    df = _sampled(lf, [target, *names], total).drop_nulls(target)
+    both = [target, event] if event in schema else [target]
+    names = [c for c in schema if c not in (ROW, *both) and roles.get(c) != "ignore"]
+    df = _sampled(lf, [*both, *names], total).drop_nulls(both)
     if df.height < 30:
         return []
-    found = answer_warnings(df, target, names, roles)
+    found = _for_each(both, df, names, roles)
     if scoring_table:
         found += _scoring_differences(store, lf, schema, names, scoring_table)
     return found
 
 
-def suspects(df: pl.DataFrame, target: str, names: list[str]) -> list[dict]:
+def _for_each(targets: list[str], df: pl.DataFrame, names: list[str], roles: dict) -> list[dict]:
+    """Warnings about the answer. With a time and an event there are two answers, and a column gets one warning."""
+    found: dict[str, dict] = {}
+    for target in targets:
+        for one in answer_warnings(df, target, names, roles):
+            if len(targets) > 1:
+                one["evidence"] = f"Compared with {target}: {one['evidence'][0].lower()}{one['evidence'][1:]}"
+            if one["column"] not in found or (one["kind"], found[one["column"]]["kind"]) == ("answer", "id"):
+                found[one["column"]] = one
+    return list(found.values())
+
+
+def suspects(df: pl.DataFrame, targets: list[str], names: list[str]) -> list[dict]:
     """The inputs of a model that may give the answer away, with the evidence, from the rows it learns from."""
     if df.height > SAMPLE:
         df = df.gather_every(df.height // SAMPLE)
-    df = df.drop_nulls(target)
+    df = df.drop_nulls(targets)
     if df.height < 30:
         return []
-    found = {
-        w["column"]: w["evidence"] for w in answer_warnings(df, target, names, {}) if w["kind"] == "answer"
-    }
+    found = {w["column"]: w["evidence"] for w in _for_each(targets, df, names, {}) if w["kind"] == "answer"}
     return [{"column": c, "evidence": e} for c, e in found.items()]
 
 

@@ -46,6 +46,7 @@ def preview(
     spec = {
         "task": task,
         "target": split["target"],
+        "event": split.get("event"),
         "classes": split["classes"],
         "labels": split["labels"],
         "log_target": log_target,
@@ -53,10 +54,12 @@ def preview(
     }
     df = pl.read_parquet(
         tables.split_file(store, split["id"], "dev"),
-        columns=[ROW, FOLD, split["target"], *chosen],
+        columns=[ROW, FOLD, *core.answer_columns(spec), *chosen],
         glob=False,
     )
-    y = core.encode_target(df[split["target"]], spec)
+    y = core.real_values(df, spec)
+    if core.is_survival(spec):
+        y = core.learning_signal(y)
     options = {}
     if core.is_multiclass(spec):
         seen, y = np.unique(y, return_inverse=True)
@@ -77,10 +80,13 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
     """
     spec, state = fitted["spec"], fitted["prep"]
     simple = not core.is_multiclass(spec)
-    truth = core.encode_target(df[spec["target"]], {**spec, "log_target": False}) if simple else None
+    truth = core.real_values(df, {**spec, "log_target": False}) if simple else None
+    outcome = (spec["labels"] or spec["classes"])[1] if simple and spec["classes"] else None
+    if core.is_survival(spec):  # the share of rows for which it happened while they were watched
+        truth, outcome = truth[:, 1], f"{spec['event']['column']} = {spec['event']['value']}"
     out: dict = {
         "rows": df.height,
-        "outcome": (spec["labels"] or spec["classes"])[1] if simple and spec["classes"] else None,
+        "outcome": outcome,
         "columns": [],
         "numbers": [],
         "bins": [],
@@ -213,6 +219,8 @@ def _words_for(s: dict, spec: dict) -> str:
     if kind == "bins":
         return f"put in {len(s['edges']) + 1} groups"
     if kind == "target":
+        if core.is_survival(spec):
+            return "each label replaced by how much sooner it happens there"
         return "each label replaced by its average target"
     if kind == "words":
         return f"{len(s['words'])} words counted"
@@ -286,7 +294,7 @@ def _label_averages(column: pl.Series, s: dict, spec: dict, outcome: str | None)
     rows = np.bincount(core._label_codes(column, s["levels"]), minlength=len(values))
     names = [*s["levels"][:MAX_SHOWN], *([core.OTHER] if s["other"] else [])]
     places = [*range(2, len(s["levels"][:MAX_SHOWN]) + 2), *([0] if s["other"] else [])]
-    outcomes = s["outcomes"] or [outcome]
+    outcomes = s["outcomes"] or ["how much sooner than usual" if core.is_survival(spec) else outcome]
     return {
         "column": column.name,
         "count": len(s["levels"]),

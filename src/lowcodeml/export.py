@@ -45,12 +45,12 @@ if pipeline.sha256_file(train_file) != plan["train"]["sha256"]:
 
 # 2. Read every row, apply the chosen types and the table steps.
 rows = pipeline.scan(train_file, plan["train"]["dialect"])
-table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["target"], code)
+table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["target"], code, plan["event"])
 
 '''
 SPLIT_AGAIN = """\
 # 3. Recreate the split: the same rows are set aside for the test.
-folds = pipeline.assign_folds(table, spec["split"], spec["target"])
+folds = pipeline.assign_folds(table, spec["split"], plan["event"] or spec["target"])
 if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), folds) != expected["split_checksum"]:
     sys.exit("The split differs from the original run.")
 table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
@@ -255,6 +255,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
         "steps": split["steps"],
         # Without a split, rows with a missing target were used too.
         "target": split["target"] if run["split"] else None,
+        "event": split["event"]["column"] if split.get("event") else None,
         "train": {
             "file": train_name,
             "sha256": core.sha256_file(out / "data" / train_name),

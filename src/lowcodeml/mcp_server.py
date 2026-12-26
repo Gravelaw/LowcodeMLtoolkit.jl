@@ -213,7 +213,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "query": rows_view,
     "profile": lambda r: prune(r, "columns.*.histogram"),
     "split": lambda r: {
-        k: r[k] for k in ("id", "table", "target", "labels", "settings", "rows", "excluded", "warnings")
+        k: r[k]
+        for k in ("id", "table", "target", "event", "labels", "settings", "rows", "excluded", "warnings")
     },
     "preview_prep": lambda r: {k: r[k] for k in ("model", "rows", "columns", "matrix_columns", "notes")},
     "train": run_view,
@@ -547,9 +548,11 @@ def _projects_and_data(app: Server) -> None:
 
     @app.tool("Create a project")
     def create_project(
-        name: str, task: Literal["analysis", "classification", "regression", "forecasting"] = "analysis"
+        name: str,
+        task: Literal["analysis", "classification", "regression", "survival", "forecasting"] = "analysis",
     ) -> dict:
         """Start a project in the workspace. classification predicts a label, regression a number,
+        survival how long until something happens (for some rows it has not happened yet),
         forecasting the next periods of a number over time, and analysis only explores."""
         name = check_name(name, "project name")
         Store.create(workspace.folder / name, task)
@@ -568,7 +571,7 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Change what a project predicts", risky=True)
     def set_project_task(
         project: Project,
-        task: Literal["analysis", "classification", "regression", "forecasting"],
+        task: Literal["analysis", "classification", "regression", "survival", "forecasting"],
         answer: Annotated[Answered, Resolve(may_change_task)],
     ) -> dict:
         """Change the task of a project. A split has to be made again afterwards, so the user is asked first if
@@ -696,7 +699,7 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
         roles: Annotated[
-            dict[str, Literal["target", "id", "group", "time", "feature", "ignore"] | None] | None,
+            dict[str, Literal["target", "event", "id", "group", "time", "feature", "ignore"] | None] | None,
             Field(description="Column to role; null takes a role away. group: rows that belong together"),
         ] = None,
         accept_blanks: Annotated[
@@ -1185,7 +1188,11 @@ def _models(app: Server) -> None:
             float | None, Field(ge=0, lt=1, description="Share of rows; 0.2 if left out")
         ] = None,
         positive: Annotated[
-            str | None, Field(description="With two classes: the one to predict the chance of")
+            str | None,
+            Field(
+                description="With two classes: the one to predict the chance of. Survival: the value of the event "
+                "column that means it happened"
+            ),
         ] = None,
         seed: int | None = None,
         horizon: Annotated[int | None, Field(description="Forecasting: periods to forecast")] = None,
@@ -1370,6 +1377,15 @@ def _models(app: Server) -> None:
                 "on validation rows, for scores of yes and no such as f1, mcc or costs"
             ),
         ] = None,
+        at: Annotated[
+            float | None, Field(description="Survival: the time that chances are about, such as 365")
+        ] = None,
+        within: Annotated[
+            str | None,
+            Field(
+                description="Survival: compare rows only within the groups of this column (concordance_within)"
+            ),
+        ] = None,
         seed: int | None = None,
         label: str | None = None,
     ) -> dict:
@@ -1377,7 +1393,7 @@ def _models(app: Server) -> None:
         a simple model. Test rows are not touched."""
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
         more = {"log_target": log_target, "threshold": threshold, "seed": seed, "label": label}
-        more |= {"stop_weak": stop_weak, "search": search}
+        more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within}
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
     @app.tool("Show a run", reads=True)

@@ -67,7 +67,15 @@ def make_split(
         raise PipelineError("Choose the target column first: the column you want to predict.", "no_target")
     if task == "analysis":
         raise PipelineError(
-            "Set the project task to classification, regression or forecasting before splitting.", "no_task"
+            "Set the project task to classification, regression, survival or forecasting before splitting.",
+            "no_task",
+        )
+    event = by_role.get("event") if task == "survival" else None
+    if task == "survival" and not event:
+        raise PipelineError(
+            f"Choose the event column too: the one that says if it happened, or if the row was only watched until "
+            f"'{target}'. Give it the role 'event'.",
+            "no_event",
         )
     ahead = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps, "season": season}
     if task == "forecasting":
@@ -79,9 +87,9 @@ def make_split(
     elif strategy == "horizon" or any(v not in (None, "missing") for v in ahead.values()):
         raise PipelineError("Horizon, periods and gaps are settings of a forecasting project.", "usage")
 
-    default = "stratified" if task == "classification" else "random"
+    default = "stratified" if task in ("classification", "survival") else "random"
     natural = "group" if "group" in by_role else "time" if "time" in by_role else default
-    strategy = strategy or natural
+    chosen, strategy = strategy, strategy or natural
     warnings = []
     for role in ("group", "time"):
         if role in by_role and role != strategy and strategy != "horizon":
@@ -91,7 +99,7 @@ def make_split(
             )
         if strategy == role and role not in by_role:
             raise PipelineError(f"A {role} split needs a column with the role '{role}'.")
-    if strategy == "stratified" and task != "classification":
+    if strategy == "stratified" and default != "stratified":
         raise PipelineError("A stratified split needs a classification target.")
 
     warnings += tables.outdated_note(store, table)
@@ -101,17 +109,25 @@ def make_split(
         settings[strategy] = by_role[strategy]
     view = tables.view_path(store, table)
     # Only the columns that decide membership are read here; the rows are written out as a stream below.
-    deciding = {target, *(by_role[r] for r in ("group", "time") if r in by_role)}
+    deciding = {target, *filter(None, [event]), *(by_role[r] for r in ("group", "time") if r in by_role)}
     df = pl.read_parquet(view, columns=[ROW, *deciding], glob=False)
     before = df.height
-    used = df[target].is_not_null()
+    used = df[target].is_not_null() & (df[event].is_not_null() if event else True)
     df = df.filter(used)
     if before > df.height:
-        warnings.append(f"{before - df.height:,} rows without a target value are not used.")
+        what = f"'{target}' or '{event}'" if event else "a target value"
+        warnings.append(f"{before - df.height:,} rows without {what} are not used.")
     labels = _spelling(store, table, target) if df[target].dtype == pl.Boolean else None
     if labels and positive in labels.values():
         positive = next(k for k, v in labels.items() if v == positive)
     classes = _classes(df[target], positive) if task == "classification" else None
+    if event:
+        event, found = _event(df, target, event, positive)
+        warnings += found
+        if chosen is None and strategy == "stratified":  # too few of one kind to spread them over the folds
+            fewest = df[event["column"]].cast(pl.String).value_counts()["count"].min()
+            strategy = "stratified" if fewest * (1 - test_size) >= settings["folds"] + 1 else "random"
+            settings["strategy"] = strategy
     if task in ("regression", "forecasting") and not df[target].dtype.is_numeric():
         advice = " or use classification" if task == "regression" else ""
         raise PipelineError(f"The target '{target}' is not numeric. Change its type{advice}.")
@@ -128,12 +144,14 @@ def make_split(
         warnings += found
         folds_of_rows = forecasting.pf.assign_windows(df, settings)
     else:
-        folds_of_rows = core.assign_folds(df, settings, target)
+        folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target)
     if classes and len(classes) > 2:
         warnings += _missing_classes(df[target], classes, folds_of_rows, settings)
     checksum = core.folds_checksum(df[ROW].to_numpy(), folds_of_rows)
     entry = store.table_entry(table)
-    split_id = digest([checksum, view.name, entry["snapshot"], settings, target, classes])
+    split_id = digest(
+        [checksum, view.name, entry["snapshot"], settings, target, classes, *([event] if event else [])]
+    )
     counts = np.bincount(folds_of_rows + 1, minlength=2)
     record = {
         "id": split_id,
@@ -147,6 +165,7 @@ def make_split(
         "steps": entry["steps"],
         "code_sha256": _code_sha(store, entry["steps"]),
         "target": target,
+        "event": event,
         "classes": classes,
         "labels": [labels[c] for c in classes] if classes and labels else None,
         "settings": settings,
@@ -216,6 +235,50 @@ def _classes(column: pl.Series, positive: str | None) -> list[str]:
     return [v for v in values if v != chosen] + [chosen]
 
 
+def _event(df: pl.DataFrame, target: str, column: str, happened: str | None) -> tuple[dict, list[str]]:
+    """Which value of the event column means that it happened, checked against the times."""
+    if not df[target].dtype.is_numeric():
+        raise PipelineError(
+            f"'{target}' is not numeric. For survival, the target is how long each row was watched, such as a number "
+            "of days. With two dates, first make a column: days_between(start, end)."
+        )
+    if df.height and df[target].min() < 0:
+        rows = int((df[target] < 0).sum())
+        raise PipelineError(
+            f"'{target}' is below 0 in {rows:,} rows. A time that was watched cannot be negative. Leave these rows out "
+            "with a filter step."
+        )
+    values = tables.event_values(df[column])
+    if happened is not None and str(happened) not in values:
+        raise PipelineError(
+            f"'{happened}' is not a value of '{column}'. Values: {', '.join(values[:10])}.", "classes"
+        )
+    if happened is None and len(values) > 2:
+        shown = ", ".join(values[:10])
+        raise PipelineError(
+            f"'{column}' has {len(values)} different values ({shown}). Say which one means that it happened. The others "
+            "then count as not happened yet.",
+            "classes",
+        )
+    value = str(happened) if happened is not None else values[-1]
+    event, notes = {"column": column, "value": value, "others": [v for v in values if v != value]}, []
+    times = df.filter(core.happened(df[column], event) == 1)[target]
+    if times.n_unique() < 2:
+        raise PipelineError(
+            f"'{column}' is {value} in {len(times):,} rows, at {times.n_unique()} different times. A model needs more to "
+            "learn from. Is another value the one that means it happened?",
+            "classes",
+        )
+    if len(event["others"]) > 1:
+        notes.append(
+            f"Rows where '{column}' is {', '.join(event['others'][:10])} count as not happened yet at the end of their "
+            "time. If one of these makes it impossible, the chances come out too high."
+        )
+    if len(times) < 50:
+        notes.append(f"It happened in only {len(times)} rows. Scores will vary a lot from fold to fold.")
+    return event, notes
+
+
 def _missing_classes(column: pl.Series, classes: list[str], folds: np.ndarray, split: dict) -> list[str]:
     """Classes that some part of the split cannot learn, which group and time splits can cause."""
     codes = core.encode_target(column, {"classes": classes}).astype(int)
@@ -251,6 +314,7 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
     split["stale"] = entry is None or not (
         all(entry[k] == split[k] for k in ("snapshot", "steps"))
         and entry["roles"].get(split["target"]) == "target"
+        and (not split.get("event") or entry["roles"].get(split["event"]["column"]) == "event")
         and _code_sha(store, split["steps"]) == split["code_sha256"]
         and tables.table_types(store, split["table"]) == split["types"]
     )
@@ -290,17 +354,19 @@ def feature_choice(
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
     unusual = tables.left_out(store, split["table"], split["target"])
+    answers = [split["target"], *([split["event"]["column"]] if split.get("event") else [])]
     found = tables.found_columns(tables.table_meta(store, split["table"]))
     if features:
         unknown = [f for f in features if f not in columns]
         if unknown:
             raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
-        if split["target"] in features:
-            raise PipelineError("The target cannot also be a feature.", "target_leak")
+        if any(a in features for a in answers):
+            also = f" Nor can the event column '{answers[1]}'." if len(answers) > 1 else ""
+            raise PipelineError(f"The target cannot also be a feature.{also}", "target_leak")
         for f in features:
-            if split["target"] in found.get(f, []):
+            for answer in (a for a in answers if a in found.get(f, [])):
                 raise PipelineError(
-                    f"'{f}' was worked out with '{split['target']}' among its columns, so it already holds the "
+                    f"'{f}' was worked out with '{answer}' among its columns, so it already holds the "
                     "answer. Search again without the target, or leave this column out.",
                     "target_leak",
                 )
@@ -309,7 +375,7 @@ def feature_choice(
     chosen, notes = [], []
     for column in columns:
         role = roles.get(column)
-        if column == split["target"] or role in ("id", "ignore", "group", "time", "target"):
+        if column in answers or role in ("id", "ignore", "group", "time", "target", "event"):
             continue
         if role is None and split["types"].get(column) == "text":
             notes.append(
@@ -323,9 +389,9 @@ def feature_choice(
             }[why]
             notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
             continue
-        if split["target"] in found.get(column, []):
+        if known := [a for a in answers if a in found.get(column, [])]:
             notes.append(
-                f"'{column}' was left out: it was worked out with '{split['target']}' among its columns, so it "
+                f"'{column}' was left out: it was worked out with '{known[0]}' among its columns, so it "
                 "already holds the answer."
             )
             continue
@@ -404,7 +470,7 @@ def _check_scoring(store: Store, split: dict, df: pl.DataFrame, fitted: dict, co
 
 
 def scoring_plan(
-    steps: list[dict], needed: set[str], types: dict[str, str], target: str
+    steps: list[dict], needed: set[str], types: dict[str, str], *answers: str
 ) -> tuple[dict, list[dict]]:
     """Only the raw columns and table steps that new rows really need."""
     kept: list[dict] = []
@@ -414,7 +480,7 @@ def scoring_plan(
         if step["op"] in core.ROW_REMOVING:
             continue
         if reads is None:  # a python step may read anything that exists before it
-            needed |= {c for c in types if c != target}
+            needed |= {c for c in types if c not in answers}
             everything = True
         if everything:
             kept.append(step)
@@ -447,6 +513,8 @@ def train(
     label: str = "",
     stop_weak: bool | None = None,
     search: dict | bool | None = None,
+    at: float | None = None,
+    within: str | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Cross-validate one setting, every combination in `grid`, or the trials of a `search`, then refit the best on
@@ -466,6 +534,11 @@ def train(
     F1). `prep` holds preparation
     settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide. The grid can try them
     too, as in `{"C": [0.1, 1], "prep.groups": [0, 4]}`.
+
+    The last two are for survival projects. `at` is the time that chances are about: 365 for "has it happened within
+    365 days?". Left out, it is the time by which half of the events had happened. `within` names a column: the
+    concordance is then also worked out within each of its groups and averaged, and that is the score to choose by
+    unless `metric` says otherwise.
     """
     from . import insight  # it reads runs, so it imports this module
 
@@ -477,7 +550,14 @@ def train(
             "stale_split",
         )
     task = store.manifest()["task"]
-    metric = metric or DEFAULT_METRIC[task]
+    metric = metric or ("concordance_within" if within else DEFAULT_METRIC[task])
+    if task != "survival" and (at is not None or within is not None):
+        raise PipelineError("The settings `at` and `within` are for survival projects.", "usage")
+    if metric == "concordance_within" and not within:
+        raise PipelineError(
+            "concordance_within compares rows of the same group. Name the column with the groups: `within`.",
+            "usage",
+        )
     multiclass = core.is_multiclass(split)
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
         raise PipelineError("seed must be a whole number from 0 to 4,294,967,295.")
@@ -528,6 +608,10 @@ def train(
             )
     if threshold not in RULES and not (isinstance(threshold, int | float) and 0 < threshold < 1):
         raise PipelineError('threshold must be between 0 and 1, "best" or "best_f1".')
+    if task == "survival" and threshold != 0.5:
+        raise PipelineError(
+            "The answer is a risk and a curve over time, not yes or no. Leave the threshold out."
+        )
     if multiclass and threshold != 0.5:
         raise PipelineError(
             "A threshold only works with two classes. With more, the most likely class is the answer."
@@ -555,8 +639,13 @@ def train(
         )
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")
+    event = split.get("event")
     inputs, steps = scoring_plan(
-        split["steps"], {*chosen, *filter(None, [id_column])}, split["types"], target
+        split["steps"],
+        {*chosen, *filter(None, [id_column])},
+        split["types"],
+        target,
+        *([event["column"]] if event else []),
     )
     spec = {
         "task": task,
@@ -571,13 +660,21 @@ def train(
         "prep": prep,
         "model": kinds[0],
         "log_target": log_target,
-        "threshold": None if multiclass else threshold if isinstance(threshold, int | float) else 0.5,
+        "threshold": None
+        if multiclass or event
+        else threshold
+        if isinstance(threshold, int | float)
+        else 0.5,
         "metric": metric,
         "metrics": mine,
         "split": split["settings"],
         "seed": seed,
         "threads": threads,
     }
+    rows = tables.split_file(store, split["id"], "dev")
+    if event:
+        spec |= {"event": event, "within": within}
+        spec["times"] = _moments(rows, spec, at)
     rule = threshold if threshold in RULES else None
     if rule == "best" and not core.uses_threshold(metric, spec):
         raise PipelineError(
@@ -590,10 +687,9 @@ def train(
     score_code = scores.code_bytes(store, spec)
     progress("Loading rows", None)
     # Models that split their training rows again also need the column that puts rows in order of time.
-    again = (plan and plan.stack) or any(core.checks_itself(name) for name in kinds)
+    again = event or (plan and plan.stack) or any(core.checks_itself(name) for name in kinds)
     moment = [split["settings"]["time"]] if "time" in split["settings"] and again else []
-    wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *moment, *chosen])
-    rows = tables.split_file(store, split["id"], "dev")
+    wanted = dict.fromkeys([ROW, FOLD, *core.answer_columns(spec), *_group_column(split), *moment, *chosen])
     df = pl.read_parquet(rows, columns=list(wanted), glob=False)
     if task == "regression":
         scores.check_target(metric, df[target].to_numpy())
@@ -730,7 +826,9 @@ def train(
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
                 "preparation": preparation,
-                "suspects": [] if model == "baseline" else suspects(df, target, chosen),
+                "suspects": []
+                if model == "baseline"
+                else suspects(df, [target, *([event["column"]] if event else [])], chosen),
                 "left_out": unticked,
                 "curves": _curves(best["actual"][used], best["oof"][used], spec, own),
                 "rows": df.height,
@@ -746,6 +844,38 @@ def train(
             },
         )
     return trained(store, "model trained")
+
+
+def _moments(rows: Path, spec: dict, at: float | None) -> list[float]:
+    """The time that chances are about, then twenty moments spread over the time that was watched."""
+    columns = core.answer_columns(spec)
+    if spec["within"]:
+        schema = pl.read_parquet_schema(rows)
+        if spec["within"] not in schema or spec["within"] in (ROW, FOLD):
+            raise PipelineError(f"No column named '{spec['within']}'.", "column_missing")
+        if spec["within"] in (spec["target"], spec["event"]["column"]):
+            raise PipelineError("The groups cannot be the time or the event itself. Choose another column.")
+    df = pl.read_parquet(rows, columns=columns, glob=False)
+    if spec["within"] and (count := df[spec["within"]].n_unique()) > min(MAX_CLASSES, df.height // 4):
+        raise PipelineError(
+            f"'{spec['within']}' has {count:,} different values, which leaves too few rows in each group to compare."
+        )
+    real = core.real_values(df, spec)
+    times = real[real[:, 1] == 1, 0]
+    first, last = float(np.quantile(times, 0.1)), float(np.quantile(real[:, 0], 0.9))
+    if not first < last:
+        first, last = float(times.min()), float(real[:, 0].max())
+    if at is None:
+        at = float(np.median(times))
+        near = float(f"{at:.2g}")  # 540 is easier to talk about than 537
+        at = near if times.min() < near < real[:, 0].max() else at
+    elif isinstance(at, bool) or not isinstance(at, int | float) or not times.min() <= at < real[:, 0].max():
+        raise PipelineError(
+            f"`at` must be a time from {times.min():g}, when it first happened, to below {real[:, 0].max():g}, the "
+            f"longest that any row was watched. Nothing is known about later times.",
+            "usage",
+        )
+    return [float(at), *np.linspace(first, last, 20).tolist()]
 
 
 def trained(store: Store, event: str) -> dict:
@@ -779,7 +909,7 @@ class _Judge:
             self.df, spec, on_fold, self.learned[folds.prep_key(spec)], members.add, results, self.own
         )
         # A time split never validates its first block.
-        used = ~np.isnan(oof[:, 0] if core.is_multiclass(spec) else oof)
+        used = ~np.isnan(oof[:, 0] if oof.ndim == 2 else oof)
         if self.pick:
             spec = {**spec, "threshold": self.pick(actual[used], oof[used])}
             found = _rescore(self.df, spec, actual, oof, self.own)
@@ -806,11 +936,11 @@ class _Judge:
         self.learned[folds.prep_key(spec)][0] = found["prep"]
         if self.truth is None:
             valid = core.fold_masks(self.df[core.FOLD].to_numpy(), spec["split"])[0][1]
-            target = self.df[spec["target"]].filter(pl.Series(valid))
-            self.truth = core.encode_target(target, {**spec, "log_target": False})
+            self.truth = core.real_values(self.df, {**spec, "log_target": False}, valid)
         said = found["answers"]
         at = self.pick(self.truth, said) if self.pick else spec["threshold"]
-        value = core.score_metrics(self.truth, said, spec["task"], at, only=self.metric, own=self.own)
+        asked = {"only": self.metric, "own": self.own, "times": spec.get("times")}
+        value = core.score_metrics(self.truth, said, spec["task"], at, **asked)
         return value.get(self.metric)
 
     def loss(self, score: float) -> float:
@@ -1146,6 +1276,10 @@ def _oof_table(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray
     followed by one probability per class."""
     keep = pl.Series(used)
     out = df.select(ROW, FOLD).filter(keep)
+    if core.is_survival(spec):  # `scores.from_oof` reads it
+        real = {n: actual[used, i] for i, n in enumerate(("actual", "happened", "within"))}
+        chances = {f"chance_{i}": oof[used, i + 1] for i in range(len(spec["times"]))}
+        return out.with_columns(**real, predicted=oof[used, 0], **chances)
     if not core.is_multiclass(spec):
         return out.with_columns(actual=actual[used], predicted=oof[used])
     names = core.probability_columns(spec)
@@ -1158,7 +1292,8 @@ def _oof_table(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray
 
 def _rescore(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray, own: dict) -> list[dict]:
     masks = core.fold_masks(df[FOLD].to_numpy(), spec["split"])
-    return [core.score_metrics(actual[v], oof[v], spec["task"], spec["threshold"], own=own) for _, v in masks]
+    asked = {"own": own, "times": spec.get("times")}
+    return [core.score_metrics(actual[v], oof[v], spec["task"], spec["threshold"], **asked) for _, v in masks]
 
 
 def _baseline_scores(df: pl.DataFrame, spec: dict, pick: Callable | None, own: dict) -> list[dict]:
@@ -1220,6 +1355,11 @@ _SHORT = {
     "mcc": "MCC",
     "r2": "R²",
     "bias": "bias",
+    "concordance_uno": "Uno's concordance",
+    "concordance_within": "the concordance within groups",
+    "auc_by_time": "the AUC by the chosen time",
+    "brier_by_time": "the Brier score by the chosen time",
+    "brier_integrated": "the Brier score over time",
 }
 
 
@@ -1282,7 +1422,8 @@ def suspect_words(store: Store, run: dict) -> str | None:
 def _no_better(metric: str, spec: dict, summary: dict) -> str:
     """By which score a model loses against the average. A model can lose because its chances are too bold and still
     put the rows in a useful order: then other settings help, and the inputs are not the problem."""
-    text = f"By {score_words(metric, spec)}, this model is not better than always predicting the average."
+    same = "giving every row the same curve" if core.is_survival(spec) else "always predicting the average"
+    text = f"By {score_words(metric, spec)}, this model is not better than {same}."
     order = summary.get("roc_auc")
     if metric not in ("log_loss", "brier") or not order or order["mean"] - 2 * (order["sd"] or 0) <= 0.5:
         return text
@@ -1390,8 +1531,68 @@ def _level_curve(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> dict 
     }
 
 
+def _steps(time: np.ndarray, event: np.ndarray, most: int = 200) -> dict:
+    """A survival curve to draw: the share for which it had not happened yet, from each moment on."""
+    moments, share = core.watched_share(time, event)
+    if len(moments) > most:
+        keep = np.unique(np.linspace(0, len(moments) - 1, most).astype(int))
+        moments, share = moments[keep], share[keep]
+    half = np.flatnonzero(share <= 0.5)
+    return {
+        "rows": len(time),
+        "events": int(event.sum()),
+        "times": [0.0, *moments.tolist()],
+        "share": [1.0, *share.tolist()],
+        "until": float(time.max()),
+        "median": float(moments[half[0]]) if len(half) else None,
+    }
+
+
+def _share_at(steps: dict, at: float) -> float:
+    return steps["share"][int(np.searchsorted(steps["times"], at, side="right")) - 1]
+
+
+def _survival_curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> dict:
+    """What happened beside what was said, for rows in order of their risk and for each moment."""
+    time, event, times = actual[:, 0], actual[:, 1], np.array(spec["times"])
+    order, events = np.argsort(predicted[:, 0], kind="stable"), int(event.sum())
+    alike = np.ptp(predicted[:, 0]) == 0
+    count = 1 if alike else 4 if events >= 80 else 3 if events >= 45 else 2
+    groups = []
+    for rows in np.array_split(order, count):
+        said = predicted[rows][:, 2:].mean(axis=0)
+        groups.append({**_steps(time[rows], event[rows]), "said": said.tolist()})
+    by = 1 - predicted[:, 1]
+    parts = 1 if alike else int(np.clip(events // 15, 2, 10))
+    checks = []
+    for rows in np.array_split(np.argsort(by, kind="stable"), parts):
+        if time[rows].max() < times[0]:  # nobody in this part was watched for that long
+            continue
+        real = 1 - _share_at(_steps(time[rows], event[rows], 10**9), times[0])
+        checks.append((float(by[rows].mean()), real, len(rows)))
+    whole = _steps(time, event, 10**9)
+    plain = np.array([_share_at(whole, t) for t in times])
+    same = np.column_stack([np.zeros(len(time)), np.tile(plain, (len(time), 1))])
+    simple = {s["time"]: s["brier"] for s in core.scores_over_time(actual, same, spec["times"])}
+    over = core.scores_over_time(actual, predicted, spec["times"])
+    return {
+        "groups": groups,
+        "times": times[1:].tolist(),
+        "at": float(times[0]),
+        "calibration": dict(
+            zip(("predicted", "observed", "rows"), map(list, zip(*checks, strict=True)), strict=True)
+        )
+        if checks
+        else None,
+        "over_time": [{**s, "simple": simple.get(s["time"])} for s in over],
+        "everyone": _steps(time, event),
+    }
+
+
 def _curves(actual: np.ndarray, predicted: np.ndarray, spec: dict, own: dict) -> dict:
     """Small, plot-ready summaries of the out-of-fold predictions."""
+    if core.is_survival(spec):
+        return _survival_curves(actual, predicted, spec)
     if core.is_multiclass(spec):
         return _class_curves(actual, predicted, spec["classes"])
     if spec["task"] == "regression":
@@ -1451,9 +1652,8 @@ def explain(
 
     def cost(predicted: np.ndarray, metric: str) -> float | None:
         """The score as something where less is better."""
-        value = core.score_metrics(truth, predicted, spec["task"], threshold, only=metric, own=own).get(
-            metric
-        )
+        asked = {"only": metric, "own": own, "times": spec.get("times")}
+        value = core.score_metrics(truth, predicted, spec["task"], threshold, **asked).get(metric)
         return None if value is None else core.loss(metric, value, spec)
 
     reference = cost(answers.usual, metric)
@@ -1639,11 +1839,7 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     if values.dtype.is_float() or (values.dtype.is_numeric() and values.n_unique() > limit):
         values, order = _fifths(values)
     spec = run["spec"]
-    if core.is_multiclass(spec):
-        actual = core.encode_target(oof["actual"], spec)
-        predicted = oof.select(core.probability_columns(spec)).to_numpy()
-    else:
-        actual, predicted = oof["actual"].to_numpy(), oof["predicted"].to_numpy()
+    actual, predicted = scores.from_oof(oof, spec)
     # The user's own Python only runs in a job, not while a page waits for an answer.
     shown = {n: m for n, m in (spec.get("metrics") or {}).items() if m["kind"] != "python"}
     own = scores.scorers(store, {**spec, "metrics": shown})
@@ -1657,7 +1853,8 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     if order:  # five ranges of a number are read from low to high
         groups = groups.sort(pl.col("value").replace_strict(order, default=len(order), return_dtype=pl.Int64))
     for value, at, rows in groups.head(limit).iter_rows():
-        found = core.score_metrics(actual[at], predicted[at], run["task"], spec["threshold"], own=own)
+        asked = {"own": own, "times": spec.get("times")}
+        found = core.score_metrics(actual[at], predicted[at], run["task"], spec["threshold"], **asked)
         out.append({"value": "(missing)" if value is None else str(value), "rows": rows, **found})
     return {"column": column, "metric": metric, "groups": out, "total_groups": groups.height}
 
@@ -1693,9 +1890,9 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     else:
         test = pl.read_parquet(tables.split_file(store, run["split"], "test"), glob=False)
         predicted, _ = core.predict_pipeline(fitted, test)
-        actual = core.encode_target(test[spec["target"]], {**spec, "log_target": False})
-        rows = test.height
-        result = core.score_metrics(actual, predicted, spec["task"], spec["threshold"], own=own)
+        actual = core.real_values(test, {**spec, "log_target": False})
+        rows, asked = test.height, {"own": own, "times": spec.get("times")}
+        result = core.score_metrics(actual, predicted, spec["task"], spec["threshold"], **asked)
     entry |= {
         "rows": rows,
         "scores": result,

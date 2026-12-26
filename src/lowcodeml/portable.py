@@ -1929,7 +1929,10 @@ MODELS: dict[str, dict] = {
         "also": {
             "regression": _GOAL,
             "classification": _FAIR,
-            "survival": {"learning_rate": 0.02, "num_leaves": 8},  # rows that were not watched to the end say less
+            "survival": {
+                "learning_rate": 0.02,
+                "num_leaves": 8,
+            },  # rows that were not watched to the end say less
         },
         "choices": {"objective": OBJECTIVES, "class_weight": CLASS_WEIGHTS},
     },
@@ -2085,7 +2088,10 @@ def _check_stack(task: str, params: dict) -> dict:
                 f"A stack has no setting '{key}'. Write the model in front, such as {names[0]}.setting, and "
                 f"use only models in the stack: {', '.join(names)}."
             )
-        if setting in MODELS[member].get("also", {}).get(task, {}) and setting not in MODELS[member]["params"]:
+        if (
+            setting in MODELS[member].get("also", {}).get(task, {})
+            and setting not in MODELS[member]["params"]
+        ):
             raise PipelineError(
                 f"'{key}' does not work in a stack: the shares only add up right when every model aims for the "
                 "plain average or the real chances. Train that model on its own."
@@ -3111,6 +3117,13 @@ def is_survival(spec: dict) -> bool:
     return spec["task"] == "survival"
 
 
+def answer_columns(spec: dict) -> list[str]:
+    """The columns that hold the real answer: the target, and for survival also the event and the groups."""
+    if not is_survival(spec):
+        return [spec["target"]]
+    return list(dict.fromkeys(filter(None, [spec["target"], spec["event"]["column"], spec.get("within")])))
+
+
 def happened(column: pl.Series, event: dict) -> np.ndarray:
     """1 where the column says that it happened, 0 for every other value."""
     return (column.cast(pl.String) == event["value"]).cast(pl.Float64).to_numpy()
@@ -3219,7 +3232,13 @@ def _fit_cox(params: dict, x: np.ndarray, real: np.ndarray) -> dict:
             "Some weights grew without end: a column tells almost alone who comes first. Use an alpha above 0."
         )
     start = float(-center @ weights)
-    return {"kind": "linear", "link": "identity", "coef": weights.tolist(), "intercept": start, "notes": notes}
+    return {
+        "kind": "linear",
+        "link": "identity",
+        "coef": weights.tolist(),
+        "intercept": start,
+        "notes": notes,
+    }
 
 
 def _checked_risk(name: str, x: np.ndarray, real: np.ndarray, learn: Any, inner: Any) -> np.ndarray:
@@ -3321,7 +3340,11 @@ def concordance(
     """Of all pairs in which it is known who came first, the share where that row also had the higher risk. Equal risks
     count half (Harrell). `weight` counts each row that it happened to. None: there is no such pair."""
     order = np.lexsort((event, -time))  # the longest first; at the same time, those still being watched
-    t, e, codes = time[order], event[order] == 1, np.unique(risk[order], return_inverse=True)[1].astype(np.int64)
+    t, e, codes = (
+        time[order],
+        event[order] == 1,
+        np.unique(risk[order], return_inverse=True)[1].astype(np.int64),
+    )
     first = np.searchsorted(-t, -t, side="left")  # start of the rows with the same time
     waiting = np.append(0, np.cumsum(~e))
     end = np.searchsorted(-t, -t, side="right")
@@ -3390,7 +3413,9 @@ def _score_times(actual: np.ndarray, predicted: np.ndarray, times: list[float], 
     return {name: value for name, value in out.items() if value is not None}
 
 
-def chances_at(fitted: dict, df: pl.DataFrame, times: list[float], mask: np.ndarray | None = None) -> np.ndarray:
+def chances_at(
+    fitted: dict, df: pl.DataFrame, times: list[float], mask: np.ndarray | None = None
+) -> np.ndarray:
     """The chance that it has not happened yet at each of these times, one row per row."""
     return _answer(fitted, {**fitted["spec"], "times": list(times)}, df, mask)[0][:, 1:]
 
@@ -3458,7 +3483,9 @@ def decode(values: np.ndarray, spec: dict) -> np.ndarray:
 def inner_folds(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int) -> list:
     """Split the training rows again, in the way of the main split: groups stay whole, time goes forward."""
     split = {"strategy": "random", **spec.get("split", {}), "test_size": 0, "seed": spec["seed"]}
-    alike = spec["event"]["column"] if is_survival(spec) else spec["target"]  # what a stratified split keeps even
+    alike = (
+        spec["event"]["column"] if is_survival(spec) else spec["target"]
+    )  # what a stratified split keeps even
     wanted = {alike, *(split[r] for r in ("group", "time") if r in split)}
     rows = df.select(sorted(wanted))
     rows = rows if mask is None else rows.filter(pl.Series(mask))
@@ -3528,7 +3555,16 @@ def _fit_part(
 
         def learn(some: np.ndarray, truth: np.ndarray) -> dict:
             return fit_model(
-                *(spec["model"], "survival", spec["params"], some, truth, state, spec["seed"], spec["threads"])
+                *(
+                    spec["model"],
+                    "survival",
+                    spec["params"],
+                    some,
+                    truth,
+                    state,
+                    spec["seed"],
+                    spec["threads"],
+                )
             )
 
         model = learn(x, real)

@@ -349,7 +349,14 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
     folder = store.path / "runs" / run["id"]
     oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
     many = core.is_multiclass(spec)
-    if many:  # the further the chance of the real class is from 1, the larger the error
+    if core.is_survival(
+        spec
+    ):  # the chance by the chosen time; rows that were lost before it cannot be judged
+        at, by = spec["times"][0], 1 - pl.col("chance_0")
+        early = (pl.col("actual") <= at) & (pl.col("happened") == 1)
+        oof = oof.filter(early | (pl.col("actual") > at)).with_columns(predicted=by)
+        gap = pl.when(early).then(1 - by).otherwise(by)
+    elif many:  # the further the chance of the real class is from 1, the larger the error
         columns = zip(spec["classes"], core.probability_columns(spec), strict=True)
         chance = pl.coalesce(pl.when(pl.col("actual") == c).then(pl.col(name)) for c, name in columns)
         gap = 1 - chance
@@ -358,7 +365,7 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
     # The names start with two underscores, because the target or the id can be called "gap" or "predicted".
     worst = oof.select(ROW, gap.alias("__gap"), pl.col("predicted").alias("__predicted"))
     worst = worst.sort(["__gap", ROW], descending=[True, False]).head(limit)
-    columns = [ROW, spec["target"], *([spec["id"]] if spec["id"] else [])]
+    columns = list(dict.fromkeys([ROW, *core.answer_columns(spec), *([spec["id"]] if spec["id"] else [])]))
     joined = worst.collect().join(_dev(store, run).select(columns).collect(), on=ROW, how="left")
     joined = joined.sort(["__gap", ROW], descending=[True, False])
     ids = tables.json_rows(joined.select(spec["id"])) if spec["id"] else [{}] * joined.height
@@ -388,7 +395,8 @@ def partial_dependence(
 ) -> dict:
     """The average prediction when every row gets the same value in `column` and keeps its other values.
 
-    With three or more classes, `outcome` names the class whose chance is followed.
+    With three or more classes, `outcome` names the class whose chance is followed. For survival it is the chance
+    that it has happened by the time that the run is about.
     """
     run, scorer = _open(store, run_id)
     fitted, spec = scorer.fitted, scorer.spec
@@ -406,6 +414,8 @@ def partial_dependence(
 
     def predict(frame: pl.DataFrame) -> np.ndarray:
         answers = core.predict_pipeline(fitted, frame)[0]
+        if core.is_survival(spec):
+            return 1 - answers[:, 1]
         return answers[:, at] if many else answers
 
     sample = _sample(store, run, rows)
@@ -435,6 +445,7 @@ def partial_dependence(
         "column": column,
         "kind": kind,
         "outcome": _outcome(spec, outcome),
+        "by": spec["times"][0] if core.is_survival(spec) else None,
         "points": line,
         "missing": average(None) if sample[column].null_count() else None,
         "average": float(usual.mean()),
@@ -583,8 +594,8 @@ def _class_at(fitted: dict, outcome: str | None) -> int:
 
 @dataclass
 class Explained:
-    """SHAP values on the scale the model adds up on: log-odds, scores per class, the target or its logarithm, or for
-    a random forest with two classes the chance itself.
+    """SHAP values on the scale the model adds up on: log-odds, scores per class, the target or its logarithm, the
+    logarithm of the risk for survival, or for a random forest with two classes the chance itself.
 
     `pushes` has a row per case, a line per class the model learned (one line without classes), and a value
     per input column. `start` has one value per class.
@@ -609,7 +620,10 @@ def _explain(scorer: Scorer, frame: pl.DataFrame, center: dict) -> Explained:
     ]
     start = parts[0][0, :, -1] if len(x) else np.zeros(classes)
     pushes = np.concatenate([_by_feature(fitted, p[:, :, :-1]) for p in parts])
-    expected = predicted[:, fitted["model"]["seen"]] if core.is_multiclass(spec) else predicted[:, None]
+    if core.is_survival(spec):
+        expected = _risk(predicted)[:, None]
+    else:
+        expected = predicted[:, fitted["model"]["seen"]] if core.is_multiclass(spec) else predicted[:, None]
     if not np.allclose(_answers(fitted, start + pushes.sum(axis=2)), expected, rtol=1e-3, atol=1e-6):
         raise PipelineError(
             "The parts do not add up to the prediction. The model file is damaged.", "integrity"
@@ -646,6 +660,8 @@ def _affordable(fitted: dict, rows: int) -> int:
 def _totals(fitted: dict, predicted: np.ndarray) -> np.ndarray:
     """From predictions to the scale on which the parts add up: rows by classes. The reverse of `_answers`."""
     spec = fitted["spec"]
+    if core.is_survival(spec):
+        return predicted[:, :1]
     if core.is_multiclass(spec):
         scores = np.log(np.clip(predicted[:, fitted["model"]["seen"]], 1e-12, None))
         return scores - scores.mean(axis=1, keepdims=True)
@@ -758,6 +774,9 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         else:
             raw = booster.predict(core.xgb_matrix(model, x), pred_contribs=True)
         out = np.asarray(raw, dtype=np.float64).reshape(len(x), -1, x.shape[1] + 1)
+        if "curve" in model:
+            out[:, :, -1] -= model["curve"]["center"]
+            out *= model["curve"]["slope"]
     return out - out.mean(axis=1, keepdims=True) if out.shape[1] > 1 else out
 
 
@@ -807,7 +826,12 @@ def _story(scorer: Scorer, frame: pl.DataFrame, why: Explained, i: int, outcome:
         for name, push in zip(spec["features"], pushes, strict=True)
     ]
     parts.sort(key=lambda p: -abs(p["contribution"]))
+    curve = {}
+    if core.is_survival(spec):
+        times, share = spec["times"], why.predicted[i, 1:].tolist()
+        curve = {"curve": {"at": times[0], "chance": 1 - share[0], "times": times[1:], "share": share[1:]}}
     return {
+        **curve,
         "outcome": _outcome(spec, outcome),
         "scale": _scale(scorer.fitted),
         "start": start,
@@ -818,8 +842,15 @@ def _story(scorer: Scorer, frame: pl.DataFrame, why: Explained, i: int, outcome:
     }
 
 
+def _risk(predicted: np.ndarray) -> np.ndarray:
+    """For survival: how many times as fast it happens as for the average row."""
+    return np.exp(np.minimum(predicted[:, 0], 700))
+
+
 def _chances(fitted: dict, why: Explained, at: int) -> np.ndarray:
     """The predictions of the explained class, or simply the predictions."""
+    if core.is_survival(fitted["spec"]):
+        return _risk(why.predicted)
     return why.predicted[:, fitted["model"]["seen"][at]] if why.predicted.ndim > 1 else why.predicted
 
 
@@ -842,6 +873,8 @@ def _answers(fitted: dict, totals: np.ndarray) -> np.ndarray:
         return shares / shares.sum(axis=-1, keepdims=True)
     if spec["classes"]:
         return 1 / (1 + np.exp(-totals))
+    if _scale(fitted) == "risk":
+        return np.exp(np.minimum(totals, 700))
     return np.exp(totals) if core.adds_on_log(fitted) else core.decode(totals, spec)
 
 
@@ -851,6 +884,8 @@ def _scale(fitted: dict) -> str:
         if fitted["model"]["kind"] == "random_forest" and not core.is_multiclass(spec):
             return "chance"
         return "score" if core.is_multiclass(spec) else "log-odds"
+    if core.is_survival(spec):
+        return "risk"
     return "log" if spec["log_target"] or core.adds_on_log(fitted) else "target"
 
 
@@ -860,6 +895,9 @@ def _names(spec: dict) -> list[str]:
 
 def _actual(rows: pl.DataFrame, spec: dict) -> str | float:
     """The real outcome of the first row, spelled as in the file."""
+    if core.is_survival(spec):
+        time, happened = core.real_values(rows[:1], {**spec, "within": None})[0, :2]
+        return f"{'after' if happened else 'not yet at'} {time:.12g}"
     value = rows[spec["target"]].cast(pl.String if spec["classes"] else pl.Float64)[0]
     return _names(spec)[spec["classes"].index(value)] if spec["classes"] else value
 
@@ -871,4 +909,6 @@ def _held_out(store: Store, run: dict, row: int, outcome: str | None) -> float |
     many = core.is_multiclass(spec)
     column = core.probability_columns(spec)[spec["classes"].index(outcome)] if many else "predicted"
     found = oof.filter(pl.col(ROW) == row).select(column).collect()
+    if core.is_survival(spec) and found.height:
+        return float(np.exp(min(found.item(), 700)))
     return found.item() if found.height else None

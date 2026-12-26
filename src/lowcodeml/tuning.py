@@ -55,6 +55,7 @@ SPACES: dict[str, dict[str, Any]] = {
         "alpha": (1e-6, 0.1, "log"),
         "learning_rate": (0.0001, 0.01, "log"),
     },
+    "cox": {"alpha": (0.01, 10_000.0, "log")},
     "lightgbm": {
         **_BOOSTED,
         "num_leaves": (4, 256, "log"),
@@ -66,6 +67,7 @@ SPACES: dict[str, dict[str, Any]] = {
 AUTO = {
     "regression": ["ridge", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "classification": ["logistic", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
+    "survival": ["cox", "lightgbm", "xgboost"],
     "forecasting": ["last_value", "ets", "ridge", "lightgbm", "xgboost"],
 }
 AUTO_ROWS = {
