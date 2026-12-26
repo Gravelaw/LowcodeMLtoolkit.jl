@@ -209,6 +209,9 @@ def keep_result(
     if name in known and "inputs" not in tables.table_meta(store, name)["source"]:
         raise PipelineError(f"'{name}' was imported from a file. Choose another name.", "exists")
 
+    if defaults is None:
+        defaults = {"types": {}, "roles": {}}
+
     def fetch(work: Path) -> tuple[Path, dict]:
         result, notes, _, names = _run(store, sql, work)
         if name in names:
@@ -224,6 +227,8 @@ def keep_result(
             meta["source"]["without"] = without
         kept = pl.scan_parquet(result, glob=False).collect_schema().names()
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
+        if came_from is None:
+            defaults["codes"] = _codes(store, names, result, kept)
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if made_up := _guessed(store, names, kept, came_from or {}):
@@ -289,11 +294,23 @@ def _percent_notes(
     return list(out.values())
 
 
-def _no_new_values(before: Path, after: Path, column: str) -> bool:
+def _codes(store: Store, names: list[str], result: Path, kept: list[str]) -> dict[str, dict]:
+    """The names for codes of columns that came through unchanged. Two tables that name a column differently say
+    nothing about it."""
+    out: dict[str, dict] = {}
+    for table in names:
+        for column, entry in store.table_entry(table).get("codes", {}).items():
+            if column in kept and _no_new_values(tables.scoped_file(store, table)[0], result, column, False):
+                out[column] = entry if out.get(column, entry) == entry else {}
+    return {c: e for c, e in out.items() if e}
+
+
+def _no_new_values(before: Path, after: Path, column: str, numbers: bool = True) -> bool:
     was, now = (pl.scan_parquet(p, glob=False) for p in (before, after))
-    if column not in was.collect_schema() or not now.collect_schema()[column].is_numeric():
+    if column not in was.collect_schema() or (numbers and not now.collect_schema()[column].is_numeric()):
         return False
-    was, now = (f.select(pl.col(column).cast(pl.Float64)).drop_nulls().unique() for f in (was, now))
+    kind = pl.Float64 if now.collect_schema()[column].is_numeric() else pl.String
+    was, now = (f.select(pl.col(column).cast(kind)).drop_nulls().unique() for f in (was, now))
     return now.join(was, on=column, how="anti").select(pl.len()).collect(engine="streaming").item() == 0
 
 

@@ -477,9 +477,14 @@ def _name_table(
         for kept in ("prep", "known_before"):
             if old.get(kept):
                 entry[kept] = old[kept]
+        # The types from before may have changed, so names stay only with columns that are still there.
+        if names := {c: n for c, n in old.get("codes", {}).items() if c in meta["types"]}:
+            entry["codes"] = names
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
+        if names := {c: n for c, n in defaults.get("codes", {}).items() if c in meta["types"]}:
+            entry["codes"] = names
     manifest["tables"][name] = entry
     if before and before["snapshot"] != snapshot:
         unlock(manifest, name)  # a split belongs to the exact data it was made from
@@ -1954,6 +1959,7 @@ def save_copy(
     # Labels stay labels, also when they are written as numbers. The file knows all other types.
     labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in columns}
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
+    defaults["codes"] = entry.get("codes", {})
     made = add_table(store, name, fetch, options={}, defaults=defaults, progress=progress)
     if entry.get("prep"):
         store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))

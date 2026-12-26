@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import clean, explore, links, samples
+from . import clean, codes, explore, links, samples
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -165,6 +165,8 @@ def strongest(
     read = list(dict.fromkeys([*names, *goal, *([person] if person else []), *([moment] if moment else [])]))
     out |= {"person": person, "in_order": moment}
     some = samples.some_rows(store, table, read, most)
+    words = [c for c, e in codes.codes_of(store, table).items() if e["kind"] == "labels" and c in some.columns]
+    some = some.with_columns(pl.col(words).cast(pl.String))  # somebody said that these numbers have no order
     whole, df, per = _side_by_side(some, names, person, moment)
     if whole is None:
         out["notes"].append(f"Too few different values of {person} to look for links.")
@@ -608,12 +610,12 @@ def _plain(value: Any) -> Any:
 def _about_target(store: Store, table: str, facts: dict[str, dict], understand: str | None) -> list[dict]:
     """The column of interest by itself: a rare yes, or a long tail."""
     fact, out = facts.get(understand or ""), []
-    if not fact:
+    if not fact or (fact["kind"] == "number" and codes.is_label(store, table, understand)):
         return out
     if fact["kind"] == "category" and 2 <= fact["unique"] <= links.OUTCOMES and fact["count"]:
         least = min(fact["top"], key=lambda t: t["count"]) if fact.get("top") else None
         if least and least["count"] / fact["count"] < RARE:
-            text = f"Only {_plural(least['count'], 'row')} of {fact['count']:,} have {understand} = {least['value']}."
+            text = f"Only {_plural(least['count'], 'row')} of {fact['count']:,} have {understand} = {codes.say(codes.codes_of(store, table), understand, [least['value']])[0]}."
             out.append(
                 _finding(
                     "rare",
@@ -796,6 +798,7 @@ def _key(store: Store, table: str, understand: str | None) -> str:
         str(path.relative_to(store.path)),
         entry["roles"],
         entry.get("known_before"),
+        entry.get("codes"),
         _task(store),
         understand,
         _split(store, table),
@@ -846,13 +849,14 @@ def overview(
     schema, by_name = lf.collect_schema(), {f["name"]: f for f in facts["columns"]}
     progress("Looking for links between columns")
     found = strongest(store, table, facts["columns"], understand)
-    findings = _about_target(store, table, by_name, understand or target) + _together(lf, schema, found)
+    findings = _about_target(store, table, by_name, understand or target) + _together(_said(store, table, lf), found)
     progress("Looking for faults")
     suggested = clean.suggest(store, table)
     findings += _wrong(suggested, facts["columns"], scope["total"])
     findings += _over_time(store, table, understand, schema)
     findings += _blank(suggested)
     usable, _ = _comparable(store, table, facts["columns"], set())
+    usable = [c for c in usable if not codes.is_label(store, table, c)]
     findings += _shape(lf, facts["columns"], usable)
     findings = _in_turn(findings)
     _hand_over(store, table, findings, target)
@@ -876,15 +880,21 @@ def first_look(store: Store, table: str, understand: str | None = None) -> dict 
     some = samples.some_rows(store, table, names, FIRST)
     facts = [{"name": c, "type": types.get(c, "derived"), **describe(some[c])} for c in names]
     found = strongest(store, table, facts, understand, FIRST)
-    findings = _in_turn(_together(some.lazy(), schema, found))
+    findings = _in_turn(_together(_said(store, table, some.lazy()), found))
     _hand_over(store, table, findings, _target(store, table)[0])
     more = {"columns": facts, "maybe_codes": [], "questions": [], "first": some.height}
     return _shown(store, _put_together(store, table, understand, scope, found, findings) | _plain(more))
 
 
-def _together(lf: pl.LazyFrame, schema: pl.Schema, found: dict) -> list[dict]:
+def _said(store: Store, table: str, lf: pl.LazyFrame) -> pl.LazyFrame:
+    """The rows with the names of codes, for the sentences."""
+    known = codes.codes_of(store, table)
+    return codes.named(lf, known, list(known), in_order=True)
+
+
+def _together(lf: pl.LazyFrame, found: dict) -> list[dict]:
     """The findings about links: with the column to understand, between others, and families that say the same."""
-    families = found.get("families", [])
+    schema, families = lf.collect_schema(), found.get("families", [])
     apart = [k for k in found["links"] if not any(set(k["columns"]) <= set(f) for f in families)]
     out = [_link_finding(lf, schema, k, found, 2) for k in found.get("with", [])[:4]]
     out += [_link_finding(lf, schema, k, found, 3) for k in apart[:4]]

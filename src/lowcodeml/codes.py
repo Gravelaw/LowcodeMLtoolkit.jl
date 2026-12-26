@@ -37,6 +37,11 @@ def codes_of(store: Store, table: str) -> dict[str, dict]:
     return store.table_entry(table).get("codes", {})
 
 
+def is_label(store: Store, table: str, column: str) -> bool:
+    """Whether somebody said that the numbers of this column are codes and not amounts."""
+    return codes_of(store, table).get(column, {"kind": "amounts"})["kind"] != "amounts"
+
+
 def name_of(entry: dict, code: Any) -> str:
     """The name of one code, or the code itself when it has none."""
     return entry["names"].get(_text(code), _text(code))
