@@ -3648,6 +3648,28 @@ def test_outcomes_are_joined_in_the_target_dialog(page, workbench, tmp_path):
     assert not problems, problems
 
 
+def test_columns_that_say_the_same_are_left_out_with_a_tick(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "ward", task="classification")
+    ward(800).with_columns(cents=pl.col("luck") * 100).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target", id="id")
+    p.split("t")
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/ward/model'")
+    form = page.locator("#main form").first
+    form.get_by_text("Preparation", exact=True).click()
+    share = form.get_by_label(re.compile("Say the same from"))
+    expect(share).to_be_hidden()
+    form.get_by_label("Of columns that say the same, keep one").check()
+    expect(share).to_have_value("0.98")
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/copies-form.png", full_page=True)
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("cents almost the same as luck").first).to_be_visible()
+    assert p.runs()[-1]["spec"]["prep"]["copies"] == "drop"
+
+
 def test_cells_with_several_answers_and_dates_are_asked_about(page, workbench, tmp_path):
     problems = []
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)

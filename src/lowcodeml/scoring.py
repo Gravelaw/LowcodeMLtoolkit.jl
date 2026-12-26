@@ -160,7 +160,7 @@ class Scorer:
         return tables.json_rows(result), notes + more
 
     def read_records(self, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
-        return records_to_frame(rows, self.spec["inputs"], self._truth_words)
+        return records_to_frame(rows, core.read_inputs(self.spec), self._truth_words)
 
     @cached_property
     def _truth_words(self) -> dict[str, dict[bool, str]]:
@@ -430,7 +430,7 @@ def score_file(
         if recorder:
             both = result if output == "both" else scorer.table(frame, "both")[0]
             rows, weight = (
-                core.cast_table(lf, scorer.spec["inputs"]).collect(),
+                core.cast_table(lf, core.read_inputs(scorer.spec)).collect(),
                 core.weights_of(lf, scorer.spec),
             )
             live = rows if weight is None else rows.with_columns(weight), both

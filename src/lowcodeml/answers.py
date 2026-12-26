@@ -101,6 +101,16 @@ class _Part:
         return places, entries, sorted(needed)
 
 
+def columns_read(fitted: dict) -> set[str]:
+    """Every column that a fitted model looks at, by its preparation."""
+    found: set[str] = set()
+    for part in core.members_of(fitted) or [fitted]:
+        entries = [s for s in part.get("prep") or [] if s["kind"] not in ("dropped", "empty")]
+        numbers = {s["name"]: s for s in entries if s["kind"] == "number"}
+        found |= set().union(*(_reads(s, numbers) for s in entries))
+    return found
+
+
 def _inputs(entry: dict) -> set[str]:
     return set(entry["of"]) if "of" in entry else {entry["name"]}
 

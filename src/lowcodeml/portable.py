@@ -247,6 +247,19 @@ def require_columns(schema: pl.Schema, types: dict[str, str]) -> None:
         )
 
 
+def read_inputs(spec: dict) -> dict[str, str]:
+    """The columns that new rows must have. Those left out because another one says the same are not among them."""
+    return {c: kind for c, kind in spec["inputs"].items() if c not in spec.get("unread", ())}
+
+
+def with_unread(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
+    """The other columns, blank in any case, so that they cannot matter."""
+    if not (unread := spec.get("unread")):
+        return lf
+    lf = lf.with_columns(pl.lit(None, pl.String).alias(c) for c in unread)
+    return lf.with_columns(cast_expr(c, spec["inputs"][c], pl.String()) for c in unread)
+
+
 def cast_table(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
     schema = lf.collect_schema()
     require_columns(schema, types)
@@ -891,6 +904,8 @@ MORE_PREP = {
     "separator": "",  # what stands between several answers in one cell; empty: found in the training rows
     "fewest": 2,  # an answer gets a column when at least this many training rows have it
     "max_answers": 50,  # and it is among the most common ones
+    "copies": "keep",  # keep | drop: of columns that say the same, such as a country and its code, keep one
+    "alike": 0.98,  # columns say the same from this correlation on, or when so many rows agree
 }
 # What "do it for me" means. Every part decides per column, from the training rows.
 AUTO_PREP = {
@@ -913,6 +928,7 @@ PREP_CHOICES = {
     # auto_answers: as auto, and answers when many cells clearly hold several of them
     "text": ("auto", "words", "labels", "answers", "auto_answers"),
     "dates": ("number", "parts"),
+    "copies": ("keep", "drop"),
 }
 PREP_LIMITS = {
     "max_categories": (1, 10_000),
@@ -930,7 +946,7 @@ COLUMN_PREP = (
     "bins",
     "categories",
     "text",
-    *MORE_PREP,
+    *(name for name in MORE_PREP if name not in ("copies", "alike")),
 )
 SEPARATORS = (";", "|", "\n", ",")  # the first that fits is taken
 SEVERAL = (
@@ -951,6 +967,7 @@ TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes an
 MANY_LABELS = 20
 SMOOTHING = 10  # a label needs this many rows before its own average counts as much as the overall one
 SEEN_ROWS = 200_000  # values that tell whether 32 bits are enough; LightGBM makes its steps from as many
+MANY_COLUMNS = 300  # columns with labels that are compared with each other, at most
 LEARN_ROWS = 20_000  # rows used to choose columns, products and components
 FILL_ROWS = 5_000  # rows from which one column learns to be estimated from the others
 FILL_FROM = 10  # and the most columns it is estimated from
@@ -987,6 +1004,8 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
             elif name == "pca":
                 right = number and (0 <= value < 1 or (whole and value <= 100))
                 words = "a share below 1, such as 0.9, or a number of components up to 100"
+            elif name == "alike":
+                right, words = number and 0.8 <= value <= 1, "a share from 0.8 to 1"
             elif name == "columns":
                 right, words = isinstance(value, dict), "settings per column"
             elif name == "separator":
@@ -1640,7 +1659,12 @@ def fit_prep(
     for s in state:  # a blank in a new row is a guess when the model has never met one
         told = s["how"] is not None if s["kind"] == "number" else s.get("missing", False)
         s["had_blanks"] = bool(told or (s["kind"] != "number" and rows_of(s["name"]).null_count()))
-    if prep["select"] == "all" and not any(prep[k] for k in ("interactions", "pca", "groups", "unusual")):
+    same = prep.get("copies") == "drop"
+    if (
+        prep["select"] == "all"
+        and not same
+        and not any(prep[k] for k in ("interactions", "pca", "groups", "unusual"))
+    ):
         return state
     # The rest looks at several columns at once. A sample of the training rows is enough for that.
     from threadpoolctl import threadpool_limits
@@ -1662,7 +1686,11 @@ def fit_prep(
 
     with threadpool_limits(1):
         if choose != "all":
-            _drop_copies(sample, state)
+            _drop_constants(sample, state)
+        if choose != "all" or same:
+            _drop_copies(sample, state, prep.get("alike", MORE_PREP["alike"]), same)
+        if choose == "all":  # a column that a block of a drawn network names is kept in any case
+            _give_back(state, before, {"columns": (needed or {}).get("columns", ())})
         if choose not in ("all", "auto"):
             compete(set())
         numbers = [s for s in state if s["kind"] == "number"]
@@ -1847,31 +1875,85 @@ def _drop(s: dict, why: str) -> None:
     s.update({"name": name, "kind": "dropped", "why": why, **score})
 
 
-def _drop_copies(sample: pl.DataFrame, state: list[dict]) -> None:
-    """Drop columns with one value, and numbers that say almost the same as an earlier number."""
-    numbers = []
+def _drop_constants(sample: pl.DataFrame, state: list[dict]) -> None:
     for s in state:
-        if s["kind"] in ("empty", "words", "answers"):
-            continue
-        column = sample[s["name"]]
-        if column.n_unique() < 2:
+        if s["kind"] not in ("empty", "words", "answers") and sample[s["name"]].n_unique() < 2:
             _drop(s, "every value is the same")
-        elif s["kind"] in ("number", "bins"):
+
+
+def _drop_copies(sample: pl.DataFrame, state: list[dict], limit: float, asked: bool) -> None:
+    """Drop numbers that say almost the same as an earlier number. When it was `asked` for, also columns with labels
+    that say the same in other words, and of two columns the one with fewer blanks stays."""
+    numbers = []
+    turns = sorted(state, key=lambda s: sample[s["name"]].null_count()) if asked else state
+    for s in turns:
+        column = sample[s["name"]]
+        if s["kind"] in ("number", "bins") and column.n_unique() > 1 and column.null_count() < column.len():
             values = np.array(_as_float(column), dtype=np.float64)
             missing = column.is_null().to_numpy()
             values[missing] = values[~missing].mean()
             numbers.append((s, values))
+    if asked:
+        _drop_same_labels(sample, [s for s in turns if s["kind"] in ("codes", "onehot", "target")], limit)
     if len(numbers) < 2:
         return
     with np.errstate(all="ignore"):
         alike = np.abs(np.nan_to_num(np.corrcoef(np.array([v for _, v in numbers]))))
     kept: list[int] = []
     for i, (s, _) in enumerate(numbers):
-        twin = next((j for j in kept if alike[i, j] > 0.98), None)
+        twin = next((j for j in kept if alike[i, j] > limit or alike[i, j] == limit == 1), None)
         if twin is None:
             kept.append(i)
         else:
-            _drop(s, f"almost the same as {numbers[twin][0]['name']} (correlation {alike[i, twin]:.3f})")
+            name = numbers[twin][0]["name"]
+            _drop(s, f"almost the same as {name} (correlation {alike[i, twin]:.3f})")
+            s |= {"twin": name, "alike": float(alike[i, twin])} if asked else {}
+
+
+def _drop_same_labels(sample: pl.DataFrame, labels: list[dict], limit: float) -> None:
+    """Of columns with labels that can be translated into each other, such as a country and its code, keep the first."""
+    kept: list[tuple[str, np.ndarray, float]] = []
+    few = 1000  # rows for a first look: with fewer rows two columns look more alike, never less
+    for s in labels[:MANY_COLUMNS]:
+        column = sample[s["name"]].cast(pl.String)
+        codes = column.rank("dense").fill_null(0).to_numpy().astype(np.int64)
+        known = np.bincount(codes)[1:]
+        if not len(known) or len(known) > known.sum() / 2:
+            continue  # nearly every row has its own label, so any two such columns would seem alike
+        most, blank = known.max() / len(codes), column.null_count() / len(codes)
+        for name, other, usual in kept:
+            if abs(most - usual) > 1 - limit + blank:  # the most common label has no partner of its size
+                continue
+            if len(codes) > 2 * few and _same_labels(codes[:few], other[:few], limit - 0.05) is None:
+                continue
+            if share := _same_labels(codes, other, limit):
+                said = "100%" if share == 1 else f"{min(share, 0.9999):.1%}"
+                _drop(s, f"says the same as {name} in {said} of the rows")
+                s |= {"twin": name, "alike": share}
+                break
+        else:
+            kept.append((s["name"], codes, most))
+
+
+def _same_labels(a: np.ndarray, b: np.ndarray, limit: float) -> float | None:
+    """The share of rows that are right when each label of one column is translated into its most common partner in the
+    other, in the direction that is worse. None when the columns do not say the same. Code 0 is a blank."""
+    both = (a > 0) & (b > 0)
+    if both.sum() < max(len(a) / 2, 2) or both.sum() < limit * (a > 0).sum():
+        return None  # `b` stays, so it has to know what `a` knows
+    a, b = a[both], b[both]
+    pairs, rows = np.unique(a * (b.max() + 1) + b, return_counts=True)
+    first, second = np.divmod(pairs, b.max() + 1)
+    share = 1.0
+    for one, other in ((first, b), (second, a)):
+        best = np.zeros(one.max() + 1, dtype=np.int64)
+        np.maximum.at(best, one, rows)
+        right, common = int(best.sum()), int(np.bincount(other).max())
+        # Two columns that are nearly always the same word agree by chance. The other rows have to agree too.
+        if right < limit * len(a) or right - common < 0.8 * (len(a) - common) or common == len(a):
+            return None
+        share = min(share, right / len(a))
+    return share
 
 
 def _select(
@@ -6169,6 +6251,7 @@ def prepare_for_scoring(
     lf: pl.LazyFrame, spec: dict, code: Path | None = None, from_rows: bool = True
 ) -> pl.DataFrame:
     """Typed rows after the table steps. `from_rows` is explained at `apply_steps`."""
+    lf = with_unread(lf, spec)
     schema, inputs = lf.collect_schema(), spec["inputs"]
     require_columns(schema, inputs)
     # One pass gives the typed rows and how many values there were. A second look is only needed for the message.

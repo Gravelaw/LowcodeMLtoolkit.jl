@@ -332,6 +332,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `text` | `auto`, `words`, `labels` | counts words (TF-IDF); `auto` for columns that hold sentences |
 | `interactions` | 0 to 50 | adds up to this many products of two numbers, if they add something |
 | `select` | `all`, `auto`, a number | drops constants, near copies and columns that do no better than a shuffled copy; or keeps the best few |
+| `copies`, `alike` | `keep`, `drop`; 0.8 to 1 | of columns that say the same, such as a country and its code, `drop` keeps the one with fewer blanks. They say the same when, in 98% of the rows, each label of one goes with one label of the other, in both directions; for numbers it is the correlation. The target is not looked at |
 | `groups` | 0, or 2 to 50 | puts similar rows together and tells the model which group a row is in |
 | `unusual` | yes or no | tells the model how unusual the whole row is compared with the training rows |
 | `pca` | a share or a number | mixes the numbers into fewer components |

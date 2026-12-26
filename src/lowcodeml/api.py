@@ -359,7 +359,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 | {"settings": _settings(run), "left_out": run.get("left_out", [])}
                 | {
                     "suspects": training.open_suspects(store, run),
-                    "inputs": list(run["spec"].get("inputs", {})),
+                    "inputs": list(core.read_inputs(run["spec"])) if "inputs" in run["spec"] else [],
                 }
                 | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}

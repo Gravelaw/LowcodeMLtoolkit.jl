@@ -72,7 +72,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             told = core.row_weights(oof, {"weight": "weight" if scorer.spec.get("weight") else None})
             if not scorer.forecasts:
                 write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
-        raw = raw_inputs(store, split or run, scorer.spec["inputs"], rows)
+        raw = raw_inputs(store, split or run, core.read_inputs(scorer.spec), rows)
         write_json(work / "golden.json", _golden(scorer, raw, dev))
         baseline = make_baseline(raw.drop(ROW), answers, weight, told)
         if dev is not None and not scorer.forecasts:
@@ -94,7 +94,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "run": run["id"],
             "label": run["label"],
             "task": run["task"],
-            "inputs": scorer.spec["inputs"],
+            "inputs": core.read_inputs(scorer.spec),
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
@@ -873,7 +873,7 @@ def drift(
     """
     if scorer.forecasts:
         return forecasting.accuracy_check(scorer, baseline, lf)
-    raw = core.cast_table(lf, scorer.spec["inputs"]).collect()
+    raw = core.cast_table(lf, core.read_inputs(scorer.spec)).collect()
     if raw.height < min_rows:
         return {
             "status": "too few rows",
@@ -885,10 +885,11 @@ def drift(
     much = None if weight is None else weight.to_numpy()
     columns = [
         _compare_shape(c, baseline["columns"][c], raw[c], warn, alert, much)
-        for c in scorer.spec["inputs"]
+        for c in core.read_inputs(scorer.spec)
         if c != ids
     ]
-    frame = core.apply_steps(raw, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
+    whole = core.with_unread(raw.lazy(), scorer.spec).collect()
+    frame = core.apply_steps(whole, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
     answers = _answers(scorer, frame)
     # Usual predictions are known twice: from the models of the folds, for rows they had not seen, and from the
     # final model, for the rows it learned from. Each alone gives false alarms: the final model steps at other

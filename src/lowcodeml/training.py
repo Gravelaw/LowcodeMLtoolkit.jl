@@ -35,7 +35,7 @@ from . import (
 )
 from . import data as tables
 from . import portable as core
-from .answers import Answers
+from .answers import Answers, columns_read
 from .data import MAX_CLASSES
 from .features import describe as features_used
 from .folds import PeakMemory
@@ -1065,6 +1065,8 @@ def train(
         explanation = explain(df, best["last"], best["actual"], metric, threshold=spec["threshold"], own=own)
         progress("Refitting on all development rows", None)
         fitted = core.fit_pipeline(df, spec)
+        if unread := _not_read(split, spec, fitted):
+            spec["unread"] = unread  # the fitted model holds the same settings
         parts = core.members_of(fitted)
         preparation = (
             None
@@ -1087,6 +1089,7 @@ def train(
         notes.append(said)
     if said := target_words(spec, fitted["model"].get("target")):
         notes.append(said)
+    notes += _about_copies(spec, fitted)
     made_up = _made_up(df, spec) if smote and model != "baseline" else None
     if made_up:
         notes.append(_made_up_words(made_up))
@@ -1255,6 +1258,37 @@ def _made_up_words(found: dict) -> str:
     ]
     said = "; ".join(parts[:3]) + (f"; and {len(parts) - 3} more outcomes" if len(parts) > 3 else "")
     return f"The first fold learned from {said or 'real rows only'}. Validation and test: real rows only."
+
+
+def _not_read(split: dict, spec: dict, fitted: dict) -> list[str]:
+    """Raw columns that new rows do without, because another column says the same."""
+    twins = {
+        s["name"] for p in core.members_of(fitted) or [fitted] for s in p.get("prep") or [] if "twin" in s
+    }
+    if not (twins := twins - columns_read(fitted)):
+        return []
+    answers = [spec["target"], *([split["event"]["column"]] if split.get("event") else [])]
+    wanted = {*(c for c in spec["features"] if c not in twins), *filter(None, [spec["id"]])}
+    needed, _ = scoring_plan(split["steps"], wanted, split["types"], *answers)
+    return [c for c in spec["inputs"] if c not in needed]
+
+
+def _about_copies(spec: dict, fitted: dict) -> list[str]:
+    """Which columns were left out because another one says the same."""
+    if spec["prep"].get("copies") != "drop":
+        return []
+    entries = {s["name"]: s for part in core.members_of(fitted) or [fitted] for s in part.get("prep") or []}
+    twins = [f"{name} {s['why']}" for name, s in entries.items() if "twin" in s]
+    said = "; ".join(twins[:5]) + (f"; and {len(twins) - 5} more" if len(twins) > 5 else "")
+    notes = [
+        f"Left out, because another column says the same: {said}. New rows do not need them."
+        if twins
+        else "No two columns say the same, so none was left out."
+    ]
+    labels = sum(s["kind"] in ("codes", "onehot", "target") or "twin" in s for s in entries.values())
+    if labels > core.MANY_COLUMNS:
+        notes.append(f"Only the first {core.MANY_COLUMNS} columns with labels were compared with each other.")
+    return notes
 
 
 def _about_weights(spec: dict, weight: np.ndarray | None, rows: int, plain: dict) -> dict:

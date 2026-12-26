@@ -29,12 +29,17 @@ export function prepForm(info, old, columns, preview) {
   const boxes = {
     numeric_missing: choice(NUMBER_FILLS, "numeric_missing"), label_missing: choice(LABEL_FILLS, "label_missing"), missing_flag: checkbox(prep.missing_flag), scale: choice(SCALE, "scale"), max_categories: input(prep.max_categories, { type: "number", min: 1 }),
     outliers: choice(OUTLIERS, "outliers"), transform: choice(TRANSFORM, "transform"), bins: choice(BINS, "bins"), categories: choice(CATEGORIES, "categories"), text: choice(TEXT, "text"), max_words: input(prep.max_words, { type: "number", min: 1 }), dates: choice(DATES, "dates"),
-    interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"), groups: choice(GROUPS, "groups"), unusual: checkbox(prep.unusual),
+    interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"), groups: choice(GROUPS, "groups"), unusual: checkbox(prep.unusual), copies: checkbox(prep.copies === "drop"),
+    alike: input(prep.alike, { type: "number", min: 0.8, max: 1, step: 0.01 }),
   };
+  const howAlike = field("Say the same from this share of rows on", boxes.alike, "0.98: at most 2 of 100 rows differ. For numbers it is the correlation."), more = () => (howAlike.hidden = !boxes.copies.checked);
+  boxes.copies.addEventListener("change", more);
+  more();
   const set = (values) => {
-    for (const [key, value] of Object.entries(values)) if (boxes[key]) boxes[key].type === "checkbox" ? (boxes[key].checked = value) : (boxes[key].value = String(value));
+    for (const [key, value] of Object.entries(values)) if (boxes[key]) boxes[key].type === "checkbox" ? (boxes[key].checked = value === true || value === "drop") : (boxes[key].value = String(value));
+    more();
   };
-  const read = () => ({ ...Object.fromEntries(Object.entries(boxes).map(([key, box]) => [key, box.type === "checkbox" ? box.checked : plain(box.value)])), columns: own });
+  const read = () => ({ ...Object.fromEntries(Object.entries(boxes).map(([key, box]) => [key, key === "copies" ? (box.checked ? "drop" : "keep") : box.type === "checkbox" ? box.checked : plain(box.value)])), columns: own });
   const rows = h("div", { class: "form" }), hint = h("div", { class: "form" });
   /** How the cells of one column are split. An empty field leaves it to the app. */
   const splitting = (settings) => [["separator", "What stands between the answers", "Found by itself when empty.", ""], ["max_answers", "Answers kept", "The most common ones.", 50], ["fewest", "Rows an answer needs", "", 2]].map(([key, label, help, usual]) => {
@@ -69,7 +74,7 @@ export function prepForm(info, old, columns, preview) {
     field("Extreme numbers", boxes.outliers), field("Pull in long tails", boxes.transform, "Helps linear models, SVMs and neural networks. Trees do not need it."), field("Scale numbers by", boxes.scale, "With robust, a few extreme values do not change the unit. To tame them, set limits above. Lowest to highest gives 0 to 1. Trees ignore this."), field("Put numbers in groups", boxes.bins),
     field("Labels", boxes.categories, "The average is taken over other rows, so a row never sees its own answer."), field("Labels kept per column", boxes.max_categories, "Rarer labels are grouped together."),
     field("Text", boxes.text), field("Dates", boxes.dates, "With only one long number, a model cannot tell morning from evening. The month is used when the rows cover a year."), field("Words kept per column", boxes.max_words),
-    field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), field("Mix numbers into components (PCA)", boxes.pca),
+    field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), tick("Of columns that say the same, keep one", boxes.copies), h("small", null, "Such as a country and its code. Together they share one effect, so each looks unimportant. The one with fewer blanks stays."), howAlike, field("Mix numbers into components (PCA)", boxes.pca),
     field("Tell the model which group of similar rows a row is in", boxes.groups, "The groups are learned from the training rows of each fold, without the target."), tick("Tell the model how unusual each row is", boxes.unusual),
     single,
     preview && [button("Show what this does", preview), h("small", null, "Learned from the training folds only.")]);

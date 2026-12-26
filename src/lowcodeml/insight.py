@@ -546,7 +546,7 @@ def _many(
         names = list(dict.fromkeys([*run["spec"]["features"], *filter(None, [run["spec"]["id"]])]))
         return _sample(store, run, rows or run["rows"], names), run["rows"]
     lf = tables.source_scan(store, table)
-    core.require_columns(lf.collect_schema(), scorer.spec["inputs"])
+    core.require_columns(lf.collect_schema(), core.read_inputs(scorer.spec))
     total = lf.select(pl.len()).collect().item()
     if rows and total > rows:
         chosen = np.random.default_rng(run["spec"]["seed"]).choice(total, rows, replace=False)
@@ -569,7 +569,7 @@ def _find_own(store: Store, run: dict, id: str | int | None, row: int | None) ->
 def _find_other(store: Store, scorer: Scorer, table: str, id: str | int | None, row: int | None):
     spec, lf = scorer.spec, tables.source_scan(store, table)
     schema = lf.collect_schema()
-    core.require_columns(schema, spec["inputs"])
+    core.require_columns(schema, core.read_inputs(spec))
     key = spec["id"]
     if id is None:
         return _single(_frame_of(scorer, lf, pl.col(ROW) == row - 1), id, row, f" in '{table}'")

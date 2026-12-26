@@ -175,7 +175,7 @@ class Recorder:
             lines.append(self._answers(day, stamp, result, keys, rows))
         if items and not self.scorer.forecasts:  # dates and values of a history always move on
             raw = pl.concat(
-                [core.cast_table(i[1].lazy(), self.scorer.spec["inputs"]).collect() for i in items]
+                [core.cast_table(i[1].lazy(), core.read_inputs(self.scorer.spec)).collect() for i in items]
             )
             weight = None
             if any(core.WEIGHT in i[1].columns for i in items):
