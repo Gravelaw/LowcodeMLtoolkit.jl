@@ -43,7 +43,7 @@ KINDS = {
     "outlines": "c.outlines(t, {edges: many, groups: ['--c1', '--c2', '--c3'].map((tone, k) => ({name: `g${k}`, tone,"
     " rows: 100, counts: many.slice(1).map((i) => (i * (k + 1)) % 9)}))}, 'income')",
     "boxPlot": "c.boxPlot(t, names.slice(0, 4).map((name, i) => ({name, rows: 9 + i, min: i, q1: 2 + i, median: 3 + i,"
-    " q3: 5 + i, max: 14 + i, low: i, high: 8 + i, beyond: 1, few: i === 3, all_points: i > 1, points: [[1 + i, false],"
+    " q3: 5 + i, max: 14 + i, low: i, high: 8 + i, beyond: 1, few: i === 3, all_points: i > 1, steps: [], points: [[1 + i, false],"
     " [14 + i, true]]})), 'income', {by: 'city'})",
     "grouped": "c.grouped(t, names.slice(0, 4).map((name, i) => ({name, values: [i, null, 5 - 2 * i], rows: [i, 0, 3],"
     " total: 3})), ['--c1', '--c2', '--c3'].map((tone, k) => ({name: `s${k}`, tone})), {by: 'city', measure: 'sales'})",
@@ -53,6 +53,13 @@ KINDS = {
     " ['--c1', '--c2', '--c-rest'].map((tone, k) => ({name: `s${k}`, tone})), {by: 'city', measure: 'rows', form: 'share'})",
     "densityGrid": "c.densityGrid(t, {x_edges: many.slice(0, 21), y_edges: many.slice(0, 11), cells: many.map((i) =>"
     " [(i * 7) % 20, (i * 3) % 10, i + 1]), most: 80}, {x: 'across', y: 'up'})",
+    "manySteps": "c.boxPlot(t, names.slice(0, 3).map((name, i) => ({name, rows: 900, min: i, q1: 6 + i, median: 7 + i,"
+    " q3: 8 + i, max: 20 + i, low: 2 + i, high: 12 + i, beyond: 1, few: false, all_points: false, points: [[20 + i, true]],"
+    " steps: [[6 + i, 8 + i], [4 + i, 10 + i], [2 + i, 12 + i]]})), 'income', {by: 'city'})",
+    "lineWithRange": "c.line(t, many.slice(0, 20).map((i) => ({label: `2024-${i + 1}`, value: i === 7 ? null : i % 5,"
+    " low: i === 7 || i > 17 ? null : (i % 5) - 1, high: i === 7 || i > 17 ? null : (i % 5) + 1})), {x: 'month', y: 'average'})",
+    "hexagons": "c.densityGrid(t, {x_edges: [-0.5, 10.5], y_edges: [-1, 7], field: [1, 2], most: 80, cells: many.map((i) =>"
+    " { const j = Math.floor(i / 11); return [(i % 11) + (j % 2) / 2, j, i + 1]; }).filter(([a]) => a <= 10)}, {x: 'across', y: 'up'})",
     "swarm": "c.swarm(t, ['age', 'city'].map((label) => ({label, points: many.map((i) => ({x: Math.sin(i),"
     " tone: i % 2 ? '--c1' : '--c2', tip: `${label} ${i}`}))})), 'push')",
 }

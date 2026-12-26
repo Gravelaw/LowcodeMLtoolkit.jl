@@ -241,7 +241,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
     "boxes": lambda r: prune(r, "groups.*.points"),
     "grouped_bars": lambda r: prune(r, "rows", "columns"),
-    "compare_groups": lambda r: prune(r, "quantile_plot"),
+    "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
     "survival_curves": lambda r: prune(
         r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
@@ -941,6 +941,21 @@ def _questions(app: Server) -> None:
         """How the values of a number are spread: classes of a histogram, or quartiles and unusual values per group."""
         return app.act(project, kind, table=table, column=column, by=by, where=where)
 
+    @app.tool("Show averages with ranges", reads=True)
+    def averages(
+        project: Project,
+        table: Table,
+        value: Annotated[str, Field(description="Column with numbers, or yes/no for a share")],
+        by: Annotated[str, Field(description="Column with groups, or a date with a period: signup:month")],
+        shows: Annotated[
+            Literal["range", "spread"],
+            Field(description="range: how sure the average is (95%). spread: one standard deviation"),
+        ] = "range",
+        where: Where = None,
+    ) -> dict:
+        """The average of a number per group or period, with its 95% range or the spread of the rows."""
+        return app.act(project, "averages", table=table, value=value, by=by, shows=shows, where=where)
+
     @app.tool("Compare two labels", reads=True)
     def grouped_bars(
         project: Project,
@@ -996,6 +1011,13 @@ def _questions(app: Server) -> None:
             str | None, Field(description="Column that links two measurements of one case")
         ] = None,
         method: Annotated[Literal["mean", "rank"], Field(description="rank suits skewed numbers")] = "mean",
+        permutation: Annotated[
+            bool, Field(description="With rank: shuffle the groups, fairer below 10 rows per group")
+        ] = False,
+        one_row: Annotated[
+            Literal["first", "last", "average"] | None,
+            Field(description="With rank: what stands for a person with several rows, if asked for"),
+        ] = None,
         smallest_effect: Annotated[
             float | None, Field(description="Smallest difference that would matter, in units of value")
         ] = None,
@@ -1003,7 +1025,14 @@ def _questions(app: Server) -> None:
         family: Family = "",
     ) -> dict:
         """Test if a number differs between groups, with effect size, interval and checks. It is logged."""
-        options = {"groups": groups, "pair": pair, "method": method, "smallest_effect": smallest_effect}
+        options = {
+            "groups": groups,
+            "pair": pair,
+            "method": method,
+            "permutation": permutation,
+            "one_row": one_row,
+            "smallest_effect": smallest_effect,
+        }
         return app.act(
             project,
             "compare_groups",
