@@ -521,6 +521,19 @@ form,
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
+.search-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem);
+  gap: 8px;
+  align-items: center;
+}
+.search-range > .row {
+  flex-wrap: nowrap;
+}
+.search-range input:not([type="checkbox"]) {
+  min-width: 0;
+  width: 100%;
+}
 .row,
 .tools {
   display: flex;

@@ -290,9 +290,10 @@ function working() {
     const old = box.querySelector(".going");
     if (old) old.textContent = words;
     else {
-      box.replaceChildren(h("span", { class: "going" }, words), button("Cancel", () => going.cancel(), "text"));
+      box.replaceChildren(h("span", { class: "going" }, words), button("Finish now, keep the best", () => going.enough?.(), "text", { "data-does": "enough" }), button("Cancel", () => going.cancel(), "text"));
       showTable();
     }
+    box.querySelector("[data-does=enough]").hidden = !going.enough;
   } else if (!box.querySelector("#recent")) box.replaceChildren(...menu("recent", [icon("jobs"), h("span", null, "Jobs")], "Recent jobs", "side", recentJobs()));
 }
 jobs.changed = working;

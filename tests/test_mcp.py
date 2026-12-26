@@ -107,6 +107,10 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         second = await call(
             "train_model", project="demo", model="lightgbm", params={"n_estimators": 20}, grid=grid
         )
+        search = {"trials": 24, "space": {"C": {"from": 0.01, "to": 10}}}
+        third = await call("train_model", project="demo", model="logistic", search=search)
+        assert "usual settings" in third["tuning"]["said"]
+        assert len(third["trials"]) == 10  # those closest to the best, to keep the answer short
         compared = await call("compare_runs", project="demo", runs=[first["id"], second["id"]])
         assert len(compared["runs"]) == 2
         why = await call("explain_model", project="demo", run=first["id"])

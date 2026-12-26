@@ -1,8 +1,9 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { aged, button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { countFits, exportRun, notesOf, register, scoreTest, trained, worth } from "./pages-model.js";
+import { countFits, exportRun, notesOf, searchFound, register, scoreTest, trained, worth } from "./pages-model.js";
 import { testRowsNext } from "./strip.js";
+import { searchForm, withAuto } from "./tuning.js";
 import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
 
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
@@ -47,8 +48,17 @@ export function forecastTrainForm(app, now, old) {
   }) });
   const name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" }), log = checkbox(spec?.log_target);
   const words = { trend: "Trend", season: "Season", lags: "Past values to use (0: automatic)", objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)" };
-  let read = () => ({});
+  let read = () => ({}), recount = () => {};
   const show = (key) => {
+    queueMicrotask(() => recount());
+    if (key === "auto") {
+      boxes = {};
+      metric.say();
+      const part = searchForm(app, { task: "forecasting", model: key, rows: now.rows.dev, kinds: Object.entries(all).map(([k, m]) => [k, m.label]) });
+      read = () => ({ search: part.read() });
+      holder.replaceChildren(part.node);
+      return;
+    }
     const list = Object.entries(all[key].params), choices = all[key].choices ?? {};
     const rows = list.map(([p, standard]) => {
       const value = key === spec?.model ? spec.params[p] ?? standard : standard;
@@ -70,17 +80,35 @@ export function forecastTrainForm(app, now, old) {
     aim?.addEventListener("change", level);
     level();
     metric.say();
-    holder.replaceChildren(...(rows.length ? [h("div", { class: "two" }, rows.map(([p, box]) => fields[p])), LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination.")].filter(Boolean) : []));
+    const several = LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination."), own = rows.length ? [h("div", { class: "two" }, rows.map(([p]) => fields[p])), several].filter(Boolean) : [];
+    if (!app.info.search.spaces.forecasting[key] || !LEARNERS.has(key)) return holder.replaceChildren(...own);
+    const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words }), plain = read;
+    const way = select([["own", "Use the values below"], ["search", "Search for good ones"]], "own", () => {
+      part.node.hidden = way.value === "own";
+      several.hidden = way.value !== "own";
+      if (way.value === "search") part.show();
+      else for (const p of Object.keys(app.info.search.spaces.forecasting[key])) fields[p].hidden = false;
+      recount();
+    });
+    part.node.hidden = true;
+    read = () => {
+      const asked = plain();
+      if (way.value === "own") return asked;
+      const search = part.read(), space = { ...asked.grid, ...search.space };
+      for (const p of Object.keys(space)) delete asked.params[p];
+      return { params: asked.params, search: { ...search, space } };
+    };
+    holder.replaceChildren(field("Settings", way), part.node, ...own);
   };
-  const first = all[spec?.model] ? spec.model : "ets", model = choice("Model", Object.entries(all).map((m) => modelPick(m, WHY)), first, show), { settings } = now;
+  const first = all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show), { settings } = now;
   show(first);
   const parts = [h("h2", null, "New forecast"), old && h("small", null, `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
-      const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
+      const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
       if (run) app.go("model", { run: run.id, reuse: 1 }, trained(run));
     }, model.node, holder, metric.node, tick("Work with the logarithm (when swings grow with the level)", log), fold("More", field("Name of this run", name), field("Seed", seed)))];
-  countFits(parts.at(-1), settings.folds, () => read().grid ?? {});
+  recount = countFits(parts.at(-1), settings.folds, () => read().grid ?? {}, () => read().search?.trials);
   return parts;
 }
 
@@ -154,7 +182,8 @@ export function forecastDetail(app, run, metric) {
     allScores(run, "Repeating the last season"),
     why.gain && fold("Every past value and calendar column", table([{ key: "feature", label: "Column" }, T("share", "Share of the gain", { sort: true, render: (g) => pct(g.share) })], why.gain)),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, T("coefficient", "Coefficient", { sort: true })], why.coefficients)),
-    run.trials.length > 1 && fold(`${run.trials.length} settings tried`, table([T("trial", "#"), ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), T("mean", metricName(run.metric), { sort: true }), T("sd", "±")], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
+    searchFound(app, run, keep),
+    run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, table([T("trial", "#"), ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), T("mean", metricName(run.metric), { sort: true }), T("sd", "±")], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
     fold("Settings, time and memory", facts([["Table", run.table], ["Date", settings.time], settings.group && ["Series", settings.group], ["Windows", `${settings.folds} of ${settings.horizon} ${unit}, season of ${settings.season}`], ["Rows in one period", settings.combine ?? "one"], ["Periods without rows", settings.gaps], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, log: run.spec.log_target }, null, 1))));
 }
 

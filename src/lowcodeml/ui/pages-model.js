@@ -7,6 +7,7 @@ import { inputsOf, leakQuestions, vouched } from "./pages-target.js";
 import { waiting } from "./pages-data.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { testRowsNext } from "./strip.js";
+import { searchForm, searchResult, withAuto } from "./tuning.js";
 import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, higher, levelPart, lossOf, makeScore, manageScores, metricName, scoreText, scoreWords, thresholdPart } from "./scores.js";
 
 const CHOICE = {
@@ -161,10 +162,12 @@ function trainForm(app, now, info, old, calmer, done) {
       const now = calmer?.[p]?.join(", ") ?? old[front + p] ?? standard;
       return [p, choices[p] ? select(choices[p].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
+    const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box]) => [p, field(SETTINGS[p] ?? p, box, h("span", { class: "mono" }, p))]));
     return {
+      fields,
       boxes: Object.fromEntries(boxes),
       goals: boxes.some(([p]) => SETTING[p]) ? h("div", { class: "form" }, goals(boxes.filter(([p]) => SETTING[p]))) : "",
-      nodes: boxes.length ? [h("div", { class: boxes.length > 1 ? "two" : null }, boxes.filter(([p]) => !SETTING[p]).map(([p, box]) => field(SETTINGS[p] ?? p, box, h("span", { class: "mono" }, p))))] : [h("small", null, "Nothing to set.")],
+      nodes: boxes.length ? [h("div", { class: boxes.length > 1 ? "two" : null }, Object.values(fields))] : [h("small", null, "Nothing to set.")],
       add(params, grid) {
         for (const [p, box, standard] of boxes) {
           if (choices[p]) params[front + p] = box.value;
@@ -174,12 +177,25 @@ function trainForm(app, now, info, old, calmer, done) {
       },
     };
   };
-  const stopWeak = checkbox(old?.trials?.some((t) => t.mean == null));
+  const stopWeak = checkbox(!old?.tuning && old?.trials?.some((t) => t.mean == null)), stopSearch = checkbox(true);
+  const stops = tick("Save time: a trial stops when its first fold is worse than any fold of the best one (from 10,000 rows)", stopSearch);
+  let recount = () => {};
   const tip = h("div", { class: "form" }, h("small", null, "Several values, such as 0.03, 0.1, try every combination."), tick("Save time: only the best third of the combinations goes on after the first fold (from 10,000 rows)", stopWeak));
   const show = (key) => {
+    if (key === "auto") {
+      setter = null;
+      metric.say();
+      const part = searchForm(app, { task, model: key, rows: now.rows.dev, kinds: models.map(([k, m]) => [k, m.label]), changed: () => recount() });
+      read = () => ({ params: {}, grid: null, search: part.read() });
+      part.node.append(stops);
+      holder.replaceChildren(part.node);
+      queueMicrotask(() => recount());
+      return;
+    }
     const own = settings(key);
     setter = key === "stack" ? null : own.boxes;
     metric.say();
+    queueMicrotask(() => recount());
     if (key === "stack") {
       const parts = models.filter(([k]) => !["baseline", "stack"].includes(k));
       const usual = app.info.models.stack.params.models, chosen = (spec?.model === "stack" ? spec.params.models : usual).filter((k) => parts.some(([p]) => p === k));
@@ -205,10 +221,32 @@ function trainForm(app, now, info, old, calmer, done) {
       return { params, grid: Object.keys(grid).length ? grid : null };
     };
     const all = paramsOf(app.info.models[key], task), any = Object.keys(all).length;
-    const changed = spec?.model === key && Object.entries(all).some(([p, standard]) => !SETTING[p] && String(spec.params[p] ?? standard) !== String(standard)) || old?.trials?.length > 1 || calmer;
+    const changed = spec?.model === key && Object.entries(all).some(([p, standard]) => !SETTING[p] && String(spec.params[p] ?? standard) !== String(standard)) || (old?.trials?.length > 1 && !old.tuning) || calmer;
     const box = any ? fold("Settings of this model", !changed && h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip) : "";
     if (any && changed) box.open = true;
-    holder.replaceChildren(own.goals, box);
+    if (!app.info.search.spaces[task][key]) return holder.replaceChildren(own.goals, box);
+    const part = searchForm(app, { task, model: key, boxes: own.fields, names: SETTINGS });
+    const plain = read, way = select([["own", "Use the values below"], ["search", "Search for good ones"]], "own", () => {
+      const searching = way.value === "search";
+      part.node.hidden = !searching;
+      if (searching) part.node.append(stops);
+      else stops.remove();
+      tip.hidden = searching;
+      if (searching) part.show();
+      else for (const one of Object.values(own.fields)) one.hidden = false;
+      recount();
+    });
+    part.node.hidden = true;
+    tip.hidden = false;
+    for (const one of Object.values(own.fields)) one.hidden = false;
+    read = () => {
+      const asked = plain();
+      if (way.value === "own") return asked;
+      const search = part.read(), space = { ...asked.grid, ...search.space };
+      for (const p of Object.keys(space)) delete asked.params[p];
+      return { params: asked.params, grid: null, search: { ...search, space } };
+    };
+    holder.replaceChildren(own.goals, field("Settings", way), part.node, box);
   };
   let touched = Boolean(old);
   threshold.addEventListener("change", () => (touched = true));
@@ -225,13 +263,13 @@ function trainForm(app, now, info, old, calmer, done) {
   });
   threshold.addEventListener("change", () => (chosenFor.hidden = threshold.value !== "best"));
   const first = spec && app.info.models[spec.model] ? spec.model : task === "classification" ? "logistic" : "ridge";
-  const model = choice("Model", models.map((m) => modelPick(m, WHY)), first, show);
+  const model = choice("Model", withAuto(models.map((m) => modelPick(m, WHY))), first, show);
   show(first);
   metric.refresh();
   const prep = prepForm(app.info.prep, spec?.prep ?? info.prep, usable, async () => {
     const title = "Preparation preview", shown = h("p", { role: "status" }, "Looking at the training rows…"), { box } = dialog(title, h("div", { class: "form" }, shown));
     try {
-      const seen = await app.run("preview_prep", { model: model.value, prep: prep.read(), features: features.chosen, seed: Number(seed.value), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }, title, { always: true });
+      const seen = await app.run("preview_prep", { model: model.value === "auto" ? models[1][0] : model.value, prep: prep.read(), features: features.chosen, seed: Number(seed.value), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }, title, { always: true });
       if (seen) shown.replaceWith(prepResult(seen, now.target, keepPrep(app, now.table, title, "Rows to learn from, without the test rows")));
       else box.close();
     } catch (error) {
@@ -240,12 +278,13 @@ function trainForm(app, now, info, old, calmer, done) {
   });
   const tries = prepTries(app.info.prep.standard, triedPreps(old));
   const asForm = form("Train", async (say) => {
-    const home = app.id, chosen = prep.read(), asked = read(), grid = { ...asked.grid, ...(model.value === "baseline" ? {} : tries.grid(chosen)) };
+    const home = app.id, chosen = prep.read(), asked = read(), ways = model.value === "baseline" ? {} : tries.grid(chosen), grid = asked.search ? {} : { ...asked.grid, ...ways };
+    const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
     const run = await app.run("train", {
-      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, stop_weak: Object.keys(grid).length > 0 && stopWeak.checked, metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen,
       ...(several ? {} : task === "classification" ? { threshold: threshold.value === "0.5" ? 0.5 : threshold.value } : { log_target: logTarget.checked }),
-    }, `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
+    }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
     if (!run) return;
     done(run);
     name.value = "";
@@ -253,24 +292,27 @@ function trainForm(app, now, info, old, calmer, done) {
   }, model.node, holder, metric.node, chosenFor, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
   prep.node, tries.node,
   fold("More", field("Name of this run", name), several ? null : task === "classification" ? field("Say yes", threshold, "With two outcomes, the model gives a chance. This is where yes begins.") : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)));
-  countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : tries.grid(prep.read())) }));
+  recount = countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : tries.grid(prep.read())) }), () => read().search?.trials);
   return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`), asForm];
 }
 
-/** Say beside the button how often a model will be trained, before it starts. `grid` reads the lists of values. */
-export function countFits(box, folds, grid) {
+/** Say beside the button how often a model will be trained, before it starts. `grid` reads the lists of values, `search` the trials of a search. */
+export function countFits(box, folds, grid, search = () => null) {
   const words = h("small", { role: "status" });
   const count = () => {
-    let tried = 1;
+    let tried = 1, most = null;
     try {
-      tried = Object.values(grid()).reduce((n, values) => n * values.length, 1);
+      most = search();
+      if (!most) tried = Object.values(grid()).reduce((n, values) => n * values.length, 1);
     } catch { /* what is wrong is said when it starts */ }
     words.className = tried > 200 ? "warn" : "";
-    words.textContent = tried > 1 ? `${num(tried)} combinations, ${num(tried * folds)} trainings.${tried > 200 ? " This can take very long." : ""} Cancelling loses the finished ones.` : "";
+    words.textContent = tried > 1 ? `${num(tried)} combinations, ${num(tried * folds)} trainings.${tried > 200 ? " The limit is 200." : " You can finish early and keep the best."}` : "";
+    if (most) words.textContent = `Up to ${num(most)} trials with ${folds} trainings each. You can finish early and keep the best.`;
   };
   box.querySelector(".go").append(words);
   for (const kind of ["input", "change"]) box.addEventListener(kind, count);
   count();
+  return count;
 }
 
 /** The settings of a model that exist for this task. */
@@ -384,6 +426,7 @@ function detail(app, run) {
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
   const fair = names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups);
+  const found = searchFound(app, run, keep);
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), button("Export…", () => exportRun(app, run)),
@@ -394,14 +437,14 @@ function detail(app, run) {
     mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     allScores(run, "Always the average"),
-    jumps([["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
-    figures, fair,
+    jumps([["What the search found", found], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
+    found, figures, fair,
     run.model !== "baseline" && h("div", { class: "pair" }, many, measures(app, run)),
     run.model !== "baseline" && h("div", { class: "pair" }, one, column),
     run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from", run.id)))),
     run.preparation && fold("How the columns were prepared", prepResult(run.preparation, run.spec.target, keepPrep(app, run.table, `${run.label}, run ${run.id}`, "All rows the final model learned from", run.id))),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, why.coefficients[0]?.class != null && { key: "class", label: "Class" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients, { label: "Coefficients" }), h("small", null, why.coefficients[0]?.class != null && "Compared with the average of all classes. ", why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
-    run.trials.length > 1 && fold(`${run.trials.length} settings tried`, trialResult(run, keep)),
+    run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, trialResult(run, keep)),
     fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
 }
 
@@ -475,6 +518,14 @@ function keyScores({ metric, groups }) {
 
 /** Columns with a value of their own in almost every row. Scores by such a column would be scores of single rows. */
 const tellsApart = ({ roles, types }, c) => roles[c] === "id" || (!roles[c] && (namesRows(c) || types[c] === "text"));
+
+/** What a search found, for models and forecasts. False for a run without a search. */
+export function searchFound(app, run, keep) {
+  if (!run.tuning) return false;
+  const models = run.task === "forecasting" ? app.info.forecasters : app.info.models;
+  const setting = (name) => (name.startsWith("prep.") ? `Preparation: ${name.slice(5).replaceAll("_", " ")}` : name.includes(".") ? `${setting(name.split(".")[1])} (${models[name.split(".")[0]].label.split(" (")[0]})` : (SETTINGS[name] ?? name).split(",")[0]);
+  return h("div", { class: "form" }, h("h3", null, `What the search found in ${plural(run.trials.length, "trial")}`), searchResult(run, keep, { label: (m) => models[m]?.label.split(" (")[0] ?? m, setting }));
+}
 
 /** Settings of a trial by name. The ones of the preparation have "prep." in front, as on the command line. */
 const settingsOf = (t) => ({ ...t.params, ...Object.fromEntries(Object.entries(t.prep ?? {}).map(([k, v]) => [`prep.${k}`, v])) });

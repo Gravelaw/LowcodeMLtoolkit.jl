@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code, scores
+from . import own_code, scores, tuning
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -166,9 +167,11 @@ def train(
     threads: int,
     label: str,
     progress,
+    plan: tuning.Plan | None = None,
 ) -> dict:
-    """Test one setting or each in `trials` on every window, then learn from all development periods."""
-    from .training import PeakMemory, _beats, _code_sha, environment, score_words, trained
+    """Test one setting, each in `trials` or those of a search on every window, then learn from all development
+    periods."""
+    from .training import PeakMemory, _beats, _code_sha, _enough, against, environment, score_words, trained
 
     started, clock = now(), time.perf_counter()
     metric = metric or "mae"
@@ -203,34 +206,83 @@ def train(
     own, score_code = scores.scorers(store, spec), scores.code_bytes(store, spec)
     progress("Loading rows", None)
     panel = _panel(store, split)
-    k, total = settings["folds"], len(trials)
+    k, enough = settings["folds"], _enough(progress)
 
     with PeakMemory() as memory:
-        log, best = [], None
-        for number, params in enumerate(trials, 1):
-            trial = {**spec, "params": pf.check_forecaster(model, params)}
+        log, best, tests = [], None, {}
+
+        def test(number: int, trial: dict, stage: str, share: Callable[[float], float]) -> float:
+            """Test one setting on every window. Returns its loss."""
+            nonlocal best
             begun = time.perf_counter()
-
-            def on_fold(done: int, of: int, number: int = number) -> None:
-                stage = f"Window {done} of {of}"
-                progress(
-                    f"Trial {number} of {total}, {stage.lower()}" if total > 1 else stage,
-                    ((number - 1) * k + done) / (total * k + 1),
-                )
-
-            tested = pf.backtest(panel, trial, on_fold, own)
+            tested = pf.backtest(
+                panel,
+                trial,
+                lambda done, of: progress(f"{stage}window {done} of {of}", share(done / of)),
+                own,
+            )
             summary = core.summarize(tested["scores"])
             if metric not in summary:
                 raise PipelineError(scores.missing_words(metric, spec).replace("fold", "window"))
             mean, sd = summary[metric]["mean"], summary[metric]["sd"]
-            seconds = round(time.perf_counter() - begun, 3)
-            log.append(
-                {"trial": number, "params": trial["params"], "mean": mean, "sd": sd, "seconds": seconds}
-            )
-            if best is None or core.mean_loss(metric, summary, spec) < core.mean_loss(
-                metric, best["summary"], spec
-            ):
-                best = {"number": number, "spec": trial, "tested": tested, "summary": summary}
+            entry = {"trial": number, "params": trial["params"], "mean": mean, "sd": sd}
+            entry |= {k: summary[metric][k] for k in ("size",) if k in summary[metric]}
+            entry["seconds"] = round(time.perf_counter() - begun, 3)
+            log.append(entry | ({"model": trial["model"]} if plan else {}))
+            loss, tests[number] = core.mean_loss(metric, summary, spec), tested["scores"]
+            if best is None or loss < best["loss"]:
+                best = {"number": number, "spec": trial, "tested": tested, "summary": summary, "loss": loss}
+            return loss
+
+        if plan:
+            standards = {m: pf.check_forecaster(m, plan.fixed) for m in plan.models}
+            search, problem = tuning.Search(plan, standards, {}, seed), None
+            while found := search.round(enough):
+                for trial in found:
+                    params = pf.check_forecaster(trial.model, standards[trial.model] | trial.params)
+                    kind = pf.FORECASTERS[trial.model]["label"].partition(" (")[0]
+                    of = "" if plan.minutes else f" of {plan.trials}"
+                    done = trial.number
+
+                    def share(part: float, done: int = done) -> float:
+                        spent = search.seconds / 60 / plan.minutes if plan.minutes else 0.0
+                        return 0.95 * min(1.0, max((done + part) / plan.trials, spent))
+
+                    try:
+                        loss = test(
+                            done + 1,
+                            {**spec, "model": trial.model, "params": params},
+                            f"Trial {done + 1}{of}: {kind}, ",
+                            share,
+                        )
+                    except PipelineError as error:
+                        if not plan.auto and trial.standard:
+                            raise
+                        problem = problem or error
+                        entry = {"trial": done + 1, "model": trial.model, "params": params, "mean": None}
+                        log.append(entry | {"sd": None, "seconds": 0.0, "problem": str(error)})
+                        search.tell(trial, None, problem=str(error))
+                    else:
+                        search.tell(trial, loss)
+            if best is None:
+                raise problem
+            if said := search.words():
+                notes.append(said)
+            if failed := sum("problem" in t for t in log):
+                notes.append(f"{failed} could not be trained. The first reason: {problem}")
+        else:
+            for number, params in enumerate(trials, 1):
+                stage = f"Trial {number} of {len(trials)}, " if len(trials) > 1 else ""
+                test(
+                    number,
+                    {**spec, "params": pf.check_forecaster(model, params)},
+                    stage,
+                    lambda part, number=number: (number - 1 + part) * k / (len(trials) * k + 1),
+                )
+                if enough() and number < len(trials):
+                    notes.append(f"Ended by hand after {number} of {len(trials)} trials.")
+                    break
+        total, model = len(log), best["spec"]["model"]
         spec, tested, summary = best["spec"], best["tested"], best["summary"]
         progress("Explaining on the last window", None)
         explanation = _explain(panel, tested["last"])
@@ -294,6 +346,7 @@ def train(
                 "baseline": baseline,
                 "trials": log,
                 "best_trial": best["number"],
+                "tuning": against(search, best["number"], tests, spec, "horizon") if plan else None,
                 "suggested_threshold": None,
                 "explanation": explanation,
                 "curves": _curves(oof, tested, base, panel),

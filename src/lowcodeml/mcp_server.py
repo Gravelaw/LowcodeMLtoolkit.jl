@@ -40,7 +40,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, check, combine, data, registry, scores, space, training
+from . import __version__, check, combine, data, registry, scores, space, training, tuning
 from .actions import run_action, set_task
 from .api import Workspace, _import_source, _table, keep_finding
 from .jobs import FINISHED, JobRunner, get_job
@@ -66,7 +66,7 @@ Ithax-ML works on tables on the user's computer: import, explore, test, train, e
 
 Order: list_projects, then create_project or describe_project. list_files, import_file, profile_table, \
 suggest_cleaning, set_columns (types, and roles such as target, id, group, time). For a model: split_data, model_options, \
-train_model, compare_runs, explain_model.
+train_model (search finds good settings), compare_runs, explain_model.
 
 Rules
 - Copy numbers from tool results. Never estimate or invent one. Pass on `notes` and `warnings`.
@@ -143,6 +143,7 @@ _RUN_PARTS = [
     "baseline",
     "trials",
     "best_trial",
+    "tuning",
     "suggested_threshold",
     "threshold_rule",
     "explanation",
@@ -159,6 +160,10 @@ _RUN_CUT = ("result.map", "result.scores", "explanation.rows")
 _CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level")
 
 
+def _best_mean(run: dict) -> float:
+    return next(t["mean"] for t in run["trials"] if t["trial"] == run["best_trial"])
+
+
 def run_view(run: dict) -> dict:
     """A run without checksums and points that only a chart needs."""
     spec, curves = run["spec"], run.get("curves") or {}
@@ -166,6 +171,11 @@ def run_view(run: dict) -> dict:
     changed = {k: v for k, v in (spec.get("prep") or {}).items() if v != DEFAULT_PREP.get(k)}
     done = [f"{c['column']}: {c['did']}" for c in (run.get("preparation") or {}).get("columns", [])]
     out = {k: run[k] for k in _RUN_PARTS if run.get(k) not in (None, [], "")}
+    if len(trials := run.get("trials") or []) > 20 and run.get("tuning"):
+        good = sorted(
+            (t for t in trials if t["mean"] is not None), key=lambda t: abs(t["mean"] - _best_mean(run))
+        )
+        out["trials"] = {"all": len(trials), "closest_to_the_best": good[:10]}
     out |= {"settings": settings | ({"prep": changed} if changed else {})}
     if own := spec.get("metrics"):
         out["own_scores"] = {k: {n: v for n, v in m.items() if n != "sha256"} for k, m in own.items()}
@@ -1235,6 +1245,12 @@ def _models(app: Server) -> None:
         return {
             **{"task": task, "models": models, "metrics": metrics, "own_scores": own},
             "settings_that_learn_for_a_metric": suits,
+            "search": {
+                "usual_space": tuning.spaces_shown(task),
+                "models_tried_by_auto": tuning.AUTO[task],
+                "trials": f"{tuning.USUAL_TRIALS} for one model, {tuning.USUAL_TRIALS_AUTO} for auto, at most "
+                f"{tuning.MAX_TRIALS}",
+            },
             **extra,
         }
 
@@ -1308,7 +1324,12 @@ def _models(app: Server) -> None:
     @app.tool("Train a model")
     async def train_model(
         project: Project,
-        model: Annotated[str, Field(description="Name from model_options, such as logistic or lightgbm")],
+        model: Annotated[
+            str,
+            Field(
+                description="Name from model_options, such as logistic or lightgbm. auto: search over several kinds"
+            ),
+        ],
         ctx: Context,
         params: Annotated[dict[str, Any] | None, Field(description="Settings from model_options")] = None,
         grid: Annotated[
@@ -1318,9 +1339,21 @@ def _models(app: Server) -> None:
                 "Names with prep. in front are preparation settings. At most 200"
             ),
         ] = None,
+        search: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description="Find good settings instead of naming them; learns from each trial. {} for the usual "
+                'search, or limits such as {"trials": 40, "minutes": 10}. "space" tries only what it names: '
+                '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
+                '"models" (a list) and "stack" (true: try the best ones together)'
+            ),
+        ] = None,
         stop_weak: Annotated[
             bool | None,
-            Field(description="With a grid: only the best third goes on after the first fold. Saves time"),
+            Field(
+                description="Stop weak trials after the first fold. Saves time. A search does so by itself from "
+                "10,000 rows"
+            ),
         ] = None,
         prep: Prep = None,
         features: Annotated[
@@ -1344,7 +1377,7 @@ def _models(app: Server) -> None:
         a simple model. Test rows are not touched."""
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
         more = {"log_target": log_target, "threshold": threshold, "seed": seed, "label": label}
-        more["stop_weak"] = stop_weak
+        more |= {"stop_weak": stop_weak, "search": search}
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
     @app.tool("Show a run", reads=True)
@@ -1610,6 +1643,13 @@ def _operations(app: Server) -> None:
     async def wait_for_job(project: Project, job: str, ctx: Context) -> dict:
         """The result of slow work, or how far it is. Call it again until the result comes."""
         return await app.wait(ctx, project, job)
+
+    @app.tool("End a search and keep the best")
+    async def finish_job(project: Project, job: str) -> dict:
+        """End a training that tries many settings after the trials that are going, and keep the best model so far.
+        Then call wait_for_job."""
+        going = await anyio.to_thread.run_sync(app.runner.finish, app.store(project), job)
+        return {"job": job, "state": going["state"]}
 
     @app.tool("Stop running work")
     async def cancel_job(project: Project, job: str) -> dict:
