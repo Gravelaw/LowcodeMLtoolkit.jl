@@ -14,8 +14,9 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import renames
 from .portable import ROW, PipelineError
-from .profile import describe
+from .profile import describe, known_facts
 from .project import Store
 
 # Words and numbers that people type when they do not know a value. The import already blanks "NA" and "null".
@@ -72,7 +73,7 @@ DATE_FORMS = [
     ),
     *(
         f"{day} {clock}"
-        for clock in ("hh:mi:ss", "hh:mi")
+        for clock in ("hh:mi:ss", "hh:mi", "hh:mi:ss am", "hh:mi am")
         for day in ("dd/mm/yyyy", "mm/dd/yyyy", "dd.mm.yyyy", "dd-mm-yyyy", "yyyy/mm/dd", "dd mmm yyyy")
     ),
 ]
@@ -80,6 +81,7 @@ CLOCK = r"^\s*\d{1,2}:\d{2}(:\d{2})?(\s*[AaPp][Mm])?\s*$"
 UNIX_NAMES = re.compile(
     r"(^|[^a-z])(at|on|ts|time|date|stamp|timestamp|epoch|unix|created|updated)([^a-z]|$)"
 )
+TELL_APART = 8  # columns that are tried first when looking for copies of rows
 SLICES = 100  # how many pieces the picture of the blanks cuts the rows into
 MOST_LINES = 12  # and how many groups of columns it shows
 
@@ -109,8 +111,8 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
 
     progress("Looking for repeated rows", 0.0)
     # A checksum per row keeps memory low, because the whole table is never held at once.
-    checksums = lf.select(pl.struct(names).hash().alias("h")).collect(engine="streaming")["h"]
-    if repeated := total - checksums.n_unique():
+    facts = known_facts(tables.scoped_file(store, table)[0])
+    if repeated := _copies(lf, names, facts, total):
         found.append(
             {
                 "kind": "repeated rows",
@@ -121,11 +123,22 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
                 "steps": [{"op": "dedupe"}],
             }
         )
-    del checksums
     totals = _total_row(lf, schema, fixed)
     found += totals
     for number, name in enumerate(names):
         progress(f"Looking at {name}", (number + 1) / (len(names) + 1))
+        if (fact := facts.get(name)) and not fact["missing"] and fact["count"]:
+            # The facts of the column are known, and most columns hold nothing odd: no need to read it again.
+            if fact["unique"] == 1 and task != "analysis" and not roles.get(name):
+                useless["constant"].append(name)
+                continue
+            if name in fixed or not _worth_reading(name, fact):
+                continue
+            if schema[name] == pl.String and fact["unique"] == len(fact["top"]):
+                counts = [(t["value"], t["count"]) for t in fact["top"]]
+                known = pl.DataFrame(counts, {"value": pl.String, "rows": pl.UInt32}, orient="row")
+                found += _in_labels(name, known, imported.get(name))
+                continue
         column = lf.select(name, ROW).collect()
         missing = column[name].is_null()
         count = int(missing.sum())
@@ -157,7 +170,8 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         if values.dtype == pl.String:
             if any(name in t["columns"] for t in totals):
                 values = values.filter(~_says_total(values))
-            found += _in_text(name, values, imported.get(name))
+            in_units = _in_units(name, values, schema) or _in_currencies(name, values, schema)
+            found += in_units or _in_text(name, values, imported.get(name))
         elif values.dtype.is_numeric():
             found += _in_numbers(name, values)
     found += [_leave_out(kind, columns, total) for kind, columns in useless.items() if columns]
@@ -165,7 +179,7 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
     if blanks:
         found.append(_blanks(lf, blanks, total) | {"unused": unused})
     kinds = {c: _kind(schema[c]) for c in names}
-    found = _per_family(found)
+    found = _broken_rules(store, table) + _per_family(found)
     return {
         "table": table,
         "rows": total,
@@ -176,6 +190,57 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         "found": found,
         "limits": LIMITS,
     }
+
+
+def _broken_rules(store: Store, table: str) -> list[dict]:
+    """What the saved rules of this table find, first of all: somebody asked for these."""
+    from .rules import check_table
+
+    found = []
+    for rule in check_table(store, table)["rules"]:
+        if "not_checked" not in rule and not rule["broken"]:
+            continue
+        away = "not_checked" in rule
+        few = f"{rule['share']:g}% may break it. " if rule["share"] else ""
+        found.append(
+            {
+                "kind": "rule",
+                "columns": rule["columns"],
+                "rows": 0 if away else rule["rows"],
+                "text": f"A rule cannot be checked: {rule['rule']}"
+                if away
+                else f"{rule['rows']:,} of {rule['of']:,} {'row breaks' if rule['rows'] == 1 else 'rows break'} the rule "
+                f"{rule['rule']}",
+                "why": rule["not_checked"]
+                if away
+                else f"{few}Correct them where the file comes from, or remove the rows.",
+                "examples": rule.get("examples", []),
+            }
+        )
+    return found
+
+
+def _copies(lf: pl.LazyFrame, names: list[str], facts: dict[str, dict], total: int) -> int:
+    """Rows that are exact copies of another one. In a wide table the columns with the most different values nearly
+    always show that there are none, and then the others are not read."""
+
+    def repeated(columns: list[str]) -> int:
+        sums = lf.select(pl.struct(columns).hash().alias("h")).collect(engine="streaming")["h"]
+        return total - sums.n_unique()
+
+    if len(names) > 2 * TELL_APART and all(n in facts for n in names):
+        most = sorted(names, key=lambda n: -facts[n]["unique"])[:TELL_APART]
+        if not repeated(most):
+            return 0
+    return repeated(names)
+
+
+def _worth_reading(name: str, fact: dict) -> bool:
+    """Whether a column without blanks can hold something odd, seen from its lowest and highest value."""
+    if fact["kind"] == "number":
+        ends = {fact["min"], fact["max"]}
+        return bool(ends & set(UNKNOWN_NUMBERS)) or (bool(_family(name)) and fact["min"] in SCALE_CODES)
+    return fact["kind"] == "category" and fact["unique"] <= MANY_VALUES
 
 
 def _says_total(values: pl.Series) -> pl.Series:
@@ -279,7 +344,15 @@ def suggest_fills(store: Store, table: str) -> dict:
         else:
             row |= {"method": "own", "reason": "label", "miss": {}, "from": []}
         out.append(row)
-    return {"table": table, "rows": counted["rows"], "note": note, "columns": out}
+    # What names the patient or product that several rows are about: their blanks can have a better answer.
+    roles = store.table_entry(table)["roles"]
+    ids = [c for c in schema if c != ROW and (roles.get(c) in ("id", "group") or tables.names_rows(c))]
+    repeats = (
+        [c for c in ids if lf.select(pl.col(c).drop_nulls().is_duplicated().any()).collect().item()]
+        if out
+        else []
+    )
+    return {"table": table, "rows": counted["rows"], "note": note, "columns": out, "repeats": repeats}
 
 
 def fill_effect(store: Store, table: str, column: str, method: str) -> dict:
@@ -506,8 +579,11 @@ def blank_map(store: Store, table: str, groups: list[list[str]]) -> dict:
 def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
     each = values.alias("value").to_frame().lazy().group_by("value").agg(pl.len().alias("rows"))
     counts = each.collect(engine="streaming")
-    if counts.height > MANY_VALUES:
-        return []
+    return _in_labels(name, counts, kind) if counts.height <= MANY_VALUES else []
+
+
+def _in_labels(name: str, counts: pl.DataFrame, kind: str | None) -> list[dict]:
+    """The same from the different values and how many rows have each."""
     counts = counts.sort(["rows", "value"], descending=[True, False]).with_columns(
         pl.col("value").str.strip_chars().str.replace_all(r"\s+", " ").str.to_lowercase().alias("same")
     )
@@ -710,16 +786,102 @@ def _odd_date(lf: pl.LazyFrame, name: str, schema: pl.Schema) -> list[dict]:
     if not fitting or f"{name}_as_date" in schema:
         return []
     text = f"{name} holds dates that can be read as {' or '.join(fitting)}"
-    why = f'Make a new column with the right one, such as read_date({_in_formula(name)}, "{fitting[0]}").'
-    return [{"kind": "dates", "columns": [name], "rows": rows, "text": text, "why": why}]
+    # The first value where the forms do not agree. 01/01/2024 would ask nothing.
+    both = values.sort("v").with_columns(core._read_date(pl.col("v"), f).alias(f) for f in fitting[:2])
+    one = both.filter(pl.col(fitting[0]) != pl.col(fitting[1])).head(1)["v"].to_list()
+    one = one[0] if one else both["v"][0]
+    choices = []
+    for form in fitting:
+        read = pl.select(core._read_date(pl.lit(one), form)).item()
+        step = {
+            "op": "derive",
+            "name": f"{name}_as_date",
+            "formula": f'read_date({_in_formula(name)}, "{form}")',
+        }
+        choices.append({"label": f"{read.day} {read:%B %Y}", "form": form, "steps": [step]})
+    why = f"Which day is {one}? Only you know. The fix makes a new column with the date."
+    return [{"kind": "dates", "columns": [name], "rows": rows, "text": text, "why": why, "choices": choices}]
 
 
 def _shape(form: str) -> str:
     """What a value in this form looks like, as a pattern."""
     two = r"\d{2}" if form.isalpha() else r"\d{1,2}"
-    words = {"yyyy": r"\d{4}", "yy": r"\d{2}", "mmmm": r"[A-Za-z]{4,9}", "mmm": r"[A-Za-z]{3}"}
-    parts = re.split(r"(yyyy|yy|mmmm|mmm|mm|dd|hh|mi|ss)", form)
+    words = {
+        "yyyy": r"\d{4}",
+        "yy": r"\d{2}",
+        "mmmm": r"[A-Za-z]{4,9}",
+        "mmm": r"[A-Za-z]{3}",
+        "am": "[AaPp][Mm]",
+    }
+    parts = re.split(r"(yyyy|yy|mmmm|mmm|mm|dd|hh|mi|ss|am)", form)
     return "".join(words.get(p, two if i % 2 else re.escape(p)) for i, p in enumerate(parts))
+
+
+def _in_units(name: str, values: pl.Series, schema: pl.Schema) -> list[dict]:
+    """Numbers with a unit behind them, such as 52 kg and 10 lb. A few that cannot be read may stand between them."""
+    first = values.head(200)
+    if not first.len() or 2 * first.str.contains(r"^\s*[+-]?[\d.,]+\s*[^\d\s.,]").sum() < first.len():
+        return []
+    number, unit = core.with_unit(pl.col("v"))
+    seen = values.alias("v").to_frame().select("v", n=number, u=unit)
+    counts = seen.filter(pl.col("n").is_not_null() & pl.col("u").is_not_null())["u"].value_counts(sort=True)
+    found = {u: n for u, n in counts.sort(["count", "u"], descending=[True, False]).iter_rows()}
+    bare = found.pop("", 0)
+    kind = next((k for k in core.UNITS.values() if next(iter(found), None) in k), None)
+    if not kind:
+        return []
+    found = {u: n for u, n in found.items() if u in kind}
+    rows, new = sum(found.values()), f"{name}_in_{next(iter(found))}"
+    if rows < 10 or rows + bare < 0.9 * values.len() or any(c.startswith(f"{name}_in_") for c in schema):
+        return []
+    bad = seen.filter(pl.col("n").is_null() | pl.col("u").is_null() | ~pl.col("u").is_in([*found, ""]))["v"]
+    text = f"{name} holds numbers with units: {', '.join(f'{n:,} {u}' for u, n in found.items())}"
+    text += f", and {bare:,} without one" if bare else ""
+    why = "As text it has no average and cannot be compared. The fix makes a new column in one unit."
+    if bad.len():
+        few = (
+            "1 value cannot be read and becomes"
+            if bad.len() == 1
+            else f"{bad.len():,} values cannot be read and become"
+        )
+        why += f" {few} blank, such as {_quoted(bad.unique().sort().head(3).to_list())}."
+    if bare:
+        why += " Numbers without a unit stay blank, unless you say what they are in."
+    step = {"op": "derive", "name": new, "formula": f'in_unit({_in_formula(name)}, "{next(iter(found))}")'}
+    return [
+        {"kind": "units", "columns": [name], "rows": rows, "text": text, "why": why, "steps": [step]}
+        | {"units": found, "without": bare}
+    ]
+
+
+def _in_currencies(name: str, values: pl.Series, schema: pl.Schema) -> list[dict]:
+    """Amounts in several currencies. They are never converted, because the rate depends on the day."""
+    money = [m for m in core.SIGNS if m != "%"]
+    signed = values.str.extract(f"([{''.join(money)}])")
+    counts = (
+        signed.drop_nulls().value_counts(sort=True).sort(["count", signed.name], descending=[True, False])
+    )
+    if counts.height < 2 or f"{name}_currency" in schema or f"{name}_amount" in schema:
+        return []
+    if pl.select(core._amount(pl.lit(values))).to_series().null_count() > 0.1 * values.len():
+        return []
+    shown = ", ".join(f"{n:,} {sign}" for sign, n in counts.iter_rows())
+    column = _in_formula(name)
+    steps = [
+        {"op": "derive", "name": f"{name}_currency", "formula": f'extract({column}, "([{"".join(money)}])")'},
+        {"op": "derive", "name": f"{name}_amount", "formula": f"amount({column})"},
+    ]
+    return [
+        {
+            "kind": "currencies",
+            "columns": [name],
+            "rows": int(counts["count"].sum()),
+            "text": f"{name} holds amounts in several currencies: {shown}",
+            "why": "The fix makes one column with the sign and one with the amount. Nothing is converted, so do not add "
+            "up amounts with different signs.",
+            "steps": steps,
+        }
+    ]
 
 
 def _nearly_numbers(counts: pl.DataFrame) -> dict | None:
@@ -873,15 +1035,20 @@ def _quoted(words: list[str], most: int = 3) -> str:
     return ", ".join(f'"{w}"' for w in words[:most]) + (f" and {more:,} more" if more > 0 else "")
 
 
-def preview_step(store: Store, table: str, step: dict) -> dict:
+def preview_step(store: Store, table: str, step: dict, at: int | None = None) -> dict:
     """What one more step would do: rows before and after, changed values, and a few examples. Nothing is
-    saved."""
+    saved. With `at`, the step takes the place of that saved one, counted from 0, and sees the rows before it."""
     entry = store.table_entry(table)
-    steps, task = entry["steps"], store.manifest()["task"]
-    tables.check_steps([*steps, step], entry["roles"], task, kept=[s for s in steps if s != step])
+    before_it, task = entry["steps"] if at is None else entry["steps"][:at], store.manifest()["task"]
+    kept = [s for s in before_it if s != step]
+    tables.check_steps([*before_it, step], entry["roles"], task, kept=kept)
     if step.get("op") == "python":
         raise PipelineError("A step in Python can only be saved, not previewed.")
-    lf, note = _rows(store, table)
+    if step["op"] == "rename":
+        if at is not None:
+            raise PipelineError("Undo the old name first, then give the new one.", "usage")
+        return renames.plan(store, table, step["names"])
+    lf, note = _rows(store, table) if at is None else tables.rows_at(store, table, at)
     names = [c for c in lf.collect_schema() if c != ROW]
     reads = core.step_columns(step) if step.get("op") in core.STEPS else set()
     used = [c for c in names if c in reads or c == step.get("name")]
@@ -917,6 +1084,16 @@ def preview_step(store: Store, table: str, step: dict) -> dict:
             main, most, places = name, rows, differs
     if step["op"] == "fill":
         out["still_blank"] = sum(after[c].null_count() for c in step["columns"])
+        if step.get("how") == "same":
+            keys = step["within"]
+            named = pl.all_horizontal(pl.col(k).is_not_null() for k in keys)
+            unsure = [
+                (pl.col(c).is_null() & named & (pl.col(c).drop_nulls().n_unique().over(keys) > 1))
+                .sum()
+                .alias(c)
+                for c in step["columns"]
+            ]
+            out["disagree"] = sum(before.select(unsure).row(0))
     here = after.filter(places).select(*[c for c in used if c != main][:5], pl.col(main).alias("after"))
     if main in before.columns:
         here = here.with_columns(before.filter(places)[main].alias("before"))

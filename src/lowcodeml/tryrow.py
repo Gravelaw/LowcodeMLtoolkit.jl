@@ -60,7 +60,7 @@ def _about(folder: Path, run_id: str) -> tuple[pl.DataFrame, dict[str, dict]]:
     out once."""
     store = Store(folder)
     run, scorer = insight._named(store, run_id)
-    inputs = scorer.spec["inputs"]
+    inputs = core.read_inputs(scorer.spec)
     rows = _learned(store, run, inputs).collect()
     typical, about = {ROW: pl.Series([0], dtype=pl.Int64)}, {}
     for name in inputs:
@@ -112,10 +112,10 @@ def _own_row(folder: Path, run_id: str, id: str | int | None, row: int | None) -
     key = scorer.spec["id"]
     where = pl.col(ROW) == row - 1 if id is None else pl.col(key).cast(pl.String) == str(id).strip()
     rows, place = (
-        _learned(store, run, scorer.spec["inputs"]),
+        _learned(store, run, core.read_inputs(scorer.spec)),
         f" among the rows run {run['id']} learned from. Locked test rows and rows without a target cannot be the start",
     )
-    if id is not None and key not in scorer.spec["inputs"]:  # the id is made by a table step
+    if id is not None and key not in core.read_inputs(scorer.spec):  # the id is made by a table step
         numbers = scorer.frame(rows).filter(where).select(ROW)
         found = rows.join(numbers.lazy(), on=ROW, how="semi").head(2).collect()
     else:
@@ -268,7 +268,7 @@ def try_row(
     run, scorer = _open(store, model)
     spec = scorer.spec
     start, frame, _ = _start(store, run, scorer, id, row)
-    after = _changed(frame, values or {}, spec["inputs"], scorer)
+    after = _changed(frame, values or {}, core.read_inputs(spec), scorer)
     changed = [c for c in values or {} if not after[c].equals(frame[c], null_equal=True)]
     old, new = (scorer.frame(f.lazy()) for f in (frame, after))
     was, _ = _answer(scorer, old)

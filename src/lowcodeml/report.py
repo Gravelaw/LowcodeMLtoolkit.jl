@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import data, scores, sql, training
+from . import portable as core
 from .portable import PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
 from .words import listed, num, plural
@@ -43,11 +44,16 @@ def step_words(step: dict) -> str:
             "forward": "the last known value",
             "backward": "the next known value",
             "between": "a straight line",
+            "same": "the one known value",
         }
         ways |= {"mean": "the average", "median": "the middle value", "common": "the most common value"}
-        within, order = ", ".join(step.get("within", [])), step.get("order")
+        within, order = ", ".join(step.get("within", [])), core.as_names(step.get("order"))
         said = f"fill blanks in {listed} with {ways[step['how']]}"
-        return said + (f" of the same {within}" if within else "") + (f", by {order}" if order else "")
+        return (
+            said
+            + (f" of the same {within}" if within else "")
+            + (f", by {', then '.join(order)}" if order else "")
+        )
     if op == "fill":
         return f"fill blanks in {listed} with {step['value']}"
     if op == "blank":
@@ -57,6 +63,9 @@ def step_words(step: dict) -> str:
     if op == "tidy":
         case = {"lower": "small letters", "upper": "large letters", "title": "first letter large"}
         return f"tidy the text in {listed}" + (f" ({case[step['case']]})" if step.get("case") in case else "")
+    if op == "rename":
+        pairs = [f"{a} to {b}" for a, b in step["names"].items()]
+        return f"rename {', '.join(pairs[:3])}" + (f" and {len(pairs) - 3} more" if len(pairs) > 3 else "")
     if op == "drop_missing":
         return f"remove rows with a blank in {listed}"
     if op == "dedupe":
@@ -83,6 +92,8 @@ def made_from(store: Store, finding: dict) -> dict | None:
         out[name] |= file_of(data.table_meta(store, name))
         if blank := made_blank(store, name):
             out[name]["made_blank"] = blank
+        if told := _told(store, name, finding):
+            out[name]["came_from"] = told
     return out or None
 
 
@@ -99,8 +110,19 @@ def file_words(was: dict) -> str:
 
 def made_blank(store: Store, table: str) -> dict[str, int]:
     """Columns whose values were accepted as blanks at the import and still are, with how many."""
-    types, compared = data.table_types(store, table), data.table_meta(store, table).get("compared", {})
+    types, compared = data.file_types(store, table), data.table_meta(store, table).get("compared", {})
     return {c: f["count"] for c, f in compared.get("misfits", {}).items() if types.get(c) == f["type"]}
+
+
+def _told(store: Store, table: str, finding: dict) -> list[str]:
+    """Where the columns of a result come from, for those that were not simply in the file of the table."""
+    from .origin import origins
+
+    words = set(re.findall(r"\w+", " ".join(str(finding.get(k) or "") for k in ("title", "text", "code"))))
+    found = origins(store, table)
+    return [
+        o["sentence"] for c, o in found.items() if len(o["path"]) > 1 and set(re.findall(r"\w+", c)) <= words
+    ][:10]
 
 
 def _of_run(store: Store, run_id: str) -> dict:
@@ -337,6 +359,7 @@ REPORTED = {
     "explain_change": "explain_change",
     "describe_groups": "describe_groups",
     "compare_groups": "compare_groups",
+    "compare_visits": "compare_visits",
     "relate_columns": "relate_columns",
     "regression": "regression",
     "survival_curves": "survival_curves",

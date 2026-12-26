@@ -39,7 +39,7 @@ function hex(node, tone) {
   return pen.fillStyle;
 }
 
-const KEYS = [["Arrow keys", "go from value to value"], ["Enter", "keep the value beside its mark, or take it away"], ["+ and −", "zoom in and out"], ["Shift and arrow keys", "move the part that is shown"], ["0", "show the whole chart again"], ["Esc", "close the value"]];
+const KEYS = [["Arrow keys", "go from value to value"], ["Enter", "keep the value beside its mark, or take it away"], ["+ and −", "zoom in and out"], ["Shift and arrow keys", "move the part that is shown"], ["Page up and page down", "go to the same place in another panel"], ["0", "show the whole chart again"], ["Esc", "close the value"]];
 const MOUSE = [["Point", "read the values"], ["Click", "keep the value beside its mark, also in images. Click again to take it away"], ["Drag", "zoom into the area. A flat or narrow area changes one axis only"], ["Shift and drag", "move the part that is shown"], ["Ctrl and wheel", "zoom at the pointer. Over the numbers of an axis: only that axis. After a click on the chart, the wheel alone is enough"], ["Double-click", "show the whole chart again"], ["Two fingers", "zoom and move on a touch screen"]];
 const ROWS = 1000; // of the numbers behind a chart, in its table and in the report
 const uses = (pairs) => h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
@@ -63,7 +63,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
 
   const tip = h("div", { class: "tip", hidden: true }), said = h("div", { class: "unseen", role: "status" });
   const over = s("g", { class: "over" });
-  const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything. The same numbers are under Table.` }, svg);
+  const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything.${made.frames ? " Page down goes to the same place in the next panel." : ""} The same numbers are under Table.` }, svg);
   // On Explore a chart keeps its height when other columns are chosen.
   const name = () => ((q) => (location.hash.split("/")[2]?.startsWith("explore") ? `chart ${q.get("q") ?? ""}` : title))(new URLSearchParams(location.hash.split("?")[1]));
   // The charts of a dashboard stand in rows and keep one height, so those have no edge.
@@ -120,20 +120,24 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const box = svg.getBoundingClientRect(), size = box.width / svg.viewBox.baseVal.width || 1;
     return [(event.clientX - box.left) / size, (event.clientY - box.top) / size];
   };
+  /** With several panels: the one at this place. Its box is where its data is. */
+  const frameAt = ([x, y]) => made.frames?.find(({ cell: [left, top, right, bottom] }) => x >= left && x < right && y >= top && y < bottom);
+  const boxAt = (place) => frameAt(place)?.box ?? made.box;
   const inBox = ([x, y], slack = 0) => {
-    const [left, top, right, bottom] = made.box ?? [0, 0, Infinity, Infinity];
+    const [left, top, right, bottom] = boxAt([x, y]) ?? [0, 0, Infinity, Infinity];
     return x >= left - slack && x <= right + slack && y >= top - slack && y <= bottom + slack;
   };
   function nearest([x, y]) {
-    const close = (t) => (t.x - x) ** 2 + (t.y - y) ** 2, dot = made.targets.filter((t) => t.near && close(t) < 81).sort((a, b) => close(a) - close(b))[0];
+    const frame = frameAt([x, y]), all = frame ? made.targets.filter((t) => t.frame === frame) : made.targets;
+    const close = (t) => (t.x - x) ** 2 + (t.y - y) ** 2, dot = all.filter((t) => t.near && close(t) < 81).sort((a, b) => close(a) - close(b))[0];
     if (dot) return dot;
-    const boxed = made.targets.find(({ box: b }) => b && x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]);
+    const boxed = all.find(({ box: b }) => b && x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]);
     if (boxed) return boxed;
     if (!inBox([x, y], 8)) return null;
     let best = null, least = made.pick === "x" ? Infinity : 28 ** 2; // near enough is enough: nobody hits a small dot
-    for (const t of made.targets) {
+    for (const t of all) {
       if (t.box || t.near) continue;
-      const far = made.pick === "x" ? Math.abs(t.x - x) : (t.x - x) ** 2 + (t.y - y) ** 2;
+      const far = t.away ? t.away(x, y) : made.pick === "x" ? Math.abs(t.x - x) : (t.x - x) ** 2 + (t.y - y) ** 2;
       if (far < least) [best, least] = [t, far];
     }
     return best;
@@ -144,11 +148,13 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     tip.hidden = !target;
     if (!target) return;
     const [x, y] = centre(target), marks = [];
-    if (target.box) marks.push(s("rect", { class: "ring", x: target.box[0], y: target.box[1], width: target.box[2], height: target.box[3] }));
+    if (target.line) marks.push(s("path", { class: "cross", d: `M${x},${target.line[0]}V${target.line[1]}` }), s("circle", { cx: x, cy: y, r: 5.5, style: { fill: ink(target.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
+    else if (target.box) marks.push(s("rect", { class: "ring", x: target.box[0], y: target.box[1], width: target.box[2], height: target.box[3] }));
     else {
-      const [left, top, right, bottom] = made.box;
-      marks.push(s("path", { class: "cross", d: `M${x},${top}V${bottom}${made.pick === "x" ? "" : `M${left},${y}H${right}`}` }));
-      for (const dot of target.dots ?? [{ y, tone: target.tone }]) marks.push(s("circle", { cx: x, cy: dot.y, r: 5.5, style: { fill: ink(dot.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
+      const [left, top, right, bottom] = target.frame?.box ?? made.box;
+      // Dots with places of their own, such as both ends of a line, need no cross.
+      if (target.dots?.[0]?.x == null) marks.push(s("path", { class: "cross", d: `M${x},${top}V${bottom}${made.pick === "x" ? "" : `M${left},${y}H${right}`}` }));
+      for (const dot of target.dots ?? [{ y, tone: target.tone }]) marks.push(s("circle", { cx: dot.x ?? x, cy: dot.y, r: 5.5, style: { fill: ink(dot.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
     }
     over.append(...marks);
     const [first, ...rest] = target.tip.split("\n");
@@ -252,7 +258,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const fingers = new Map();
   const only = h("div", { class: "row" });
   let drag = null, spread = null, touched = null;
-  const zone = ([x, y]) => (!made.box ? null : x < made.box[0] && made.axes.y ? "y" : y > made.box[3] && made.axes.x ? "x" : null);
+  const zone = (place) => ((box) => (!box ? null : place[0] < box[0] && made.axes.y ? "y" : place[1] > box[3] && made.axes.x ? "x" : null))(boxAt(place));
   svg.addEventListener("pointerdown", (event) => {
     fingers.set(event.pointerId, at(event));
     if (event.pointerType === "touch") {
@@ -293,7 +299,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   });
   /** The part between two corners. When it is flat or narrow, only one axis is meant. */
   function area(from, to) {
-    const [left, top, right, bottom] = made.box, held = (v, low, high) => Math.max(low, Math.min(high, v));
+    const [left, top, right, bottom] = boxAt(from), held = (v, low, high) => Math.max(low, Math.min(high, v));
     const x = [from[0], to[0]].map((v) => held(v, left, right)).sort((a, b) => a - b), y = [from[1], to[1]].map((v) => held(v, top, bottom)).sort((a, b) => a - b);
     const along = made.axes.x && zone(from) !== "y" && !(x[1] - x[0] < 12 && y[1] - y[0] > 24), up = made.axes.y && zone(from) !== "x" && !fills() && !(y[1] - y[0] < 12 && x[1] - x[0] > 24);
     const upOnly = made.axes.y && zone(from) === "y";
@@ -346,6 +352,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const way = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[event.key], width = made.box ? [made.box[2] - made.box[0], made.box[3] - made.box[1]] : [0, 0];
     if (way && event.shiftKey) zoom(1, middle(), null, [-way[0] * width[0] * 0.15, -way[1] * width[1] * 0.15]);
     else if (way) step(way);
+    else if (made.frames && (event.key === "PageDown" || event.key === "PageUp")) turn(event.key === "PageDown" ? 1 : -1);
     else if (event.key === "Home" || event.key === "End") tell(made.targets.at(event.key === "Home" ? 0 : -1));
     else if (event.key === "+" || event.key === "=") zoom(1 / 1.4, middle());
     else if (event.key === "-" || event.key === "_") zoom(1.4, middle());
@@ -360,9 +367,17 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     point(target ?? null);
     said.textContent = target ? target.tip.replaceAll("\n", ", ") : "";
   }
+  /** To the same place in the next panel, or in the one before. */
+  function turn(by) {
+    if (!current) return tell(made.targets[0]);
+    const now = made.frames.findIndex((f) => f === current.frame), next = made.frames[Math.max(0, Math.min(made.frames.length - 1, now + by))], [x, y] = centre(current);
+    const far = (t) => Math.hypot(centre(t)[0] - next.box[0] - (x - current.frame.box[0]), centre(t)[1] - next.box[1] - (y - current.frame.box[1]));
+    const there = made.targets.filter((t) => t.frame === next), same = there.filter((t) => t.row === current.row);
+    if (there.length) tell((same.length ? same : there).reduce((a, b) => (far(b) < far(a) ? b : a)));
+  }
   /** To the next value along its line, or to the same place on the next line. */
   function step([along, down]) {
-    const all = made.targets;
+    const all = current?.frame ? made.targets.filter((t) => t.frame === current.frame) : made.targets;
     if (!current || !all.length) return tell(all[0]);
     const rows = [...new Set(all.map((t) => t.row))].sort((a, b) => a - b), byRow = all.filter((t) => t.row === current.row);
     // In a chart with one value per line, or with one line, both pairs of keys do the same.

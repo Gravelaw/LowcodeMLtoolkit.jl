@@ -168,3 +168,33 @@ def test_a_number_for_a_column_with_decimal_commas_keeps_its_value():
     frame, _ = records_to_frame(rows, {"a": "amount_comma"})
     found = frame.select(core.cast_expr("a", "amount_comma", pl.String))["a"].to_list()
     assert found == [1234.5, 0.125, 7.0, 1200.5, 1e-7, None]
+
+
+@pytest.mark.parametrize("kind", ["people", "forecast"])
+def test_columns_with_a_new_name_are_described_by_the_name_in_the_file(tmp_path, kind):
+    """Whoever sends rows knows the names of the file, not those that a table step gave."""
+    p = lc.create(tmp_path / "p", task="forecasting" if kind == "forecast" else "classification")
+    rows = series("month") if kind == "forecast" else people(300)
+    rows.write_csv(tmp_path / "rows.csv")
+    p.add(tmp_path / "rows.csv")
+    first = list(rows.columns)
+    p.rename("rows", {c: f"{c} (new)" for c in first}, save=True)
+    if kind == "forecast":
+        p.roles("rows", **{f"{c} (new)": role for c, role in SHOP.items()})
+        p.split("rows", horizon=4, folds=2)
+        p.register(p.train("ridge"), "m")
+    else:
+        p.roles("rows", **{"id (new)": "id", "left (new)": "target"})
+        p.split("rows")
+        p.register(p.train("logistic"), "m")
+    client = TestClient(create_app(p.store.path / "models" / "m" / "0001"))
+    about = client.get("/openapi.json").json()
+    row = about["components"]["schemas"]["Row"]["properties"]
+    assert set(row) <= set(first)
+    sent = about["paths"]["/v1/predict"]["post"]["requestBody"]["content"]["application/json"]["example"]
+    assert client.post("/v1/predict", json=sent).status_code == 200
+    if kind == "people":
+        assert "In training from" in row["income"]["description"]
+        assert sent["rows"][0]["id"] == 1  # not the middle one, which is still somebody's
+        far = [sent["rows"][0] | {"income": 1e6}]
+        assert client.post("/v1/predict", json={"rows": far, "strict": True}).status_code == 422

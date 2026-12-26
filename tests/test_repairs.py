@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 import pytest
 import scipy.stats
-from conftest import people
+from conftest import PATIENCE, people, until
 from fastapi.testclient import TestClient
 from playwright.sync_api import expect
 from test_jobs import wait
@@ -209,7 +209,8 @@ def test_many_rows_of_a_few_things_are_named(tmp_path, name):
     columns = {name: rng.integers(0, 25, 5000), "x": rng.normal(size=5000), "y": rng.normal(size=5000)}
     p.add(file(tmp_path, "t", columns))
     p.roles("t", y="target")
-    assert any(f"'{name}' has 25 values in 5,000 rows" in w for w in p.split("t")["warnings"])
+    [question] = p.split("t")["related"]["questions"]
+    assert (question["column"], question["different"]) == (name, 25) and "200 rows each" in question["text"]
 
 
 @pytest.mark.parametrize("share", [0.2, 0.5, 0.8, 0.95])
@@ -224,7 +225,9 @@ def test_repeated_ids_are_named_at_every_share(tmp_path, share):
         )
     )
     p.roles("stars", y="target")
-    assert any("kepid" in w for w in p.split("stars")["warnings"])
+    split = p.split("stars")
+    named = [*split["warnings"], *(q["text"] for q in split["related"]["questions"])]
+    assert any("kepid" in w for w in named)
 
 
 def test_names_in_small_letters():
@@ -245,8 +248,7 @@ def test_a_category_that_is_called_an_id_is_an_input(tmp_path):
     p.add(file(tmp_path, "t", {**columns, "x": rng.normal(size=2000), "y": rng.normal(size=2000)}))
     p.roles("t", y="target")
     assert data.left_out(p.store, "t") == {"customer_id": "names rows", "video_id": "names rows"}
-    warnings = " ".join(p.split("t")["warnings"])
-    assert "customer_id" in warnings and "category_id" not in warnings
+    assert [q["column"] for q in p.split("t")["related"]["questions"]] == ["customer_id"]
     run = p.train("ridge")
     assert run["spec"]["features"] == ["category_id", "x"]
     assert any("'category_id' is called an id but has only 16 values" in n for n in run["notes"])
@@ -311,23 +313,35 @@ def test_range_and_p_value_of_the_rank_test_agree():
 # ---- 9. the time limit
 
 
-def slow(monkeypatch, seconds):
-    """Every fold takes this long, in this process."""
-    real = training.folds._fit
+SLOW = """
+import time
+from lowcodeml import portable as core
+real = core.fit_fold
+def fit(*args, **options):
+    time.sleep({seconds})
+    return real(*args, **options)
+core.fit_fold = fit
+"""
 
-    def fit(df, spec, number, learned, took, forgive):
+
+def slow(monkeypatch, tmp_path, seconds):
+    """Every fold takes this long, in this process and in the workers, which load `sitecustomize` when they start."""
+    real = core.fit_fold
+
+    def fit(*args, **options):
         time.sleep(seconds)
-        took_before = len(took)
-        found = real(df, spec, number, learned, took, forgive)
-        took[took_before] += seconds
-        return found
+        return real(*args, **options)
 
-    monkeypatch.setattr(training.folds, "_fit", fit)
+    monkeypatch.setattr(core, "fit_fold", fit)
+    folder = tmp_path / "slow"
+    folder.mkdir()
+    (folder / "sitecustomize.py").write_text(SLOW.replace("{seconds}", str(seconds)))
+    monkeypatch.setenv("PYTHONPATH", str(folder))
     monkeypatch.setattr(training.folds, "_workers", lambda *a: 1)
 
 
-def test_a_search_ends_in_the_middle_of_a_round(split, monkeypatch):
-    slow(monkeypatch, 0.2)
+def test_a_search_ends_in_the_middle_of_a_round(split, monkeypatch, tmp_path):
+    slow(monkeypatch, tmp_path, 0.2)
     begun = time.monotonic()
     run = split.tune("auto", models=["logistic", "random_forest", "lightgbm"], trials=50, minutes=0.04)
     assert (
@@ -340,15 +354,15 @@ def test_a_search_ends_in_the_middle_of_a_round(split, monkeypatch):
     assert "LightGBM" in note
 
 
-def test_the_first_model_is_finished_however_long_it_takes(split, monkeypatch):
-    slow(monkeypatch, 0.3)
+def test_the_first_model_is_finished_however_long_it_takes(split, monkeypatch, tmp_path):
+    slow(monkeypatch, tmp_path, 0.3)
     run = split.tune("logistic", trials=50, minutes=0.01)
     assert len(run["trials"]) == 1
     assert any("longer than the limit" in n for n in run["notes"])
 
 
-def test_a_stack_does_not_outlast_the_limit(split, monkeypatch):
-    slow(monkeypatch, 0.1)
+def test_a_stack_does_not_outlast_the_limit(split, monkeypatch, tmp_path):
+    slow(monkeypatch, tmp_path, 0.1)
     run = split.tune("auto", models=["logistic", "lightgbm"], trials=4, minutes=0.03, stack=True)
     assert run["model"] != "stack"
     assert all(t["mean"] is not None for t in run["trials"] if t["trial"] == run["best_trial"])
@@ -370,10 +384,7 @@ def test_finished_trials_are_told_when_a_tuning_is_stopped(split):
     asked = {"model": "lightgbm", "search": {"trials": 200}}
     job = runner.submit(split.store, "train", asked)
     path = split.store.path / "jobs" / job["id"] / kept.TRIALS
-    deadline = time.monotonic() + 60
-    while (kept.read(path) or {"trials": 0})["trials"] < 2:
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+    until(lambda: (kept.read(path) or {"trials": 0})["trials"] >= 2, "two finished trials")
     found = runner.cancel(split.store, job["id"])
     assert found["state"] == "cancelled"
     assert found["kept"]["trials"] >= 2
@@ -423,12 +434,10 @@ def test_a_stopped_command_tells_where_its_trials_are(split, capsys):
         "200",
     ]
     process = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    deadline = time.monotonic() + 60
-    while not kept.unfinished(split.store):
-        assert time.monotonic() < deadline and process.poll() is None
-        time.sleep(0.05)
+    until(lambda: kept.unfinished(split.store) or process.poll() is not None, "a file of the search")
+    assert process.poll() is None
     process.send_signal(signal.SIGINT)
-    _, said = process.communicate(timeout=30)
+    _, said = process.communicate(timeout=PATIENCE)
     assert process.returncode == 130
     assert "A tuning was cut off" in said and "searches" in said and "Traceback" not in said
     assert main(["runs", "-p", folder]) == 0
@@ -449,8 +458,7 @@ def test_the_browser_offers_the_best_settings_of_a_stopped_tuning(page, workbenc
     runner = JobRunner()  # one, because each writes how the job ended
     job = runner.submit(p.store, "train", {"model": "lightgbm", "search": {"trials": 200}}, "My tuning")
     path = p.store.path / "jobs" / job["id"] / kept.TRIALS
-    while (kept.read(path) or {"trials": 0})["trials"] < 3:
-        time.sleep(0.05)
+    until(lambda: (kept.read(path) or {"trials": 0})["trials"] >= 3, "three finished trials")
     status = runner.cancel(p.store, job["id"])
     file_ = p.store.path / "jobs" / job["id"] / "status.json"
     write_json(file_, {**read_json(file_), "state": "interrupted"})

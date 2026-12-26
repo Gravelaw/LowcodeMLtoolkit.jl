@@ -11,6 +11,7 @@ from conftest import people
 from fastapi.testclient import TestClient
 from test_watch import folder
 
+import lowcodeml as lc
 from lowcodeml import each_row, registry
 from lowcodeml.cli import main
 from lowcodeml.portable import ROW, PipelineError
@@ -227,3 +228,37 @@ def test_a_forecast_refuses_with_words():
 
     with contextlib.suppress(AttributeError), pytest.raises(PipelineError, match="whole history"):
         Forecast().each_record([{}])
+
+
+def test_rows_that_break_a_rule_are_named_and_the_others_answered(tmp_path):
+    rows = people(600)
+    rows.write_csv(tmp_path / "rows.csv")
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(tmp_path / "rows.csv")
+    p.rules(
+        "rows",
+        [
+            {"column": "income", "min": -1, "max": 1000, "level": "stop"},
+            {"formula": "age < 200", "level": "stop"},
+        ],
+    )
+    p.roles("rows", left="target", id="id")
+    p.split("rows")
+    p.register(p.train("logistic"), "m")
+    scorer = Scorer(p.store.path / "models" / "m" / "0001")
+    sent = json.loads(rows.drop("left").head(100).write_json())
+    alone = scorer.records(sent)[0]
+    bad = {i: {"income": 5000} for i in range(0, 60, 2)} | {61: {"age": 300}, 63: {"branch": "a lot"}}
+    calls, frame = [], scorer.frame
+    scorer.frame = lambda *given, **more: calls.append(1) or frame(*given, **more)
+    done = scorer.each_record([{**r, **bad.get(i, {})} for i, r in enumerate(sent)])
+    assert [e["row"] - 1 for e in done.errors] == sorted(bad)
+    assert done.places == [i for i in range(100) if i not in bad]
+    assert done.answers == [alone[i] for i in done.places]
+    assert done.errors[0] == {
+        "row": 1,
+        "column": "income",
+        "message": "breaks the rule income: -1 to 1000",
+    }
+    assert done.errors[-1]["message"] == "does not fit type integer"  # said once
+    assert len(calls) < 5  # not row by row

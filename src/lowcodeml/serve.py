@@ -24,7 +24,7 @@ from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError
 from .scoring import FAR, NO_ANSWER, NOT_KNOWN, OUTSIDE
-from .watch import NO_OUTCOMES, Answered, outcomes_of, write_outcomes
+from .watch import NO_OUTCOMES, Answered, outcomes_of, strange_words, write_outcomes
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
@@ -223,7 +223,7 @@ def create_app(
             }
         )
         with follower.use() as live:
-            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual")
+            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {})
             write_outcomes(live.recorder.folder, lines)
             live.recorder.flush()  # an outcome can follow its answer at once
             keys = set(lines["k"])
@@ -231,11 +231,16 @@ def create_app(
                 found = answered.among(live.recorder.folder, keys)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
-                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual")
+                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {})
                 write_outcomes(folder, earlier)
                 with reading:
                     found |= answered.among(folder, earlier["k"])
-        return {"received": len(keys), "matched": len(found), "unknown": len(keys - found)}
+        return {
+            "received": len(keys),
+            "matched": len(found),
+            "unknown": len(keys - found),
+            **({"warnings": [strange_words(strange)]} if strange else {}),
+        }
 
     @app.post("/v1/explain")
     def explain(body: ExplainRequest) -> dict:
@@ -255,7 +260,9 @@ def create_app(
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
         keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
-        about = {"model": live.names, **{k: live.manifest[k] for k in keys}}
+        # What is checked for every row, and which rules of the table one row alone cannot be checked with.
+        rules = {k: live.scorer.spec[k] for k in ("rules", "rules_not_checked") if live.scorer.spec.get(k)}
+        about = {"model": live.names, **{k: live.manifest[k] for k in keys}, **rules}
         if not live.scorer.forecasts:
             about["learned_from"] = live.scorer.learned or "not known"  # lowest and highest number by column
         return about

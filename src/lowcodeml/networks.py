@@ -649,7 +649,9 @@ def loss_of(params: dict, graphs: dict[str, dict], task: str) -> str:
 
 
 @functools.lru_cache(maxsize=16)
-def _look(path: str, split_id: str, features: tuple[str, ...], prep: str, log_target: bool) -> dict:
+def _look(
+    path: str, split_id: str, features: tuple[str, ...], prep: str, log_target: bool, scale: str = "none"
+) -> dict:
     """What a network would be given, learned from some of the training rows. `prep` is JSON."""
     from . import training
 
@@ -664,6 +666,8 @@ def _look(path: str, split_id: str, features: tuple[str, ...], prep: str, log_ta
     task = store.manifest()["task"]
     spec = {"task": task, "target": target, "classes": split["classes"], "log_target": log_target}
     y = core.encode_target(df[target], spec)
+    if scale != "none" and not core.misfits(y, scale):  # training says what does not fit
+        y = core.to_scale(y, core.learn_scale(y, scale))
     outputs, options = 1, {}
     if core.is_multiclass(spec):
         seen, y = np.unique(y, return_inverse=True)
@@ -700,7 +704,7 @@ def _look(path: str, split_id: str, features: tuple[str, ...], prep: str, log_ta
         "target": target,
         "target_tail": tail if task == "regression" and float(np.min(y)) >= 0 else 0.0,
         "table": split["table"],
-        "text": [s["name"] for s in state if s["kind"] == "words"],
+        "text": [s["name"] for s in state if s["kind"] in ("words", "pieces")],
         "averaged": [s["name"] for s in state if s["kind"] == "target"],
     }
 
@@ -711,6 +715,7 @@ def look(
     prep: dict | str | None = None,
     log_target: bool = False,
     split_id: str | None = None,
+    target_scale: dict | str | None = None,
 ) -> dict:
     """The columns a network would see with the present split, and what the preparation should change for it."""
     from . import training
@@ -722,14 +727,16 @@ def look(
         )
     if split["stale"]:
         raise PipelineError("The table changed after this split was made. Create a new split.", "stale_split")
-    names, _ = training.feature_choice(store, split, features)
+    names, _ = training.feature_choice(store, split, features, prep)
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
     settings = core.check_prep(training.prep_settings(prep), names)
-    log_target = bool(log_target) and store.manifest()["task"] == "regression"
+    numbers = store.manifest()["task"] == "regression"
+    log_target = bool(log_target) and numbers
+    scale = (core.check_target_scale(target_scale) or {}).get("scale", "none") if numbers else "none"
     key = json.dumps(settings, sort_keys=True)
-    found = _look(str(store.path.resolve()), split["id"], tuple(names), key, log_target)
-    return {**found, "advice": _prep_advice(found, settings, log_target)}
+    found = _look(str(store.path.resolve()), split["id"], tuple(names), key, log_target, scale)
+    return {**found, "advice": _prep_advice(found, settings, log_target or scale != "none")}
 
 
 def _prep_advice(found: dict, prep: dict, log_target: bool) -> list[dict]:
@@ -744,10 +751,10 @@ def _prep_advice(found: dict, prep: dict, log_target: bool) -> list[dict]:
         old = prep["columns"]
         return {"columns": {**old, **{c: {**old.get(c, {}), **settings} for c in columns}}}
 
-    if not prep["scale"]:
+    if core.scale_of(prep) == "off":
         say(
             "The numbers are not scaled. A network learns badly when one column is much larger than another.",
-            {"scale": True},
+            {"scale": "standard"},
             "Scale the numbers",
         )
     if names := found["bent"]:
@@ -797,13 +804,14 @@ def check_network(
     features: list[str] | None = None,
     prep: dict | str | None = None,
     log_target: bool = False,
+    target_scale: dict | str | None = None,
 ) -> dict:
     """What there is to say about a network before it is trained: the size of every step, the number of weights, problems
     with a change that solves them, and what the preparation of the table should do for it."""
     from . import tuning
 
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
-    table = look(store, features, prep, log_target)
+    table = look(store, features, prep, log_target, target_scale=target_scale)
     said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"], store.manifest()["task"])
     said["problems"] += [p for p in table["advice"] if not p.get("log_target")]
     lonely = {i["name"] for i in table["inputs"]}
@@ -1008,7 +1016,7 @@ def _bend_code(settings: dict, key: str) -> str | None:
 def _more_code(me: str, step: dict) -> list[str]:
     """How the weights of a block start, and what the optimizer has to be told about them."""
     s, out = step["settings"], []
-    if way := _STARTS.get(s.get("start", "auto")):
+    if s.get("members", 1) == 1 and (way := _STARTS.get(s.get("start", "auto"))):
         names = ["in_proj_weight", "out_proj.weight"] if step["kind"] == "attention" else ["weight"]
         out += [way.format(f"self.{me}.{name}") for name in names]
     usual = {k: rule["standard"] for k, rule in pn.BLOCKS[step["kind"]]["settings"].items()}
@@ -1068,6 +1076,32 @@ _LOSS_CODE = {
 }
 
 
+_APART_CODE = '''
+def apart(x, factors):
+    """Each member of the network has its own factors. The rows come once for each member, one after the other."""
+    return (x.reshape(-1, *factors.shape) * factors).flatten(0, 1)
+
+
+'''
+
+
+def _together_code(answer: dict, task: str) -> list[str]:
+    """How the answers of several members become one."""
+    s, members, many = answer["settings"], answer["settings"]["members"], answer["out"][0] > 1
+    loss = pn.LOSSES[task][0] if s["loss"] == "auto" else s["loss"]
+    if task == "classification":
+        way, what = (".softmax(-1)", "chances") if many else (".sigmoid()", "chances")
+    else:
+        way, what = (".exp()", "answers") if loss in core.LOG_OBJECTIVES else ("", "answers")
+    return [
+        "",
+        "",
+        "def together(said):",
+        f'    """The average of the {what} of the {members} members, one row for each row of x."""',
+        f"    return said.reshape(-1, {members}, {answer['out'][0]}){way}.mean(dim=1)",
+    ]
+
+
 def _loss_code(answer: dict, task: str) -> list[str]:
     """The loss of a drawing as a function."""
     s, many = answer["settings"], answer["out"][0] > 1
@@ -1077,7 +1111,11 @@ def _loss_code(answer: dict, task: str) -> list[str]:
     about = f"What it learns to get right: {loss.replace('_', '-')}."
     if loss in core.LOG_OBJECTIVES:
         about += " The network gives the logarithm of the answer."
+    if s["members"] > 1:
+        about += " Every member learns by itself."
     lines += [f'    """{about}"""'] + ([] if many else ["    said = said[:, 0]"])
+    if s["members"] > 1:
+        lines.append(f"    truth = truth.repeat_interleave({s['members']}, dim=0)")
     if loss == "focal":
         lines.append(f'    each = nn.functional.{entropy}(said, truth, reduction="none")')
     kept = {k: v for k, v in s.items() if isinstance(v, int | float)}
@@ -1091,13 +1129,22 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
         while plain in names.values() or not plain[0].isalpha():
             plain = f"x_{plain}" if not plain[0].isalpha() else f"{plain}_"
         names[step["id"]] = plain
-    make, run = [], []
+    make, run, members = [], [], pn.members_of(steps)
+    if members > 1:
+        run.append(f"x = x.repeat_interleave({members}, dim=0)  # each row once for each member")
     lines = any(
         len(s["out"]) == 2 and s["kind"] == "normalize" and s["settings"]["over"] == "batch" for s in steps
     )
     for step in steps:
         me, kind, s = names[step["id"]], step["kind"], step["settings"]
         got = [names[f] for f in step["from"]]
+        own = step["weights"].get("apart")
+        if own:
+            first = ", 1" if len(own) == 3 else ""  # a line begins with one factor for all its numbers
+            begin = "torch.randn({}).sign()" if kind == "input" else "torch.randn({})"
+            shape = f"{own[0]}, {own[1]}{first}"
+            begin = begin.format(shape) + (f".repeat(1, 1, {own[2]})" if first else "")
+            make.append(f"self.{me}_apart = nn.Parameter({begin})")
         come, size = got[0] if got else "x", step["in"][0][-1] if step["in"] else 0
         if kind in ("input", "embedding", "tokens"):
             numbers, labels = step["reads"]["numbers"], step["reads"]["labels"]
@@ -1121,6 +1168,8 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
                 make += _more_code(me, step)
                 if kind == "embedding":
                     run.append(f"{me} = torch.cat({looked}, dim=1)")
+                    if own:
+                        run.append(f"{me} = apart({me}, self.{me}_apart)")
                     continue
                 parts = []
                 if numbers:
@@ -1153,6 +1202,21 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
                     parts.append(f"torch.stack({looked}, dim=1)")
             run.append(
                 f"{me} = " + (parts[0] if len(parts) == 1 else f"torch.cat([{', '.join(parts)}], dim=1)")
+            )
+            if own:
+                run.append(f"{me} = apart({me}, self.{me}_apart)")
+        elif kind == "output" and members > 1:
+            units = step["out"][-1]
+            wide = {"he": f"(2 / {size})**0.5", "glorot": f"(2 / {size + units})**0.5"}
+            wide = wide.get(s["start"], f"0.1 / {size}**0.5")
+            make.append(f"self.{me}_weights = nn.Parameter(torch.randn({members}, {size}, {units}) * {wide})")
+            shift = ""
+            if s["bias"] == "yes":
+                make.append(f"self.{me}_shift = nn.Parameter(torch.zeros({members}, {units}))")
+                shift = f" + self.{me}_shift"
+            run.append(f"{come} = {come}.reshape(-1, {members}, {size})")
+            run.append(
+                f'{me} = (torch.einsum("nmd,mdo->nmo", {come}, self.{me}_weights){shift}).flatten(0, 1)'
             )
         elif kind in ("dense", "output"):
             bias = "" if s["bias"] == "yes" else ", bias=False"
@@ -1215,6 +1279,8 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
     )
     if any(s["settings"].get("numbers") == "ranges" and s["reads"]["numbers"] for s in steps):
         helper += _RANGES_CODE.splitlines()
+    if members > 1:
+        helper += _APART_CODE.splitlines()[1:]
     return "\n".join(
         [
             '"""A network drawn in Ithax-ML. It gives raw scores: use a sigmoid or softmax to get chances."""',
@@ -1236,6 +1302,7 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             *(f"        {line}" for line in run),
             f"        return {names[steps[-1]['id']]}",
             *_loss_code(steps[-1], task),
+            *(_together_code(steps[-1], task) if members > 1 else []),
             "",
         ]
     )

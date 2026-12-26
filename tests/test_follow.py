@@ -4,7 +4,7 @@ import json
 import threading
 
 import pytest
-from conftest import people
+from conftest import PATIENCE, people
 from fastapi.testclient import TestClient
 
 from lowcodeml import follow, registry
@@ -50,7 +50,7 @@ def test_the_service_changes_with_production_and_a_fixed_version_does_not(churn,
         for step, version in ((lambda: churn.promote("churn", 2, waive=True, **WHO), 2), (None, 1)):
             moved.clear()
             step() if step else churn.rollback("churn", **WHO)
-            assert moved.wait(20)
+            assert moved.wait(PATIENCE)
             assert asked(follows)[0] == follows.get("/health").json()["version"] == version
             assert follows.get("/v1/schema").json()["model"]["version"] == version
             assert asked(fixed)[0] == fixed.get("/health").json()["version"] == 1

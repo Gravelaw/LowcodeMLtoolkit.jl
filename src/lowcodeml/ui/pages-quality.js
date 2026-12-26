@@ -1,12 +1,14 @@
 // Cleaning one table on a page of its own. Left: the ticked columns and what to do with them. Right: every column with
 // its quality, where columns are ticked, and what a fix would change. The fixes themselves are in pages-clean.js.
-import { button, checkbox, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
+import { blankBar, shortly, valuesOf } from "./column-list.js";
+import { button, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
 import { blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
-import { brief, families, familyOf } from "./columns.js";
+import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
 import { blankWords, CARD_WORDS, describeStep, effect, firstFew, FIXES, formulaName, foundIn, KIND_WORDS, lastLook, lookedAt, lookThrough, markSeen, of, percents, prepDialog, rowCost, shortest, some } from "./pages-clean.js";
 import { columnPicture, factsOf, kindOf, QUICK } from "./pages-data.js";
 import { fillDialog } from "./pages-fill.js";
+import { brokenRows, ruleEffect } from "./pages-rules.js";
 import { beforeAfter, changesList, changesOf, saveAsDialog, savedWords, sinceImport } from "./pages-saved.js";
 import { strip } from "./strip.js";
 
@@ -20,8 +22,9 @@ const stateOf = (app, name) => {
 /** Whether a fix was filled in and not saved. It stays while somebody visits other pages, but not when the tab closes. */
 export const unsavedFix = () => [...states.values()].some((s) => s.typed);
 /** Open the page, with these columns ticked if there are any. */
-export function openClean(app, name, columns = []) {
-  Object.assign(stateOf(app, name), { asked: columns, tab: "columns" });
+/** `fix`: the key of a fix whose form opens at once. */
+export function openClean(app, name, columns = [], fix = null) {
+  Object.assign(stateOf(app, name), { asked: columns, wanted: fix, tab: "columns" });
   app.go("data", { table: name, view: "clean" });
 }
 
@@ -90,9 +93,13 @@ function cleaning(app, name, mine) {
     const { steps } = await saving(() => app.act("steps", { table: name, steps: info.steps.slice(0, -1), revision: app.view.revision }));
     await changed(steps.length ? `Undone. ${plural(steps.at(-1).after, "row")} now.` : `Undone. ${name} has no fixes left.`);
   }
-  async function saveStep(step) {
-    const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps, step], revision: app.view.revision }));
-    await changed(savedWords(name, steps));
+  async function saveStep(step, at = info.steps.length) {
+    if (step.op === "rule") {
+      const { rules } = await saving(() => app.act("rules", { table: name, rules: [...info.rules, step.rule], revision: app.view.revision })), { rows } = rules.at(-1);
+      return changed(`Saved. ${rows ? `${plural(rows, "row")} in ${name} ${rows === 1 ? "breaks" : "break"} this rule.` : `No row in ${name} breaks this rule.`}`);
+    }
+    const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps.slice(0, at), step, ...info.steps.slice(at + 1)], revision: app.view.revision }));
+    await changed(at < info.steps.length ? `Saved. Fix ${at + 1} of ${name} is changed.` : savedWords(name, steps));
   }
   async function leaveOut(columns) {
     await saving(() => app.act("roles", { table: name, roles: Object.fromEntries(columns.map((c) => [c, "ignore"])), revision: app.view.revision }));
@@ -126,7 +133,7 @@ function cleaning(app, name, mine) {
     const draw = () => {
       const now = here(), unfit = chosen().filter((c) => !can.has(c));
       box.replaceChildren(...[h("div", { class: "row" }, h("b", null, legend), h("small", { role: "status" }, now.length ? plural(now.length, "column") : "none ticked"), ticked.size > 0 && button("Clear", () => setTicks([...ticked], false), "text")),
-        chips(now), !now.length && h("p", null, icon("table", 16), " Tick columns in the list."), hint && h("small", null, hint),
+        chips(now), !now.length && h("p", null, icon("table", 16), " Tick one or more columns in the list, or choose them here."), h("p", null, button(now.length ? "Add or remove columns…" : "Choose columns…", () => chooseHere(legend, options, now), "text")), hint && h("small", null, hint),
         unfit.length > 0 && notice("warn", unfitWords(unfit))].filter(Boolean));
     };
     followers.push(() => {
@@ -136,6 +143,17 @@ function cleaning(app, name, mine) {
     draw();
     Object.defineProperty(box, "chosen", { get: here });
     return box;
+  }
+  /** The same ticks in a window of their own, for when the list at the right is not in sight. */
+  function chooseHere(legend, options, now) {
+    const picker = columnPicker(legend, options, now, { blanksOnly: Boolean(fix?.blanks) });
+    picker.blanks(Object.fromEntries(options.map((c) => [c, (facts.get(c)?.missing_pct ?? 0) / 100])));
+    dialog("Choose columns", picker, [(end) => button("Use these columns", () => {
+      end();
+      const wanted = new Set(picker.chosen);
+      for (const c of options) if (!wanted.has(c)) ticked.delete(c);
+      setTicks([...wanted]);
+    }, "main"), closer("Cancel")]);
   }
   const unfitWords = (columns) => {
     const kinds = (fix?.needs ?? []).map((k) => KIND_WORDS[k]), target = columns.some((c) => context.fixed.includes(c));
@@ -176,6 +194,15 @@ function cleaning(app, name, mine) {
 
   // ---- left: choosing a fix, and its settings
 
+  const beside = matchMedia("(width >= 1000px)"), panel = node.querySelector(".panel");
+  /** On a narrow screen the list comes first and the fixes wait folded at the lower edge. A form comes first itself. */
+  function place() {
+    const under = !beside.matches && !fix;
+    node.classList.toggle("list-first", under);
+    if (under !== (node.lastElementChild === panel)) under ? node.append(panel) : node.prepend(panel);
+  }
+  beside.addEventListener("change", () => node.isConnected && context && (place(), !fix && home()));
+
   function leave() {
     stop?.();
     stop = null;
@@ -200,15 +227,20 @@ function cleaning(app, name, mine) {
         several && [h("h4", null, "For one column, or for whole rows"), buttons(usable.filter(([, f]) => !f.many))],
         app.view.task !== "forecasting" && h("p", null, h("small", null, "Scaling, averages for blanks, turning labels into numbers and limiting extreme numbers are not here. ", app.view.task === "analysis" ? "Models need those, and this project only explores." : "They are learned while a model trains: "), app.view.task !== "analysis" && button("Preparation…", () => prepDialog(app, name), "text"))].flat().filter(Boolean));
     };
-    followers.push(draw);
+    const folded = h("summary"), count = () => (folded.textContent = chosen().length ? `Choose a fix for ${plural(chosen().length, "column")}` : "Choose a fix");
+    followers.push(draw, count);
     draw();
-    body.replaceChildren(...[app.view.split?.table === name && !app.view.split.stale && notice("warn", "Test rows are already set aside. After a new fix you have to set them aside again."), line, fixes].filter(Boolean));
+    count();
+    const warned = app.view.split?.table === name && !app.view.split.stale && notice("warn", "Test rows are already set aside. After a new fix you have to set them aside again.");
+    place();
+    body.replaceChildren(...(beside.matches ? [warned, line, fixes] : [h("details", null, folded, h("div", { class: "folded" }, warned, line, fixes))]).filter(Boolean));
   }
   /** Another view of the panel, with the way back. */
   function view(title, ...parts) {
     body.replaceChildren(h("p", null, button("← All fixes", home, "text")), h("h3", null, title), ...parts.filter(Boolean));
-    const panel = body.closest(".panel");
-    if (panel) panel.scrollTop = 0;
+    place();
+    panel.scrollTop = 0;
+    if (!beside.matches) panel.scrollIntoView({ block: "start" });
   }
   /** Leave out many columns at once, except those one takes the tick away from. */
   function unuse(columns, title, why) {
@@ -230,17 +262,18 @@ function cleaning(app, name, mine) {
     const unfit = !fix.many && fix.needs ? begin.columns.filter((c) => !of(context, ...fix.needs).includes(c)) : [], direct = key === "python";
     const entry = form(direct ? "Save this fix" : "Show what changes", async (saying) => {
       clear();
-      const now = asked, step = read();
-      if (direct) return saveStep(step);
-      const seen = await app.run("preview_step", { table: name, step }, fix.title, { always: true, say: (text, cancel, share) => {
+      const now = asked, step = await read();
+      if (direct) return saveStep(step, from.at);
+      const isRule = step.op === "rule", [work, more] = isRule ? ["check_rules", { rules: [step.rule] }] : ["preview_step", { step, ...(from.at === undefined ? {} : { at: from.at }) }];
+      const seen = await app.run(work, { table: name, ...more }, fix.title, { always: true, say: (text, cancel, share) => {
         stop = text ? cancel : null;
         saying(text, cancel, share);
       } }).finally(look);
       if (!seen || now !== asked) return undefined;
-      const [lead, ...proof] = effect(app, name, step, seen), shares = percents(info).filter((c) => step.formula?.includes(c)), said = h("div", { role: "alert" }), had = go.contains(document.activeElement);
-      const save = button("Save this fix", async () => {
+      const [lead, ...proof] = isRule ? ruleEffect(seen) : effect(app, name, step, seen), shares = percents(info).filter((c) => step.formula?.includes(c)), said = h("div", { role: "alert" }), had = go.contains(document.activeElement);
+      const save = button(isRule ? "Save this rule" : "Save this fix", async () => {
         try {
-          await saveStep(step);
+          await saveStep(step, from.at);
         } catch (error) {
           said.replaceChildren(problem(error));
         }
@@ -248,7 +281,7 @@ function cleaning(app, name, mine) {
       outcome.replaceChildren(lead, ...shares.map((c) => h("p", { class: "warn" }, `${c} is in percent: 5 means 5%. Divide it by 100 to calculate with it, such as 1 - ${formulaName(app, c)} / 100.`)), h("div", { class: "row" }, save), said);
       main.hidden = true; // one button to press, for what comes next
       if (had) save.focus({ preventScroll: true });
-      evidence.replaceChildren(section("What changes", null, h("p", null, h("small", null, `If you save it: ${describeStep(step)}.`)), proof));
+      evidence.replaceChildren(section(isRule ? "What breaks this rule" : "What changes", null, h("p", null, h("small", null, `If you save it: ${describeStep(step)}.`)), proof));
       evidence.scrollIntoView({ block: "nearest" });
       return tell(lead.textContent);
     }, fields);
@@ -266,7 +299,7 @@ function cleaning(app, name, mine) {
       clear();
     });
     entry.addEventListener("change", clear);
-    view(fix.title, unfit.length > 0 && notice("warn", unfitWords(unfit)), entry);
+    view(from.at === undefined ? fix.title : `Change fix ${from.at + 1}`, unfit.length > 0 && notice("warn", unfitWords(unfit)), entry);
     drawList();
     entry.querySelector("select, input, textarea")?.focus({ preventScroll: true });
     if (from.now) entry.requestSubmit();
@@ -345,22 +378,7 @@ function cleaning(app, name, mine) {
     const [low, high] = [Math.min(...values), Math.max(...values)];
     return write(low) === write(high) ? write(high) : `${write(low)} to ${write(high)}`;
   };
-  const said = (value) => ({ true: "yes", false: "no" })[value] ?? value;
-  const shortly = (text) => (text.length > 22 ? `${text.slice(0, 21)}…` : text);
-  /** The values of a column in a picture and a few words: from the lowest to the highest, or the most common ones. */
-  function valuesOf(c) {
-    const f = facts.get(c);
-    if (!f) return profile ? "–" : h("i", null, "…");
-    if (!f.count) return h("i", null, "all blank");
-    if (f.histogram) {
-      const q = f.quantiles, [low, high] = [f.min ?? f.histogram.edges[0], f.max ?? f.histogram.edges.at(-1)], write = (v) => (typeof v === "number" ? num(v) : String(v).slice(0, 10));
-      return h("span", { class: "values" }, histogram("", f.histogram, "", true), h("span", null, `${write(low)} to ${write(high)}`, q && (q["5%"] !== f.min || q["95%"] !== f.max) && h("small", { title: "Nine in ten values lie in this range." }, `most ${write(q["5%"])} to ${write(q["95%"])}`)));
-    }
-    const [first, second] = f.top ?? [];
-    if (!first || (first.count <= 0.02 * f.count && f.unique > 20)) return h("i", null, "mostly different");
-    const share = (t) => `${shortly(said(t.value))} ${pct(t.count / f.count, 0)}`;
-    return h("span", { class: "values" }, h("span", { class: "shares", "aria-hidden": "true" }, f.top.slice(0, 6).map((t, i) => h("i", { style: { width: `${(100 * t.count) / f.count}%`, opacity: 1 - i * 0.15 } }))), h("span", { title: `${first.value}${second ? `, ${second.value}` : ""}` }, share(first), second && h("small", null, share(second))));
-  }
+  const valuesHere = (c) => (facts.has(c) ? valuesOf(facts.get(c)) : profile ? "–" : h("i", null, "…"));
   function drawList() {
     if (!context || mine.tab !== "columns") return;
     const filter = mine.show && (mine.show !== "hits" || hits) ? mine.show : suggested, wanted = find.value.trim().toLowerCase();
@@ -393,7 +411,7 @@ function cleaning(app, name, mine) {
     const unused = (c) => info.roles[c] === "ignore";
     const blank = (row) => {
       const share = Math.max(0, ...row.all.map((c) => facts.get(c)?.missing_pct ?? 0)), text = spread(row.all, (f) => f.missing_pct, (v) => (v ? `${v.toFixed(row.c ? 1 : 0)}%` : "0"));
-      return share > 0 ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${share}%` } })), text) : text;
+      return blankBar(share, text);
     };
     const found = (row) => {
       const each = new Map(row.all.flatMap(findingsOf));
@@ -410,7 +428,7 @@ function cleaning(app, name, mine) {
         const tag = row.c && (context.fixed.includes(row.c) ? h("span", { class: "tag gold" }, row.c === context.target ? "target" : "event") : unused(row.c) && h("span", { class: "tag" }, "not used"));
         return [h("span", { class: `column ${row.deep ? "deep" : ""}` }, h("span", { class: "kind", "aria-hidden": "true" }, row.c ? kindOf(info.types[row.c]) : "···"), opener, tag), found(row)].filter(Boolean);
       } },
-      { key: "values", label: "Values", render: (row) => (row.c ? valuesOf(row.c) : row.all.every((c) => facts.get(c)?.kind === "number") ? `${num(Math.min(...row.all.map((c) => facts.get(c).min)))} to ${num(Math.max(...row.all.map((c) => facts.get(c).max)))}` : "")},
+      { key: "values", label: "Values", render: (row) => (row.c ? valuesHere(row.c) : row.all.every((c) => facts.get(c)?.kind === "number") ? `${num(Math.min(...row.all.map((c) => facts.get(c).min)))} to ${num(Math.max(...row.all.map((c) => facts.get(c).max)))}` : "")},
       { key: "missing", label: "Blank", num: true, render: blank },
       { key: "unique", label: "Different", num: true, render: (row) => spread(row.all, (f) => f.unique, num) },
       hits && { key: "hits", label: `Rows with ${shortly(called)}`, num: true, render: (row) => {
@@ -419,7 +437,7 @@ function cleaning(app, name, mine) {
         const [one] = here, counts = here.map((o) => o.rows), [low, high] = [Math.min(...counts), Math.max(...counts)];
         return [low === high ? num(low) : `${num(low)} to ${num(high)}`, here.length === 1 && one.low != null && h("small", { class: one.apart ? null : "warn" }, `others ${num(one.low)} to ${num(one.high)}`)].filter(Boolean);
       } },
-    ], rows, { label: `Columns of ${name}`, order: mine.order, sorting, picked: (row) => row.all.some((c) => ticked.has(c)), more: (row) => row.c && mine.open.has(row.c) && facts.has(row.c) && h("div", { class: "form" }, findingsOf(row.c).map(([, why]) => notice("warn", why)), columnPicture(app, profile, facts.get(row.c))) });
+    ], rows, { label: `Columns of ${name}`, order: mine.order, sorting, picked: (row) => row.all.some((c) => ticked.has(c)), more: (row) => row.c && mine.open.has(row.c) && facts.has(row.c) && h("div", { class: "form" }, findingsOf(row.c).map(([, why]) => notice("warn", why)), h("div", { class: "row" }, button("Rename…", () => edit("rename", { columns: [row.c] }), "", { "aria-label": `Rename ${row.c}` })), columnPicture(app, profile, facts.get(row.c))) });
     steady(list, () => list.replaceChildren(rows.length ? lines : h("p", null, "No column matches.")));
     drawTop(canTick, listed, grown);
   }
@@ -438,6 +456,7 @@ function cleaning(app, name, mine) {
         mine.together = e.target.checked;
         drawList();
       } })), counted].filter(Boolean);
+    find.hidden = columns.length < 12 && !mine.find; // a short list is read at a glance
     if (find.parentElement !== top) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove();
     top.append(...rest);
@@ -449,7 +468,18 @@ function cleaning(app, name, mine) {
     const items = result.found, blanks = items.find((i) => i.kind === "blanks");
     const line = (text, why, ...tools) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tools));
     const all = items.filter((i) => i !== blanks).map((item) => {
+      if (item.kind === "rule") return line(item.text, item.why, item.examples.length > 0 && button("Show the rows", () => {
+        evidence.replaceChildren(section("What breaks this rule", null, brokenRows(item)));
+        evidence.scrollIntoView({ block: "nearest" });
+      }, "", { "aria-label": `Show the rows: ${item.text}` }));
       if (item.kind === "total row") return line(item.text, item.why, button(item.rows > 1 ? "Remove these rows…" : "Remove this row…", () => edit("where", { step: item.steps[0], now: true })));
+      if (item.choices) return line(item.text, item.why, item.choices.map(({ label, steps }) => button(label, () => edit("derive", { columns: item.columns, step: steps[0], now: true }))));
+      if (item.kind === "currencies") return line(item.text, item.why, button("Make two columns", async () => {
+        const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps, ...item.steps], revision: app.view.revision }));
+        await changed(savedWords(name, steps));
+      }, "", { "aria-label": `Make two columns from ${item.columns[0]}` }));
+      if (item.kind === "units") return line(item.text, item.why, button("Fix…", () => edit("units", { columns: item.columns, step: item.steps[0], now: !item.without }), "", { "aria-label": `Fix: ${item.text}` }));
+      if (item.kind === "spelling" && item.steps[0].op === "replace") return line(item.text, item.why, button("Fix…", () => edit("replace", { columns: item.columns, similar: true }), "", { "aria-label": `Fix: ${item.text}` }));
       if (item.steps) return line(item.text, item.why, button("Fix…", () => edit(item.steps[0].op, { columns: item.columns, step: item.steps[0], now: true }), "", { "aria-label": `Fix: ${item.text}` }));
       if (item.types) return line(item.text, item.why, button("Make it a number", async () => {
         await saving(() => app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision }));
@@ -502,7 +532,7 @@ function cleaning(app, name, mine) {
       level("Partly blank", "Models can work with this. Removing rows would cost a noticeable part of the table.", 0.05, 0.5),
       level("Hardly blank", "Less than 5% is blank. Leaving it as it is does little harm.", 0, 0.05))];
   }
-  const changesPane = () => [beforeAfter(live()), changesList(app, name, live(), changed) ?? h("p", null, "Nothing yet."),
+  const changesPane = () => [beforeAfter(live()), changesList(app, name, live(), changed, (step, at) => edit(step.op === "derive" ? "derive" : "where", { step, at })) ?? h("p", null, "Nothing yet."),
     h("p", null, h("small", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `Your file ${info.source.name} never changes.`}`)),
     changesOf(info).count > 0 && h("p", null, h("a", { href: app.address("data", { table: name, view: "rows", as: "imported" }) }, "See it as imported"))].filter(Boolean);
 
@@ -512,7 +542,7 @@ function cleaning(app, name, mine) {
     if (then) now.replaceWith(then);
   }
   function drawTabs() {
-    const result = lastLook(app, name), blanks = result?.found.find((i) => i.kind === "blanks"), { steps, types, unused } = changesOf(info), changes = steps.length + types.length + (unused.length ? 1 : 0);
+    const result = lastLook(app, name), blanks = result?.found.find((i) => i.kind === "blanks"), { steps, types, unused, rules } = changesOf(info), changes = steps.length + types.length + rules.length + (unused.length ? 1 : 0);
     const parts = [["columns", `Columns (${num(context.columns.length)})`], ["found", result ? `Found (${num(result.found.length - (blanks ? 1 : 0))})` : "Found"], ["blanks", result ? `Blanks (${num(blanks?.columns.length ?? 0)})` : "Blanks"], ["changes", `Changes (${num(changes)})`]];
     tabs.replaceChildren(...parts.map(([key, text]) => button(text, () => show(key), "", { "aria-pressed": String(key === mine.tab) })));
   }
@@ -589,8 +619,9 @@ function cleaning(app, name, mine) {
       ticked.clear();
       for (const c of mine.asked) if (c in context.kinds) ticked.add(c);
     }
-    mine.asked = null;
-    home();
+    const { asked, wanted } = mine;
+    mine.asked = mine.wanted = null;
+    wanted ? edit(wanted, { columns: asked }) : home();
   }
   open().catch((error) => pane.replaceChildren(problem(error)));
   return { node, arrive() {

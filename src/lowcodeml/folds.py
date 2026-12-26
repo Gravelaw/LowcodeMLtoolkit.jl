@@ -23,6 +23,7 @@ import traceback
 from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
 from pathlib import Path
 from queue import SimpleQueue
 
@@ -33,6 +34,37 @@ from . import portable as core
 
 START_SECONDS = 5.0 if sys.platform == "win32" else 3.0  # about what it takes until the workers can begin
 MEMORY_LIMIT = "LOWCODEML_MEMORY_LIMIT"  # bytes that a background job may use, all its processes together
+
+
+class TimeUpError(Exception):
+    """The time that somebody allowed is over."""
+
+
+class TrialTimeError(core.PipelineError):
+    """One trial took longer than a trial may."""
+
+
+@dataclass
+class Limit:
+    """How long the folds of a search may take. Work can only be ended in the middle when it is in another process, so
+    from the moment that something may be ended, all folds go to workers."""
+
+    over: Callable[[], bool]  # the time for all trials is up
+    may_end: Callable[[], bool]  # one trial is finished, so there is something to show for the time
+    each: float | None = None  # seconds that the folds of one trial may take, added up
+    held: bool = True  # False when a fold had to run here, because no worker fits into the memory
+    spent: dict[int, float] = field(default_factory=dict)  # seconds per trial
+    ended: set[int] = field(default_factory=set)  # trials that took too long
+    measured: tuple[int, int, dict] | None = None  # memory, columns and settings of the first fold
+
+    def spend(self, trial: int, seconds: float) -> None:
+        self.spent[trial] = self.spent.get(trial, 0.0) + seconds
+
+    def too_long(self, trial: int, running: float = 0.0) -> bool:
+        return self.each is not None and self.spent.get(trial, 0.0) + running > self.each
+
+    def problem(self) -> dict:
+        return {"problem": TrialTimeError(f"Stopped after {self.each:g} seconds, the time for one trial.")}
 
 
 def fitting_threads(model: str) -> int:
@@ -51,6 +83,11 @@ def usable_cores() -> int:
     return max(1, min(8, allowed, psutil.cpu_count(logical=False) or allowed))
 
 
+def at_once(most: int = 4) -> int:
+    """How many columns to work on at the same time. One in a job that runs beside another one."""
+    return min(most, usable_cores(), pl.thread_pool_size())
+
+
 def stay(trials: int) -> int:
     """How many trials go on after their first fold, when weak trials stop early."""
     return max(3, math.ceil(trials / 3))
@@ -58,8 +95,9 @@ def stay(trials: int) -> int:
 
 def prep_key(spec: dict) -> str:
     """Tells preparations apart. Two trials with the same settings learn the same from the same rows, when their
-    models read the columns in the same way."""
-    return json.dumps([core.reads_like(spec["model"]), spec["prep"]], sort_keys=True)
+    models read the columns in the same way and the target is on the same scale."""
+    scale = (spec.get("target_scale") or {}).get("scale", "none")
+    return json.dumps([core.reads_like(spec["model"]), spec["prep"], scale], sort_keys=True)
 
 
 def run_folds(
@@ -73,7 +111,7 @@ def run_folds(
     feed: Callable[[], list[tuple[int, int]]] | None = None,
     ahead: Callable[[], tuple[int, list[dict]]] | None = None,
     forgive: bool = False,
-    late: Callable[[], bool] | None = None,
+    limit: Limit | None = None,
 ) -> Iterator[dict]:
     """The result of `portable.fit_fold` for every fold of every trial, in order. `df` holds the rows in `path`.
     `learned` holds what each preparation learned per fold, by `prep_key`, for the folds that run here.
@@ -82,8 +120,9 @@ def run_folds(
     With `feed`, the work is not known beforehand: `feed` gives the next (trial, fold) pairs whenever all results so
     far have been used, and nothing when it is over. It may add trials to `specs`. `ahead` says about how many folds
     `feed` will still give, and which trials need the most memory. With `forgive`, a fold that cannot be computed gives
-    {"problem": why} instead of ending everything. When `late` says yes, the workers are stopped in the middle of
-    what they do, and this raises `TimeUpError`. A fold that runs here is finished first.
+    {"problem": why} instead of ending everything. When the time of a `limit` is over, the workers are stopped in the
+    middle of what they do, and this raises `TimeUpError`. A trial that takes too long gives a problem for each fold
+    that is left. A fold that runs here is finished first, and `limit.held` says whether that happened.
 
     The first fold runs here. Its time and memory tell whether workers are worth starting.
     """
@@ -99,16 +138,43 @@ def run_folds(
     def ready(trial: int) -> dict:
         return _without_gpu(specs[trial]) if full else specs[trial]
 
+    def memory_for(first: dict, coming: list[dict], peak: int, columns: int) -> int:
+        return peak + _more_memory([first, *coming], columns, df.height, df.schema)
+
     while more():
-        if late and late():
+        if limit and limit.over():
             raise TimeUpError
         trial, number = todo[0]
+        if limit and limit.may_end():
+            if limit.measured and not alone:
+                peak, columns, first = limit.measured
+                coming = [
+                    *(specs[t] for t in dict.fromkeys(t for t, _ in todo)),
+                    *(ahead()[1] if ahead else []),
+                ]
+                room = int(free_memory() // max(memory_for(first, coming, peak, columns), 1))
+                workers = 1 if any(_on_gpu(ready(t)) for t in range(len(specs))) else min(cores, room)
+                if room >= 1:
+                    yield from _side_by_side(
+                        path, df, folds, workers, cores, todo, more, ready, took, forgive, limit
+                    )
+                alone = True
+                continue
+            if trial in limit.ended or limit.too_long(trial):
+                limit.ended.add(trial)
+                todo.popleft()
+                took.append(0.0)
+                yield limit.problem()
+                continue
+            limit.held = False
         spec, key = ready(trial), prep_key(specs[trial])
         with PeakMemory() as memory:
             used = time.process_time()
             found = _fit(df, spec, number, learned.get(key, {}).get(number), took, forgive)
             used = time.process_time() - used
         todo.popleft()
+        if limit:
+            limit.spend(trial, took[-1])
         if "problem" in found:
             yield found
             continue
@@ -125,13 +191,14 @@ def run_folds(
             tried.add(key)
             left, largest = ahead() if ahead else (0, [])
             coming = [spec, *(specs[t] for t in dict.fromkeys(t for t, _ in todo)), *largest]
-            need = memory.peak + _more_memory(
-                coming, len(core.prep_names(found["prep"])), df.height, df.schema
-            )
+            columns = len(core.prep_names(found["prep"]))
+            need = memory_for(spec, coming[1:], memory.peak, columns)
             workers = _workers(left + len(todo), took[-1], used / max(took[-1], 1e-9), cores, need)
+        if limit and not limit.measured:
+            limit.measured = memory.peak, len(core.prep_names(found["prep"])), spec
         yield found
         if workers > 1:
-            yield from _side_by_side(path, df, folds, workers, cores, todo, more, ready, took, forgive, late)
+            yield from _side_by_side(path, df, folds, workers, cores, todo, more, ready, took, forgive, limit)
             # If the workers could not go on, the rest runs here: one at a time needs the least memory.
             alone = True
 
@@ -147,26 +214,63 @@ def _side_by_side(
     ready: Callable[[int], dict],
     took: list[float],
     forgive: bool,
-    late: Callable[[], bool] | None = None,
+    limit: Limit | None = None,
 ) -> Iterator[dict]:
     """The results of `todo` from worker processes. What is still in `todo` afterwards has not been done."""
     inner, helpers, idle = max(1, cores // workers), [], SimpleQueue()
     given = str(path), df.columns, folds, forgive
+    lock, busy = threading.Lock(), {}  # which trial each helper works on
 
     def one(place: tuple[int, int]) -> tuple[dict, float]:
         trial, number = place
         spec = ready(trial)
         helper = idle.get()
+        with lock:
+            if limit and trial in limit.ended:
+                idle.put(helper)
+                return limit.problem(), 0.0
+            helper.began, busy[helper] = None, trial
         try:
-            return helper.ask(({**spec, "threads": min(inner, spec["threads"])}, number))
+            found, seconds = helper.ask(({**spec, "threads": min(inner, spec["threads"])}, number))
+        except _LostError:
+            if helper.ended is None:
+                raise
+            return limit.problem(), helper.ended
         finally:
-            idle.put(helper)
+            with lock:
+                del busy[helper]
+                if helper.ended is None:
+                    idle.put(helper)
+        if limit:
+            limit.spend(trial, seconds)
+        return found, seconds
+
+    def begin() -> None:
+        helpers.append(_Helper(inner, given))
+        idle.put(helpers[-1])
+
+    def end_slow_trials() -> None:
+        """End the workers of trials that took too long, and start others in their place."""
+        now, gone = time.monotonic(), 0
+        with lock:
+            running: dict[int, float] = {}
+            for helper, trial in busy.items():
+                running[trial] = running.get(trial, 0.0) + (now - helper.began if helper.began else 0.0)
+            slow = {trial for trial, seconds in running.items() if limit.too_long(trial, seconds)}
+            limit.ended |= slow
+            for helper, trial in busy.items():
+                if trial in slow:
+                    helper.ended = now - helper.began if helper.began else 0.0
+                    limit.spend(trial, helper.ended)
+                    kill_tree(helper.process.pid)
+                    gone += 1
+        for _ in range(gone):
+            begin()
 
     with ThreadPoolExecutor(workers) as threads:  # these only wait, each for one worker
         try:
             for _ in range(workers):
-                helpers.append(_Helper(inner, given))
-                idle.put(helpers[-1])
+                begin()
             while more():
                 asked = deque(threads.submit(one, place) for place in todo)
                 while asked:  # a finished result is let go of as soon as it is used
@@ -174,8 +278,10 @@ def _side_by_side(
                         wait(list(asked)[:1], timeout=0.1)
                         if _short_of_memory():
                             raise _LostError
-                        if late and late():
+                        if limit and limit.over():
                             raise TimeUpError
+                        if limit and limit.each and limit.may_end():
+                            end_slow_trials()
                     result, seconds = asked.popleft().result()
                     took.append(seconds)
                     todo.popleft()
@@ -189,10 +295,6 @@ def _side_by_side(
             threads.shutdown()  # the pipes ended, so nobody waits any longer
             for helper in helpers:
                 helper.close()
-
-
-class TimeUpError(Exception):
-    """The time that somebody allowed is over."""
 
 
 class _LostError(Exception):
@@ -211,12 +313,17 @@ class _Helper:
             env={**os.environ, **dict.fromkeys(names, str(threads))},
         )
         self.given: tuple | None = given
+        self.began: float | None = None  # when it began with its present fold
+        self.ended: float | None = None  # after how many seconds it was ended on purpose
 
     def ask(self, what: tuple[dict, int]) -> tuple[dict, float]:
         try:
             pickle.dump((self.given, what), self.process.stdin)
             self.process.stdin.flush()
+            if self.given:
+                pickle.load(self.process.stdout)  # it is up and has read the rows
             self.given = None  # it only has to hear this once
+            self.began = time.monotonic()
             answer = pickle.load(self.process.stdout)
         except (OSError, EOFError, ValueError, pickle.UnpicklingError):
             raise _LostError from None
@@ -279,9 +386,12 @@ def _most_columns(spec: dict, types: pl.Schema) -> int:
     for name in spec["features"]:
         if types[name].is_numeric():
             total += max(1, int(prep["bins"]))
+        elif types[name].is_temporal():
+            total += 8 if prep.get("dates") == "parts" else 1
         else:
             labels = 1 if prep["categories"] == "target" else int(prep["max_categories"])
-            total += labels if prep["text"] == "labels" else max(labels, int(prep["max_words"]))
+            words = int(prep.get("piece_columns", 30) if prep["text"] == "pieces" else prep["max_words"])
+            total += labels if prep["text"] == "labels" else max(labels, words)
     return total + int(prep["interactions"]) + int(prep["groups"]) + int(prep["unusual"])
 
 
@@ -427,7 +537,11 @@ def _work() -> None:
         try:
             path, columns, folds, forgive = given
             if rows is None:
-                rows = pl.read_parquet(path, columns=columns, glob=False)
+                try:
+                    rows = pl.read_parquet(path, columns=columns, glob=False)
+                finally:  # with or without rows: whoever asked reads this first, and then the answer
+                    pickle.dump(None, out)
+                    out.flush()
             key = prep_key(spec), number
             found = _fit(rows, spec, number, learned.get(key), took, forgive)
             if "problem" not in found:

@@ -1,13 +1,14 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { aged, button, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, plural, problem, pText, range, save, section, select, split, table, tell, tick, when } from "./core.js";
+import { aged, button, chain, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, plural, problem, pText, range, save, section, select, split, table, tell, tick, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
 import { trendForm } from "./pages-forecast.js";
 import { csv } from "./chart-file.js";
-import { bars, boxPlot, chart, intervals, picture, scatterPlot } from "./charts.js";
+import { bars, boxPlot, chart, intervals, legendOf, picture, scatterPlot, timeline } from "./charts.js";
 import { sentence, whereField } from "./pages-charts.js";
 import { makerForm } from "./pages-maker.js";
+import { overviewPart } from "./pages-overview.js";
 import { boardsPage, boardTabs } from "./pages-boards.js";
 import { whatStays } from "./pages-saved.js";
 import { curvesForm, soonerForm } from "./pages-survival.js";
@@ -20,6 +21,7 @@ const QUESTIONS = {
   pattern: ["Is there a trend or a season?", trendForm, "What a number does over time, and what repeats."],
   glance: ["How do the groups compare at a glance?", glanceForm, "One row per column, one figure per group: the first table of a study."],
   groups: ["Is a difference real?", groupsForm, "Tests whether groups differ, or whether it may be chance."],
+  visits: ["Do two groups differ over several visits?", visitsForm, "For the same people measured again and again: the difference at each visit, also when some visits were missed."],
   relate: ["Do two things go together?", relateForm, "Tests whether two columns are linked."],
   change: ["Why did a number change?", changeForm, "Which parts moved a total or an average between two periods."],
   regression: ["What goes with an outcome, all else equal?", regressionForm, "What each factor does while the others stay the same."],
@@ -34,14 +36,15 @@ export async function explorePage(app) {
   if (!names.length) return { ...page, body: empty("Nothing to explore yet", h("p", null, h("a", { href: app.address("data") }, "Add a data file"), " first. Then you can chart it and test it here.")) };
   if (app.query.view === "dashboards") return boardsPage(app, page);
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
-  const q = QUESTIONS[app.query.q] ? app.query.q : "chart";
+  const q = QUESTIONS[app.query.q] ? app.query.q : app.query.chart || app.query.board ? "chart" : null;
+  if (!q) return overview(app, page, names, name);
   const questions = Object.entries(QUESTIONS).map(([key, [text, , hint]]) => [key, text, hint]);
   const make = () => {
     const holder = h("div", { class: "says" }), log = h("div"), context = { app, name, columns: columnsOf(app, app.view.tables[name]), holder, log: () => testLog(app, log) };
     holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     const asked = QUESTIONS[q][1](context);
     // These answer on a button, so a change beside an answer makes it an older one.
-    if (["glance", "groups", "relate", "change", "regression", "howlong", "sooner"].includes(q)) {
+    if (["glance", "groups", "visits", "relate", "change", "regression", "howlong", "sooner"].includes(q)) {
       const choices = () => JSON.stringify([...asked.querySelectorAll("input:not([type=search]), select, textarea")].map((n) => (n.type === "checkbox" ? n.checked : n.value)));
       const shown = { answer: null, choices: "" };
       let sent = "";
@@ -56,7 +59,7 @@ export async function explorePage(app) {
     return { form: asked, holder, log };
   };
   // Groups and unusual rows are stored as runs, and the address says which one to show.
-  const { form: asked, holder, log } = ["alike", "unusual"].includes(q) ? make() : kept(["explore", app.id, app.view.task, app.view.split?.id, name, app.view.tables[name], q, app.query.chart, app.query.board, app.query.piece], make);
+  const { form: asked, holder, log } = ["alike", "unusual"].includes(q) ? make() : kept(["explore", app.id, app.view.task, app.view.split?.id, name, app.view.tables[name], q, app.query.chart, app.query.board, app.query.piece, app.query.kind, app.query.across, app.query.up, app.query.colour], make);
   testLog(app, log);
   const { outdated } = app.view.tables[name];
   return {
@@ -64,10 +67,25 @@ export async function explorePage(app) {
     about: `Ask ${name} a question. The answer comes in plain words, with a chart.`,
     table: name,
     actions: [
+      h("a", { href: app.address("explore", { table: name }) }, `Overview of ${name}`),
       names.length > 1 && h("label", { class: "beside" }, h("span", null, "Table"), select(names, name, (n) => app.go("explore", { q, table: n }))),
       button([icon("clean"), "Clean this table"], () => openClean(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
     ],
     body: [boardTabs(app, "questions"), outdated.length > 0 && notice("warn", [`${name} is out of date: ${outdated.join(", ")} changed after it was made. `, h("a", { href: app.address("data", { table: name }) }, "Update it"), "."]), split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log, whatStays(app, name)])],
+  };
+}
+
+/** The first view: what stands out in the table, and every question. */
+function overview(app, page, names, name) {
+  const info = app.view.tables[name], columns = columnsOf(app, info);
+  return {
+    ...page,
+    table: name,
+    actions: [
+      names.length > 1 && h("label", { class: "beside" }, h("span", null, "Table"), select(names, name, (n) => app.go("explore", { table: n }))),
+      button([icon("clean"), "Clean this table"], () => openClean(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
+    ],
+    body: [boardTabs(app, "questions"), overviewPart(app, name, columns.dates).node, whatStays(app, name)],
   };
 }
 
@@ -100,7 +118,7 @@ function glanceForm({ app, name, columns, holder, log }) {
   const gap = checkbox(true), tested = checkbox(false), [where, whereBox] = whereField();
   const gapLine = tick("Standardized difference, for two groups", gap), testLine = tick("P-values", tested);
   const person = Object.entries(roles).find(([, role]) => role === "group")?.[0] ?? Object.entries(roles).find(([, role]) => role === "id")?.[0];
-  const one = select([["", "Not chosen yet"], ["first", "The first"], ["last", "The last"], ["visit", "The one of a visit"], ["all", "Every row counts"]], "");
+  const one = select([["", "Not chosen yet"], ["first", "The first"], ["last", "The last"], ["visit", "The row of one visit"], ["all", "Every row counts"]], "");
   const visits = select(columns.all.filter((c) => c !== person), columns.all.find((c) => /visit|week|day|time/i.test(c) && c !== person) ?? columns.all.find((c) => c !== person)), visit = input("");
   const single = person && field(`Rows with the same ${person}`, one, "They count as one. Say which row stands for them."), visitFields = [field("Column of the visits", visits), field("Visit", visit, "The value in that column.")];
   const fit = () => {
@@ -136,25 +154,25 @@ function glanceForm({ app, name, columns, holder, log }) {
 
 function groupsForm({ app, name, columns, ...rest }) {
   const { a, b } = app.query, value = select(columns.values, columns.values.includes(a) ? a : columns.values.find((c) => c !== columns.labels[0])), group = select(columns.labels, columns.labels.includes(b) ? b : columns.labels.find((c) => c !== value.value));
-  const only = input(""), pair = select([["", "Different subjects"], ...columns.all.map((c) => [c, `Same subjects, matched by ${c}`])], "");
+  const only = input(""), pair = chain("Measured on", columns.all, [], { none: "Different subjects", words: (c) => `Same subjects, matched by ${c}`, then: "And by" });
   const method = select([["mean", "Averages (Welch)"], ["rank", "Typical values, by rank"]], "mean"), smallest = input("", { type: "number", step: "any", min: 0 }), [where, whereBox] = whereField();
   const shuffle = select([["", "The t distribution"], ["yes", "Shuffled groups"]], ""), person = Object.entries(app.view.tables[name].roles).find(([, role]) => role === "group")?.[0];
   const one = select([["", "Not chosen yet"], ["first", "The first"], ["last", "The last"], ["average", "Their average"]], "");
   const shuffled = field("p-value from", shuffle, "Shuffled groups are fairer below 10 rows per group."), single = person && field(`Rows with the same ${person}`, one, "They count as one. Say which row stands for them.");
   const smallestField = field("Smallest difference that matters", smallest, "Decide this before you look.");
-  const ranked = () => method.value === "rank", apart = () => ranked() && !pair.value;
+  const ranked = () => method.value === "rank", apart = () => ranked() && !pair.chosen.length;
   const fit = () => {
     shuffled.hidden = !apart();
     if (single) single.hidden = !apart() || person === group.value || person === value.value;
     smallestField.hidden = ranked(); // it is about averages
   };
-  for (const control of [method, pair, group, value]) control.addEventListener("change", fit);
+  for (const control of [method, pair.node, group, value]) control.addEventListener("change", fit);
   fit();
   return form("Test", async () => {
     const r = await app.act("compare_groups", {
       permutation: !shuffled.hidden && !!shuffle.value, one_row: (single && !single.hidden && one.value) || null,
       table: name, value: value.value, group: group.value, groups: only.value.trim() ? only.value.split(",").map((g) => g.trim()) : null,
-      pair: pair.value || null, method: method.value, smallest_effect: !ranked() && smallest.value ? Number(smallest.value) : null, where: where(),
+      pair: pair.chosen.length ? pair.chosen : null, method: method.value, smallest_effect: !ranked() && smallest.value ? Number(smallest.value) : null, where: where(),
     });
     const data = { columns: [{ key: "group", label: group.value }, { key: "n", label: "rows", num: true }, { key: "mean", label: "average", num: true }, { key: "median", num: true }, { key: "sd", label: "spread (SD)", num: true }], rows: r.groups };
     const figures = [];
@@ -167,11 +185,10 @@ function groupsForm({ app, name, columns, ...rest }) {
     } else {
       const title = `Average ${value.value} by ${group.value}`;
       const drawn = r.groups.map((g) => {
-        const margin = (1.96 * g.sd) / Math.sqrt(g.n);
-        return { label: `${group.value} = ${g.group}`, estimate: g.mean, interval: [g.mean - margin, g.mean + margin], tip: `Average ${num(g.mean)}\nabout ${num(g.mean - margin)} to ${num(g.mean + margin)}\n${num(g.n)} rows` };
+        return { label: `${group.value} = ${g.group}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: `Average ${num(g.mean)}\n${g.low == null ? "one row, no range" : `${num(g.low)} to ${num(g.high)}`}\n${num(g.n)} rows` };
       });
       const middle = drawn.reduce((sum, d) => sum + d.estimate, 0) / drawn.length;
-      figures.push({ title, data, svg: intervals(title, drawn, { zero: middle, label: `Average ${value.value}. The dashed line is the mean of the groups.` }), note: "The lines are approximate 95% ranges for each average." });
+      figures.push({ title, data, svg: intervals(title, drawn, { zero: middle, label: `Average ${value.value}. The dashed line is the mean of the groups.` }), note: "The lines are the 95% ranges of each average." });
     }
     if (r.pairs?.length && "chance" in r.pairs[0] && r.p != null) {
       const rows = r.pairs.map((p) => ({ label: `${p.first} above ${p.second}`, estimate: p.chance, interval: p.interval, low: p.interval?.[0], high: p.interval?.[1], p: p.p, tip: p.interval ? `${pct(p.chance)}\n${pct(p.interval[0])} to ${pct(p.interval[1])}` : `${pct(p.chance)}\nThe groups do not overlap` }));
@@ -184,8 +201,41 @@ function groupsForm({ app, name, columns, ...rest }) {
     }
     answer({ app, name, ...rest }, r, figures);
   }, field("Number", value), field("Between groups in", group), fold("Options",
-    field("Only these groups", only, "Separate with commas."), field("Measured on", pair), field("Compare", method),
+    field("Only these groups", only, "Separate with commas."), pair.node, field("Compare", method),
     shuffled, single, smallestField, whereBox));
+}
+
+function visitsForm({ app, name, columns, ...rest }) {
+  const { roles } = app.view.tables[name], like = (words, list) => list.find((c) => words.test(c));
+  const people = Object.entries(roles).find(([, role]) => role === "group")?.[0] ?? like(/patient|subj|person|participant|usubjid/i, columns.all) ?? columns.all.find(namesRows) ?? columns.all[0];
+  const whens = [...columns.dates, ...columns.labels, ...columns.all], times = like(/visit|week|month|day|wave|time/i, whens.filter((c) => c !== people));
+  const sides = like(/^(arm|trt|treat|group)|arm(cd)?$/i, columns.labels.filter((c) => c !== people && c !== times)) ?? columns.labels.find((c) => c !== people && c !== times);
+  const outcome = select(columns.numbers, columns.numbers.find((c) => ![people, times, sides].includes(c))), patient = select(columns.all, people), arm = select(columns.labels, sides), visit = select([...new Set(whens)], times);
+  const baseline = select([["", "None"], ...columns.numbers], ""), reference = select([["", "Placebo, control or the most common"]], ""), main = select([["", "The last one"]], ""), [where, whereBox] = whereField();
+  const factors = columnPicker("Hold equal too", columns.all, []);
+  /** The labels to choose from belong to the column that is chosen now. */
+  const fill = async (box, column) => {
+    [...box.options].slice(1).forEach((o) => o.remove());
+    const found = column && await app.act("column_values", { table: name, column }).catch(() => null);
+    if (found) box.append(...found.values.slice(0, 30).map((v) => h("option", { value: v.value }, v.value)));
+  };
+  arm.addEventListener("change", () => fill(reference, arm.value));
+  visit.addEventListener("change", () => fill(main, visit.value));
+  fill(reference, arm.value);
+  fill(main, visit.value);
+  return form("Compare", async () => {
+    const r = await app.act("compare_visits", { table: name, outcome: outcome.value, patient: patient.value, arm: arm.value, visit: visit.value, main_visit: main.value || null, reference: reference.value || null, baseline: baseline.value || null, factors: factors.chosen.length ? factors.chosen : null, where: where() });
+    const [treated, base] = r.arms, title = `Difference in ${outcome.value} at each visit`, along = `${outcome.value} over the visits`;
+    const at = (a, v) => r.averages.find((one) => one.arm === a && one.visit === v), tones = ["--c1", "--c2"];
+    const rows = r.visits.map((v) => ({ ...v, low: v.interval[0], high: v.interval[1], treated: at(treated, v.visit).estimate, base: at(base, v.visit).estimate, n: v.patients.join(" and ") }));
+    const data = { columns: [{ key: "visit", label: visit.value }, { key: "treated", label: `${arm.value} = ${treated}`, num: true }, { key: "base", label: `${arm.value} = ${base}`, num: true }, { key: "estimate", label: "difference", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "n", label: "patients" }], rows };
+    const names = r.visits.map((v) => v.visit), points = (a, keys) => names.map((v, i) => [i, ...keys(at(a, v))]);
+    answer({ app, name, ...rest }, r, [
+      { title, data, svg: intervals(title, r.visits.map((v) => ({ label: `${visit.value} = ${v.visit}`, estimate: v.estimate, interval: v.interval, tip: `${num(v.estimate)}\n${range(v.interval)}\n${v.patients.join(" and ")} patients` })), { label: `'${treated}' minus '${base}'. The dashed line means no difference.` }), note: `The p-value is that of ${visit.value} = ${r.main_visit}. The ranges of the other visits are not adjusted for looking at several.` },
+      { title: along, legend: legendOf(r.arms.map((a, i) => [`${arm.value} = ${a}`, tones[i]])), svg: timeline(along, { times: names, lines: r.arms.map((a, i) => ({ name: a, tone: tones[i], dashed: i === 1, points: points(a, (one) => [one.estimate]) })), bands: r.arms.map((a, i) => ({ name: a, tone: tones[i], points: points(a, (one) => one.interval) })) }, { x: visit.value, y: `Average ${outcome.value}` }),
+        data: { columns: [{ key: "visit", label: visit.value }, { key: "arm", label: arm.value }, { key: "patients", num: true }, { key: "estimate", label: "average", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }], rows: r.averages.map((a) => ({ ...a, low: a.interval[0], high: a.interval[1] })) }, note: "Averages of the model, also for patients who missed a visit. The bands are 95% ranges." },
+    ]);
+  }, field("Number", outcome), field("Measured on", patient, "One row for each patient and visit."), field("Between the two groups in", arm), field("Visit", visit), field("Number before the treatment", baseline, "If there is one, the answer gets more exact."), fold("Options", field("Compare with", reference), field("The visit that counts", main, "Decide this before you look."), factors, whereBox));
 }
 
 function relateForm({ app, name, columns, ...rest }) {
@@ -215,7 +265,7 @@ function without(choices, box) {
 }
 
 function changeForm({ app, name, columns, holder, log }) {
-  const value = select(columns.values, columns.values[0]), how = select([["sum", "The total"], ["mean", "The average"]], "sum");
+  const { a } = app.query, value = select(columns.values, columns.values.includes(a) ? a : columns.values[0]), how = select([["sum", "The total"], ["mean", "The average"]], a ? "mean" : "sum");
   const before = input("", { class: "mono" }), after = input("", { class: "mono" });
   before.placeholder = after.placeholder = 'period == "2024"';
   const months = h("div", { class: "form" }), own = fold("Other periods", field("Before: rows where", before), field("After: rows where", after));
@@ -271,7 +321,7 @@ function changeForm({ app, name, columns, holder, log }) {
 
 function regressionForm({ app, name, columns, ...rest }) {
   const outcome = select([...new Set([...columns.labels, ...columns.values])], columns.labels[0] ?? columns.values[0]);
-  const factors = columnPicker("Factors", columns.labels, []), bases = h("div", { class: "form" }), base = new Map(), cluster = select([["", "Every row stands alone"], ...columns.all.map((c) => [c, `Rows with the same ${c} are alike`])], ""), [where, whereBox] = whereField();
+  const factors = columnPicker("Factors", columns.labels, []), bases = h("div", { class: "form" }), base = new Map(), cluster = chain("Rows that are alike", columns.all, [], { none: "Every row stands alone", words: (c) => `Rows with the same ${c} are alike`, then: "And the same" }), [where, whereBox] = whereField();
   without(factors, outcome);
   const kinds = app.act("kinds", { table: name }).catch(() => ({}));
   /** One choice for each factor with labels: the label that the others are compared with. */
@@ -287,7 +337,7 @@ function regressionForm({ app, name, columns, ...rest }) {
   factors.addEventListener("change", offer);
   outcome.addEventListener("change", offer);
   return form("Estimate", async () => {
-    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.value || null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), where: where() });
+    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.chosen.length ? cluster.chosen : null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), where: where() });
     const ratio = (v) => (v >= 0.001 && v < 1000 ? v.toPrecision(3) : num(v, 3)); // 0.940, not 0.94 beside 0.951
     const terms = r.terms.filter((t) => t.term !== "(intercept)");
     const data = { columns: [{ key: "term" }, { key: "estimate", label: r.positive != null ? "estimate (log-odds)" : "estimate", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }, ...(r.positive != null ? [{ key: "odds_ratio", label: "odds ratio (95% range)" }] : [])], rows: r.terms.map((t) => ({ ...t, low: t.interval[0], high: t.interval[1], odds_ratio: r.positive == null || t.term === "(intercept)" ? "" : `${ratio(t.odds_ratio)} (${t.odds_interval.map(ratio).join(" to ")})` })) };
@@ -297,7 +347,7 @@ function regressionForm({ app, name, columns, ...rest }) {
       effects && { title: `Average change in the chance of "${r.positive}"`, svg: bars("Average change in chance", effects, { format: (v) => `${(100 * v).toFixed(1)} pts` }), data: { columns: [{ key: "label", label: "factor" }, { key: "value", label: "change", num: true }], rows: effects }, note: "Percentage points, for one more unit or compared with the reference label." },
       r.residuals && { title: "Is a straight line a fair description?", svg: scatterPlot("Errors against predictions", r.residuals.predicted.map((x, i) => ({ x, y: r.residuals.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.residuals.predicted.map((predicted, i) => ({ predicted, residual: r.residuals.residual[i] })) }, note: "A curve or a funnel here means the line misses something." },
     ].filter(Boolean));
-  }, field("Outcome", outcome), factors, bases, fold("Options", field("Rows that are alike", cluster), whereBox));
+  }, field("Outcome", outcome), factors, bases, fold("Options", cluster.node, whereBox));
 }
 
 /** The shared layout of every test: the answer first, then what to check, the charts, and the method folded away. */

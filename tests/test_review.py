@@ -11,6 +11,7 @@ from datetime import date, timedelta
 import numpy as np
 import polars as pl
 import pytest
+from conftest import PATIENCE
 
 import lowcodeml as lc
 from lowcodeml import PipelineError, actions, data, insight, registry
@@ -91,7 +92,7 @@ def test_groups_that_saw_the_target_are_no_input(tmp_path):
     pl.DataFrame({"id": range(300), "group": rng.choice(2, 300)}).write_csv(tmp_path / "other.csv")
     p.add(tmp_path / "other.csv")
     p.combine("other", "with groups", on="id", save="both")
-    found = data.found_columns(data.table_meta(p.store, "both"))
+    found = data.found_columns(p.store, "both")
     assert found and "group" not in found
     assert all("y" in made for made in found.values())
 
@@ -238,7 +239,11 @@ def test_a_stream_from_a_pipe_is_read_in_batches(split, tmp_path):
     command = [sys.executable, "-m", "lowcodeml.cli", "stream", "-p", str(split.store.path), "--model", "m@1"]
     out = tmp_path / "out.jsonl"
     done = subprocess.run(
-        [*command, "--in", "-", "--out", str(out)], input=text, capture_output=True, text=True, timeout=60
+        [*command, "--in", "-", "--out", str(out)],
+        input=text,
+        capture_output=True,
+        text=True,
+        timeout=PATIENCE,
     )
     assert done.returncode == 0, done.stderr
     assert len(out.read_text("utf-8").splitlines()) == 300

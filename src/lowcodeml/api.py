@@ -33,6 +33,7 @@ from . import (
     __version__,
     alerts,
     data,
+    formulas,
     patterns,
     registry,
     report,
@@ -42,6 +43,7 @@ from . import (
     training,
     tuning,
 )
+from . import portable as core
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
@@ -50,9 +52,11 @@ from .portable import (
     FUNCTIONS,
     LABEL_SCORES,
     MODELS,
+    MORE_PREP,
     PATTERNS,
     SCORE_FUNCTIONS,
     TYPES,
+    UNITS,
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
@@ -255,6 +259,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "types": TYPES,
             "roles": ROLES,
             "functions": sorted(FUNCTIONS),
+            "formula_help": {n: {"example": how, "gives": what} for n, (how, what) in formulas.HELP.items()},
+            "units": {kind: list(units) for kind, units in UNITS.items()},
             "metrics": scores.METRICS,
             "group_metrics": patterns.CLEAR,
             "suits": scores.SUITS,
@@ -285,7 +291,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "networks": {"parts": BLOCKS},
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
-            "prep": {"standard": DEFAULT_PREP, "automatic": AUTO_PREP},
+            "prep": {"standard": {**DEFAULT_PREP, **MORE_PREP}, "automatic": AUTO_PREP},
             "patterns": {
                 name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()
             },
@@ -325,6 +331,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
+            "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
@@ -376,7 +383,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 | {"settings": _settings(run), "left_out": run.get("left_out", [])}
                 | {
                     "suspects": training.open_suspects(store, run),
-                    "inputs": list(run["spec"].get("inputs", {})),
+                    "inputs": list(core.read_inputs(run["spec"])) if "inputs" in run["spec"] else [],
                 }
                 | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
@@ -577,11 +584,14 @@ def _table(store: Store, name: str) -> dict:
         "counted": log
         is not None,  # otherwise the steps still have to run, and `rows` is the count before them
         "log": log or [],
+        # What fixes call otherwise than the file does: {name in the file: name now}.
+        "renamed": {c: n for c, n in data.names_now(store, name).items() if c != n},
         "original": {"rows": meta["rows"], "types": meta["types"]},
         "types": data.table_types(store, name),
         "roles": entry["roles"],
         "steps": entry["steps"],
-        "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"]),
+        "rules": entry.get("rules", []),
+        "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
         "derived": data.derived_columns(store, name),
@@ -594,7 +604,17 @@ def _settings(run: dict) -> dict:
     """What can differ between two runs on the same rows."""
     spec = run["spec"]
     names = ("features", "params", "prep", "threshold", "handle", "log_target", "calibrate", "seed")
-    return {**{k: spec.get(k) for k in names}, "learn_weight": spec.get("learn_weight", True)}
+    prep = spec.get("prep")
+    if prep and "scale" in prep:  # true and false are from before there was a choice
+        spec = {**spec, "prep": {**prep, "scale": core.scale_of(prep)}}
+    return {
+        **{k: spec.get(k) for k in names},
+        "learn_weight": spec.get("learn_weight", True),
+        "smote": spec.get("smote"),
+        "directions": spec.get("directions") or {},
+        "seeds": spec.get("seeds", 1),
+        "target_scale": spec.get("target_scale"),
+    }
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:

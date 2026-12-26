@@ -14,14 +14,16 @@ import tomli_w
 
 from . import data as tables
 from . import portable as core
+from . import rules as table_rules
 from .portable import ROW, PipelineError
 from .project import Store
 from .scoring import open_source
 
+VALUES = ("min", "max", "allowed", "pattern")
 KEYS = {
     "table": {"name", "key", "extra_columns"},
     "rows": {"min", "expected", "max_drop_pct"},
-    "columns": {"type", "max_missing_pct", "optional"},
+    "columns": {"type", "max_missing_pct", "optional", "labels", *VALUES},
     "freshness": {"column", "max_age"},
 }
 _AGE = re.compile(r"(\d+)\s*(m|h|d)")
@@ -30,8 +32,10 @@ _AGE = re.compile(r"(\d+)\s*(m|h|d)")
 def draft_contract(store: Store, table: str) -> str:
     """A starting contract from an imported table. Meant to be edited and kept in version control."""
     lf, _ = tables.scoped_scan(store, table, "all")
-    types, roles = tables.table_types(store, table), store.table_entry(table)["roles"]
-    nulls = lf.select(pl.col(list(types)).is_null().mean()).collect().row(0, named=True)
+    now, types = tables.names_now(store, table), tables.file_types(store, table)  # a file has its own names
+    in_file, uses = {n: c for c, n in now.items()}, store.table_entry(table)["roles"]
+    roles = {in_file.get(c, c): r for c, r in uses.items()}
+    nulls = lf.select(pl.col(now[c]).is_null().mean().alias(c) for c in types).collect().row(0, named=True)
     rows = tables.table_meta(store, table)["rows"]  # as a file has them, before any fix
     key = [c for c, r in roles.items() if r == "id"]
     contract = {
@@ -46,7 +50,21 @@ def draft_contract(store: Store, table: str) -> str:
         contract["columns"][column]["optional"] = True  # rows waiting to be scored have no target yet
     if not key:
         del contract["table"]["key"]
-    return "# Checked with: ithax-ml check FILE --contract this.toml\n" + tomli_w.dumps(contract)
+    for column, labels in table_rules.labels(store, table).items():
+        contract["columns"][column]["labels"] = labels
+    limits, whole, left = table_rules.for_contract(store, table, types)
+    for column, settings in limits.items():
+        contract["columns"][column] |= settings
+    if whole:
+        contract["rules"] = whole
+    said = ["# Checked with: ithax-ml check FILE --contract this.toml"]
+    if left:
+        said += [
+            "# These rules use columns that the fixes of the table make or change, so a file cannot be checked with",
+            f"# them. They are checked in the project, with: ithax-ml rules {table}",
+            *(f"#   {' '.join(words.split())}" for words in left),
+        ]
+    return "\n".join(said) + "\n" + tomli_w.dumps(contract)
 
 
 def _read_contract(path: str | Path) -> dict:
@@ -55,8 +73,19 @@ def _read_contract(path: str | Path) -> dict:
         contract = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise PipelineError(f"The contract cannot be read: {error}", "usage") from error
-    _known(contract, set(KEYS), "the contract")
+    _known(contract, {*KEYS, "rules"}, "the contract")
+    whole = contract.get("rules", [])
+    if not isinstance(whole, list):
+        raise PipelineError("Write each rule under its own [[rules]], with two brackets.", "usage")
+    for number, rule in enumerate([*whole, *(r for _, r in _column_rules(contract))], 1):
+        try:
+            core.check_rule(rule)
+        except PipelineError as error:
+            where = f"[[rules]] number {number}" if number <= len(whole) else f"[columns.{rule['column']}]"
+            raise PipelineError(f"{where}: {error}", "usage") from error
     for section, rules in contract.items():
+        if section == "rules":
+            continue
         if not isinstance(rules, dict) or (
             section == "columns" and not all(isinstance(r, dict) for r in rules.values())
         ):
@@ -68,6 +97,19 @@ def _read_contract(path: str | Path) -> dict:
     if "freshness" in contract and set(contract["freshness"]) != KEYS["freshness"]:
         raise PipelineError("[freshness] needs both column and max_age.", "usage")
     return contract
+
+
+def _column_rules(contract: dict) -> list[tuple[str, dict]]:
+    """The limits, allowed labels and patterns that stand with a column, as rules, with the name of the check."""
+    found = []
+    columns = contract.get("columns", {})
+    for column, given in columns.items() if isinstance(columns, dict) else ():
+        given = given if isinstance(given, dict) else {}
+        limits = {k: given[k] for k in ("min", "max") if k in given}
+        for name, settings in [("range", limits), *((k, {k: given[k]}) for k in VALUES[2:] if k in given)]:
+            if settings:
+                found.append((f"{column}.{name}", {"column": column, **settings, "level": "stop"}))
+    return found
 
 
 def _known(given: dict, allowed: set[str], where: str) -> None:
@@ -122,7 +164,9 @@ def check_file(source: str | Path, contract_path: str | Path, options: dict | No
         for column, kind in types.items():
             if kind not in core.TYPES:
                 raise PipelineError(f"The contract uses an unknown type '{kind}' for '{column}'.", "usage")
-        failures = core.cast_failures(lf, types)
+        known = {c: {"labels": list(map(str, r["labels"]))} for c, r in wanted.items() if "labels" in r}
+        compared = core.compare(lf, {c: types.get(c, "category") for c in {**types, **known}}, known)
+        failures = compared["misfits"]
         for column, kind in types.items():
             stored = schema[column]
             wrong_kind = stored != pl.String and not _storage_fits(stored, kind)
@@ -153,6 +197,13 @@ def check_file(source: str | Path, contract_path: str | Path, options: dict | No
         elif key:
             duplicates = rows - lf.select(pl.struct(key).n_unique()).collect(engine="streaming").item()
             add("key.unique", duplicates == 0, 0, duplicates)
+        for column in (c for c in known if c in present):
+            new = compared["labels"].get(column, {"count": 0, "rows": 0, "labels": []})
+            shown = (
+                f"{new['count']:,} new: {', '.join(new['labels'][:5])}" if new["count"] else "no new labels"
+            )
+            add(f"{column}.labels", not new["count"], "the labels known before", shown, level="warn")
+        _rules(core.cast_table(lf, types), contract, wanted, add)
         fresh = contract.get("freshness")
         if fresh:
             _freshness(lf, schema, fresh, wanted.get(fresh["column"], {}).get("type"), add)
@@ -167,6 +218,33 @@ def check_file(source: str | Path, contract_path: str | Path, options: dict | No
         "rows": rows,
         "checks": checks,
     }
+
+
+def _rules(typed: pl.LazyFrame, contract: dict, wanted: dict, add) -> None:
+    """Rows that break a rule, counted in the types of the contract. Only a rule that says stop makes a file fail."""
+    named = [*_column_rules(contract), *((None, r) for r in contract.get("rules", []))]
+    schema = typed.collect_schema()
+    # A missing column is told already, unless it may be missing: then its limits have nothing to look at.
+    named = [(n, r) for n, r in named if n is None or r["column"] in schema]
+    if not named:
+        return
+    for (name, _), found in zip(named, core.check_rules(typed, [r for _, r in named], 5), strict=True):
+        name, level = name or f"rule: {found['rule']}", "fail" if found["level"] == "stop" else "warn"
+        if "not_checked" in found:
+            free = all(wanted.get(c, {}).get("optional") for c in found["columns"] if c not in schema)
+            free = free and not set(found["columns"]) <= set(schema)
+            add(
+                name,
+                False,
+                "checked",
+                f"not checked: {found['not_checked']}",
+                level="warn" if free else level,
+            )
+            continue
+        expected = f"at most {found['share']:g}% of rows" if found["share"] else "no rows"
+        rows = f"{found['rows']:,} of {found['of']:,} rows break it" if found["rows"] else "no rows"
+        at = {"rows": [e["row"] for e in found["examples"]]} if found["rows"] else {}
+        add(name, not found["broken"], expected, rows, level=level, **at)
 
 
 def _similar(name: str, others: list[str]) -> list[str]:

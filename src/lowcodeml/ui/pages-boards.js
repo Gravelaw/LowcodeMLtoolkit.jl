@@ -2,7 +2,7 @@
 // on a chart has a button that sets a filter.
 // The server keeps the choices and draws every chart from its table as it is now (dashboards.py).
 import { beneath, blob, button, checkbox, closer, dialog, empty, facts, field, form, h, input, more, notice, plural, problem, save, section, select, tell, tick, toast } from "./core.js";
-import { DRAW, HOW } from "./pages-charts.js";
+import { drawChart, HOW } from "./pages-charts.js";
 
 export const boardTabs = (app, now) => {
   const { table } = app.query, to = (query, words, current) => h("a", { href: app.address("explore", query), "aria-current": current ? "page" : null }, words);
@@ -59,7 +59,7 @@ const numberTile = (own, table, r, settings) => {
   box.classList.add("keeps");
   return [section(r.name, null, box)];
 };
-const drawing = (own, { table, drawn }) => (drawn.kind === "number" ? numberTile(own, table, drawn.result, drawn.settings) : DRAW[drawn.kind](own, table, drawn.result, drawn.settings));
+const drawing = (own, { table, drawn }) => (drawn.kind === "number" ? numberTile(own, table, drawn.result, drawn.settings) : drawChart(own, table, drawn));
 
 /** Puts a chart on a dashboard that is there, or on a new one. */
 export async function toBoard(app, table, settings) {

@@ -113,24 +113,83 @@ class Project:
         recipe = {"how": "rows", "tables": tables, **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
+    def reshape(self, table: str, save: str | None = None, **options: Any) -> dict:
+        """Columns to rows, or back. `p.reshape("t")` lists numbered columns such as visit_1 to visit_40;
+        `families=["visit"]` gives each of them a row. `way="columns"` with `names` and `values` makes one column
+        per value again. With `save` the result is kept as a table, else five rows of it are shown."""
+        from . import reshape
+
+        return (
+            reshape.save(self.store, save, table, **options)
+            if save
+            else reshape.check(self.store, table, **options)
+        )
+
     def types(self, table: str, accept_blanks: bool = False, **types: str) -> dict:
         from .data import set_types, table_types
 
         set_types(self.store, table, types, accept_blanks=accept_blanks)
         return table_types(self.store, table)
 
-    def roles(self, table: str, **roles: str | None) -> dict:
-        """Say what columns are for. None takes a role away."""
-        from .data import set_roles
+    def roles(self, table: str, *, each_id_once: bool | None = None, **roles: str | None) -> dict:
+        """Say what columns are for. None takes a role away. With `each_id_once`, every ID of the group column
+        counts once in models and scores, however many rows it has."""
+        from .data import set_counts_once, set_roles
 
         set_roles(self.store, table, roles)
+        if each_id_once is not None:
+            set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
+
+    def related_rows(self, table: str) -> dict:
+        """Rows that may belong together, such as several of one customer, as questions to answer before `split`.
+        "Yes" is a role, such as `p.roles("visits", customer_id="group")`; "no" is `independent`."""
+        from .related import related_rows
+
+        return related_rows(self.store, table)
+
+    def independent(self, table: str, columns: list[str], independent: bool = True) -> list[str]:
+        """Say that rows with the same value of these columns, or later ones by them, have nothing to do with each
+        other. The question does not come again."""
+        from .related import set_independent
+
+        return set_independent(self.store, table, columns, independent=independent)["independent"]
 
     def steps(self, table: str, steps: list[dict]) -> list[dict]:
         """Set the table steps. Returns the row count before and after each one."""
         from .data import set_steps
 
         return set_steps(self.store, table, steps)
+
+    def rename(
+        self, table: str, names: dict[str, str] | None = None, tidy: bool = False, save: bool = True
+    ) -> dict:
+        """Give columns new names, such as {"Income": "income"}. `tidy` turns all other names into small letters
+        without spaces and signs. Uses, types, rules and later steps follow. The answer names what does not, such as
+        saved queries. With save=False nothing changes."""
+        from .renames import plan, rename
+
+        return (rename if save else plan)(self.store, table, names, tidy)
+
+    def rules(self, table: str, rules: list[dict]) -> list[dict]:
+        """Set the rules of a table and return what they find. A rule has one of these: `column` with `min`, `max`,
+        `allowed` or `pattern`; `unique` with columns; or a `formula` that must be true, such as "end >= start".
+        `when` is a formula for the rows it is about, `level` is "warn" or "stop", and `share` the percentage of
+        rows that may break it. The rows stay as they are."""
+        from .rules import set_rules
+
+        return set_rules(self.store, table, rules)
+
+    def check(self, table: str, contract: str | Path | None = None, **options: Any) -> dict:
+        """How many rows of a table break each of its rules, with the first of them. With `contract`, the first
+        argument is a file, which is checked against that data contract; `options` say how to read it."""
+        if contract is not None:
+            from .check import check_file
+
+            return check_file(table, contract, options)
+        from .rules import check_table
+
+        return check_table(self.store, table, **options)
 
     def save_copy(self, table: str, name: str, *, restore: bool = False) -> dict:
         """Keep a table as it is now under a new name. `restore` takes the steps and changed types off the
@@ -151,6 +210,26 @@ class Project:
 
         return suggest(self.store, table)
 
+    def similar_spellings(self, table: str, column: str, **options: Any) -> dict:
+        """Values that may be spellings of the same: `alike` (normal, strict, loose), `times` (10). Nothing is changed.
+        Pass the pairs of `replace` that are right to a `replace` step."""
+        from .similar import similar
+
+        return similar(self.store, table, column, **options)
+
+    def overview(self, table: str, understand: str | None = None) -> dict:
+        """What is in a table: at most eight findings, how sure each one is and where it leads, and the facts of every
+        column. `understand` names the column whose links come first."""
+        from .overview import overview
+
+        return overview(self.store, table, understand)
+
+    def set_aside(self, table: str, finding: str, understand: str | None = None, aside: bool = True) -> dict:
+        """Leave a finding, by its id, out of the overview of a table. `aside=False` takes that back."""
+        from .overview import set_aside
+
+        return set_aside(self.store, table, finding, understand, aside)
+
     def find_values(self, table: str, values: list) -> dict:
         """Which columns hold any of these values, such as 99, and whether it lies outside all their other values."""
         from .clean import find_values
@@ -162,6 +241,20 @@ class Project:
         from .clean import suggest_fills
 
         return suggest_fills(self.store, table)
+
+    def check_formula(self, table: str, formula: str, *, filters: bool = False) -> dict:
+        """What a formula gives: its kind, the columns it reads and a few results, or `wrong` with what to change.
+        With `filters` it must be true or false. Nothing is saved."""
+        from .formulas import check_formula
+
+        return check_formula(self.store, table, formula, filters)
+
+    def origin(self, table: str, column: str | None = None) -> dict:
+        """Where a column comes from, in one sentence: file, fixes, combined tables. With it come the columns made from
+        it, and the runs and models that use it. Without a column: the sentence for each column of the table."""
+        from . import origin
+
+        return origin.origin(self.store, table, column) if column else origin.origins(self.store, table)
 
     def preview_step(self, table: str, step: dict) -> dict:
         """What one more table step would change. Nothing is saved."""
@@ -244,7 +337,7 @@ class Project:
         colour: str | None = None,
         **more: Any,
     ) -> dict:
-        """The chart that fits these columns. Options: summary, kind, where, columns, options (see the guide)."""
+        """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options (see the guide)."""
         from .chartmaker import chart
 
         return chart(self.store, table, across, up, colour, **more)
@@ -353,6 +446,15 @@ class Project:
 
         return compare_groups(self.store, table, value, group, **options)
 
+    def compare_visits(
+        self, table: str, outcome: str, patient: str, arm: str, visit: str, **options: Any
+    ) -> dict:
+        """Do two arms differ at each of several visits? A mixed model for one row per patient and visit. Options:
+        main_visit, reference, baseline, factors, where, family."""
+        from .visits import compare_visits
+
+        return compare_visits(self.store, table, outcome, patient, arm, visit, **options)
+
     def relate(self, table: str, first: str, second: str, **options: Any) -> dict:
         """Test two columns together: a correlation for numbers, a chi-squared test for labels."""
         from . import stats
@@ -440,9 +542,29 @@ class Project:
 
         return preview(self.store, model, prep, **options)
 
+    def suggest_prep(self) -> list[dict]:
+        """What the usual preparation would miss: cells with several answers, and the parts of dates. Each one says
+        which settings of `prep` help."""
+        from .features import suggest
+
+        return suggest(self.store)["suggested"]
+
+    def outcomes(self, table: str, names: dict[str, str | None] | None = None) -> dict:
+        """The outcomes of a table with their rows, and which ones may be the same. `names` renames or joins them before
+        the split: {"OSLO": "Oslo", "?": None}. None treats one as unknown; {} takes all new names back."""
+        from .outcomes import look, rename
+
+        return look(self.store, table) if names is None else rename(self.store, table, names)
+
+    def look_at_target(self, split: str | None = None) -> dict:
+        """The target of the training rows as it is and on other scales, and whether one of them may help."""
+        from .target import look
+
+        return look(self.store, split)
+
     def train(self, model: str, **options: Any) -> dict:
-        """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target,
-        threshold, handle, calibrate, learn_weight, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
+        """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target, target_scale,
+        threshold, handle, calibrate, learn_weight, smote, directions, seeds, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 
         return train(self.store, model, **options)
@@ -454,6 +576,7 @@ class Project:
         *,
         trials: int | None = None,
         minutes: float | None = None,
+        trial_seconds: float | None = None,
         space: dict[str, Any] | None = None,
         models: list[str] | None = None,
         stack: bool = False,
@@ -462,6 +585,8 @@ class Project:
         """Find good settings. With `grid`, try every combination of the values in it.
 
         Without a grid, a search picks the values and learns from each trial. `trials` and `minutes` limit it, and
+        a trial whose folds together take longer than `trial_seconds` is stopped. After `minutes` the model is ready;
+        only the first trial and the last training are never cut short.
         `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
         The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
         `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
@@ -471,6 +596,7 @@ class Project:
         wanted = {
             "trials": trials,
             "minutes": minutes,
+            "trial_seconds": trial_seconds,
             "space": space,
             "models": models,
             "stack": stack or None,
@@ -694,7 +820,8 @@ class Project:
         return final_evaluation(self.store, _run_id(run), by)
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key, rejects."""
+        """Score a file or an imported table. Options: output, contract, reasons, run_key, rejects, and rename for columns
+        that the model knows under another name: {"Income": "income"}."""
         from .export import note_scoring, score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run, learned

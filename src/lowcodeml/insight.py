@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import cluster, patterns
+from . import cluster, patterns, renames
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -199,7 +199,11 @@ def _explain_pattern(
         return _placed(run, table, found, patterns.explain_unusual(scorer.fitted, found, usual)[0])
     rows = patterns.learned_rows(store, run)[ROW]
     lf = raw_inputs(store, run, scorer.spec["inputs"], rows).lazy()
-    found = scorer.frame(lf) if id is not None else _frame_of(scorer, lf, pl.col(ROW) == row - 1)
+    found = (
+        scorer.frame(lf, refuse_unread=False)
+        if id is not None
+        else _frame_of(scorer, lf, pl.col(ROW) == row - 1)
+    )
     if id is not None:
         found = found.filter(pl.col(scorer.spec["id"]).cast(pl.String) == str(id).strip())
     found = _single(found, id, row, f" among the rows run {run['id']} learned from")
@@ -534,8 +538,15 @@ def _sample(store: Store, run: dict, rows: int, columns: list[str] | None = None
 def _frame_of(scorer: Scorer, lf: pl.LazyFrame, wanted: pl.Expr) -> pl.DataFrame:
     """Some rows, prepared for the model. Where blanks are filled from other rows, those are read as well."""
     if any(core.reads_neighbours(s) for s in scorer.spec["steps"]):
-        return scorer.frame(lf).filter(wanted)
-    return scorer.frame(lf.filter(wanted))
+        return scorer.frame(lf, refuse_unread=False).filter(wanted)
+    return scorer.frame(lf.filter(wanted), refuse_unread=False)
+
+
+def _rows_of(store: Store, scorer: Scorer, table: str) -> pl.LazyFrame:
+    """The rows of a table as they were imported, with the names that the model learned."""
+    return tables.source_scan(store, table).rename(
+        renames.for_model(store, table, core.read_inputs(scorer.spec))
+    )
 
 
 def _many(
@@ -545,13 +556,13 @@ def _many(
     if table in (None, run["table"]):
         names = list(dict.fromkeys([*run["spec"]["features"], *filter(None, [run["spec"]["id"]])]))
         return _sample(store, run, rows or run["rows"], names), run["rows"]
-    lf = tables.source_scan(store, table)
-    core.require_columns(lf.collect_schema(), scorer.spec["inputs"])
+    lf = _rows_of(store, scorer, table)
+    core.require_columns(lf.collect_schema(), core.read_inputs(scorer.spec))
     total = lf.select(pl.len()).collect().item()
     if rows and total > rows:
         chosen = np.random.default_rng(run["spec"]["seed"]).choice(total, rows, replace=False)
         return _frame_of(scorer, lf, pl.col(ROW).is_in(pl.Series(np.sort(chosen)).implode())), total
-    return scorer.frame(lf), total
+    return scorer.frame(lf, refuse_unread=False), total
 
 
 def _find_own(store: Store, run: dict, id: str | int | None, row: int | None) -> pl.DataFrame:
@@ -567,19 +578,19 @@ def _find_own(store: Store, run: dict, id: str | int | None, row: int | None) ->
 
 
 def _find_other(store: Store, scorer: Scorer, table: str, id: str | int | None, row: int | None):
-    spec, lf = scorer.spec, tables.source_scan(store, table)
+    spec, lf = scorer.spec, _rows_of(store, scorer, table)
     schema = lf.collect_schema()
-    core.require_columns(schema, spec["inputs"])
+    core.require_columns(schema, core.read_inputs(spec))
     key = spec["id"]
     if id is None:
         return _single(_frame_of(scorer, lf, pl.col(ROW) == row - 1), id, row, f" in '{table}'")
     if any(core.reads_neighbours(s) for s in spec["steps"]):
         pass  # as in _frame_of
-    elif key in spec["inputs"]:
-        typed = core.cast_expr(key, spec["inputs"][key], schema[key])
+    elif (first := core.names_before(spec["steps"], spec["inputs"]).get(key)) in spec["inputs"]:
+        typed = core.cast_expr(first, spec["inputs"][first], schema[first])
         lf = lf.filter(typed.cast(pl.String) == str(id).strip())
     # The id can also be made by a table step.
-    found = scorer.frame(lf).filter(pl.col(key).cast(pl.String) == str(id).strip())
+    found = scorer.frame(lf, refuse_unread=False).filter(pl.col(key).cast(pl.String) == str(id).strip())
     return _single(found, id, row, f" in '{table}'")
 
 
@@ -667,10 +678,10 @@ def _affordable(fitted: dict, rows: int) -> int:
     model = fitted["model"]
     if _estimated(fitted):
         return min(rows, QUICK_ROWS)
-    if model["kind"] == "xgboost":
-        leaves = sum((int(n) + 1) // 2 for n in re.findall(r'"num_nodes":"(\d+)"', model["text"]))
+    texts = model.get("texts") or [m["text"] for m in model.get("models", [])] or [model.get("text", "")]
+    if model.get("of", model["kind"]) == "xgboost":
+        leaves = sum((int(n) + 1) // 2 for t in texts for n in re.findall(r'"num_nodes":"(\d+)"', t))
     else:
-        texts = model.get("texts") or [model.get("text", "")]
         leaves = sum(int(n) for t in texts for n in re.findall(r"^num_leaves=(\d+)$", t, re.MULTILINE))
     return min(rows, max(50, TREE_WORK // max(leaves, 1)))
 
@@ -688,6 +699,8 @@ def _totals(fitted: dict, predicted: np.ndarray) -> np.ndarray:
         return np.log(chance / (1 - chance))[:, None]
     if core.adds_on_log(fitted):
         return np.log(np.maximum(predicted, 1e-300))[:, None]
+    if target := fitted["model"].get("target"):
+        return core.to_scale(predicted, target)[:, None]
     return (np.log1p(predicted) if spec["log_target"] else predicted)[:, None]
 
 
@@ -777,7 +790,9 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         [booster], trees = core.load_boosters(model, x.shape[1]), model["trees"]
         raw = np.asarray(core.ask_forest(booster, x, pred_contrib=True), dtype=np.float64)
         raw[:, -1] += trees * model.get("center", [0.0])[0] + (model["prior"][0] if model["prior"] else 0.0)
-        return raw[:, None, :] / (trees + bool(model["prior"]))
+        raw /= trees + bool(model["prior"])
+        raw[:, -1] += (model.get("target") or {}).get("shift", 0.0)
+        return raw[:, None, :]
     if model["kind"] == "linear":
         center = np.array(center)
         weights = np.atleast_2d(np.array(model["coef"]))
@@ -786,11 +801,13 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
             [weights * (x - center)[:, None, :], np.tile(start[:, None], (len(x), 1, 1))], axis=2
         )
     else:
-        booster = core.load_booster(model, x.shape[1])
-        if model["kind"] == "lightgbm":
-            raw = booster.predict(x, pred_contrib=True, num_threads=core.asking_threads())
+        boosters = core.load_boosters(model, x.shape[1])
+        if model.get("of", model["kind"]) == "lightgbm":
+            found = [b.predict(x, pred_contrib=True, num_threads=core.asking_threads()) for b in boosters]
         else:
-            raw = booster.predict(core.xgb_matrix(model, x), pred_contribs=True)
+            table = core.xgb_matrix(model, x)
+            found = [b.predict(table, pred_contribs=True) for b in boosters]
+        raw = sum(np.asarray(one, dtype=np.float64) for one in found) / len(found)
         out = np.asarray(raw, dtype=np.float64).reshape(len(x), -1, x.shape[1] + 1)
         if "curve" in model:
             out[:, :, -1] -= model["curve"]["center"]
@@ -799,6 +816,8 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         shifts = np.array(chances["shifts"])
         out = chances["slope"] * out
         out[:, :, -1] += shifts if out.shape[1] > 1 else shifts[1] - shifts[0]
+    if target := model.get("target"):
+        out[:, :, -1] += target["shift"]
     return out - out.mean(axis=1, keepdims=True) if out.shape[1] > 1 else out
 
 
@@ -897,6 +916,8 @@ def _answers(fitted: dict, totals: np.ndarray) -> np.ndarray:
         return 1 / (1 + np.exp(-totals))
     if _scale(fitted) == "risk":
         return np.exp(np.minimum(totals, 700))
+    if target := fitted["model"].get("target"):  # its correction is part of where every row starts
+        return core.from_scale(totals, target)
     return np.exp(totals) if core.adds_on_log(fitted) else core.decode(totals, spec)
 
 
@@ -909,7 +930,10 @@ def _scale(fitted: dict) -> str:
         return "score" if core.is_multiclass(spec) else "log-odds"
     if core.is_survival(spec):
         return "risk"
-    return "log" if spec["log_target"] or core.adds_on_log(fitted) else "target"
+    learned = (fitted["model"].get("target") or {}).get("scale")
+    if learned in ("both_sides", "share"):
+        return learned
+    return "log" if learned == "log" or spec["log_target"] or core.adds_on_log(fitted) else "target"
 
 
 def _names(spec: dict) -> list[str]:

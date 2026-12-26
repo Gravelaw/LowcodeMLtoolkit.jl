@@ -59,9 +59,16 @@ def _middle(shape: dict, whole: bool) -> float | int:
     return round(value) if whole else float(f"{value:.4g}")
 
 
+def _in_file(spec: dict, name: str | None) -> str | None:
+    """What new rows call a column that a table step gave another name."""
+    return core.names_before(spec["steps"], spec["inputs"]).get(name, name)
+
+
 def _value(name: str, kind: str, scorer: Scorer, baseline: dict) -> Any:
     shape = baseline.get("columns", {}).get(name, {})
-    if name == scorer.spec.get("id"):  # the middle of all customer numbers is still somebody's
+    if name == _in_file(
+        scorer.spec, scorer.spec.get("id")
+    ):  # the middle of all customer numbers is still somebody's
         return 1 if kind in core.NUMERIC_TYPES else "text"
     if kind in core.NUMERIC_TYPES:
         return _middle(shape, kind == "integer")
@@ -96,19 +103,21 @@ def _moments(settings: dict, kind: str, count: int) -> list:
 
 def example_rows(scorer: Scorer, baseline: dict) -> list[dict]:
     """Made-up rows that the model answers: one, or for a forecast a history that is long enough."""
-    inputs = scorer.spec["inputs"]
+    inputs = core.read_inputs(scorer.spec)
     row = {c: _value(c, k, scorer, baseline) for c, k in inputs.items()}
     if not scorer.forecasts:
         return [row]
-    settings, target = scorer.spec["split"], scorer.spec["target"]
+    settings = scorer.spec["split"]
+    time, target = (_in_file(scorer.spec, c) for c in (settings["time"], scorer.spec["target"]))
     low, *_, high = [0.0, *((baseline["columns"].get(target) or {}).get("edges") or [1.0])][-9:]
     rows: list[dict] = []
     for count in HISTORY:
-        moments = _moments(settings, inputs[settings["time"]], count)
+        moments = _moments(settings, inputs[time], count)
         wave = [low + (high - low) * ((7 * i) % 12) / 11 for i in range(count)]
-        whole = inputs[target] == "integer"
+        whole = inputs.get(target) == "integer"
         values = [round(v) if whole else float(f"{v:.4g}") for v in wave]
-        rows = [row | {settings["time"]: m, target: v} for m, v in zip(moments, values, strict=True)]
+        made = (dict(zip((time, target), pair, strict=True)) for pair in zip(moments, values, strict=True))
+        rows = [row | {c: v for c, v in one.items() if c in inputs} for one in made]
         try:
             scorer.records(rows)
         except PipelineError:
@@ -122,8 +131,8 @@ def example_rows(scorer: Scorer, baseline: dict) -> list[dict]:
 
 def _columns(scorer: Scorer, baseline: dict) -> dict:
     """Every column of a row as a schema."""
-    out, learned = {}, scorer.learned or {}
-    for name, kind in scorer.spec["inputs"].items():
+    out, learned = {}, {_in_file(scorer.spec, c): ends for c, ends in (scorer.learned or {}).items()}
+    for name, kind in core.read_inputs(scorer.spec).items():
         json_type = JSON_TYPES.get(kind, "string")
         blank = bool(baseline.get("columns", {}).get(name, {}).get("missing"))
         words = [f"{core.TYPES[kind][0].upper()}{core.TYPES[kind][1:]}."]

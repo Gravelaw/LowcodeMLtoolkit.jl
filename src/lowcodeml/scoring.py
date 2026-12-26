@@ -20,6 +20,7 @@ from . import portable_forecast as pf
 from .each_row import Each, in_one
 from .portable import ROW, PipelineError
 from .project import now, read_json, replace, write_json
+from .renames import as_learned
 
 if TYPE_CHECKING:
     from .watch import Recorder
@@ -88,11 +89,12 @@ class Scorer:
             return pf.forecast_rows(self.fitted, frame)[0][self.spec["target"]].to_numpy()
         return core.predict_pipeline(self.fitted, frame)[0]
 
-    def frame(self, lf: pl.LazyFrame, from_rows: bool = True) -> pl.DataFrame:
-        """The rows as the model wants them. Without `from_rows`, no blank is filled from the rows around it."""
+    def frame(self, lf: pl.LazyFrame, from_rows: bool = True, refuse_unread: bool = True) -> pl.DataFrame:
+        """The rows as the model wants them. Without `from_rows`, no blank is filled from the rows around it. Rows
+        that the model has learned from need no `refuse_unread`: what could not be read was a blank there too."""
         if self.forecasts:
             return pf.prepare_history(lf, self.spec, self.code)
-        return core.prepare_for_scoring(lf, self.spec, self.code, from_rows)
+        return core.prepare_for_scoring(lf, self.spec, self.code, from_rows, refuse_unread)
 
     def left_blank(self, frame: pl.DataFrame) -> dict[str, int]:
         """Blanks that the table steps would have filled from the rows around them, by column."""
@@ -138,13 +140,21 @@ class Scorer:
         if unseen_total is not None:
             unseen_total.update({f"{c}, {OUTSIDE}": int(rows.sum()) for c, rows in outside.items()})
         notes += each_row.far_words(frame, self.learned or {}, outside)
-        return result, notes + self._beyond(frame, outside) + reach_notes(
-            target, endless, far, self.fitted.get("largest")
-        )
+        notes += self._beyond(frame, outside) + core.rule_notes(self.spec, frame)
+        return result, notes + reach_notes(target, endless, far, self.fitted.get("largest"))
 
     def _beyond(self, frame: pl.DataFrame, said: Container[str] = ()) -> list[str]:
         """Notes on values that no range of a network has seen, see `networks.ranges_read`, unless it is said."""
-        notes = []
+        notes = [
+            f"{name}: {count:,} value(s) lie outside of the lowest to highest in training, so they are scaled below 0 or "
+            "above 1."
+            for name, count in core.beyond_the_scale(self.fitted, frame).items()
+            if name not in said
+        ]
+        notes += [
+            f"{name}: {count:,} date(s) lie outside of the first to last in training. The model has not seen that time."
+            for name, count in core.dates_out_of_range(self.fitted, frame).items()
+        ]
         for name, edges in (self.fitted["model"].get("ranges") or {}).items():
             if name in said:
                 continue
@@ -194,13 +204,15 @@ class Scorer:
         def note(place: int, column: str | None, message: str) -> None:
             found.setdefault(place, []).append((column, message))
 
-        incomplete, broken = row_problems(rows, self.spec["inputs"])
+        incomplete, broken = row_problems(rows, core.read_inputs(self.spec))
         for one in incomplete + broken:
             note(one["row"] - 1, one.get("column"), one["message"])
         if strict:
             for i, row in enumerate(rows):
                 for extra in (
-                    sorted({_plain(k) for k in row} - set(self.spec["inputs"])) if i not in found else ()
+                    sorted({_plain(k) for k in row} - set(core.read_inputs(self.spec)))
+                    if i not in found
+                    else ()
                 ):
                     note(i, extra, "is not used by the model")
 
@@ -209,7 +221,7 @@ class Scorer:
 
         def answer(places: list[int]) -> None:
             raw, about = self.read_records([rows[i] for i in places])
-            misfits = each_row.misfits(raw.lazy(), self.spec["inputs"])
+            misfits = each_row.misfits(raw.lazy(), core.read_inputs(self.spec))
             for at, column, message in misfits.iter_rows():
                 note(places[at], column, message)
             if misfits.height:
@@ -240,14 +252,30 @@ class Scorer:
             notes.extend(n for n in [*about, *more] if n not in notes)
 
         def part(places: list[int]) -> None:
-            """What goes wrong further on does not say which row it was. So the rows are halved until it stands alone."""
+            """What goes wrong further on often says in which rows, such as those that break a rule. When it does not, the
+            rows are halved until the bad one stands alone."""
             try:
-                answer(places)
+                answer(asked := places)
             except MemoryError:
                 raise
             except Exception as error:
                 if not (any_error or isinstance(error, PipelineError)):
                     raise
+                places = [i for i in places if i not in found]  # what did not fit its type is known already
+                if not places:
+                    return
+                named: dict[int, list[tuple[str | None, str]]] = {}
+                for one in getattr(error, "details", ()):
+                    if one.get("row") and asked[one["row"] - 1] not in found:
+                        named.setdefault(asked[one["row"] - 1], []).append(
+                            (one.get("column"), one["message"])
+                        )
+                if named:
+                    found.update(named)
+                    places = [i for i in places if i not in named]
+                    if places:
+                        part(places)
+                    return
                 if len(places) > 1:
                     half = len(places) // 2
                     part(places[:half])
@@ -268,7 +296,7 @@ class Scorer:
         return Each([a for _, a in answers], [i for i, _ in answers], errors, notes)
 
     def read_records(self, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
-        return records_to_frame(rows, self.spec["inputs"], self._truth_words)
+        return records_to_frame(rows, core.read_inputs(self.spec), self._truth_words)
 
     @cached_property
     def _truth_words(self) -> dict[str, dict[bool, str]]:
@@ -300,18 +328,35 @@ def check_fitted(fitted: dict) -> None:
             for entry in part.get("prep") or []:
                 if entry["kind"] in ("group", "unusual"):  # they hold a small model of their own
                     _check_model(entry["model"], len(core.prep_names(entry["inner"])))
+                if entry["kind"] == "pieces":
+                    _finite(core._unpack(entry["matrix"]), (len(entry["pieces"]), entry["columns"]))
+                    _finite(entry["idf"], (len(entry["pieces"]),))
             _check_model(part["model"], width)
             if spec["task"] == "survival":
                 _check_curve(part["model"]["curve"])
             if chances := part["model"].get("chances"):
                 _check_chances(chances, max(2, len(part["model"].get("seen", []))))
-        if (fitted.get("format") == core.CORRECTED) != ("slope" in (fitted["model"].get("chances") or {})):
-            raise ValueError("the correction of its answers does not fit its format")
+        if target := fitted["model"].get("target"):
+            _check_target(target)
+        if fitted.get("format") != core.format_of(fitted):
+            raise ValueError("its steps do not fit its format")
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         if isinstance(error, PipelineError):
             raise
         problem = f"{error} is missing" if isinstance(error, KeyError) else str(error)
         raise PipelineError(f"The model file is damaged: {problem}.", "integrity") from error
+
+
+def _check_target(target: dict) -> None:
+    """The scale that a target was learned on, see `portable.from_scale`."""
+    if target["scale"] not in core.SCALES or target["answer"] not in core.ANSWERS:
+        raise ValueError("the scale of the target is unknown")
+    _finite([target["shift"]], (1,))
+    if target["scale"] == "both_sides":
+        if _finite([target["unit"]], (1,))[0] <= 0:
+            raise ValueError("the unit of the target is not above 0")
+        if target["least"] is not None:
+            _finite([target["least"]], (1,))
 
 
 def _check_curve(curve: dict) -> None:
@@ -374,6 +419,12 @@ def _check_model(model: dict, width: int | None) -> None:
     elif kind in ("lightgbm", "xgboost"):
         if not isinstance(model["text"], str):
             raise ValueError("the trees are missing")
+    elif kind == "seeds":
+        if model["of"] not in core.AVERAGED or model["link"] not in ("identity", "log", "logit", "softmax"):
+            raise ValueError("the kind of the averaged models is unknown")
+        texts = [m["text"] for m in model["models"]]
+        if not texts or len(texts) != len(model["seeds"]) or not all(isinstance(t, str) for t in texts):
+            raise ValueError("some of the averaged models are missing")
     elif kind == "distance":
         _finite(model["center"], (width,))
         _finite(model["whiten"], (width, width))
@@ -510,6 +561,7 @@ def score_file(
     with_ids: bool = False,
     known_rows: Callable[[str], list[str]] | None = None,
     rejects: str | Path | None = None,
+    rename: dict[str, str] | Callable[[list[str]], dict[str, str]] | None = None,
 ) -> dict:
     """Score a file and write predictions in one step: either the complete file appears or nothing does.
 
@@ -519,7 +571,8 @@ def score_file(
     `with_ids` puts the columns that name the rows in front, for a model without an id column. `known_rows` gets the
     checksum of the input and returns notes when the model has learned from these rows. One value that does not fit
     refuses the file; with `rejects`, a .csv file, such rows go there with their number and the reason, and the others
-    are scored.
+    are scored. `rename` says which columns the model knows under another name: {name in the file: name of the model},
+    or a function that gets the columns.
     """
     source, out = Path(source), Path(out)
     if out.suffix.lower() not in (".csv", ".parquet"):
@@ -543,20 +596,26 @@ def score_file(
         lf, origin = open_source(source, Path(folder), options or {})
         request = {"input_sha256": origin["sha256"], "model_sha256": scorer.sha256, "output": output}
         request["contract_sha256"] = core.sha256_file(contract) if contract else None
+        if callable(rename):
+            rename = rename(lf.collect_schema().names())
+        if rename:
+            request["read_as"] = rename
         if scorer.names_sha256:  # other names are another answer
             request["names_sha256"] = scorer.names_sha256
         if run_key and out.is_file() and manifest_path.is_file():
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
+            same = same and earlier.get("read_as") == request.get("read_as")
             same = same and earlier.get("reasons", 0) == reasons
             same = same and earlier.get("with_ids", False) == with_ids
             same = same and (earlier.get("rejected") is not None) == bool(rejects)
             same = same and (not rejects or rejects.is_file())
             if same and earlier["output_sha256"] == core.sha256_file(out):
                 return {**earlier, "unchanged": True}
+        lf = as_learned(lf, rename, core.read_inputs(scorer.spec))
         refused = None
         if rejects:
-            lf, refused = _set_apart(lf, scorer.spec["inputs"])
+            lf, refused = _set_apart(lf, core.read_inputs(scorer.spec))
         frame = scorer.frame(lf)
         result, notes = scorer.table(frame, output)
         if scorer.manifest and scorer.learned is None and not scorer.forecasts:
@@ -567,10 +626,11 @@ def score_file(
             notes = [f"{text} in {rejects.name}, with the reason.", *notes]
         if scorer.spec["task"] == "anomaly" and result.height:
             notes = [_flagged(scorer.spec, result, output), *notes]
+        notes = [*(f"{a} was used as {b}." for a, b in (rename or {}).items()), *notes]
         if recorder:
             both = result if output == "both" else scorer.table(frame, "both")[0]
             rows, weight = (
-                core.cast_table(lf, scorer.spec["inputs"]).collect(),
+                core.cast_table(lf, core.read_inputs(scorer.spec)).collect(),
                 core.weights_of(lf, scorer.spec),
             )
             live = rows if weight is None else rows.with_columns(weight), both
