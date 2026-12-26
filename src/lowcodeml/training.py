@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, kept, networks, own_code, portable_network, scores, tuning
+from . import cluster, folds, forecasting, kept, networks, own_code, portable_network, rare, scores, tuning
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -33,7 +33,7 @@ from .scores import DEFAULT_METRIC
 from .survival import event_of
 from .tuning import MAX_TRIALS
 
-RULES = ("best", "best_f1")  # ways to choose the threshold from validation rows
+RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
 SMALL_TABLE = 10_000  # rows
 
 
@@ -153,6 +153,13 @@ def make_split(
         folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target)
     if classes and len(classes) > 2:
         warnings += _missing_classes(df[target], classes, folds_of_rows, settings)
+    per_class = _class_rows(df[target], classes, folds_of_rows) if classes else None
+    if classes and (
+        said := rare.rare_words(
+            dict(zip([labels[c] for c in classes] if labels else classes, per_class, strict=True))
+        )
+    ):
+        warnings.append(said)
     checksum = core.folds_checksum(df[ROW].to_numpy(), folds_of_rows)
     entry = store.table_entry(table)
     split_id = digest(
@@ -181,6 +188,7 @@ def make_split(
             "test": int(counts[0]),
             "folds": counts[1:].tolist(),
         },
+        **({"class_rows": per_class} if classes else {}),
         "excluded": before - df.height,
         "warnings": warnings,
     }
@@ -257,6 +265,12 @@ def _classes(column: pl.Series, positive: str | None) -> list[str]:
         raise PipelineError(f"'{positive}' is not a value of the target. Values: {', '.join(values)}.")
     chosen = str(positive) if positive is not None else values[1]
     return [v for v in values if v != chosen] + [chosen]
+
+
+def _class_rows(column: pl.Series, classes: list[str], folds: np.ndarray) -> list[int]:
+    """How many rows to learn from each outcome has."""
+    codes = core.encode_target(column, {"task": "classification", "classes": classes}).astype(int)
+    return np.bincount(codes[folds != TEST], minlength=len(classes)).tolist()
 
 
 def _missing_classes(column: pl.Series, classes: list[str], folds: np.ndarray, split: dict) -> list[str]:
@@ -504,6 +518,7 @@ def train(
     metric: str | None = None,
     log_target: bool = False,
     threshold: float | str | None = None,
+    handle: float | str | None = None,
     calibrate: str = "auto",
     seed: int = 42,
     threads: int | None = None,
@@ -550,6 +565,12 @@ def train(
     from . import insight  # both read runs, so they import this module
 
     started, clock = now(), time.perf_counter()
+    if handle is not None:
+        if threshold not in (None, "handle"):
+            raise PipelineError("Give either a threshold or the rows you can handle, not both.")
+        handle, threshold = rare.share_of(handle), "handle"
+    elif threshold == "handle":
+        raise PipelineError("Say how many rows you can handle, such as handle=20/1000.")
     unsaid = threshold is None  # 50%, or where the weights of the outcomes put it
     threshold = 0.5 if unsaid else threshold
     split = get_split(store, split_id)
@@ -635,7 +656,7 @@ def train(
                 f"{goal or model} already works with ratios. Use it without the log target, or another objective."
             )
     if threshold not in RULES and not (isinstance(threshold, int | float) and 0 < threshold < 1):
-        raise PipelineError('threshold must be between 0 and 1, "best" or "best_f1".')
+        raise PipelineError('threshold must be between 0 and 1, "best", "best_f1" or "handle".')
     if calibrate not in core.CALIBRATE:
         raise PipelineError(f"calibrate must be one of: {', '.join(core.CALIBRATE)}.")
     if calibrate == "yes" and (task != "classification" or model == "stack" or (plan and plan.stack)):
@@ -683,7 +704,9 @@ def train(
             "at": at,
             "within": within,
         }
-        same |= {"calibrate": calibrate}
+        same |= {"calibrate": calibrate, "handle": handle}
+        if handle is not None:
+            same["threshold"] = None
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
         started, clock = now(), time.perf_counter()  # their time is not that of this run
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
@@ -716,6 +739,7 @@ def train(
         else threshold
         if isinstance(threshold, int | float)
         else 0.5,
+        **({"handle": handle} if handle is not None else {}),
         "metric": metric,
         "metrics": mine,
         "split": split["settings"],
@@ -830,6 +854,13 @@ def train(
                 "The threshold was chosen on the validation rows, so scores of yes and no are slightly optimistic: "
                 "accuracy, F1, precision, recall and costs."
             )
+        if rule == "handle":
+            at = rare.counts(best["actual"][used], best["oof"][used], spec["threshold"])
+            notes.append(f"{rare.words(at, rare.yes_label(spec))} Counted on validation rows; new rows vary.")
+        if two and (few := int(best["actual"][used].sum())) < rare.SWINGS:
+            notes.append(
+                f"Only {few} validation rows have {rare.yes_label(spec)}, so the scores swing by chance."
+            )
         progress("Explaining on validation rows", None)
         explanation = explain(df, best["last"], best["actual"], metric, threshold=spec["threshold"], own=own)
         progress("Refitting on all development rows", None)
@@ -899,6 +930,9 @@ def train(
                 else None,
                 "suggested_threshold": suggestion,
                 "threshold_rule": rule,
+                "handled": rare.counts(best["actual"][used], best["oof"][used], spec["threshold"])
+                if two
+                else None,
                 "explanation": explanation,
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
@@ -1553,6 +1587,8 @@ def chooser(rule: str | None, metric: str, spec: dict, own: dict) -> Callable | 
     """How the threshold is chosen from answers for held-out rows. None: it is a fixed number."""
     if rule == "best":
         return lambda actual, predicted: core.best_threshold(actual, predicted, metric, spec, own)
+    if rule == "handle":
+        return lambda actual, predicted: rare.limit_for(predicted, spec["handle"])
     return _best_f1 if rule == "best_f1" else None
 
 
@@ -1867,6 +1903,7 @@ def _curves(actual: np.ndarray, predicted: np.ndarray, spec: dict, own: dict) ->
             "true_positive": int((said_yes & (actual == 1)).sum()),
         },
         "prevalence": float(actual.mean()),
+        "handle": rare.curve(actual, predicted, spec["threshold"]),
         "thresholds": _threshold_curve(actual, predicted, spec, own),
     }
 

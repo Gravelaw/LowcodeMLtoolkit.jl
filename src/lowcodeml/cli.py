@@ -321,6 +321,11 @@ def build_parser() -> argparse.ArgumentParser:
         "(default: 0.5, or where the weights of the outcomes balance)",
     )
     p.add_argument(
+        "--handle",
+        metavar="SHARE",
+        help="how many rows you can look at, such as 20/1000: the answer is yes for about as many",
+    )
+    p.add_argument(
         "--calibrate",
         choices=CALIBRATE,
         default="auto",
@@ -441,6 +446,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--combine", choices=COMBINE, default="mean")
     p.add_argument("--gaps", choices=["missing", "zero"], default="missing")
     p.add_argument("--where")
+    p = command("limit", "Show what a model would find if you can handle so many rows")
+    p.add_argument("run")
+    p.add_argument("--handle", metavar="SHARE", help="such as 10/1000 or 1%% (default: as trained, or 1%%)")
+    p.add_argument("--threshold", type=float, help="or the chance from which the answer is yes")
     p = command("importance", "Show what a run relies on, measured in several ways")
     p.add_argument("run")
     p = command("effect", "Show how the average prediction changes with one column")
@@ -763,6 +772,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             metric=args.metric,
             log_target=args.log_target,
             threshold=args.threshold,
+            handle=args.handle,
             calibrate=args.calibrate,
             seed=args.seed,
             threads=args.threads,
@@ -808,6 +818,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.runs(), 0
     if name == "compare":
         return project.compare(*args.runs, metric=args.metric), 0
+    if name == "limit":
+        return project.limit(args.run, args.handle, args.threshold), 0
     if name == "evaluate":
         return project.final_evaluation(args.run, args.by), 0
     if name == "clustermap":
@@ -1153,6 +1165,9 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "own" in result and "metrics" in result:
         return show_metrics(result)
+    if "called" in result and "asked" in result:
+        said = [f"Yes from a chance of {result['threshold']:.2%}. {result['words']}"]
+        return "\n".join([*said, *(f"note: {n}" for n in result["notes"])])
     if "range" in result and "validation" in result:
         scores = ", ".join(f"{k} {v:.4g}" for k, v in result["scores"].items())
         said = [result["range"]["words"], f"{result['rows']:,} test rows: {scores}"]
@@ -1477,6 +1492,8 @@ def show_live(result: dict) -> str:
         lines.append(
             f"No verdict on accuracy yet: no {result['every']} has {limits['known']} known outcomes."
         )
+    if handled := result.get("handled"):
+        lines.append(handled["words"])
     lines.append(
         f"{result['every']:10} {'rows':>10} {'shift':>8}" + (f" {'known':>8} {metric:>10}" if metric else "")
     )

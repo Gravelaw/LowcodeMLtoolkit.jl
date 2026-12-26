@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import forecasting, insight, own_code, patterns, scores
+from . import forecasting, insight, own_code, patterns, rare, scores
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
@@ -471,6 +471,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     better = _beats(run["summary"], run["baseline"], metric, run["spec"])
     simple = simplest(run["task"])
     check(f"better than {simple}", better, f"{named} {manifest['validation'][metric]:.4g}")
+    if found := rare.all_the_same(run):
+        check("the answers are not nearly all the same", not found[0], found[1])
     if mine is not None:
         _beats_on_test(store, run, mine, named, simple, check)
     current = _pointer(folder.parent)["production"]

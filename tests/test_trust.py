@@ -109,8 +109,12 @@ def test_weights_no_longer_spoil_the_chances(cases, model):
     assert heavy["threshold_rule"] == "weights"
     assert heavy["spec"]["threshold"] == pytest.approx(rows["actual"].mean(), abs=0.001)
     assert heavy["summary"]["recall"]["mean"] > plain["summary"]["recall"]["mean"] + 0.2
-    found = [r["summary"]["recall"]["mean"] for r in (heavy, raw)]  # raw chances of trees stay too low for rare rows
-    assert found[0] == pytest.approx(found[1], abs=0.03) if model == "logistic" else found[0] > found[1] - 0.03
+    found = [
+        r["summary"]["recall"]["mean"] for r in (heavy, raw)
+    ]  # raw chances of trees stay too low for rare rows
+    assert (
+        found[0] == pytest.approx(found[1], abs=0.03) if model == "logistic" else found[0] > found[1] - 0.03
+    )
     assert any("real shares again" in n for n in heavy["notes"])
     assert any("not real shares" in n for n in raw["notes"])
 

@@ -22,6 +22,7 @@ from test_patterns import shoppers
 from test_prep import shop
 from test_scores import amounts
 from test_survival import patients
+from test_trust import rare
 from test_whole_rows import islands
 
 import lowcodeml as lc
@@ -3166,4 +3167,50 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.get_by_label("Write").select_option("both")
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible(timeout=30_000)
+    assert not problems, problems
+
+
+def test_a_rare_outcome_from_the_target_to_the_limit(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "calls", task="classification")
+    rare(3000, 1, start=-5.2).write_csv(tmp_path / "calls.csv")
+    p.add(tmp_path / "calls.csv")
+    p.roles("calls", y="target")
+    page.goto(workbench)
+    page.get_by_role("link", name="calls").first.click()
+    page.get_by_role("button", name="Change target or columns…").first.click()
+    box = page.get_by_role("dialog")
+    expect(box.get_by_text("so accuracy says little")).to_be_visible()
+    expect(box.get_by_text("how many rows you can handle")).to_be_visible()
+    box.get_by_role("button", name="Close", exact=True).click()
+
+    p.split("calls", folds=3)
+    p.train("logistic")
+    page.evaluate("location.hash = '#/calls/model?run=0001'")
+    form = page.locator("#main form").first
+    expect(form.get_by_text("so accuracy says little")).to_be_visible()
+    form.get_by_role("button", name="Choose by PR AUC").click()
+    expect(form.get_by_label("Choose by")).to_have_value("pr_auc")
+
+    run = page.locator("[data-run]")
+    handle = run.get_by_label("Rows you can handle, out of every 1,000")
+    expect(run.get_by_text("You would handle 24 of 2,400 rows")).to_be_visible()  # 1% to begin with
+    expect(run.get_by_text("Show the ROC curve")).to_be_visible()  # folded, it looks kind here
+    handle.focus()
+    handle.press("ArrowUp")
+    expect(handle).not_to_have_value("10")
+    handle.fill("50")
+    expect(run.get_by_text("You would handle 120 of 2,400 rows")).to_be_visible()
+    expect(run.get_by_label("Or say yes from this chance, in %")).not_to_have_value("")
+    run.get_by_role("button", name="Use this limit…").click()
+    form = page.locator("#main form").first
+    expect(form.get_by_label("Say yes")).to_have_value("handle")
+    expect(form.get_by_label("Rows you can handle")).to_have_value("50")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(run.get_by_text("You would handle 120 of 2,400 rows").first).to_be_visible()
+    made = p.runs()[-1]
+    assert made["spec"]["handle"] == 0.05
     assert not problems, problems

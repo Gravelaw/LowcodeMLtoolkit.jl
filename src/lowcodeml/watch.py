@@ -175,6 +175,9 @@ class Recorder:
                 if column != self.id:
                     _add_up(total["columns"], column, registry.count_shape(shape, raw[column]))
             answers = pl.concat([self._answer(i[2]) for i in items])
+            if self.scorer.spec.get("handle"):  # somebody planned for so many rows
+                said = int((answers >= self.scorer.spec["threshold"]).sum())
+                total["yes"] = total.get("yes", 0) + said
             for name in ("prediction", "prediction_final"):
                 if name in self.baseline:
                     _add_up(total["answer"], name, registry.count_shape(self.baseline[name], answers))
@@ -431,6 +434,8 @@ def live_use(
     for start in starts[-MOST_PERIODS:]:
         mine = [d for d in sizes if _start(d, every) == start]
         period = {"from": start, "rows": sum(sizes[d] for d in mine)}
+        if scorer.spec.get("handle"):
+            period["yes"] = sum(days[d].get("yes", 0) for d in mine)
         if not forecasts:
             period |= _drift(baseline, [days[d] for d in mine], period["rows"], min_rows, warn, alert)
         if metric:
@@ -444,6 +449,13 @@ def live_use(
         out["columns"] = last["details"]
     for period in out["periods"]:
         period.pop("details", None)
+    if share := scorer.spec.get("handle"):
+        last = out["periods"][-1]
+        out["handled"] = {"from": last["from"], "yes": last["yes"], "rows": last["rows"], "planned": share}
+        out["handled"]["words"] = (
+            f"Called yes: {1000 * last['yes'] / last['rows']:.3g} of every 1,000 rows since {last['from']}; "
+            f"you planned {1000 * share:.3g}."
+        )
     out["accuracy"] = _accuracy_verdict([p for p in out["periods"] if p.get("low") is not None])
     return out
 
@@ -459,6 +471,8 @@ def _days(folder: Path) -> dict[str, dict]:
         total = days.setdefault(path.name[7:17], {"rows": 0, "missed": 0, "columns": {}, "answer": {}})
         total["rows"] += new["rows"]
         total["missed"] += new["missed"]
+        if "yes" in new:
+            total["yes"] = total.get("yes", 0) + new["yes"]
         for part in ("columns", "answer"):
             for name, counts in new[part].items():
                 _add_up(total[part], name, counts)

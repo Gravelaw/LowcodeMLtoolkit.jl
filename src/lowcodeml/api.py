@@ -253,7 +253,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "score_functions": sorted(SCORE_FUNCTIONS),
             "models": {
                 name: {"choices": {}}
-                | {k: m[k] for k in ("label", "tasks", "params", "choices", "also", "not_for", "usual") if k in m}
+                | {
+                    k: m[k]
+                    for k in ("label", "tasks", "params", "choices", "also", "not_for", "usual")
+                    if k in m
+                }
                 for name, m in MODELS.items()
             },
             "forecasters": FORECASTERS,
@@ -522,7 +526,7 @@ def _table(store: Store, name: str) -> dict:
 def _settings(run: dict) -> dict:
     """What can differ between two runs on the same rows."""
     spec = run["spec"]
-    names = ("features", "params", "prep", "threshold", "log_target", "calibrate", "seed")
+    names = ("features", "params", "prep", "threshold", "handle", "log_target", "calibrate", "seed")
     return {k: spec.get(k) for k in names}
 
 

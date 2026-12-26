@@ -1,6 +1,7 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
 import { busy, button, dialog, field, h, madeDates, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
+import { rareWords } from "./limit.js";
 import { likelyEvent } from "./pages-survival.js";
 import { splitForm } from "./pages-model.js";
 import { factsOf, QUICK } from "./pages-data.js";
@@ -108,7 +109,7 @@ export function targetDialog(app, name, at = "target") {
 
   async function target(body, here) {
     const info = table(), before = targetOf(info), columns = [...Object.keys(info.types), ...info.derived];
-    const guess = h("div", { class: "form" }), picked = h("b"), { node: stage, say } = progress();
+    const guess = h("div", { class: "form" }), picked = h("b"), scarce = h("p", { "aria-live": "polite", hidden: true }), { node: stage, say } = progress();
     const happened = Object.keys(info.roles).find((c) => info.roles[c] === "event"), event = select([["", "Choose a column"], ...columns], happened ?? "", () => show());
     let facts = new Map();
     const store = async () => {
@@ -133,11 +134,15 @@ export function targetDialog(app, name, at = "target") {
       const [chosen] = picker.chosen;
       picked.textContent = !chosen ? "Nothing chosen yet" : survival ? `Predict how long until ${event.value || "…"}, from ${chosen}` : `Predict ${chosen}`;
       next.disabled = !chosen || (survival && !event.value);
+      const f = app.view.task === "classification" && facts.get(chosen);
+      const few = f && f.top && f.unique <= f.top.length ? rareWords(Object.fromEntries(f.top.map((t) => [t.value, t.count]))) : null;
+      scarce.hidden = !few;
+      scarce.textContent = few ? `${few} You can later say how many rows you can handle.` : "";
     };
     const picker = picking(survival ? "Column with the time" : "Column to predict", columns, before ? [before] : [], about, show, { one: true });
     body.replaceChildren(h("p", null, survival ? "Which column says how long each row was watched, until it happened or until nobody looked any more? And which one says if it had happened?" : ahead ? "Which number do you want to know in advance?" : "Which column holds the answer you want to know in advance, for rows where you do not have it yet?"),
       stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", picker.node,
-      h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), outdates());
+      h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), scarce, outdates());
     show();
     const seen = await factsOf(app, name, say);
     say("");

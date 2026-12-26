@@ -96,7 +96,9 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         return False
     rule = run["threshold_rule"] or (0.5 if spec["threshold"] is None else spec["threshold"])
     asked = how["threshold"]
-    if asked is None:
+    if how.get("handle") is not None:
+        asked = "handle"
+    elif asked is None:
         asked = "weights" if core.undoes_weights(spec) else 0.5
     return (
         spec["params"] == params
@@ -105,6 +107,7 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         and ("calibrate" not in spec or spec["calibrate"] == how["calibrate"])
         and run["metric"] == how["metric"]
         and rule == asked
+        and spec.get("handle") == how.get("handle")
     )
 
 

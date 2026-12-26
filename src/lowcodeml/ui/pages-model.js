@@ -3,6 +3,7 @@ import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, fac
 import { brief, columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
+import { handleField, limitPart, rareWords, shareOf } from "./limit.js";
 import { inputsOf, leakQuestions, vouched } from "./pages-target.js";
 import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts, survivalWords } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
@@ -65,14 +66,14 @@ export async function modelPage(app) {
 function bestBefore({ id, kept: found, params: asked }, info) {
   if (!found) return null;
   const { best, metric } = found, number = typeof asked.threshold === "number";
-  return { id, stopped: true, metric, threshold_rule: number ? null : asked.threshold ?? "weights", suspects: [], trials: [],
-    spec: { model: best.model, params: best.params, prep: { ...asked.prep, ...best.prep }, features: asked.features ?? inputsOf(info), seed: asked.seed ?? 42, log_target: Boolean(asked.log_target), threshold: number ? asked.threshold : 0.5, times: [asked.at ?? ""], within: asked.within } };
+  return { id, stopped: true, metric, threshold_rule: number ? null : asked.handle ? "handle" : asked.threshold ?? "weights", suspects: [], trials: [],
+    spec: { model: best.model, params: best.params, prep: { ...asked.prep, ...best.prep }, features: asked.features ?? inputsOf(info), seed: asked.seed ?? 42, log_target: Boolean(asked.log_target), calibrate: asked.calibrate ?? "auto", handle: shareOf(asked.handle), threshold: number ? asked.threshold : 0.5, times: [asked.at ?? ""], within: asked.within } };
 }
 
 /** The settings of a new run stay as they were left while somebody looks at other runs or pages. `old`: a run to copy them from. */
 function settingsForm(app, now, old) {
   const calmer = old && app.query.calmer ? old.calmer : null, advised = old && app.query.advised && Object.keys(old.training_advice?.change ?? {}).length ? old.training_advice : null;
-  const wanted = old ? `${old.id}${calmer ? ", calmer" : advised ? ", advised" : ""}` : null;
+  const wanted = old ? `${old.id}${calmer ? ", calmer" : advised ? ", advised" : ""}${app.query.handle ? `, handle ${app.query.handle}` : ""}` : null;
   const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, network: app.query.network, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, { calmer, advised }, (run) => (part.of = run.id))) });
   const key = ["train", app.id, now.id, app.view.task, info];
   let part = kept(key, make);
@@ -155,7 +156,9 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const latest = app.view.runs.findLast((r) => r.table === now.table && r.model !== "baseline"), away = spec ? [] : usual.filter((c) => latest?.left_out.includes(c));
   const gone = (f) => info.roles[f] === "ignore" && old?.suspects.some((s) => s.column === f); // answered with "leave it out" since then
   const features = columnPicker("Inputs", usable, spec?.features.filter((f) => usable.includes(f) && !gone(f)) ?? usual.filter((c) => !away.includes(c))), name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" });
-  const threshold = select([["", "Automatic: from 50%, or where the weights balance"], ["0.5", "From a chance of 50%"], ["best", "From where the chosen score is best"], ["best_f1", "From where F1 is best"]], old?.threshold_rule === "weights" ? "" : old?.threshold_rule ?? (spec && task === "classification" ? (spec.threshold !== 0.5 ? "best_f1" : (spec.params.class_weight ?? "none") === "none" ? "" : "0.5") : "")), logTarget = checkbox(spec?.log_target);
+  const threshold = select([["", "Automatic: from 50%, or where the weights balance"], ["0.5", "From a chance of 50%"], ["best", "From where the chosen score is best"], ["best_f1", "From where F1 is best"], ["handle", "For the rows I can handle"]], app.query.handle ? "handle" : old?.threshold_rule === "weights" ? "" : old?.threshold_rule ?? (spec && task === "classification" ? (spec.threshold !== 0.5 ? "best_f1" : (spec.params.class_weight ?? "none") === "none" ? "" : "0.5") : "")), logTarget = checkbox(spec?.log_target);
+  const outcomes = now.labels ?? now.classes, scarce = task === "classification" && now.class_rows ? rareWords(Object.fromEntries(outcomes.map((c, i) => [c, now.class_rows[i]]))) : null;
+  const handle = handleField(app.query.handle ? app.query.handle / 1000 : spec?.handle, "The answer is yes for about as many new rows, those with the highest chances.");
   const calibrate = select([["auto", "Automatic"], ["yes", "Always"], ["no", "Never"]], spec ? spec.calibrate ?? "no" : "auto"), correct = field("Correct the chances", calibrate, `So that a chance of 30% happens in 30 of 100 cases. ${several ? "With three or more outcomes, automatic leaves them as they are" : "Automatic does it when the model weighs outcomes"}. Training then takes up to six times as long. Known as calibration.`);
   const count = h("span"), counted = () => (count.textContent = `Inputs: ${features.chosen.length} of ${usable.length}`);
   const differs = h("small"), differ = () => { // what is not learned from although the Data page has it as an input
@@ -322,7 +325,15 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       chosenFor.hidden = threshold.value !== "best";
     },
   });
-  threshold.addEventListener("change", () => (chosenFor.hidden = threshold.value !== "best"));
+  const limited = () => {
+    chosenFor.hidden = threshold.value !== "best";
+    handle.node.hidden = threshold.value !== "handle";
+  };
+  threshold.addEventListener("change", limited);
+  limited();
+  const near = scarce || threshold.value === "handle"; // needed so often then that it is not kept under More
+  const say = task === "classification" && !several && field("Say yes", threshold, "With two outcomes, the model gives a chance. This is where yes begins.");
+  const purer = button("Choose by PR AUC", () => metric.use("pr_auc"), "text", { title: "It asks how pure the top of the list is." });
   const first = app.query.network ? "custom_network" : spec && app.info.models[spec.model] ? spec.model : { classification: "logistic", survival: "cox" }[task] ?? "ridge";
   const model = choice("Model", withAuto(models.map((m) => modelPick(m, WHY))), first, show);
   show(first);
@@ -354,16 +365,16 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const run = await app.run("train", {
       model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(asked.beside?.length ? { beside: asked.beside } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen, ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
-      ...(survival ? survival.read() : several ? {} : task === "classification" ? { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : { log_target: logTarget.checked }),
+      ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : { log_target: logTarget.checked }),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
     if (!run) return;
     done(run);
     ran(run.id);
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
-  }, model.node, holder, survival && survival.nodes, metric.node, chosenFor, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
+  }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
   prep.node, tries.node,
-  fold("More", field("Name of this run", name), several || survival ? null : task === "classification" ? field("Say yes", threshold, "With two outcomes, the model gives a chance. This is where yes begins.") : tick("Predict the logarithm (for amounts with a long tail)", logTarget), task === "classification" && correct, field("Seed", seed)));
+  fold("More", field("Name of this run", name), several || survival ? null : task === "classification" ? !near && [say, handle.node] : tick("Predict the logarithm (for amounts with a long tail)", logTarget), task === "classification" && correct, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;
     model.value = "custom_network";
@@ -497,11 +508,12 @@ function detail(app, run) {
     const c = curves.calibration, yes = (run.spec.labels ?? run.spec.classes)[1], x = curves.confusion;
     const points = c.predicted.map((p, i) => ({ x: p, y: c.observed[i], tip: `Said ${pct(p)}\nhappened ${pct(c.observed[i])}\n${num(c.rows[i])} rows` }));
     const roc = curves.roc.false_positive_rate.map((f, i) => ({ x: f, y: curves.roc.true_positive_rate[i], tip: `False alarms ${pct(f)}\nfound ${pct(curves.roc.true_positive_rate[i])}` }));
+    const rocCurve = { keep: keep("ROC curve", `AUC ${num(run.summary.roc_auc?.mean)}`), svg: curve("ROC curve", roc, { x: "False alarms", y: `Share of "${yes}" found` }), data: { columns: [{ key: "false_alarms", num: true }, { key: "found", num: true }], rows: roc.map((p) => ({ false_alarms: p.x, found: p.y })) }, note: `ROC curve, area ${num(run.summary.roc_auc?.mean, 3)}. The dashed line is guessing.` };
     parts.push(
       ["Predicted against what happened", { keep: keep("Predicted chance against what happened", "On the dashed line, a predicted 30% happens 30% of the time."), svg: curve("Predicted against observed", points, { x: `Predicted chance of "${yes}"`, y: "Share that happened" }), data: { columns: [{ key: "predicted", num: true }, { key: "observed", num: true }, { key: "rows", num: true }], rows: c.predicted.map((p, i) => ({ predicted: p, observed: c.observed[i], rows: c.rows[i] })) }, note: "On the dashed line, a predicted 30% happens 30% of the time." }],
-      thresholdPart(run, keep), [`Right and wrong from ${pct(run.spec.threshold, 0)}`, [table([{ key: "a", label: "What happened", head: true }, { key: "yes", label: `Predicted ${yes}`, num: true }, { key: "no", label: `Predicted not ${yes}`, num: true }], [{ a: `Really ${yes}`, yes: x.true_positive, no: x.false_negative }, { a: `Really not ${yes}`, yes: x.false_positive, no: x.true_negative }], { label: "Right and wrong answers" }),
+      thresholdPart(run, keep), curves.handle ? limitPart(app, run, keep, (rows) => app.go("model", { run: run.id, reuse: 1, handle: rows })) : [`Right and wrong from ${pct(run.spec.threshold, 0)}`, [table([{ key: "a", label: "What happened", head: true }, { key: "yes", label: `Predicted ${yes}`, num: true }, { key: "no", label: `Predicted not ${yes}`, num: true }], [{ a: `Really ${yes}`, yes: x.true_positive, no: x.false_negative }, { a: `Really not ${yes}`, yes: x.false_positive, no: x.true_negative }], { label: "Right and wrong answers" }),
         h("p", null, h("small", null, `${yes} makes up ${pct(curves.prevalence)} of the validation rows. The best F1 is at ${pct(run.suggested_threshold)}.`))]],
-      ["Finding yes without false alarms", { keep: keep("ROC curve", `AUC ${num(run.summary.roc_auc?.mean)}`), svg: curve("ROC curve", roc, { x: "False alarms", y: `Share of "${yes}" found` }), data: { columns: [{ key: "false_alarms", num: true }, { key: "found", num: true }], rows: roc.map((p) => ({ false_alarms: p.x, found: p.y })) }, note: `ROC curve, area ${num(run.summary.roc_auc?.mean, 3)}. The dashed line is guessing.` }]);
+      ["Finding yes without false alarms", curves.handle && curves.prevalence < 0.05 ? [h("small", null, `This picture looks kind when "${yes}" is rare.`), fold("Show the ROC curve", chart({ title: "ROC curve", ...rocCurve }))] : rocCurve]);
   }
   if (curves.classes) parts.push(...classParts(run, keep));
   if (curves.residuals) {

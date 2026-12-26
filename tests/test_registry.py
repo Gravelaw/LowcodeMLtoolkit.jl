@@ -44,7 +44,10 @@ def test_a_worse_version_is_stopped_and_can_be_waived_and_rolled_back(model):
     model.promote("churn", 1, **WHO)
     model.register(model.train("baseline"), "churn")
     failed = {g["gate"] for g in reg.gates(model.store, "churn", 2) if not g["passed"]}
-    assert failed == {"final evaluation", "better than the average", "not worse than production"}
+    assert failed == {
+        *("final evaluation", "better than the average", "not worse than production"),
+        "the answers are not nearly all the same",
+    }
     model.promote("churn", 2, waive=True, **WHO)
     assert model.models()[0]["production"] == 2
     assert set(model.store.audit_log()[-1]["waived"]) == failed
