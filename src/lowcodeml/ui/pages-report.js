@@ -54,6 +54,7 @@ const careful = (f) => f.notes?.length > 0 && `Read with care: ${f.notes.join(" 
 const cautions = (f) => (f.said ? [...f.said.shown.map((one) => h("p", { class: "warn" }, one)), f.said.folded.length > 0 && fold(plural(f.said.folded.length, "more note"), list(f.said.folded))] : [careful(f) && h("p", { class: "warn" }, careful(f))]);
 
 export async function reportPage(app) {
+  await saving; // words from the visit before, or the page would show the ones they replace
   const home = app.home(), [findings, words] = await Promise.all([get(`${home}/findings`), get(`${home}/report`)]);
   if (!findings.length) return { title: "Report", body: empty("Your report is empty", h("p", null, "Press “Add to report” on a chart or a test in ", h("a", { href: app.address("explore") }, "Explore"), " to keep it here.")) };
   const title = input(), summary = h("textarea", { rows: 5 }), usual = `${app.id}: findings`;
