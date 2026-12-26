@@ -4,7 +4,7 @@ import { brief, columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { fillsNote, inputsOf, leakQuestions, vouched } from "./pages-target.js";
-import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts, survivalWords } from "./pages-survival.js";
+import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
 import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";

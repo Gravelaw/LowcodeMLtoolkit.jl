@@ -511,6 +511,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def report_file(project: str) -> HTMLResponse:
         return HTMLResponse(report_page.write_page(workspace.store(project)))
 
+    @app.post("/api/projects/{project}/report.html")
+    def page_of_results(
+        project: str, title: str = Body(), summary: str = Body(""), findings: list[dict] = Body()
+    ) -> HTMLResponse:
+        """The same kind of file from results that are not in the report, such as the charts of a dashboard."""
+        store = workspace.store(project)
+        return HTMLResponse(report_page.write_page(store, (title, summary, findings)))
+
     app.mount("/", StaticFiles(directory=UI, html=True))
     return app
 

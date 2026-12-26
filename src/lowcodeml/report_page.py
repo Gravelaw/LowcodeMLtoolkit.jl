@@ -357,10 +357,15 @@ def usual_title(store: Store) -> str:
     return f"{store.path.name}: findings"
 
 
-def write_page(store: Store) -> str:
-    """The whole report as HTML, from the kept results and the saved words."""
-    words, findings = report.words(store), report.shown(store)
-    title, summary = words.get("title") or usual_title(store), (words.get("summary") or "").strip()
+def write_page(store: Store, of: tuple[str, str, list[dict]] | None = None) -> str:
+    """The whole report as HTML, from the kept results and the saved words, or `of` another title, summary and
+    results."""
+    if of:
+        title, summary, findings = of
+    else:
+        words, findings = report.words(store), report.shown(store)
+        title, summary = words.get("title") or usual_title(store), words.get("summary") or ""
+    summary = summary.strip()
     today, long = datetime.now().astimezone(), len(findings) > 2
     by = f"{today.day} {today:%B %Y}, made with Ithax-ML {__version__}"
     links = [(f"#result-{i}", f.get("title") or "Result") for i, f in enumerate(findings, 1)]

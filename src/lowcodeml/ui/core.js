@@ -122,7 +122,8 @@ export const get = async (path) => (await send("GET", path)).json();
 export const post = async (path, body = {}) => (await send("POST", path, body)).json();
 export const put = async (path, body) => (await send("PUT", path, body)).json();
 export const del = async (path) => (await send("DELETE", path)).json();
-export const blob = async (path) => (await send("GET", path)).blob();
+/** A file from the app. With `body` the file is made of what is sent. */
+export const blob = async (path, body) => (await send(body ? "POST" : "GET", path, body)).blob();
 export const url = encodeURIComponent;
 
 // ---- numbers and words
