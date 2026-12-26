@@ -1860,8 +1860,13 @@ CLASS_WEIGHTS = ["none", "balanced", "costs"]
 MODELS: dict[str, dict] = {
     "baseline": {
         "label": "Baseline (always predicts the average)",
-        "tasks": ["regression", "classification"],
+        "tasks": ["regression", "classification", "survival"],
         "params": {},
+    },
+    "cox": {
+        "label": "Cox regression",
+        "tasks": ["survival"],
+        "params": {"alpha": 1.0},
     },
     "linear": {"label": "Linear regression", "tasks": ["regression"], "params": {}},
     "ridge": {"label": "Ridge regression", "tasks": ["regression"], "params": {"alpha": 1.0}},
@@ -1910,7 +1915,7 @@ MODELS: dict[str, dict] = {
     },
     "lightgbm": {
         "label": "LightGBM (gradient-boosted trees)",
-        "tasks": ["regression", "classification"],
+        "tasks": ["regression", "classification", "survival"],
         "params": {
             "n_estimators": 200,
             "learning_rate": 0.05,
@@ -1921,12 +1926,16 @@ MODELS: dict[str, dict] = {
             "colsample_bytree": 1.0,
             "reg_lambda": 0.0,
         },
-        "also": {"regression": _GOAL, "classification": _FAIR},
+        "also": {
+            "regression": _GOAL,
+            "classification": _FAIR,
+            "survival": {"learning_rate": 0.02, "num_leaves": 8},  # rows that were not watched to the end say less
+        },
         "choices": {"objective": OBJECTIVES, "class_weight": CLASS_WEIGHTS},
     },
     "xgboost": {
         "label": "XGBoost (gradient-boosted trees, can use an NVIDIA GPU)",
-        "tasks": ["regression", "classification"],
+        "tasks": ["regression", "classification", "survival"],
         "params": {
             "n_estimators": 200,
             "learning_rate": 0.05,
@@ -1936,7 +1945,11 @@ MODELS: dict[str, dict] = {
             "reg_lambda": 1.0,
             "device": "cpu",
         },
-        "also": {"regression": _GOAL, "classification": _FAIR},
+        "also": {
+            "regression": _GOAL,
+            "classification": _FAIR,
+            "survival": {"learning_rate": 0.03, "max_depth": 2},  # as for LightGBM
+        },
         "choices": {
             "device": ["cpu", "auto", "cuda"],
             "objective": OBJECTIVES,
@@ -1945,9 +1958,12 @@ MODELS: dict[str, dict] = {
     },
     "stack": {
         "label": "Stack of several models",
-        "tasks": ["regression", "classification"],
+        "tasks": ["regression", "classification", "survival"],
         # Settings of a member are written with its name in front, such as "lightgbm.max_depth".
-        "params": {"models": ["ridge", "logistic", "random_forest", "lightgbm"], "combine": "weighted"},
+        "params": {
+            "models": ["ridge", "logistic", "cox", "random_forest", "lightgbm"],
+            "combine": "weighted",
+        },
         "choices": {"combine": ["weighted", "average"]},
     },
 }
@@ -1965,6 +1981,7 @@ _WHOLE = {  # settings that count something
 }
 _LIMITS = {  # lowest and highest value for each setting
     "ridge": {"alpha": (0, 1e12)},
+    "cox": {"alpha": (0, 1e12)},
     "glm": {"alpha": (0, 1e12)},
     "quantile": {"quantile": (0.001, 0.999), "alpha": (0, 1e12)},
     "logistic": {"C": (1e-9, 1e9), "max_iter": (1, 1_000_000)},
@@ -2009,7 +2026,8 @@ def check_model(name: str, task: str, params: dict) -> dict:
         raise PipelineError(f"Model '{name}' is not available. Use one of: {', '.join(MODELS)}.")
     entry = MODELS[name]
     if task not in entry["tasks"]:
-        raise PipelineError(f"{entry['label']} does not support {task}.")
+        fitting = ", ".join(m for m in MODELS if task in MODELS[m]["tasks"])
+        raise PipelineError(f"{entry['label']} does not support {task}. Use one of: {fitting}.")
     if name == "stack":
         return _check_stack(task, params)
     standard = model_settings(name, task)
@@ -2067,7 +2085,7 @@ def _check_stack(task: str, params: dict) -> dict:
                 f"A stack has no setting '{key}'. Write the model in front, such as {names[0]}.setting, and "
                 f"use only models in the stack: {', '.join(names)}."
             )
-        if setting in MODELS[member].get("also", {}).get(task, {}):
+        if setting in MODELS[member].get("also", {}).get(task, {}) and setting not in MODELS[member]["params"]:
             raise PipelineError(
                 f"'{key}' does not work in a stack: the shares only add up right when every model aims for the "
                 "plain average or the real chances. Train that model on its own."
@@ -2181,8 +2199,9 @@ def fit_model(
         shares = (np.bincount(y.astype(int), minlength=classes) / len(y)).tolist()
         coef = [[0.0] * x.shape[1] for _ in shares]
         return {"kind": "linear", "link": "identity", "coef": coef, "intercept": shares, "notes": []}
+    survival = task == "survival"  # then `y` is the table that `real_values` gives
     if name == "baseline" or x.shape[1] == 0:
-        mean = float(np.mean(y))
+        mean = 0.0 if survival else float(np.mean(y))
         return {
             "kind": "linear",
             "link": "identity",
@@ -2190,6 +2209,9 @@ def fit_model(
             "intercept": mean,
             "notes": [],
         }
+    if name == "cox":
+        with threadpool_limits(1):
+            return _fit_cox(params, x.astype(np.float64, copy=False), y)
     if name in ("linear", "ridge"):
         from sklearn.linear_model import LinearRegression, Ridge
 
@@ -2226,8 +2248,8 @@ def fit_model(
     several = {"num_class": classes} if classes > 1 else {}
     if name == "random_forest":
         return _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes, weight)
-    goal = "squared" if classify else params["objective"]
-    if not classify:
+    goal = "squared" if classify or survival else params["objective"]
+    if not classify and not survival:
         _check_goal(goal, y)
     if goal == "percentage":  # absolute errors, each divided by the real value
         weight = 1 / np.abs(y)
@@ -2236,7 +2258,13 @@ def fit_model(
         import lightgbm as lgb
 
         settings = {
-            "objective": "multiclass" if several else "binary" if classify else _LGB_GOALS[goal],
+            "objective": _cox_goal(y)
+            if survival
+            else "multiclass"
+            if several
+            else "binary"
+            if classify
+            else _LGB_GOALS[goal],
             **several,
             **({"alpha": float(params["quantile"])} if goal == "quantile" else {}),
             **({"tweedie_variance_power": TWEEDIE_POWER} if goal == "tweedie" else {}),
@@ -2254,6 +2282,7 @@ def fit_model(
             "force_col_wise": True,
             "verbosity": -1,
         }
+        y = y[:, 0] if survival else y
         data = lgb.Dataset(
             x, y, weight=weight, categorical_feature=categorical or "auto", params={"verbosity": -1}
         )
@@ -2265,6 +2294,9 @@ def fit_model(
     more = {"quantile_alpha": float(params["quantile"])} if goal == "quantile" else {}
     more |= {"tweedie_variance_power": TWEEDIE_POWER} if goal == "tweedie" else {}
     settings = {"objective": aim, **several, **more}
+    if survival:  # it learns from our own slopes, so that both kinds of trees learn for the same goal
+        settings["base_score"] = 0.0
+        return _fit_xgboost(params, settings, x, y[:, 0], categorical, seed, threads, goal=_cox_goal(y))
     return _fit_xgboost(params, settings, x, y, categorical, seed, threads, weight)
 
 
@@ -2706,7 +2738,7 @@ def _xgb_device(booster: Any) -> str:
     return json.loads(booster.save_config())["learner"]["generic_param"]["device"]
 
 
-def _fit_xgboost(params, objective, x, y, categorical, seed, threads, weight=None):
+def _fit_xgboost(params, objective, x, y, categorical, seed, threads, weight=None, goal=None):
     try:
         import xgboost as xgb
     except ImportError as error:
@@ -2742,12 +2774,12 @@ def _fit_xgboost(params, objective, x, y, categorical, seed, threads, weight=Non
     data = xgb.DMatrix(x, y, weight=weight, nthread=threads, **options)
     rounds = int(params["n_estimators"])
     try:
-        booster = xgb.train(settings, data, rounds)
+        booster = xgb.train(settings, data, rounds, obj=goal)
     except xgb.core.XGBoostError as error:
         if device == "cpu" or requested == "cuda":
             raise PipelineError(f"XGBoost: {str(error).splitlines()[0][:200]}", "training") from error
         reason = f"The GPU stopped: {str(error).splitlines()[0][:200]}"  # often too little memory
-        booster = xgb.train({**settings, "device": "cpu"}, data, rounds)
+        booster = xgb.train({**settings, "device": "cpu"}, data, rounds, obj=goal)
     actual = _xgb_device(booster)
     if device == "cuda" and reason is None and not actual.startswith("cuda"):
         reason = "XGBoost did not use it for this fit."
@@ -2865,7 +2897,8 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1, forest: bool
         objectives = {"binary sigmoid:1", *_LGB_GOALS.values()}
         if classes > 1:
             objectives = {f"multiclass num_class:{classes}"}
-        if header["objective"] not in objectives:
+        # Trees for survival learn from our own slopes, and then LightGBM writes no objective.
+        if "objective" in header and header["objective"] not in objectives:
             raise ValueError("unknown objective")
         sizes = _lgb_whole(header["tree_sizes"]).tolist()
         if len(sizes) % classes:
@@ -3059,6 +3092,341 @@ def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
     return booster.predict(xgb_matrix(model, x)).astype(np.float64)
 
 
+# ---------------------------------------------------------------- time until something happens
+
+# Some rows were only watched for a while, and it had not happened when the watching stopped. Leaving them out, or
+# taking that moment for the real one, makes the time look shorter than it is. So a real value has three numbers here:
+# how long the row was watched, 1 if it happened then and 0 if not, and the number of the row's group for the score
+# within groups (or no number).
+#
+# An answer has several numbers too. First the risk: the logarithm of how many times as fast it happens as for the
+# average training row. Then the chance that it has not happened yet at each of `spec["times"]`. The first of these
+# times is the one the user asked about, the others are spread over the time that was watched.
+SURVIVAL_MODELS = ("baseline", "cox", "lightgbm", "xgboost", "stack")
+CURVE_STEPS = 1000  # moments kept for the curve of a model
+_LEAST_WATCHED = 0.05  # scores over time stop where a smaller share of the rows is still being watched
+
+
+def is_survival(spec: dict) -> bool:
+    return spec["task"] == "survival"
+
+
+def happened(column: pl.Series, event: dict) -> np.ndarray:
+    """1 where the column says that it happened, 0 for every other value."""
+    return (column.cast(pl.String) == event["value"]).cast(pl.Float64).to_numpy()
+
+
+def real_values(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> np.ndarray:
+    """The target of the chosen rows as numbers, see `encode_target`; for survival a table with three columns."""
+    rows = df if mask is None else df.filter(pl.Series(mask))
+    if not is_survival(spec):
+        return encode_target(rows[spec["target"]], spec)
+    within = np.full(rows.height, np.nan)
+    if spec.get("within"):
+        names = rows[spec["within"]].cast(pl.String).fill_null("")
+        within = np.unique(names.to_numpy(), return_inverse=True)[1].astype(np.float64)
+    time = rows[spec["target"]].cast(pl.Float64).to_numpy()
+    return np.column_stack([time, happened(rows[spec["event"]["column"]], spec["event"]), within])
+
+
+class _AtRisk:
+    """The sums over everyone still being watched at each moment that it happened. Rows with the same moment share it
+    in the way of Efron, as R's coxph does."""
+
+    def __init__(self, time: np.ndarray, event: np.ndarray):
+        self.event = event == 1
+        self.moments = np.unique(time[self.event])
+        self.last = np.searchsorted(self.moments, time, side="right")  # moments up to the end of each row
+        self.own = self.last[self.event] - 1
+        count = np.bincount(self.own, minlength=len(self.moments))
+        order = np.argsort(self.own, kind="stable")
+        place = np.empty(len(order))
+        place[order] = np.arange(len(order)) - np.repeat(np.cumsum(count) - count, count)
+        self.part = place / count[self.own]
+
+    def _denominators(self, weight: np.ndarray) -> np.ndarray:
+        watched = np.bincount(self.last, weight, minlength=len(self.moments) + 1)
+        watched = np.cumsum(watched[::-1])[::-1][1:]
+        ended = np.bincount(self.own, weight[self.event], minlength=len(self.moments))
+        return watched[self.own] - self.part * ended[self.own]
+
+    def _per_moment(self, values: np.ndarray) -> np.ndarray:
+        return np.bincount(self.own, values, minlength=len(self.moments))
+
+    def _up_to(self, values: np.ndarray) -> np.ndarray:
+        """For each row, the sum of these values over all moments that it was watched."""
+        return np.append(0.0, np.cumsum(self._per_moment(values)))[self.last]
+
+    def loss(self, risk: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        """The negative partial log-likelihood of Cox, and its slope and bend for each row."""
+        risk = risk - risk.max()
+        weight = np.exp(risk)
+        under = 1 / self._denominators(weight)
+        slope, bend = weight * self._up_to(under), self._up_to(under**2)
+        shared, twice = self.part * under, self.part * (2 - self.part) * under**2
+        mine = weight[self.event]
+        slope[self.event] -= mine * self._per_moment(shared)[self.own]
+        bend[self.event] -= self._per_moment(twice)[self.own]
+        bend = slope - weight**2 * bend
+        slope[self.event] -= 1
+        return float(-risk[self.event].sum() - np.log(under).sum()), slope, bend
+
+    def hazard(self, risk: np.ndarray) -> np.ndarray:
+        """How much hazard an average row has gathered at each moment, when the rows have these risks."""
+        return np.cumsum(self._per_moment(1 / self._denominators(np.exp(risk))))
+
+
+def learning_signal(real: np.ndarray) -> np.ndarray:
+    """One number per row that says if it happened sooner (above 0) or later than usual, given how long the row was
+    watched. The preparation uses it for target averages and to choose columns."""
+    if not real[:, 1].any():
+        return np.zeros(len(real))
+    risks = _AtRisk(real[:, 0], real[:, 1])
+    return -risks.loss(np.zeros(len(real)))[1]
+
+
+def _cox_goal(real: np.ndarray) -> Callable:
+    """What boosted trees need to learn for Cox's likelihood: slope and bend at the present answers."""
+    risks = _AtRisk(real[:, 0], real[:, 1])
+
+    def goal(answers: np.ndarray, _: Any) -> tuple[np.ndarray, np.ndarray]:
+        _, slope, bend = risks.loss(np.asarray(answers, dtype=np.float64).ravel())
+        return slope, np.maximum(bend, 1e-12)
+
+    return goal
+
+
+def _fit_cox(params: dict, x: np.ndarray, real: np.ndarray) -> dict:
+    """Cox regression with a penalty on large weights. With alpha 0 it is the plain one."""
+    from scipy.optimize import minimize
+
+    risks, alpha = _AtRisk(real[:, 0], real[:, 1]), float(params["alpha"])
+    spread = x.std(axis=0)
+    spread = np.where(spread > 0, spread, 1.0)
+    center, events = x.mean(axis=0), max(1.0, real[:, 1].sum())
+
+    def error(flat: np.ndarray) -> tuple[float, np.ndarray]:
+        weights = flat / spread
+        value, slope, _ = risks.loss(x @ weights - center @ weights)
+        value += alpha / 2 * float(weights @ weights)
+        return value / events, (x.T @ slope + alpha * weights) / spread / events
+
+    options = {"maxiter": 5000, "maxfun": 20_000, "ftol": 1e-15, "gtol": 1e-9}
+    found = minimize(error, np.zeros(x.shape[1]), jac=True, method="L-BFGS-B", options=options)
+    weights, notes = found.x / spread, []
+    if alpha == 0 and np.abs(found.x).max(initial=0) > 10:
+        notes.append(
+            "Some weights grew without end: a column tells almost alone who comes first. Use an alpha above 0."
+        )
+    start = float(-center @ weights)
+    return {"kind": "linear", "link": "identity", "coef": weights.tolist(), "intercept": start, "notes": notes}
+
+
+def _checked_risk(name: str, x: np.ndarray, real: np.ndarray, learn: Any, inner: Any) -> np.ndarray:
+    """The risk of each training row, from models that did not see it. No number for rows that no part checks."""
+    risk = np.full(len(x), np.nan)
+    for rows, check in inner(5 if name == "cox" else 3):  # trees take longer
+        if real[rows, 1].any():
+            other = learn(x[rows], real[rows])
+            risk[check] = predict_model(other, x[check]) - predict_model(other, x[rows]).mean()
+    return risk
+
+
+def _settle(model: dict, x: np.ndarray, real: np.ndarray, checked: np.ndarray | None) -> None:
+    """Give a fitted model its curve: how the chance falls over time for the average row.
+
+    A model looks better on the rows it learned from than it is, and its chances would be too bold. How well the
+    `checked` risks hold up, from models that did not see the row, decides how far the final ones may differ from
+    the average (`slope`), and they give the curve. Without them the model is taken at its word."""
+    raw = predict_model(model, x)
+    center, slope = float(raw.mean()), 1.0
+    if checked is not None and real[np.isfinite(checked), 1].any():
+        rows = np.isfinite(checked)
+        slope = _slope(checked[rows], real[rows])
+        risk, real = slope * checked[rows], real[rows]
+    else:
+        risk = raw - center
+    risks = _AtRisk(real[:, 0], real[:, 1])
+    hazard, moments = risks.hazard(risk), risks.moments
+    if len(moments) > CURVE_STEPS:
+        keep = np.unique(np.linspace(0, len(moments) - 1, CURVE_STEPS).astype(int))
+        hazard, moments = hazard[keep], moments[keep]
+    if model["kind"] == "linear":  # the weights can take it in, so they mean what they say
+        model["coef"] = (slope * np.array(model["coef"])).tolist()
+        model["intercept"] = float(slope * (model["intercept"] - center))
+        center, slope = 0.0, 1.0
+    model["curve"] = {"center": center, "slope": slope, "times": moments.tolist(), "hazard": hazard.tolist()}
+
+
+def _slope(risk: np.ndarray, real: np.ndarray) -> float:
+    """What honest answers have to be multiplied with to fit best."""
+    from scipy.optimize import minimize_scalar
+
+    if np.ptp(risk) == 0:
+        return 1.0
+    risks, size = _AtRisk(real[:, 0], real[:, 1]), float(risk.std())
+    found = minimize_scalar(
+        lambda s: risks.loss(s * risk)[0], bounds=(0.01, max(3.0, 3.0 / size)), method="bounded"
+    )
+    return float(found.x)
+
+
+def _over_time(curve: dict, raw: np.ndarray, times: list[float]) -> np.ndarray:
+    """The answer for each row: its risk, and the chance that it has not happened yet at each of these times."""
+    risk = curve["slope"] * (raw - curve["center"])
+    place = np.searchsorted(np.array(curve["times"], dtype=np.float64), times, side="right")
+    gathered = np.append(0.0, curve["hazard"])[place]
+    return np.column_stack([risk, np.exp(-gathered * np.exp(np.minimum(risk, 700))[:, None])])
+
+
+def watched_share(time: np.ndarray, event: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Kaplan-Meier: moments at which `event` is 1, and the share for which it had not happened right after each."""
+    moments, place = np.unique(time, return_inverse=True)
+    ends, seen = np.bincount(place), np.bincount(place, event)
+    left = len(time) - np.append(0, np.cumsum(ends)[:-1])
+    share = np.cumprod(1 - seen / left)
+    keep = seen > 0
+    return moments[keep], share[keep]
+
+
+def _still_watched(time: np.ndarray, event: np.ndarray) -> Callable:
+    """The share of rows whose watching has not stopped for other reasons, just before (or at) each moment. Rows that
+    stand for the ones that were lost get their weight from it."""
+    moments, place = np.unique(time, return_inverse=True)
+    ends, seen = np.bincount(place), np.bincount(place, event)
+    left = len(time) - np.append(0, np.cumsum(ends)[:-1]) - seen  # it happens first, then the watching stops
+    lost = np.divide(ends - seen, left, out=np.zeros(len(ends)), where=left > 0)
+    share = np.append(1.0, np.cumprod(1 - lost))
+    return lambda at, side="left": share[np.searchsorted(moments, at, side=side)]
+
+
+def _count_below(codes: np.ndarray, upto: np.ndarray, limits: np.ndarray) -> np.ndarray:
+    """For each question, how many of the first `upto` codes are below `limits`. It looks at one bit after the other,
+    so a million rows take a second and not a day."""
+    found, low, high = np.zeros(len(upto), dtype=np.int64), np.zeros(len(upto), dtype=np.int64), upto.copy()
+    for bit in reversed(range(int(max(codes.max(initial=0), limits.max(initial=0))).bit_length())):
+        one = (codes >> bit) & 1
+        zeros = np.append(0, np.cumsum(1 - one))
+        above = (limits >> bit) & 1 == 1
+        a, b = zeros[low], zeros[high]
+        found += np.where(above, b - a, 0)
+        low, high = np.where(above, zeros[-1] + low - a, a), np.where(above, zeros[-1] + high - b, b)
+        codes = np.concatenate([codes[one == 0], codes[one == 1]])
+    return found
+
+
+def concordance(
+    time: np.ndarray, event: np.ndarray, risk: np.ndarray, weight: np.ndarray | None = None
+) -> float | None:
+    """Of all pairs in which it is known who came first, the share where that row also had the higher risk. Equal risks
+    count half (Harrell). `weight` counts each row that it happened to. None: there is no such pair."""
+    order = np.lexsort((event, -time))  # the longest first; at the same time, those still being watched
+    t, e, codes = time[order], event[order] == 1, np.unique(risk[order], return_inverse=True)[1].astype(np.int64)
+    first = np.searchsorted(-t, -t, side="left")  # start of the rows with the same time
+    waiting = np.append(0, np.cumsum(~e))
+    end = np.searchsorted(-t, -t, side="right")
+    later = (first + waiting[end] - waiting[first])[e]
+    below = _count_below(codes, later, codes[e])
+    equal = _count_below(codes, later, codes[e] + 1) - below
+    count = np.ones(len(later)) if weight is None else weight[order][e]
+    pairs = float((count * later).sum())
+    return float((count * (below + equal / 2)).sum() / pairs) if pairs else None
+
+
+def happened_by(actual: np.ndarray, chance: np.ndarray, at: float) -> dict[str, float]:
+    """How well the chances for one moment separate and fit: the AUC and the Brier score. Rows that were lost before it
+    are not judged; similar rows that were watched for longer count for them."""
+    time, event = actual[:, 0], actual[:, 1]
+    share = _still_watched(time, event)
+    yes, no = (time <= at) & (event == 1), time > at
+    if not no.any() or share(at, "right") <= 0:
+        return {}
+    weight = 1 / share(time[yes])
+    said = chance[yes]
+    out = {"brier": float(((1 - said) ** 2 * weight).sum() + (chance[no] ** 2).sum() / share(at, "right"))}
+    out["brier"] /= len(time)
+    if yes.any():
+        others = np.sort(chance[no])
+        rank = np.searchsorted(others, said, side="left") + np.searchsorted(others, said, side="right")
+        out["auc"] = float((weight * rank).sum() / 2 / len(others) / weight.sum())
+    return out
+
+
+def scores_over_time(actual: np.ndarray, predicted: np.ndarray, times: list[float]) -> list[dict]:
+    """`happened_by` for the spread of times, as far as enough rows were watched."""
+    out = []
+    for i, at in enumerate(times[1:], 2):
+        if (actual[:, 0] > at).mean() >= _LEAST_WATCHED and (
+            found := happened_by(actual, 1 - predicted[:, i], at)
+        ):
+            out.append({"time": float(at), **found})
+    return out
+
+
+def _score_times(actual: np.ndarray, predicted: np.ndarray, times: list[float], only: str | None) -> dict:
+    time, event, risk = actual[:, 0], actual[:, 1], predicted[:, 0]
+    out: dict[str, float | None] = {}
+    if only in (None, "concordance"):
+        out["concordance"] = concordance(time, event, risk)
+    if only in (None, "concordance_uno"):
+        early = np.where(time < times[-1], event, 0.0)  # late pairs rest on few rows, so they are left out
+        weight = 1 / np.maximum(_still_watched(time, event)(time), 1e-12) ** 2
+        out["concordance_uno"] = concordance(time, early, risk, weight)
+    if only in (None, "concordance_within") and np.isfinite(actual[:, 2]).all():
+        parts = [np.flatnonzero(actual[:, 2] == g) for g in np.unique(actual[:, 2])]
+        found = [concordance(time[p], event[p], risk[p]) for p in parts]
+        found = [c for c in found if c is not None]
+        out["concordance_within"] = float(np.mean(found)) if found else None
+    if only in (None, "auc_by_time", "brier_by_time"):
+        at = happened_by(actual, 1 - predicted[:, 1], times[0])
+        out |= {f"{name}_by_time": value for name, value in at.items()}
+    if only in (None, "brier_integrated"):
+        steps = scores_over_time(actual, predicted, times)
+        if len(steps) > 1:
+            at, brier = (np.array([s[k] for s in steps]) for k in ("time", "brier"))
+            out["brier_integrated"] = float(np.trapezoid(brier, at) / (at[-1] - at[0]))
+        elif steps:
+            out["brier_integrated"] = steps[0]["brier"]
+    return {name: value for name, value in out.items() if value is not None}
+
+
+def chances_at(fitted: dict, df: pl.DataFrame, times: list[float], mask: np.ndarray | None = None) -> np.ndarray:
+    """The chance that it has not happened yet at each of these times, one row per row."""
+    return _answer(fitted, {**fitted["spec"], "times": list(times)}, df, mask)[0][:, 1:]
+
+
+def usual_time(fitted: dict, df: pl.DataFrame) -> np.ndarray:
+    """The time by which it has happened with a chance of one half. No number where the chance stays below that for as
+    long as anyone was watched."""
+    parts = members_of(fitted) or [fitted]
+    moments = np.unique(np.concatenate([p["model"]["curve"]["times"] for p in parts]))
+    if len(moments) > 200:
+        moments = moments[np.unique(np.linspace(0, len(moments) - 1, 200).astype(int))]
+    out = []
+    for i in range(0, max(df.height, 1), 20_000):
+        gone = chances_at(fitted, df[i : i + 20_000], moments.tolist()) <= 0.5
+        out.append(np.where(gone.any(axis=1), moments[gone.argmax(axis=1)], np.nan))
+    return np.concatenate(out)
+
+
+def survival_columns(spec: dict) -> dict[str, str]:
+    """Names of the columns with predictions: the risk, the chance by the chosen time and the usual time."""
+    target = spec["target"]
+    by = f"{spec['event']['column']}_by_{spec['times'][0]:.12g}"
+    return {"risk": f"{target}_risk", "chance": by, "median": f"{target}_median"}
+
+
+def _survival_table(fitted: dict, df: pl.DataFrame, values: np.ndarray, output: str) -> list[pl.Series]:
+    names, out = survival_columns(fitted["spec"]), []
+    if output in ("label", "both"):
+        out.append(pl.Series(names["risk"], np.exp(np.minimum(values[:, 0], 700))))
+    if output in ("probability", "both"):
+        out.append(pl.Series(names["chance"], 1 - values[:, 1]))
+    if output == "both":
+        out.append(pl.Series(names["median"], usual_time(fitted, df)).fill_nan(None))
+    return out
+
+
 # ---------------------------------------------------------------- whole pipeline
 
 
@@ -3090,7 +3458,8 @@ def decode(values: np.ndarray, spec: dict) -> np.ndarray:
 def inner_folds(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int) -> list:
     """Split the training rows again, in the way of the main split: groups stay whole, time goes forward."""
     split = {"strategy": "random", **spec.get("split", {}), "test_size": 0, "seed": spec["seed"]}
-    wanted = {spec["target"], *(split[r] for r in ("group", "time") if r in split)}
+    alike = spec["event"]["column"] if is_survival(spec) else spec["target"]  # what a stratified split keeps even
+    wanted = {alike, *(split[r] for r in ("group", "time") if r in split)}
     rows = df.select(sorted(wanted))
     rows = rows if mask is None else rows.filter(pl.Series(mask))
     ways = [split["strategy"], *(["random"] if split["strategy"] == "stratified" else [])]
@@ -3098,7 +3467,7 @@ def inner_folds(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int) -
         for folds in range(k, 1, -1):
             again = {**split, "strategy": strategy, "folds": folds}
             try:
-                return fold_masks(assign_folds(rows, again, spec["target"]), again)
+                return fold_masks(assign_folds(rows, again, alike), again)
             except PipelineError:
                 continue
     raise PipelineError(
@@ -3114,16 +3483,24 @@ def _fit_part(
     mask: np.ndarray | None,
     state: list[dict] | None = None,
     made: dict | None = None,
+    checked: Any = None,
 ) -> dict:
     """Preparation and model, learned from the training rows.
 
-    `made` holds the prepared rows of these same training rows, for the next model that prepares them alike."""
-    target = df[spec["target"]] if mask is None else df[spec["target"]].filter(pl.Series(mask))
-    y = encode_target(target, spec)
+    `made` holds the prepared rows of these same training rows, for the next model that prepares them alike.
+    `checked` is for survival in a stack: the risks that `_settle` needs, or False when only the order of the rows
+    matters."""
+    y = real = real_values(df, spec, mask)
+    if is_survival(spec):
+        if not y[:, 1].any():
+            raise PipelineError(
+                "It did not happen to any of the training rows, so there is nothing to learn. Use fewer folds."
+            )
+        y = learning_signal(real)
     if spec["task"] == "classification" and len(np.unique(y)) < 2:
         raise PipelineError("The training rows contain only one class.")
     if spec["model"] == "stack":
-        return _fit_stack(df, spec, mask, y)
+        return _fit_stack(df, spec, mask, real)
     classes, seen, outcomes = 1, None, None
     if is_multiclass(spec):
         # A group or time split can keep a class out of the training rows. The model learns the others.
@@ -3147,6 +3524,24 @@ def _fit_part(
     def inner(k: int) -> list:
         return inner_folds(df, spec, mask, k)
 
+    if is_survival(spec):
+
+        def learn(some: np.ndarray, truth: np.ndarray) -> dict:
+            return fit_model(
+                *(spec["model"], "survival", spec["params"], some, truth, state, spec["seed"], spec["threads"])
+            )
+
+        model = learn(x, real)
+        # A Cox model with at least 10 events per column is not too bold, and the plain one stays as in the textbooks.
+        plenty = not spec["params"].get("alpha", 1) or real[:, 1].sum() >= 10 * x.shape[1]
+        sure = spec["model"] == "baseline" or not x.shape[1] or (spec["model"] == "cox" and plenty)
+        if checked is None and not sure:
+            try:
+                checked = _checked_risk(spec["model"], x, real, learn, inner)
+            except PipelineError:
+                model["notes"].append("There were too few rows to check how bold the chances are.")
+        _settle(model, x, real, checked if isinstance(checked, np.ndarray) else None)
+        return {"prep": state, "model": model}
     settings = (spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
     weight = sample_weights(spec, y, seen)
     model = fit_model(*settings, classes, inner, weight)
@@ -3171,31 +3566,43 @@ def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndar
     params = check_model("stack", spec["task"], spec["params"])
     subs = [{**spec, "model": n, "params": member_params(params, n)} for n in params["models"]]
     notes, shares = [], np.full(len(subs), 1 / len(subs))
-    if params["combine"] == "weighted":
+    risks = np.full((len(y), len(subs)), np.nan) if is_survival(spec) else None
+    if params["combine"] == "weighted" or risks is not None:
         places = np.arange(df.height) if mask is None else np.flatnonzero(mask)
         answers, used = [], []
         for learn, check in inner_folds(df, spec, mask, 5):
             if spec["task"] == "classification" and len(np.unique(y[learn])) < 2:
                 continue
+            if risks is not None and not y[learn, 1].any():
+                continue
             here, there = (np.isin(np.arange(df.height), places[rows]) for rows in (learn, check))
             made, seen = {}, {}
             try:
                 parts = [
-                    _answer(_fit_part(df, sub, here, None, made), sub, df, there, seen)[0] for sub in subs
+                    _answer(_fit_part(df, sub, here, None, made, False), sub, df, there, seen)[0]
+                    for sub in subs
                 ]
             except PipelineError as error:
                 if error.code != "too_few_rows":
                     raise
                 continue  # with a time split the first parts are small, too small for a careful member
+            if risks is not None:
+                risks[check] = np.column_stack([p[:, 0] for p in parts])
+                continue
             answers.append(np.stack(parts, axis=1))  # rows by members, and by classes when there are many
             used.append(y[check])
-        if used:
+        if risks is not None:
+            seen = np.isfinite(risks).all(axis=1)
+            if seen.any() and params["combine"] == "weighted" and y[seen, 1].any():
+                risks *= [_slope(risk, y[seen]) for risk in risks[seen].T]
+                shares = _shares_of_risk(risks[seen], y[seen])
+        elif used:
             shares = _shares(np.concatenate(answers), np.concatenate(used), spec)
         else:
             notes.append("There were too few rows to learn the shares, so every model counts the same.")
     members, made = [], {}
-    for sub, share in zip(subs, shares, strict=True):
-        part = _fit_part(df, sub, mask, None, made)
+    for i, (sub, share) in enumerate(zip(subs, shares, strict=True)):
+        part = _fit_part(df, sub, mask, None, made, None if risks is None else risks[:, i])
         members.append({"name": sub["model"], "share": float(share), **part})
         label = MODELS[sub["model"]]["label"]
         notes += [f"{label}: {n}" for n in part["model"]["notes"]]
@@ -3240,6 +3647,23 @@ def _shares(answers: np.ndarray, y: np.ndarray, spec: dict) -> np.ndarray:
     return shares / shares.sum()
 
 
+def _shares_of_risk(risk: np.ndarray, real: np.ndarray) -> np.ndarray:
+    """Shares that put the rows in the most likely order, by Cox's likelihood."""
+    from scipy.optimize import minimize
+
+    risks, count = _AtRisk(real[:, 0], real[:, 1]), risk.shape[1]
+
+    def error(shares: np.ndarray) -> tuple[float, np.ndarray]:
+        value, slope, _ = risks.loss(risk @ shares)
+        return value / len(real), risk.T @ slope / len(real)
+
+    whole = {"type": "eq", "fun": lambda s: s.sum() - 1, "jac": np.ones_like}
+    start = np.full(count, 1 / count)
+    found = minimize(error, start, jac=True, method="SLSQP", bounds=[(0, 1)] * count, constraints=whole)
+    shares = np.clip(found.x, 0, 1)
+    return shares / shares.sum() if np.isfinite(shares).all() and shares.sum() > 0 else start
+
+
 def fit_pipeline(
     df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None, state: list[dict] | None = None
 ) -> dict:
@@ -3273,17 +3697,32 @@ def _answer(
         values = predict_model(model, x)
     else:
         values, unseen = _in_turn(df, prep, mask, lambda x: predict_model(model, x))
+    return as_answer(model, values, spec), unseen
+
+
+def as_answer(model: dict, values: np.ndarray, spec: dict) -> np.ndarray:
+    """What one model gives, in the form that its task needs: a column per class, or the chances over time."""
+    if is_survival(spec):
+        return _over_time(model["curve"], values, spec["times"])
     if is_multiclass(spec):
         out = np.zeros((len(values), len(spec["classes"])))
         out[:, model["seen"]] = values
-        return out, unseen
-    return values, unseen
+        return out
+    return values
+
+
+def answer_width(spec: dict) -> tuple[int, ...]:
+    """The shape of the answer for one row: one number, or several."""
+    if is_survival(spec):
+        return (1 + len(spec["times"]),)
+    return (len(spec["classes"]),) if is_multiclass(spec) else ()
 
 
 def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = None):
     """Predicted probability of the positive class, or predicted value. Also reports unseen labels.
 
     With three or more classes: a table with one probability per class, in the order of `classes`.
+    For survival: the risk, then the chance that it has not happened yet at each of `times`.
     Without a target: how well each row fits each group, or how unusual each row is.
     """
     if fitted["spec"]["task"] in PATTERN_TASKS:
@@ -3419,8 +3858,10 @@ def score_metrics(
     threshold: float = 0.5,
     only: str | None = None,
     own: dict[str, Callable] | None = None,
+    times: list[float] | None = None,
 ) -> dict[str, float]:
-    """`actual` is 0/1 for two classes, a class number for more, and the original value for regression.
+    """`actual` is 0/1 for two classes, a class number for more, and the original value for regression. For survival
+    it is the table that `real_values` gives, and `times` are those of the answers.
 
     With `only`, scores that take long are left out when they are not the one asked for. A score that these rows
     do not allow is left out too. `own` holds the user's own scores, see `own_scores`."""
@@ -3428,7 +3869,9 @@ def score_metrics(
     if only in own:
         value = own[only](actual, predicted, threshold)
         return {} if value is None else {only: value}
-    if predicted.ndim == 2:
+    if task == "survival":
+        out = _score_times(actual, predicted, times, only)
+    elif predicted.ndim == 2:
         out = _score_classes(actual, predicted, only)
     elif task == "regression":
         out = _score_numbers(actual, predicted, only)
@@ -3474,6 +3917,7 @@ HIGHER_IS_BETTER = {
     *("roc_auc", "pr_auc", "r2", "roc_auc_macro", "f1_macro", "f1_weighted", "f1_micro"),
     *("precision_macro", "recall_macro", "top_2_accuracy", "top_3_accuracy", "top_5_accuracy"),
     *("silhouette", "stability", "calinski_harabasz"),
+    *("concordance", "concordance_uno", "concordance_within", "auc_by_time"),
 }
 
 
@@ -3753,15 +4197,15 @@ def cross_validate(
     learned = {} if learned is None else learned
     own = own_scores(spec) if own is None else own
     masks = fold_masks(df[FOLD].to_numpy(), spec["split"])
-    raw_target = df[spec["target"]]
-    actual = encode_target(raw_target, {**spec, "log_target": False})
-    oof = np.full((df.height, len(spec["classes"])) if is_multiclass(spec) else df.height, np.nan)
+    actual = real_values(df, {**spec, "log_target": False})
+    oof = np.full((df.height, *answer_width(spec)), np.nan)
     scores, found = [], {}
     for number, (_, valid) in enumerate(masks):
         found = next(results) if results else fit_fold(df, spec, number, learned.get(number))
         learned[number] = found["prep"]
         oof[valid] = found["answers"]
-        scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"], own=own))
+        asked = {"own": own, "times": spec.get("times")}
+        scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"], **asked))
         if on_member:
             for i, (share, predicted) in enumerate(found["members"]):
                 on_member(number, i, valid, share, predicted)
@@ -3791,6 +4235,8 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
         columns.append(df[spec["id"]])
     if spec["task"] in PATTERN_TASKS:
         columns += _pattern_columns(values, spec, output)
+    elif is_survival(spec):
+        columns += _survival_table(fitted, df, values, output)
     elif spec["task"] == "classification":
         label = predicted_labels(values, spec)
         if spec["target_type"] == "integer":
@@ -3844,12 +4290,19 @@ def write_csv(df: pl.DataFrame, path: str | Path) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def training_table(lf: pl.LazyFrame, types: dict, steps: list, target: str | None, code: Path | None = None):
-    """Typed rows after the table steps, without rows whose target is missing."""
+def training_table(
+    lf: pl.LazyFrame,
+    types: dict,
+    steps: list,
+    target: str | None,
+    code: Path | None = None,
+    event: str | None = None,
+):
+    """Typed rows after the table steps, without rows whose target (or `event`, for survival) is missing."""
     df, log = apply_steps(cast_table(lf, types).collect(), steps, code=code)
     if target:
         before = df.height
-        df = df.filter(pl.col(target).is_not_null())
+        df = df.filter(pl.all_horizontal(pl.col(c).is_not_null() for c in (target, event) if c))
         if df.height < before:
             log.append(
                 {"step": len(log) + 1, "op": "target is missing", "before": before, "after": df.height}
