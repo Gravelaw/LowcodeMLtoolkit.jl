@@ -519,6 +519,7 @@ def test_networks_from_before_a_setting_existed_still_answer(torch):
         said = core.predict_pipeline(fitted, df)[0]
         for step in fitted["model"]["steps"]:
             old = before.get(step["kind"], list(step["settings"]))
+            old = ["members"] if name == "eight" and step["kind"] == "output" else old  # as young as members
             step["settings"] = {k: step["settings"][k] for k in old}
         pn.check(fitted["model"], None, 1)
         np.testing.assert_array_equal(core.predict_pipeline(fitted, df)[0], said)

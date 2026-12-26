@@ -68,7 +68,7 @@ def every_setting():
                  bias="no", **learns),
             node("attention_1", "attention", heads=2, order="learned", dropout=0.2),
             node("pool_1", "pool", how="last"),
-            node("window_2", "window", units=5, learns="no"),
+            node("window_2", "window", units=5, activation="elu", alpha=1.7, learns="no"),
             node("attention_2", "attention", heads=1, order="waves"),
             node("pool_2", "pool", how="largest"),
             node("recurrent_2", "recurrent", units=4, learns="no"),

@@ -118,9 +118,10 @@ def test_every_example_answers_without_pytorch(tmp_path, torch, name):
 
 def patches(members=1):
     """Pieces of the past that look at each other, with several members."""
+    bend = {"activation": "leaky_relu", "slope": 0.3} if members == 1 else {"activation": "elu", "alpha": 1.7}
     nodes = [("past", "readings", {"part": "past"}), ("weeks", "cut", {"length": 7}), ("dense_1", "dense", {"units": 16}),
              ("attention_1", "attention", {"heads": 2, "order": "learned"}), ("smooth", "neighbours", {"window": 3}),
-             ("row", "pool", {"how": "all"}), ("periods", "per_step", {"size": 4, "activation": "leaky_relu", "slope": 0.3, "bias": "no", "start": "he", "penalty": 3.0, "speed": 0.5}),
+             ("row", "pool", {"how": "all"}), ("periods", "per_step", {"size": 4, **bend, "bias": "no", "start": "he", "penalty": 3.0, "speed": 0.5}),
              ("output", "output", {"members": members})]  # fmt: skip
     ids = [n[0] for n in nodes]
     return {
@@ -130,7 +131,7 @@ def patches(members=1):
 
 
 def test_the_example_leaves_no_setting_out():
-    seen = {(n["kind"], k) for n in patches()["nodes"] for k in n["settings"]}
+    seen = {(n["kind"], k) for m in (1, 3) for n in patches(m)["nodes"] for k in n["settings"]}
     every = {(kind, k) for kind in ("per_step", "cut", "neighbours") for k in pn.BLOCKS[kind]["settings"]}
     assert every - seen == {("per_step", "learns")}
 
