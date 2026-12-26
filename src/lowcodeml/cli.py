@@ -1438,6 +1438,9 @@ def show(result: Any) -> str:
             for c in result["components"]
         ]
         head = f"{len(result['columns'])} inputs become {result['matrix_columns']} columns for the model"
+        for one in result.get("suggested", []):
+            [(key, value)] = one["prep"].items()
+            lines.append(f"{one['text']} Say yes with --prep '{one['column']}:{key}={value}'")
         return "\n".join([head, *lines, *(f"note: {n}" for n in result["notes"])])
     if "columns" in result and "warnings" in result and "total" in result:
         lines = [f"{result['note']}"]

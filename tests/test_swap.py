@@ -65,6 +65,12 @@ SETUPS = {
         "random",
     ),
     "weights of the rows": ("two", {"params": {"class_weight": "balanced"}}, "weight"),
+    "several answers in a cell, parts of dates": (
+        "two",
+        {"prep": {"text": "answers", "dates": "parts", "groups": 3}},
+        "time",
+    ),
+    "answers and dates found by themselves": ("numbers", {"prep": "auto"}, "random"),
     "outcomes joined under new names": ("three", {"outcomes": {"middle": "low"}}, "random"),
     "chances corrected, three classes": (
         "three",
@@ -95,6 +101,8 @@ def orders(seed, rows=360):
             "client": rng.integers(0, 60, rows).astype(str),
             "a": pl.Series([None if hide else v for hide, v in zip(rng.random(rows) < 0.1, a.tolist(), strict=True)]),
             "income": income,
+            "seen": [dt.datetime(2025, 1, 1) + dt.timedelta(hours=int(i)) for i in rng.integers(0, 9000, rows)],
+            "tags": pl.Series([("; ".join(rng.permutation(["new", "gift", "bulk"])[: 1 + i % 3])) if i % 9 else None for i in range(rows)]),
             "city": rng.choice([f"c{i}" for i in range(25)], rows),
             "plan": pl.Series([p or None for p in plan.tolist()]),
             "note": rng.choice(texts, rows),

@@ -428,9 +428,10 @@ def _code_sha(store: Store, steps: list[dict]) -> str | None:
 
 
 def feature_choice(
-    store: Store, split: dict, features: list[str] | None = None
+    store: Store, split: dict, features: list[str] | None = None, prep: dict | str | None = None
 ) -> tuple[list[str], list[str]]:
-    """Columns to model with, and notes on columns that were left out."""
+    """Columns to model with, and notes on columns that were left out. Free text is left out, unless `prep`, or what
+    is kept with the table, says how to read it."""
     frame = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False)
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
@@ -459,9 +460,16 @@ def feature_choice(
         chosen = list(dict.fromkeys(features))
         return chosen, _found_notes([f for f in chosen if f in found])
     chosen, notes = [], []
+    how = prep_settings(prep) if prep is not None else store.table_entry(split["table"]).get("prep", {})
     for column in columns:
         role = roles.get(column)
         if column == split.get("weight"):
+            continue
+        parts = role == "time" and how.get("columns", {}).get(column, {}).get("dates") == "parts"
+        if (
+            parts and column not in answers
+        ):  # it orders the rows, and its hours and weekdays are an input all the same
+            chosen.append(column)
             continue
         if column in answers or role in ("id", "ignore", "group", "time", "target", "event", "weight"):
             continue
@@ -479,6 +487,15 @@ def feature_choice(
                 "labels, such as kinds or places, give it the type category."
             )
         if role is None and split["types"].get(column) == "text":
+            if how.get("columns", {}).get(column, {}).get("text") in ("answers", "words"):
+                chosen.append(column)
+                continue
+            if how.get("text") == "auto_answers" and features_of_cells(store, split, column):
+                notes.append(
+                    f"'{column}' holds several answers per cell, so it is an input: one column per answer."
+                )
+                chosen.append(column)
+                continue
             notes.append(
                 f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
             )
@@ -493,6 +510,12 @@ def feature_choice(
     if not chosen:
         raise PipelineError("There are no feature columns left to train on.", "no_features")
     return chosen, notes + _found_notes([c for c in chosen if c in found])
+
+
+def features_of_cells(store: Store, split: dict, column: str) -> bool:
+    """Whether the cells of a text column clearly hold several answers each. Automatic never goes by a comma."""
+    rows = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False).select(column)
+    return core.find_separator(rows.head(20_000).collect()[column]) not in (None, ",")
 
 
 def _found_notes(columns: list[str]) -> list[str]:
@@ -524,7 +547,7 @@ def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:
 
 def _tried(spec: dict) -> dict:
     """The preparation of a trial and the scale of its target, by the names that a grid has for them."""
-    return {**spec["prep"], TRIED: scale_of(spec)}
+    return {**core.MORE_PREP, **spec["prep"], TRIED: scale_of(spec)}
 
 
 def prep_settings(prep: dict | str | None) -> dict:
@@ -802,7 +825,7 @@ def train(
         )
     mine, left_out = scores.for_training(store, metric, task, split["classes"])
     scores.check_metric(metric, task, split["classes"], mine)
-    chosen, notes = feature_choice(store, split, features)
+    chosen, notes = feature_choice(store, split, features, prep)
     directions = core.check_directions(directions, chosen, model, task, len(split["classes"] or []))
     if directions and (named := [c for c in directions if split["types"].get(c) in ("category", "text")]):
         raise PipelineError(
@@ -1502,7 +1525,9 @@ class _Hunt:
             for one in scales:
                 on_scale({**spec, "model": name, "params": params}, one, said_answer)
         first = scales[0]["scale"] if scales else "none"
-        self.search = tuning.Search(plan, self.standards, {**spec["prep"], TRIED: first}, seed)
+        self.search = tuning.Search(
+            plan, self.standards, {**core.MORE_PREP, **spec["prep"], TRIED: first}, seed
+        )
         self.entries: dict[int, dict] = {}
         self.tests: dict[int, list[dict]] = {}  # fold scores of each finished trial, by its number from 1
         self.notes: list[str] = []

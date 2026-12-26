@@ -314,6 +314,7 @@ IMMEDIATE: dict[str, Callable] = {
     "renew_block": renew_block,
     "delete_block": delete_block,
     "look_at_target": target.look,
+    "suggest_prep": features.suggest,
     "compare": training.compare,
     "beside": beside.show,
     "slices": training.slices,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import calendar
+
 import numpy as np
 import polars as pl
 
@@ -38,7 +40,7 @@ def preview(
     core.check_model(model, task, {})
     if model == "baseline":
         raise PipelineError("The average uses no columns, so there is nothing to prepare.")
-    chosen, notes = training.feature_choice(store, split, features)
+    chosen, notes = training.feature_choice(store, split, features, prep)
     if model == "stack":
         notes.append("In a stack every model prepares the columns in its own way. This is what an SVM gets.")
         model = "svm"
@@ -64,15 +66,17 @@ def preview(
         y = core.to_scale(y, learned)
     if core.is_survival(spec):
         y = core.learning_signal(y)
-    options = {}
+    options: dict = {"later": split["settings"]["strategy"] == "time"}
     if core.is_multiclass(spec):
         seen, y = np.unique(y, return_inverse=True)
-        options = {"classes": len(seen), "outcomes": [split["classes"][int(c)] for c in seen]}
+        options |= {"classes": len(seen), "outcomes": [split["classes"][int(c)] for c in seen]}
     state = core.fit_prep(df, chosen, spec["prep"], model, None, y, seed=seed, **options)
     return {
         "model": model,
         "table": split["table"],
         "notes": notes,
+        "suggested": suggestions(df.select(chosen), spec["prep"])
+        + (suggest(store, chosen, split["id"])["suggested"] if features is None else []),
         **describe(df, {"spec": spec, "prep": state, "target": learned}),
     }
 
@@ -96,6 +100,8 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
         "numbers": [],
         "bins": [],
         "labels": [],
+        "dates": [],
+        "answers": [],
         "words": [],
         "products": [],
         "components": [],
@@ -141,6 +147,10 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
             out["bins"].append({"column": name, "groups": _bins(df[name], s, truth)})
         elif kind == "target":
             out["labels"].append(_label_averages(df[name], s, spec, out["outcome"], learned))
+        elif kind == "date":
+            out["dates"].append(_date_parts(df[name], s, truth))
+        elif kind == "answers":
+            out["answers"].append(_answers(df[name], s, truth))
         elif kind == "words":
             pairs = list(zip(s["words"], s["share"], strict=True))[:MAX_SHOWN]
             out["words"].append(
@@ -152,6 +162,80 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
             )
     out["numbers"].sort(key=lambda n: -abs(n["skew_before"]))
     return out
+
+
+def suggest(store: Store, known: list[str] | None = None, split_id: str | None = None) -> dict:
+    """What the usual preparation would miss in the rows to learn from: cells with several answers, and dates. Columns
+    that are `known` are passed over."""
+    from . import training
+
+    split = training.get_split(store, split_id)
+    if split["stale"]:
+        raise PipelineError("The table changed after this split was made. Create a new split.", "stale_split")
+    chosen, _ = training.feature_choice(store, split)
+    path = tables.split_file(store, split["id"], "dev")
+    types, roles = pl.read_parquet_schema(path), store.table_entry(split["table"])["roles"]
+    texts = [c for c, t in split["types"].items() if t == "text" and c in types and c not in roles]
+    times = [c for c, r in roles.items() if r == "time" and c in types]
+    asked = [
+        c for c in dict.fromkeys([*chosen, *texts, *times]) if c not in (known or [])
+    ]  # texts are left out by themselves
+    asked = [c for c in asked if types[c] in (pl.String, pl.Date) or isinstance(types[c], pl.Datetime)]
+    if split["settings"]["strategy"] == "horizon" or not asked:
+        return {"suggested": []}
+    return {"suggested": suggestions(pl.read_parquet(path, columns=asked, glob=False), core.check_prep({}))}
+
+
+def suggestions(df: pl.DataFrame, prep: dict) -> list[dict]:
+    """Per column a question and the settings that answer it with yes. A large table is judged by a sample."""
+    out = []
+    some = df[core.some_rows(df.height, SAMPLE, 0)]
+    for column in some:
+        own, name = {**prep, **prep["columns"].get(column.name, {})}, column.name
+        if column.dtype == pl.String and own["text"] in ("auto", "labels"):
+            if separator := core.find_separator(column):
+                example = column.filter(column.str.contains(separator, literal=True)).drop_nulls()[0]
+                example = " ".join(example[:60].split("\n"))
+                text = f'{name} seems to hold several answers per cell, such as "{example}". Give each answer its own column?'
+                out.append(
+                    {"column": name, "text": text, "words": "Split the answers", "prep": {"text": "answers"}}
+                )
+        elif (
+            isinstance(column.dtype, pl.Datetime)
+            and own.get("dates") != "parts"
+            and column.dt.hour().n_unique() > 2
+        ):
+            text = f"The model sees {name} as one long number and cannot tell morning from evening. Use its parts?"
+            words = "Use hour, weekday and month"
+            out.append({"column": name, "text": text, "words": words, "prep": {"dates": "parts"}})
+    return out
+
+
+def _date_parts(column: pl.Series, s: dict, truth: np.ndarray | None) -> dict:
+    """Rows and the average outcome for each hour, weekday and month."""
+    names = {"weekday": calendar.day_abbr, "month": calendar.month_abbr[1:]}
+    parts = []
+    for part in (p["part"] for p in s["periods"]):
+        values, groups = core._date_part(column, part), []
+        for value in range(0 if part == "hour" else 1, core.PARTS[part] + (part != "hour")):
+            here = values == value
+            if rows := int(here.sum()):
+                average = float(truth[here].mean()) if truth is not None else None
+                label = f"{value}:00" if part == "hour" else names[part][value - 1]
+                groups.append({"group": label, "rows": rows, "average": average})
+        parts.append({"part": part, "groups": groups})
+    return {"column": column.name, "parts": parts}
+
+
+def _answers(column: pl.Series, s: dict, truth: np.ndarray | None) -> dict:
+    """How often each answer was given, and the average outcome where it was."""
+    found, rows = core._answer_matrix(column, s)[0], []
+    names = [*s["answers"], *([core.OTHER] if s["other"] else []), *([core.MISSING] if s["missing"] else [])]
+    for i, name in enumerate(names[:MAX_SHOWN]):
+        here = found[:, i] > 0
+        average = float(truth[here].mean()) if truth is not None and here.any() else None
+        rows.append({"group": name, "rows": int(here.sum()), "average": average})
+    return {"column": column.name, "count": len(s["answers"]), "groups": rows}
 
 
 def _row_groups(df: pl.DataFrame, s: dict, truth: np.ndarray | None, folds: list[list[dict]] | None) -> dict:
@@ -233,6 +317,18 @@ def _words_for(s: dict, spec: dict) -> str:
         return "each label replaced by its average target"
     if kind == "words":
         return f"{len(s['words'])} words counted"
+    if kind == "answers":
+        between = {"\n": "a line break", ",": "a comma", ";": "a semicolon", "|": "a vertical bar"}
+        said = f"{len(s['answers'])} answers, each in a column of its own, split at {between.get(s['separator'], s['separator'])}"
+        return said + (", rarer ones grouped" if s["other"] else "")
+    if kind == "date":
+        named = [p["part"] for p in s["periods"]]
+        kept = (
+            "beside the date itself"
+            if s["itself"]
+            else "without the date itself, because the split is by time"
+        )
+        return f"its {', '.join(named[:-1])}{' and ' if named[1:] else ''}{named[-1]}, {kept}"
     held = ", kept because the drawn network cannot do without it" if s.get("held") else ""
     if kind in ("onehot", "codes"):
         count = len(s["levels"]) + (s["reference"] is not None)

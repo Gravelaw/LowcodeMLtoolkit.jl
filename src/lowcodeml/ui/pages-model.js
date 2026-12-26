@@ -408,7 +408,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
-  scaled && scaled.hint, scaled && scaled.node, prep.node, tries.node, ways,
+  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, tries.node, ways,
   fold("More", field("Name of this run", name), several || survival || task !== "classification" ? null : !near && [say, handle.node], task === "classification" && correct, weighs, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;
@@ -420,6 +420,9 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     clearTimeout(soon);
     soon = setTimeout(() => ask(), 400);
   };
+  app.act("suggest_prep", { split_id: now.id }).then((found) => prep.ask(found.suggested, (column) => {
+    for (const box of features.querySelectorAll("input[type=checkbox]")) if (box.value === column && !box.checked) box.click();
+  })).catch(() => {}); // only a hint: training says what is wrong with the table
   for (const part of [features, prep.node, ...(scaled ? [scaled.node] : [])]) part.addEventListener("change", later);
   recount = countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : { ...tries.grid(prep.read()), ...scaled?.grid() }) }), () => read().search?.trials);
   const change = advised && Object.entries(advised.change).map(([p, v]) => `${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advised.now[p])}`).join(", ");

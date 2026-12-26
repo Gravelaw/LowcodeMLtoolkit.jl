@@ -1533,7 +1533,7 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -
         settings["columns"],
         {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")},
     )
-    changed = {k: v for k, v in settings.items() if v != core.DEFAULT_PREP[k]}
+    changed = {k: v for k, v in settings.items() if v != core.DEFAULT_PREP.get(k)}
 
     def change(manifest: dict) -> None:
         entry = manifest["tables"][table]

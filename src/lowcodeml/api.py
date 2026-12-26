@@ -39,6 +39,7 @@ from .portable import (
     FUNCTIONS,
     LABEL_SCORES,
     MODELS,
+    MORE_PREP,
     PATTERNS,
     SCORE_FUNCTIONS,
     TYPES,
@@ -276,7 +277,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "networks": {"parts": BLOCKS},
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
-            "prep": {"standard": DEFAULT_PREP, "automatic": AUTO_PREP},
+            "prep": {"standard": {**DEFAULT_PREP, **MORE_PREP}, "automatic": AUTO_PREP},
             "patterns": {
                 name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()
             },

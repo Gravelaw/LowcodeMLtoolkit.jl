@@ -381,6 +381,8 @@ def _most_columns(spec: dict, types: pl.Schema) -> int:
     for name in spec["features"]:
         if types[name].is_numeric():
             total += max(1, int(prep["bins"]))
+        elif types[name].is_temporal():
+            total += 8 if prep.get("dates") == "parts" else 1
         else:
             labels = 1 if prep["categories"] == "target" else int(prep["max_categories"])
             total += labels if prep["text"] == "labels" else max(labels, int(prep["max_words"]))

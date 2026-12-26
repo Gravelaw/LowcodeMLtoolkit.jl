@@ -302,6 +302,17 @@ p.outcomes("cities", {"OSLO": "Oslo", "not sure": None})
 
 On the command line: `ithax-ml outcomes cities --name OSLO=Oslo --unknown "not sure"`.
 
+**Several answers in one cell.** A cell such as "asthma; diabetes" counts as one label, and every combination as another. With `text="answers"` for that column, each answer gets a column of its own, whatever the order in the cell. What stands between the answers is found: a semicolon, a vertical bar, a line break or a comma. The model form asks when a column looks like this. "Automatic" splits by itself, but never at a comma, because "Oslo, Norway" is one answer.
+
+**Parts of a date.** A model sees a date as one long number and cannot tell morning from evening. With `dates="parts"` it also gets the hour and the weekday, and the month when the rows to learn from cover twelve months or more. With a split by time the date itself is left out, since every later date is one the model has never seen. Times with a zone are turned into UTC when a file is read, so hours are UTC then, not local time.
+
+```python
+p.suggest_prep()  # which columns look like this, and the settings that help
+p.train("logistic", prep={"dates": "parts", "columns": {"conditions": {"text": "answers"}}})
+```
+
+On the command line: `--prep conditions:text=answers --prep dates=parts`.
+
 **Prepare the columns.** Missing numbers are filled, labels are encoded and numbers are scaled without asking. For more, let the training rows decide, or set it yourself. Look first:
 
 ```python

@@ -128,6 +128,10 @@ class Scorer:
             "above 1."
             for name, count in core.beyond_the_scale(self.fitted, frame).items()
         ]
+        notes += [
+            f"{name}: {count:,} date(s) lie outside of the first to last in training. The model has not seen that time."
+            for name, count in core.dates_out_of_range(self.fitted, frame).items()
+        ]
         for name, edges in (self.fitted["model"].get("ranges") or {}).items():
             values = frame[name].cast(pl.Float64).fill_nan(None)
             if count := int(((values < edges[0]) | (values > edges[-1])).sum()):
@@ -195,8 +199,8 @@ def check_fitted(fitted: dict) -> None:
                 _check_chances(chances, max(2, len(part["model"].get("seen", []))))
         if target := fitted["model"].get("target"):
             _check_target(target)
-        if (fitted.get("format") == core.CORRECTED) != core.needs_correction(fitted["model"]):
-            raise ValueError("the correction of its answers does not fit its format")
+        if fitted.get("format") != core.format_of(fitted):
+            raise ValueError("its steps do not fit its format")
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         if isinstance(error, PipelineError):
             raise

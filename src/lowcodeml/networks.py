@@ -727,7 +727,7 @@ def look(
         )
     if split["stale"]:
         raise PipelineError("The table changed after this split was made. Create a new split.", "stale_split")
-    names, _ = training.feature_choice(store, split, features)
+    names, _ = training.feature_choice(store, split, features, prep)
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
     settings = core.check_prep(training.prep_settings(prep), names)

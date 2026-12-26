@@ -300,6 +300,13 @@ class Project:
 
         return preview(self.store, model, prep, **options)
 
+    def suggest_prep(self) -> list[dict]:
+        """What the usual preparation would miss: cells with several answers, and the parts of dates. Each one says
+        which settings of `prep` help."""
+        from .features import suggest
+
+        return suggest(self.store)["suggested"]
+
     def outcomes(self, table: str, names: dict[str, str | None] | None = None) -> dict:
         """The outcomes of a table with their rows, and which ones may be the same. `names` renames or joins them before
         the split: {"OSLO": "Oslo", "?": None}. None treats one as unknown; {} takes all new names back."""

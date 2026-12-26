@@ -21,6 +21,8 @@ from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
 from test_outcomes import cities
+from test_parts import flights
+from test_parts import patients as ward
 from test_patterns import shoppers
 from test_prep import shop
 from test_scores import amounts
@@ -3602,4 +3604,37 @@ def test_outcomes_are_joined_in_the_target_dialog(page, workbench, tmp_path):
     expect(box.get_by_role("button", name=re.compile("Set .*aside"))).to_be_visible()
     assert p.outcomes("t")["names"] == {"OSLO": "Oslo", "Trondhiem": "Trondheim", "bergen": ""}
     assert p.split("t")["classes"] == ["Bergen", "Oslo", "Trondheim"]
+    assert not problems, problems
+
+
+def test_cells_with_several_answers_and_dates_are_asked_about(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "ward", task="classification")
+    ward(800).with_columns(admitted=flights(800)["departure"]).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target", id="id")
+    p.split("t")
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/ward/model'")
+    form = page.locator("#main form").first
+    form.get_by_role("button", name="Split the answers: conditions").click()
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/parts-form.png", full_page=True)
+    form.get_by_role("button", name="Use hour, weekday and month: admitted").click()
+    expect(form.get_by_label("What stands between the answers")).to_have_value("")
+    form.get_by_label("Answers kept").fill("8")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    own = p.runs()[-1]["spec"]["prep"]["columns"]
+    assert own == {"conditions": {"text": "answers", "max_answers": 8}, "admitted": {"dates": "parts"}}
+    page.get_by_text("How the columns were prepared", exact=True).click()
+    shown = page.get_by_label("Show", exact=True).last
+    shown.select_option(label="conditions: answers")
+    expect(page.get_by_role("figure", name=re.compile("^conditions: "))).to_be_visible()
+    if folder:
+        page.screenshot(path=f"{folder}/parts-run.png", full_page=True)
+    shown.select_option(label="admitted: weekday")
+    expect(page.get_by_role("figure", name=re.compile("^admitted, weekday"))).to_be_visible()
     assert not problems, problems

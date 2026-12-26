@@ -35,7 +35,7 @@ import numpy as np
 import polars as pl
 
 FORMAT = 1
-CORRECTED = 2  # the format of a model whose answers are corrected: an older app would give wrong ones
+CORRECTED = 2  # the format of a model with a step that older apps do not know: they would give wrong answers
 ROW = "__row"
 FOLD = "__fold"
 TEST = -1  # fold number of rows set aside for the final evaluation
@@ -883,12 +883,21 @@ DEFAULT_PREP = {
     "unusual": False,  # add how far each row is from the average row
     "columns": {},  # other settings for one column, such as {"income": {"transform": "power"}}
 }
+# Settings that only stand in a preparation that uses them, so that older ones stay as they are.
+MORE_PREP = {
+    "dates": "number",  # number | parts (also the hour, weekday and month, as far as the training rows differ in them)
+    "separator": "",  # what stands between several answers in one cell; empty: found in the training rows
+    "fewest": 2,  # an answer gets a column when at least this many training rows have it
+    "max_answers": 50,  # and it is among the most common ones
+}
 # What "do it for me" means. Every part decides per column, from the training rows.
 AUTO_PREP = {
     "numeric_missing": "auto",
     "outliers": "far",
     "transform": "auto",
     "categories": "auto",
+    "text": "auto_answers",
+    "dates": "parts",
     "interactions": 5,
     "select": "auto",
 }
@@ -899,9 +908,17 @@ PREP_CHOICES = {
     "transform": ("none", "auto", "power"),
     "scale": ("standard", "robust", "minmax", "off"),
     "categories": ("labels", "target", "auto"),
-    "text": ("auto", "words", "labels"),
+    # auto_answers: as auto, and answers when many cells clearly hold several of them
+    "text": ("auto", "words", "labels", "answers", "auto_answers"),
+    "dates": ("number", "parts"),
 }
-PREP_LIMITS = {"max_categories": (1, 10_000), "max_words": (1, 5000), "interactions": (0, 50)}
+PREP_LIMITS = {
+    "max_categories": (1, 10_000),
+    "max_words": (1, 5000),
+    "interactions": (0, 50),
+    "fewest": (1, 1000),
+    "max_answers": (1, 1000),
+}
 COLUMN_PREP = (
     "numeric_missing",
     "label_missing",
@@ -911,7 +928,18 @@ COLUMN_PREP = (
     "bins",
     "categories",
     "text",
+    *MORE_PREP,
 )
+SEPARATORS = (";", "|", "\n", ",")  # the first that fits is taken
+SEVERAL = (
+    0.1  # share of the filled cells that hold a separator before a column counts as one with several answers
+)
+FEW_ANSWERS = 100  # with more different answers, they are more likely words or names
+PARTS = {
+    "hour": 24,
+    "weekday": 7,
+    "month": 12,
+}  # the parts of a date, and after how many steps each begins again
 FAR_OUT = (
     10  # quartile distances beyond the quartiles; a value further out can decide the scale of all others
 )
@@ -959,13 +987,21 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 words = "a share below 1, such as 0.9, or a number of components up to 100"
             elif name == "columns":
                 right, words = isinstance(value, dict), "settings per column"
+            elif name == "separator":
+                right, words = isinstance(value, str) and len(value) <= 10, "up to 10 signs, or empty"
             else:
                 right, words = isinstance(value, bool), "true or false"
             if not right:
                 raise PipelineError(f"Preparation setting {name}{where} must be {words}. Got: {value!r}.")
+        if settings.get("text") == "answers" and settings.get("categories") == "target":
+            raise PipelineError(
+                f"A cell with several answers{where} cannot also be replaced by one average. Use either text=answers or "
+                "categories=target."
+            )
         return settings
 
-    prep, single = check(prep, DEFAULT_PREP), {}
+    prep, single = check(prep, {**DEFAULT_PREP, **MORE_PREP}), {}
+    prep = {k: v for k, v in prep.items() if k not in MORE_PREP or v != MORE_PREP[k]}
     for column, own in prep.get("columns", {}).items():
         if features is not None and column not in features:
             raise PipelineError(
@@ -1266,6 +1302,145 @@ def _fit_words(column: pl.Series, limit: int) -> dict | None:
     }
 
 
+def _cells(column: pl.Series, separator: str) -> pl.Series:
+    """The different answers in each cell, in the order of the alphabet. None for a blank."""
+    one = pl.element().str.strip_chars()
+    split = column.cast(pl.String).str.split(separator)
+    return split.list.eval(one.filter(one != "")).list.unique().list.sort()
+
+
+def find_separator(column: pl.Series, sure: bool = True) -> str | None:
+    """What stands between several answers in one cell. When it has to be `sure`, enough cells hold it, there are few
+    different answers, and most of them also occur beside others: "Oslo, Norway" is one answer, a place."""
+    texts = column.drop_nulls().cast(pl.String)
+    shares = {s: float(texts.str.contains(s, literal=True).mean() or 0) for s in SEPARATORS}
+    if not sure:
+        found = find_separator(column)
+        return found or max(shares, key=lambda s: shares[s])  # the first one when no cell holds any
+    for separator, share in shares.items():
+        if share < SEVERAL:
+            continue
+        cells = _cells(texts, separator).value_counts(name="rows")
+        cells = cells.rename({cells.columns[0]: "cell"}).with_row_index("at")
+        single = cells.explode("cell")["cell"].drop_nulls().n_unique()
+        if not 2 <= single <= FEW_ANSWERS:
+            continue
+        # Each different cell is another company that an answer keeps.
+        several = cells.filter(pl.col("cell").list.len() > 1).explode("cell")
+        company = several.group_by("cell").agg(pl.col("at").n_unique())["at"]
+        if (company > 1).sum() * 2 >= single:
+            return separator
+    return None
+
+
+def _fit_answers(column: pl.Series, own: dict, separator: str) -> dict | None:
+    """A column of 0 and 1 for each common answer, for cells that hold several."""
+    known, texts = {**MORE_PREP, **own}, column.drop_nulls()
+    counts = (
+        _cells(texts, separator).explode().drop_nulls().alias("answer").value_counts(name="rows")
+        .sort(["rows", "answer"], descending=[True, False])
+    )  # fmt: skip
+    kept = counts.filter(pl.col("rows") >= int(known["fewest"])).head(int(known["max_answers"]))
+    if not kept.height:
+        return None
+    rest = counts.filter(~pl.col("answer").is_in(kept["answer"].to_list()))["answer"].to_list()
+    return {
+        "kind": "answers",
+        "separator": separator,
+        "answers": kept["answer"].to_list(),
+        "share": (kept["rows"] / max(texts.len(), 1)).to_list(),
+        "other": bool(rest),
+        "rest": sorted(rest)
+        if len(rest) <= 10 * FEW_ANSWERS
+        else None,  # so that a new one can be told from these
+        "missing": column.null_count() > 0,
+    }
+
+
+def _answer_matrix(column: pl.Series, s: dict) -> tuple[np.ndarray, int]:
+    """The columns of 0 and 1, and how many rows hold an answer that training never met."""
+    out = np.zeros((column.len(), len(s["answers"]) + s["other"] + s["missing"]))
+    blank = column.is_null()
+    long = pl.DataFrame({"at": np.arange(column.len()), "answer": _cells(column, s["separator"])})
+    long = long.explode("answer").drop_nulls("answer")
+    place = long["answer"].replace_strict(
+        s["answers"], np.arange(len(s["answers"])), default=-1, return_dtype=pl.Int64
+    )
+    rows, place = long["at"].to_numpy(), place.to_numpy()
+    out[rows[place >= 0], place[place >= 0]] = 1
+    if s["other"]:
+        out[rows[place < 0], len(s["answers"])] = 1
+    if s["missing"]:
+        out[:, -1] = blank.to_numpy()
+    if s["rest"] is None:
+        return out, 0
+    new = long.filter(pl.Series(place < 0) & ~long["answer"].is_in(s["rest"]))
+    return out, new["at"].n_unique()
+
+
+def _date_part(column: pl.Series, part: str) -> np.ndarray:
+    """0 for midnight, 1 for Monday, 1 for January. NaN for a blank."""
+    found = {"hour": column.dt.hour, "weekday": column.dt.weekday, "month": column.dt.month}[part]()
+    return found.cast(pl.Float64).to_numpy()
+
+
+def _part_columns(values: np.ndarray, part: str, circle: bool) -> np.ndarray:
+    """A part as one number, or as a place on a circle, where December is beside January."""
+    if not circle:
+        return values[:, None]
+    turn = 2 * np.pi * values / PARTS[part]
+    return np.column_stack([np.sin(turn), np.cos(turn)])
+
+
+def _fit_date(column: pl.Series, whole: dict, own: dict, tree: bool, later: bool) -> dict:
+    """The parts of a date beside the date itself. `later` leaves the date itself out: the rows that count come after
+    those of the training, where a number that only grows says nothing."""
+    known = column.drop_nulls()
+    parts = [p for p in PARTS if p != "hour" or isinstance(column.dtype, pl.Datetime)]
+    if known.dt.truncate("1mo").n_unique() < 12:
+        parts.remove("month")  # it would only say which part of the table a row is from
+    out, scale = [], "off" if tree else scale_of(own)
+    for part in parts:
+        values = _date_part(known, part)
+        if len(np.unique(values)) < 2:
+            continue
+        found = _part_columns(values, part, not tree)
+        center, spread = _unit(found, scale)
+        out.append(
+            {
+                "part": part,
+                "means": found.mean(axis=0).tolist(),
+                "center": center.tolist(),
+                "spread": spread.tolist(),
+            }
+        )
+    if not out:
+        return whole
+    return {
+        "name": column.name,
+        "kind": "date",
+        "whole": whole,
+        "itself": not later,
+        "circle": not tree,
+        "periods": out,
+        "missing": column.null_count() > 0,
+        "range": [float(v) for v in (_as_float(known).min(), _as_float(known).max())],
+    }
+
+
+def dates_out_of_range(fitted: dict, df: pl.DataFrame) -> dict[str, int]:
+    """Dates before the first or after the last one of the training rows, by column, where the model uses the date
+    itself."""
+    parts = members_of(fitted) or [fitted]
+    out = {}
+    for s in [s for p in parts for s in p.get("prep") or [] if s["kind"] == "date" and s["itself"]]:
+        if s["name"] in df.columns:
+            days = _as_float(df[s["name"]].drop_nulls())
+            if count := int(((days < s["range"][0]) | (days > s["range"][1])).sum()):
+                out[s["name"]] = count
+    return out
+
+
 def _word_matrix(column: pl.Series, s: dict) -> np.ndarray:
     """TF-IDF: how often a word is used in this row, more for rare words, scaled to the length of the text."""
     counter = _word_counter(vocabulary={w: i for i, w in enumerate(s["words"])})
@@ -1329,6 +1504,7 @@ def fit_prep(
     threads: int = 1,
     needed: dict | None = None,
     weight: np.ndarray | None = None,
+    later: bool = False,
 ) -> list[dict]:
     """Learn the preparation: one entry per column, then entries for products and components.
 
@@ -1336,6 +1512,7 @@ def fit_prep(
     target averages, products and choosing columns. With `classes` above 1 it holds class numbers.
     `needed` says what a drawn network reads (see `portable_network.reads`), so that choosing columns leaves it that.
     `weight` says how much each training row counts in averages of the target and in choosing columns.
+    `later` says that the model is judged on rows after those of the training: a split by time.
     """
     prep = check_prep(prep)
     tree = model in TREES
@@ -1379,14 +1556,28 @@ def fit_prep(
     learned = dict(zip(numbers, found, strict=True))
     for name in features:
         if name in learned:
-            state.append(learned[name])
+            own, entry = own_of(name), learned[name]
+            if own.get("dates") == "parts" and isinstance(df.schema[name], pl.Date | pl.Datetime):
+                entry = (
+                    entry if entry["kind"] == "empty" else _fit_date(rows_of(name), entry, own, tree, later)
+                )
+            state.append(entry)
             continue
         own, column = {**prep, **prep["columns"].get(name, {})}, rows_of(name)
         if column.null_count() == column.len():
             state.append({"name": name, "kind": "empty"})
         else:
+            found = separator = None
+            if own["text"] == "answers":
+                separator = own.get("separator") or find_separator(column, sure=False)
+            elif own["text"] == "auto_answers":  # never at a comma by itself
+                separator = find_separator(column)
+                separator = None if separator == "," else separator
+            if separator and (found := _fit_answers(column, own, separator)):
+                state.append({"name": name, **found})
+                continue
             words = own["text"] == "words" or (
-                own["text"] == "auto" and _is_prose(column, own["max_categories"])
+                own["text"] in ("auto", "auto_answers") and _is_prose(column, own["max_categories"])
             )
             found = _fit_words(column, int(own["max_words"])) if words else None
             if found:
@@ -1489,7 +1680,7 @@ def fit_prep(
 def _give_back(state: list[dict], before: list[dict], needed: dict) -> None:
     """Take back columns that a drawn network cannot do without: those that a block names, and at least one with
     labels or numbers where a block reads only these. Else the training would stop with nothing to read."""
-    kinds = {"labels": {"codes"}, "numbers": {"number", "bins", "target", "words"}}
+    kinds = {"labels": {"codes"}, "numbers": {"number", "bins", "target", "words", "answers", "date"}}
     wanted = {s["name"] for s in state if s["name"] in needed.get("columns", ())}
     for family, own in kinds.items():
         if needed.get(family) and not any(s["kind"] in own for s in state):
@@ -1511,7 +1702,7 @@ def _fit_whole_rows(sample: pl.DataFrame, state: list[dict], prep: dict, model: 
 
     Both are learned from the training rows alone and never see the target. They have a preparation of their
     own, in which every column counts alike, so they mean the same for every kind of model."""
-    used = [s["name"] for s in state if s["kind"] not in ("empty", "dropped", "words")]
+    used = [s["name"] for s in state if s["kind"] not in ("empty", "dropped", "words", "answers")]
     own = {"text": "labels", "max_categories": 20}
     inner, width = [], 0
     for entry in fit_prep(sample, used, own, "kmeans"):
@@ -1658,7 +1849,7 @@ def _drop_copies(sample: pl.DataFrame, state: list[dict]) -> None:
     """Drop columns with one value, and numbers that say almost the same as an earlier number."""
     numbers = []
     for s in state:
-        if s["kind"] in ("empty", "words"):
+        if s["kind"] in ("empty", "words", "answers"):
             continue
         column = sample[s["name"]]
         if column.n_unique() < 2:
@@ -1696,7 +1887,8 @@ def _select(
 
     Each column competes with a shuffled copy of itself in five small tree models, each on another part of the
     training rows. A column that does not beat its copy is noise as far as these rows can tell. Trees see
-    curves and combinations, so this is fairer than a correlation. Columns of words are always kept.
+    curves and combinations, so this is fairer than a correlation. Columns of words or of several answers are always
+    kept.
     """
     import lightgbm as lgb
 
@@ -1706,13 +1898,18 @@ def _select(
     owner: list[int] = []  # which item each column belongs to
     labels: list[int] = []  # columns that hold label numbers instead of amounts
     for s in state:
-        if s["kind"] in ("empty", "words", "dropped"):
+        if s["kind"] in ("empty", "words", "answers", "dropped"):
             continue
         column = sample[s["name"]]
         if s["kind"] in ("number", "bins"):
             values = np.array(_as_float(column), dtype=np.float64)
             values[column.is_null().to_numpy()] = np.nan
             values = values[:, None]
+        elif s["kind"] == "date":
+            whole = np.array(_as_float(column), dtype=np.float64)
+            whole[column.is_null().to_numpy()] = np.nan
+            found = [_date_part(column, p["part"]) for p in s["periods"]]
+            values = np.column_stack([whole, *found] if s["itself"] else found)
         else:
             levels = s["levels"] if s.get("reference") is None else [*s["levels"], s["reference"]]
             code = _label_codes(column, levels)
@@ -1879,6 +2076,14 @@ def prep_names(state: list[dict]) -> list[str]:
             )
         elif kind == "words":
             names += [f"{name} has {w}" for w in s["words"]]
+        elif kind == "answers":
+            names += [f"{name} has {w}" for w in [*s["answers"], *([OTHER] if s["other"] else [])]]
+            names += [f"{name} is missing"] if s["missing"] else []
+        elif kind == "date":
+            names += prep_names([{**s["whole"], "hidden": not s["itself"]}])
+            for p in s["periods"]:
+                ways = [" (circle, 1 of 2)", " (circle, 2 of 2)"] if s["circle"] else [""]
+                names += [f"{name}: {p['part']}{way}" for way in ways]
         elif kind == "group":
             names += [f"in group {i + 1}" for i in range(s["skip"], len(s["model"]["centers"]))]
         elif kind == "unusual":
@@ -1946,6 +2151,27 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
             size = len(s["words"])
             x[:, j : j + size] = _word_matrix(column, s)
             j += size
+            continue
+        if kind == "answers":
+            found, new = _answer_matrix(column, s)
+            x[:, j : j + found.shape[1]] = found
+            j += found.shape[1]
+            if new:
+                unseen[s["name"]] = new
+            continue
+        if kind == "date":
+            whole, blank = s["whole"], column.is_null().to_numpy()
+            if s["itself"]:
+                x[:, j] = (_numbers(column, whole, read) - whole["center"]) / whole["spread"]
+                j += 1
+            if whole["flag"]:
+                x[:, j] = blank
+                j += 1
+            for p in s["periods"]:
+                found = _part_columns(_date_part(column, p["part"]), p["part"], s["circle"])
+                found = np.where(blank[:, None], np.array(p["means"]), found)
+                x[:, j : j + found.shape[1]] = (found - np.array(p["center"])) / np.array(p["spread"])
+                j += found.shape[1]
             continue
         if kind == "bins":
             code = _bin_codes(column, s)
@@ -4496,6 +4722,7 @@ def _fit_part(
         options["weight"] = rows
         if spec["model"] == "custom_network":
             options["needed"] = network_engine().reads(spec)
+        options["later"] = (spec.get("split") or {}).get("strategy") == "time"
         state = fit_prep(df, spec["features"], prep, spec["model"], mask, y, **options)
     groups = (spec.get("split") or {}).get("group")
     groups = df[groups] if groups in df.columns else None
@@ -4695,7 +4922,7 @@ def _with_made_up_rows(
         for s in states:
             if s["kind"] in ("group", "unusual"):
                 walk(s["inner"])
-            elif s["kind"] in ("number", "bins", "onehot", "codes", "target"):
+            elif s["kind"] in ("number", "bins", "onehot", "codes", "target", "date"):
                 kinds.setdefault(s["name"], s["kind"])
 
     walk(state)
@@ -4704,7 +4931,7 @@ def _with_made_up_rows(
     for name, kind in kinds.items():
         column = whole[name]
         blank = column.is_null().to_numpy()
-        if kind in ("number", "bins"):
+        if kind in ("number", "bins", "date"):
             values = np.array(_as_float(column), dtype=np.float64)
             values[blank] = np.nan
             if not np.isin(values[np.isfinite(values)], (0.0, 1.0)).all():
@@ -5156,12 +5383,18 @@ def fit_pipeline(
     if spec["task"] in PATTERN_TASKS:
         return fit_patterns(df, spec, mask)
     part = _fit_part(df, spec, mask, state)
-    way = CORRECTED if needs_correction(part["model"]) else FORMAT
-    fitted = {"format": way, "spec": spec, **part}
+    fitted = {"format": format_of(part), "spec": spec, **part}
     if spec["task"] == "regression":  # to notice an answer far beyond anything learned
         real = np.abs(decode(real_values(df, spec, mask), spec))
         fitted |= {"largest": float(real.max()), "usual": float(np.median(real))}
     return fitted
+
+
+def format_of(fitted: dict) -> int:
+    """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
+    parts = members_of(fitted) or [fitted]
+    fresh = any(s["kind"] in ("answers", "date") for p in parts for s in p.get("prep") or [])
+    return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
 
 
 def needs_correction(model: dict) -> bool:

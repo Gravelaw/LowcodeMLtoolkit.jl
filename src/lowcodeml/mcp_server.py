@@ -49,6 +49,7 @@ from .portable import (
     COLUMN_PREP,
     DEFAULT_PREP,
     MODELS,
+    MORE_PREP,
     PREP_CHOICES,
     PREP_LIMITS,
     SCORE_FUNCTIONS,
@@ -242,7 +243,9 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
         k: r[k]
         for k in ("id", "table", "target", "event", "labels", "settings", "rows", "excluded", "warnings")
     },
-    "preview_prep": lambda r: {k: r[k] for k in ("model", "rows", "columns", "matrix_columns", "notes")},
+    "preview_prep": lambda r: {
+        k: r[k] for k in ("model", "rows", "columns", "matrix_columns", "notes", "suggested")
+    },
     "train": run_view,
     "find_groups": run_view,
     "find_unusual": run_view,
@@ -1413,7 +1416,7 @@ def _models(app: Server) -> None:
             models = {k: _model(m, task) for k, m in MODELS.items() if task in m["tasks"]}
             extra = {
                 "prep": {
-                    "standard": DEFAULT_PREP,
+                    "standard": {**DEFAULT_PREP, **MORE_PREP},
                     "auto": AUTO_PREP,
                     "choices": PREP_CHOICES,
                     "limits": PREP_LIMITS,
@@ -1502,7 +1505,8 @@ def _models(app: Server) -> None:
         prep: Prep = "auto",
         features: list[str] | None = None,
     ) -> dict:
-        """What preparation settings would do to each column. Nothing is trained."""
+        """What preparation settings would do to each column. Nothing is trained. `suggested` holds questions for the
+        user, such as splitting cells with several answers, with the settings for that column that say yes."""
         return await app.job(ctx, project, "preview_prep", model=model, prep=prep, features=features)
 
     @app.tool("List networks and their parts", reads=True)
