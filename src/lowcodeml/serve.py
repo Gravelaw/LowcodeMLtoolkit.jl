@@ -17,6 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from . import codes
 from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError
@@ -40,6 +41,9 @@ class PredictRequest(BaseModel):
         False,
         description="Fill blanks from the other rows of this request, where the model's table did so. Only for rows "
         "that are a history in order: the answers then depend on which rows are sent together.",
+    )
+    labels: bool = Field(
+        False, description='Add the name of an answer that is a code, such as "Phase III" for 3, as `label`.'
     )
 
 
@@ -160,6 +164,12 @@ def create_app(
                 answer = key in (f"{live.scorer.spec['target']}, {k}" for k in (NO_ANSWER, FAR))
                 counts["answers_out_of_reach_total" if answer else "unknown_values_total"] += count
                 counts["unknown_value_warnings_total"] += not answer
+        target = live.manifest["target"]
+        if body.labels and (names := (live.manifest.get("codes") or {}).get(target)):
+            rows = [
+                {**r, "label": codes.name_of(names, r[target])} if r.get(target) is not None else r
+                for r in rows
+            ]
         return {"model": live.names, "predictions": rows, "warnings": notes, **ids}
 
     @app.post("/v1/outcomes")
@@ -208,7 +218,7 @@ def create_app(
         keys += (
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
-        keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
+        keys += tuple(k for k in ("event", "made_by", "codes") if live.manifest.get(k))
         return {"model": live.names, **{k: live.manifest[k] for k in keys}}
 
     @app.get("/health")

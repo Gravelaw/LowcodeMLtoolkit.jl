@@ -21,6 +21,7 @@ import polars as pl
 
 from . import (
     cluster,
+    codes,
     folds,
     forecasting,
     kept,
@@ -1095,6 +1096,7 @@ def train(
                 "snapshot": split["snapshot"],
                 "source_sha256": split["source_sha256"],
                 "spec": spec,
+                **codes.kept_for(store, split["table"], [*spec["inputs"], *core.answer_columns(spec)]),
                 "summary": summary,
                 **({"weights": _about_weights(spec, judge.weight, df.height, plain)} if plain else {}),
                 "folds": best["scores"],

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,13 @@ _REDCAP_TYPE, _REDCAP_TITLE = ("field type", "field_type"), ("field label", "fie
 def codes_of(store: Store, table: str) -> dict[str, dict]:
     """The columns of a table that have names for their codes: `title`, `kind` and `names`, from code to name."""
     return store.table_entry(table).get("codes", {})
+
+
+def kept_for(store: Store, table: str, columns: Iterable[str]) -> dict:
+    """The names that a run keeps, so that its answers can be read when the table is gone: `{"codes": …}` or nothing."""
+    known = codes_of(store, table) if table in store.manifest()["tables"] else {}
+    found = {c: known[c] for c in dict.fromkeys(columns) if c in known}
+    return {"codes": found} if found else {}
 
 
 def is_label(store: Store, table: str, column: str) -> bool:

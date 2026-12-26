@@ -104,6 +104,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
+            **({"codes": run["codes"]} if run.get("codes") else {}),
             "threshold": scorer.spec["threshold"],
             "forecast": {k: scorer.spec["split"][k] for k in ("horizon", "every", "time", "group")}
             if scorer.forecasts

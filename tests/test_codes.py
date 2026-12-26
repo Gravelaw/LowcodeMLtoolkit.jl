@@ -270,3 +270,36 @@ def test_other_kinds(project):
     assert codes.codes_of(s, "t")["phase"] == {"title": "Phase", "kind": "amounts", "names": {"1": "First"}}
     shown = codes.to_name(s, "t", "arm")
     assert [c["code"] for c in shown["codes"]] == ["0", "1"] and shown["alike"] == ["died"]
+
+
+def test_a_model_keeps_the_names_and_its_numbers(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from lowcodeml import insight, registry
+    from lowcodeml.serve import create_app
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=600)
+    pl.DataFrame(
+        {"x": x, "phase": rng.integers(1, 4, 600), "died": (x + rng.normal(size=600) > 0).astype(int)}
+    ).write_parquet(tmp_path / "m.parquet")
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(tmp_path / "m.parquet", "m")
+    p.roles("m", died="target")
+    p.split("m")
+    plain = p.train("logistic")
+    p.names("m", phase=PHASE, died={0: "Alive", 1: "Dead"})
+    run = p.train("logistic")
+    assert run["summary"] == plain["summary"] and "codes" not in plain
+    points = insight.partial_dependence(p.store, run["id"], "phase")["points"]
+    assert [q["label"] for q in points] == list(PHASE.values())
+    why = insight.explain_row(p.store, run["id"], row=1)["contributions"]
+    assert next(c for c in why if c["feature"] == "phase")["label"] in PHASE.values()
+    p.register(run, "m")
+    rows = [{"x": 3.0, "phase": 2}, {"x": -3.0, "phase": 1}]
+    with TestClient(create_app(registry.version_folder(p.store, "m", 1))) as client:
+        usual = client.post("/v1/predict", json={"rows": rows}).json()["predictions"]
+        assert all("label" not in r for r in usual)  # strict programs see what they always saw
+        named = client.post("/v1/predict", json={"rows": rows, "labels": True}).json()["predictions"]
+        assert [r["label"] for r in named] == ["Dead", "Alive"]
+        assert client.get("/v1/schema").json()["codes"]["phase"]["names"]["3"] == "Phase III"
