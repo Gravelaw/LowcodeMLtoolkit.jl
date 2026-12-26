@@ -33,7 +33,7 @@ export function prepForm(info, old, columns, preview) {
     alike: input(prep.alike, { type: "number", min: 0.8, max: 1, step: 0.01 }),
     squeeze: input(prep.squeeze, { type: "number", min: 0, max: 100 }), squeeze_layers: input(prep.squeeze_layers), squeeze_noise: input(prep.squeeze_noise, { type: "number", min: 0, max: 0.9, step: 0.05 }), squeeze_rounds: input(prep.squeeze_rounds, { type: "number", min: 1 }),
   };
-  const squeezing = h("div", { class: "form" }, field("Layers before the middle", boxes.squeeze_layers), field("Share of values hidden while it learns", boxes.squeeze_noise), field("Rounds, at most", boxes.squeeze_rounds));
+  const squeezing = h("div", { class: "form" }, field("Layers before the middle", boxes.squeeze_layers), field("Share of values hidden meanwhile, for these columns", boxes.squeeze_noise), field("Rounds to learn the rows, at most", boxes.squeeze_rounds));
   const howAlike = field("Say the same from this share of rows on", boxes.alike, "0.98: at most 2 of 100 rows differ. For numbers it is the correlation."), more = () => {
     howAlike.hidden = !boxes.copies.checked;
     squeezing.hidden = !Number(boxes.squeeze.value);
