@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { aged, button, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, plural, problem, pText, range, section, select, split, table, tell, tick, when } from "./core.js";
+import { aged, button, chain, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, plural, problem, pText, range, section, select, split, table, tell, tick, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
@@ -258,12 +258,12 @@ function groupMapForm(app, name, columns) {
 
 function groupsForm({ app, name, columns, ...rest }) {
   const value = select(columns.values, columns.values.find((c) => c !== columns.labels[0])), group = select(columns.labels, columns.labels.find((c) => c !== value.value));
-  const only = input(""), pair = select([["", "Different subjects"], ...columns.all.map((c) => [c, `Same subjects, matched by ${c}`])], "");
+  const only = input(""), pair = chain("Measured on", columns.all, [], { none: "Different subjects", words: (c) => `Same subjects, matched by ${c}`, then: "And by" });
   const method = select([["mean", "Averages (Welch)"], ["rank", "Typical values, by rank"]], "mean"), smallest = input("", { type: "number", step: "any", min: 0 }), [where, whereBox] = whereField();
   return form("Test", async () => {
     const r = await app.act("compare_groups", {
       table: name, value: value.value, group: group.value, groups: only.value.trim() ? only.value.split(",").map((g) => g.trim()) : null,
-      pair: pair.value || null, method: method.value, smallest_effect: smallest.value ? Number(smallest.value) : null, where: where(),
+      pair: pair.chosen.length ? pair.chosen : null, method: method.value, smallest_effect: smallest.value ? Number(smallest.value) : null, where: where(),
     });
     const data = { columns: [{ key: "group", label: group.value }, { key: "n", label: "rows", num: true }, { key: "mean", label: "average", num: true }, { key: "median", num: true }, { key: "sd", label: "spread (SD)", num: true }], rows: r.groups };
     const figures = [];
@@ -286,7 +286,7 @@ function groupsForm({ app, name, columns, ...rest }) {
     }
     answer({ app, name, ...rest }, r, figures);
   }, field("Number", value), field("Between groups in", group), fold("Options",
-    field("Only these groups", only, "Separate with commas."), field("Measured on", pair), field("Compare", method),
+    field("Only these groups", only, "Separate with commas."), pair.node, field("Compare", method),
     field("Smallest difference that matters", smallest, "Decide this before you look."), whereBox));
 }
 
@@ -373,7 +373,7 @@ function changeForm({ app, name, columns, holder, log }) {
 
 function regressionForm({ app, name, columns, ...rest }) {
   const outcome = select([...new Set([...columns.labels, ...columns.values])], columns.labels[0] ?? columns.values[0]);
-  const factors = columnPicker("Factors", columns.labels, []), bases = h("div", { class: "form" }), base = new Map(), cluster = select([["", "Every row stands alone"], ...columns.all.map((c) => [c, `Rows with the same ${c} are alike`])], ""), [where, whereBox] = whereField();
+  const factors = columnPicker("Factors", columns.labels, []), bases = h("div", { class: "form" }), base = new Map(), cluster = chain("Rows that are alike", columns.all, [], { none: "Every row stands alone", words: (c) => `Rows with the same ${c} are alike`, then: "And the same" }), [where, whereBox] = whereField();
   without(factors, outcome);
   const kinds = app.act("kinds", { table: name }).catch(() => ({}));
   /** One choice for each factor with labels: the label that the others are compared with. */
@@ -389,7 +389,7 @@ function regressionForm({ app, name, columns, ...rest }) {
   factors.addEventListener("change", offer);
   outcome.addEventListener("change", offer);
   return form("Estimate", async () => {
-    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.value || null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), where: where() });
+    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.chosen.length ? cluster.chosen : null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), where: where() });
     const ratio = (v) => (v >= 0.001 && v < 1000 ? v.toPrecision(3) : num(v, 3)); // 0.940, not 0.94 beside 0.951
     const terms = r.terms.filter((t) => t.term !== "(intercept)");
     const data = { columns: [{ key: "term" }, { key: "estimate", label: r.positive != null ? "estimate (log-odds)" : "estimate", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }, ...(r.positive != null ? [{ key: "odds_ratio", label: "odds ratio (95% range)" }] : [])], rows: r.terms.map((t) => ({ ...t, low: t.interval[0], high: t.interval[1], odds_ratio: r.positive == null || t.term === "(intercept)" ? "" : `${ratio(t.odds_ratio)} (${t.odds_interval.map(ratio).join(" to ")})` })) };
@@ -399,7 +399,7 @@ function regressionForm({ app, name, columns, ...rest }) {
       effects && { title: `Average change in the chance of "${r.positive}"`, svg: bars("Average change in chance", effects, { format: (v) => `${(100 * v).toFixed(1)} pts` }), data: { columns: [{ key: "label", label: "factor" }, { key: "value", label: "change", num: true }], rows: effects }, note: "Percentage points, for one more unit or compared with the reference label." },
       r.residuals && { title: "Is a straight line a fair description?", svg: scatterPlot("Errors against predictions", r.residuals.predicted.map((x, i) => ({ x, y: r.residuals.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.residuals.predicted.map((predicted, i) => ({ predicted, residual: r.residuals.residual[i] })) }, note: "A curve or a funnel here means the line misses something." },
     ].filter(Boolean));
-  }, field("Outcome", outcome), factors, bases, fold("Options", field("Rows that are alike", cluster), whereBox));
+  }, field("Outcome", outcome), factors, bases, fold("Options", cluster.node, whereBox));
 }
 
 /** The shared layout of every test: the answer first, then what to check, the charts, and the method folded away. */

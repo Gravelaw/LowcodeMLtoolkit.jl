@@ -504,7 +504,7 @@ def train(
     stop_weak: bool | None = None,
     search: dict | bool | None = None,
     at: float | None = None,
-    within: str | None = None,
+    within: str | list[str] | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Cross-validate one setting, every combination in `grid`, or the trials of a `search`, then refit the best on
@@ -526,7 +526,7 @@ def train(
     too, as in `{"C": [0.1, 1], "prep.groups": [0, 4]}`.
 
     The last two are for survival projects. `at` is the time that chances are about: 365 for "has it happened within
-    365 days?". Left out, it is the time by which half of the events had happened. `within` names a column: the
+    365 days?". Left out, it is the time by which half of the events had happened. `within` names a column, or several: the
     concordance is then also worked out within each of its groups and averaged, and that is the score to choose by
     unless `metric` says otherwise.
     """
@@ -543,6 +543,8 @@ def train(
     metric = metric or ("concordance_within" if within else DEFAULT_METRIC[task])
     if task != "survival" and (at is not None or within is not None):
         raise PipelineError("The settings `at` and `within` are for survival projects.", "usage")
+    apart = core.as_names(within)
+    within = apart if len(apart) > 1 else (apart or [None])[0]
     if metric == "concordance_within" and not within:
         raise PipelineError(
             "concordance_within compares rows of the same group. Name the column with the groups: `within`.",
@@ -862,16 +864,16 @@ def train(
 def _moments(rows: Path, spec: dict, at: float | None) -> list[float]:
     """The time that chances are about, then twenty moments spread over the time that was watched."""
     columns = core.answer_columns(spec)
-    if spec["within"]:
+    if within := core.as_names(spec["within"]):
         schema = pl.read_parquet_schema(rows)
-        if spec["within"] not in schema or spec["within"] in (ROW, FOLD):
-            raise PipelineError(f"No column named '{spec['within']}'.", "column_missing")
-        if spec["within"] in (spec["target"], spec["event"]["column"]):
+        if absent := [c for c in within if c not in schema or c in (ROW, FOLD)]:
+            raise PipelineError(f"No column named '{', '.join(absent)}'.", "column_missing")
+        if {*within} & {spec["target"], spec["event"]["column"]}:
             raise PipelineError("The groups cannot be the time or the event itself. Choose another column.")
     df = pl.read_parquet(rows, columns=columns, glob=False)
-    if spec["within"] and (count := df[spec["within"]].n_unique()) > min(MAX_CLASSES, df.height // 4):
+    if within and (count := core.alike(df, within).n_unique()) > min(MAX_CLASSES, df.height // 4):
         raise PipelineError(
-            f"'{spec['within']}' has {count:,} different values, which leaves too few rows in each group to compare."
+            f"'{', '.join(within)}' has {count:,} different values, which leaves too few rows in each group to compare."
         )
     real = core.real_values(df, spec)
     times = real[real[:, 1] == 1, 0]

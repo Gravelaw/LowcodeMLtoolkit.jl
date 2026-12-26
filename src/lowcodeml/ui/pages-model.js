@@ -287,12 +287,12 @@ function trainForm(app, now, info, old, calmer, done) {
   metric.refresh();
   // The score within groups needs groups, and is what somebody who chose them wants.
   const grouped = () => {
-    const option = metric.node.querySelector('option[value="concordance_within"]'), on = Boolean(survival.within.value);
+    const option = metric.node.querySelector('option[value="concordance_within"]'), on = survival.within.chosen.length > 0;
     option.disabled = !on;
     if (on ? metric.value === "concordance" : metric.value === "concordance_within") metric.use(on ? "concordance_within" : "concordance");
   };
   if (survival) {
-    survival.within.addEventListener("change", grouped);
+    survival.within.node.addEventListener("change", grouped);
     grouped();
   }
   const prep = prepForm(app.info.prep, spec?.prep ?? info.prep, usable, async () => {

@@ -351,6 +351,10 @@ def _from_unix(value: pl.Expr) -> pl.Expr:
 
 
 # Every function works on one row at a time, so none of them can leak information between rows.
+def _filled(columns: tuple[pl.Expr, ...]) -> pl.Expr:
+    return pl.sum_horizontal(c.is_not_null().cast(pl.Int64) for c in columns)
+
+
 FUNCTIONS = {
     "log": lambda a: a.log(),
     "log1p": lambda a: a.log1p(),
@@ -368,6 +372,10 @@ FUNCTIONS = {
     "extract": lambda a, pattern: _text(a).str.extract(pattern, 1),
     "replace": lambda a, old, new: _text(a).str.replace_all(old, new, literal=True),
     "concat": lambda *a: pl.concat_str([_text(x) for x in a]),
+    # Over several columns of one row. Blanks do not count, as in min and max; without any value the answer is blank.
+    "total": lambda *a: pl.when(_filled(a) > 0).then(pl.sum_horizontal(*a)),
+    "average": lambda *a: pl.mean_horizontal(*a),
+    "filled": lambda *a: _filled(a),
     "date": _date,
     "read_date": _read_date,
     "with_time": _with_time,
@@ -541,9 +549,12 @@ def filter_rows(lf: pl.LazyFrame, formula: str) -> pl.LazyFrame:
 
 STEPS = {"derive", "filter", "replace", "fill", "blank", "tidy", "drop_missing", "dedupe", "python"}
 VALUE_STEPS = {"fill", "blank", "tidy"}  # change values in `columns`
-# Ways for `fill` to take values from other rows, in place of a fixed `value`. The first three need neighbours in some
+# Ways for `fill` to take values from other rows, in place of a fixed `value`. Those of NEIGHBOURS need the rows that belong together, in some
 # order; the others are worked out from all rows, so where models learn they belong to the preparation.
-NEIGHBOURS = {"forward", "backward", "between"}
+NEIGHBOURS = {"forward", "backward", "between", "same"}
+NEEDS_WITHIN = (
+    "how='same' takes the one known value of a patient or product. Say in `within` which column names them."
+)
 FILL_WAYS = {*NEIGHBOURS, "mean", "median", "common"}
 _PLACE = "__place"
 ROW_REMOVING = {
@@ -551,6 +562,17 @@ ROW_REMOVING = {
     "drop_missing",
     "dedupe",
 }  # applied to training data only: scoring must answer every row
+
+
+def as_names(given: str | list[str] | None) -> list[str]:
+    """Columns that were given as one name, as a list or not at all."""
+    return [given] if isinstance(given, str) and given else list(given or [])
+
+
+def alike(df: pl.DataFrame, names: list[str]) -> pl.Series:
+    """One text for each row, the same for rows that share their value in every one of these columns."""
+    parts = [pl.col(n).cast(pl.String).fill_null("") for n in names]
+    return df.select(pl.concat_str(parts, separator="\x1f")).to_series()
 
 
 def step_columns(step: dict) -> set[str] | None:
@@ -561,7 +583,7 @@ def step_columns(step: dict) -> set[str] | None:
     if op == "replace":
         return set(step.get("columns") or [step["column"]])
     if op == "fill" and step.get("how"):
-        return {*step["columns"], *step.get("within", []), *([step["order"]] if step.get("order") else [])}
+        return {*step["columns"], *step.get("within", []), *as_names(step.get("order"))}
     return set(step.get("columns", [])) if op != "python" else None
 
 
@@ -632,32 +654,43 @@ def _new_values(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
 
 def _fill_from_rows(df: pl.DataFrame, step: dict) -> pl.DataFrame:
     """Fill blanks from other rows: the last or next known value, a straight line between the two, or the average, middle
-    or most common value. `within` keeps rows apart, such as those of different patients. `order` is the column that
-    says which row comes first; without it that is the order of the table. A row whose `within` or `order` is blank has
-    no place among the others, so it stays as it is."""
-    how, within, order = step["how"], step.get("within") or [], step.get("order")
-    if absent := [c for c in [*step["columns"], *within, *([order] if order else [])] if c not in df.columns]:
+    or most common value. `within` keeps rows apart, such as those of different patients. `order` says which row
+    comes first, the lowest number or the earliest date: one column, or several, where each next one decides between
+    rows that are the same in those before it. Rows that are the same in all of them, or without `order`, stay in the
+    order of the table. A row whose `within` or `order` is blank has no place among the others, so it stays as it is."""
+    how, within, order = step["how"], step.get("within") or [], as_names(step.get("order"))
+    if how == "same" and not within:
+        raise PipelineError(NEEDS_WITHIN)
+    if absent := [c for c in [*step["columns"], *within, *order] if c not in df.columns]:
         raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
-    if order and not (_is_numeric(df.schema[order]) or df.schema[order].is_temporal()):
-        raise PipelineError(f"'{order}' holds text. The order needs a column with dates or numbers.")
+    for name in order:
+        if not (_is_numeric(df.schema[name]) or df.schema[name].is_temporal()):
+            raise PipelineError(f"'{name}' holds text. The order needs a column with dates or numbers.")
     for name in step["columns"]:
         if how in ("mean", "median", "between") and not df.schema[name].is_numeric():
             raise PipelineError(f"'{name}' does not hold numbers. Use forward, backward or common for it.")
-    placed = pl.all_horizontal(pl.col(c).is_not_null() for c in [*within, order or _PLACE])
+    placed = pl.all_horizontal(pl.col(c).is_not_null() for c in [*within, *(order or [_PLACE])])
     keep_apart = [*(pl.col(c) for c in within), placed.alias("__placed")]
-    by = pl.col(order) if order else pl.col(_PLACE)
+    by = [pl.col(c) for c in order or [_PLACE]]
+    # A straight line needs one number for how far apart rows are. With several columns every step counts the same.
+    along = by[0].fill_null(strategy="zero") if len(by) == 1 else pl.struct(by).rank("dense").over(keep_apart)
 
     def filled(name: str) -> pl.Expr:
         column = pl.col(name)
         if how in ("mean", "median"):
             new = getattr(column, how)().over(keep_apart)
+        elif (
+            how == "same"
+        ):  # a fact about them all, such as a birth date; where they disagree nobody knows which is right
+            known = column.drop_nulls()
+            new = pl.when(known.n_unique().over(keep_apart) == 1).then(known.first().over(keep_apart))
         elif how == "common":  # the first of several that are as common, so the answer never varies
             new = column.drop_nulls().mode().min().over(keep_apart)
         elif how == "between":
-            new = column.cast(pl.Float64).interpolate_by(by.fill_null(strategy="zero") if order else by)
+            new = column.cast(pl.Float64).interpolate_by(along)
             new = new.over(keep_apart)
         else:
-            new = getattr(column, f"{how}_fill")().over(keep_apart, order_by=[by, pl.col(_PLACE)])
+            new = getattr(column, f"{how}_fill")().over(keep_apart, order_by=[*by, pl.col(_PLACE)])
         return pl.when(column.is_null() & placed).then(new).otherwise(column).alias(name)
 
     return df.with_row_index(_PLACE).with_columns(filled(c) for c in step["columns"]).drop(_PLACE)
@@ -3275,7 +3308,7 @@ def answer_columns(spec: dict) -> list[str]:
     """The columns that hold the real answer: the target, and for survival also the event and the groups."""
     if not is_survival(spec):
         return [spec["target"]]
-    return list(dict.fromkeys(filter(None, [spec["target"], spec["event"]["column"], spec.get("within")])))
+    return list(dict.fromkeys([spec["target"], spec["event"]["column"], *as_names(spec.get("within"))]))
 
 
 def happened(column: pl.Series, event: dict) -> np.ndarray:
@@ -3290,7 +3323,7 @@ def real_values(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) ->
         return encode_target(rows[spec["target"]], spec)
     within = np.full(rows.height, np.nan)
     if spec.get("within"):
-        names = rows[spec["within"]].cast(pl.String).fill_null("")
+        names = alike(rows, as_names(spec["within"]))
         within = np.unique(names.to_numpy(), return_inverse=True)[1].astype(np.float64)
     time = rows[spec["target"]].cast(pl.Float64).to_numpy()
     return np.column_stack([time, happened(rows[spec["event"]["column"]], spec["event"]), within])

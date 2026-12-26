@@ -202,7 +202,15 @@ def suggest_fills(store: Store, table: str) -> dict:
         else:
             row |= {"method": "own", "reason": "label", "miss": {}, "from": []}
         out.append(row)
-    return {"table": table, "rows": counted["rows"], "note": note, "columns": out}
+    # What names the patient or product that several rows are about: their blanks can have a better answer.
+    roles = store.table_entry(table)["roles"]
+    ids = [c for c in schema if c != ROW and (roles.get(c) in ("id", "group") or tables.names_rows(c))]
+    repeats = (
+        [c for c in ids if lf.select(pl.col(c).drop_nulls().is_duplicated().any()).collect().item()]
+        if out
+        else []
+    )
+    return {"table": table, "rows": counted["rows"], "note": note, "columns": out, "repeats": repeats}
 
 
 def fill_effect(store: Store, table: str, column: str, method: str) -> dict:
@@ -839,6 +847,16 @@ def preview_step(store: Store, table: str, step: dict) -> dict:
             main, most, places = name, rows, differs
     if step["op"] == "fill":
         out["still_blank"] = sum(after[c].null_count() for c in step["columns"])
+        if step.get("how") == "same":
+            keys = step["within"]
+            named = pl.all_horizontal(pl.col(k).is_not_null() for k in keys)
+            unsure = [
+                (pl.col(c).is_null() & named & (pl.col(c).drop_nulls().n_unique().over(keys) > 1))
+                .sum()
+                .alias(c)
+                for c in step["columns"]
+            ]
+            out["disagree"] = sum(before.select(unsure).row(0))
     here = after.filter(places).select(*[c for c in used if c != main][:5], pl.col(main).alias("after"))
     if main in before.columns:
         here = here.with_columns(before.filter(places)[main].alias("before"))

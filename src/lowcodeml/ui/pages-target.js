@@ -1,10 +1,10 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { busy, button, dialog, field, h, madeDates, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
+import { busy, button, chain, dialog, field, h, madeDates, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { likelyEvent } from "./pages-survival.js";
 import { splitForm } from "./pages-model.js";
 import { factsOf, QUICK } from "./pages-data.js";
-import { cleanFirst, foundWords, lookThrough } from "./pages-clean.js";
+import { cleanFirst, formulaName, foundWords, lookThrough } from "./pages-clean.js";
 
 const PURPOSE = { classification: "an outcome or a category", regression: "a number", forecasting: "the next days, weeks or months", survival: "how long until something happens" };
 /** Uses that are not inputs, because the column has another job. */
@@ -257,14 +257,17 @@ export function targetDialog(app, name, at = "target") {
     const all = [...Object.keys(info.types), ...info.derived].filter((c) => c !== goal), made = madeDates(info), dated = [...made, ...all.filter((c) => info.types[c]?.startsWith("date"))];
     const usual = made.length ? made : dated; // a date that somebody made was made for this
     const time = select([["", "Choose a column"], ...dated, ...all.filter((c) => !dated.includes(c))], by.time ?? (usual.length === 1 ? usual[0] : ""), () => show());
-    const series = select([["", "The table is one series"], ...all], by.group ?? "");
+    const series = chain("Column that names the series", all, by.group ? [by.group] : [], { none: "The table is one series", then: "Together with", hint: "Such as the shop, when every shop gets its own forecast. Choose the product as well when every product of a shop gets one." });
+    /** Several columns name a series together through a new column, which a model also makes in new rows. */
+    const named = () => series.chosen.join(", "), together = () => series.chosen.length > 1 && !all.includes(named());
     const change = () => ({
       ...(time.value && time.value !== by.time ? { [time.value]: "time" } : {}),
-      ...(series.value !== (by.group ?? "") ? { [series.value || by.group]: series.value ? "group" : null } : {}),
+      ...(named() !== (by.group ?? "") ? { [named() || by.group]: named() ? "group" : null } : {}),
     });
     const store = async () => {
       if (!time.value) return;
-      if (time.value === series.value) throw new Error("The date and the series cannot be the same column.");
+      if (series.chosen.includes(time.value)) throw new Error("The date and the series cannot be the same column.");
+      if (together()) await save("steps", { steps: [...info.steps, { op: "derive", name: named(), formula: `concat(${series.chosen.map((c) => formulaName(app, c)).join(', " / ", ')})` }] });
       await roles(change());
     };
     keep = store;
@@ -274,7 +277,7 @@ export function targetDialog(app, name, at = "target") {
       go("rows");
     });
     const show = () => (next.disabled = !time.value);
-    body.replaceChildren(h("p", null, "A forecast of ", h("b", null, goal), " learns from its own past and the calendar."), field("Column with the date", time), field("Column that names the series", series, "Such as the shop, when every shop gets its own forecast."), node(), outdates());
+    body.replaceChildren(h("p", null, "A forecast of ", h("b", null, goal), " learns from its own past and the calendar."), field("Column with the date", time), series.node, node(), outdates());
     show();
   }
 

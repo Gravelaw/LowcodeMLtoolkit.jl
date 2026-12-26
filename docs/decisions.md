@@ -220,6 +220,12 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 214 | With 3 to 20 outcomes, a column that tells one of them from all others in more than 98% of cases is questioned | `koi_pdisposition` in the Kepler table names the false positives almost by itself, and nothing was said | Only looking at all outcomes together | Tried on real data, 2026-12-26 |
 | 215 | Setting test rows aside warns about repeated ids and about several rows of one thing. The rows are not regrouped by themselves | In YouTube data, R² for views was 0.32 with the same video on both sides and 0.09 without | Choosing the split for the user | Tried on real data, 2026-12-26 |
 | 216 | A column that counts the rows is no input unless chosen. Its values and its name must both say so | `rowid` was the third most important input for Kepler, because the file is sorted | Leaving out every column that counts from 1, such as a day | Tried on real data, 2026-12-26 |
+| 250 | Where a step or a test keeps rows apart or puts them in order, one column or several can be named. Several are read together, and the next one in an order only decides between rows that are the same in those before it | Patients can be numbered from 1 in every site, and visits from 1 in every year. One name stays valid as before, so older projects do not change |
+| 251 | With several columns in the order, a straight line counts every row as one step | Years and visits have no common unit, so there is no distance to measure |
+| 252 | Several columns that name a series of a forecast become one column through a table step | The step is repeated on new rows, and everything after it works with one name. Keeping rows together in a split stays with one column: that already keeps the patient whole |
+| 253 | `same` fills a fact from any row of the same patient or product, and leaves the blank where its rows disagree. A forecast does not offer it | Two different birth years mean that one is wrong, and nobody knows which. In a forecast the value could come from a later row |
+| 254 | Filling by statistics says so when several rows are about the same patient or product | The average of all patients is a poor answer when the same patient has a known value in another row |
+| 255 | `total`, `average`, `min` and `max` over columns leave blanks out, and give a blank when nothing is known | A sum of 0 would say that something was measured |
 
 ## Dropped from the old project
 

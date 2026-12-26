@@ -1,5 +1,5 @@
 // Time until something happens: the two questions on Explore, and what a survival model says and is worth on Model.
-import { field, fold, form, h, input, num, pct, pText, range, section, select, table } from "./core.js";
+import { chain, field, fold, form, h, input, num, pct, pText, range, section, select, table } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, intervals, legendOf, lines, padded, steps } from "./charts.js";
 
@@ -42,17 +42,17 @@ const whereField = () => {
   const box = input("", { class: "mono", placeholder: 'country == "NO" and age > 18' });
   return [() => box.value.trim() || null, field("Only rows where", box)];
 };
-const inside = (columns) => select([["", "All rows together"], ...columns.labels.map((c) => [c, `Only rows with the same ${c}`])], "");
+const inside = (options, start, hint) => chain("Compare", options, start, { none: "All rows together", words: (c) => `Only rows with the same ${c}`, then: "And the same", hint });
 
 /** How long until it happens? Curves, by group if asked. `answer` is the shared layout of Explore. */
 export function curvesForm(context, answer) {
-  const { app, columns } = context, asked = timeFields(context), group = select([["", "All rows together"], ...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], ""), within = inside(columns), at = input("", { type: "number", min: 0, step: "any", placeholder: "Halfway" });
-  const [where, whereBox] = whereField(), withinField = field("Compare", within, "When groups are mixed differently over places or studies, compare inside each one.");
-  const show = () => (withinField.hidden = !group.value);
+  const { app, columns } = context, asked = timeFields(context), group = select([["", "All rows together"], ...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], ""), within = inside(columns.labels, [], "When groups are mixed differently over places or studies, compare inside each one."), at = input("", { type: "number", min: 0, step: "any", placeholder: "Halfway" });
+  const [where, whereBox] = whereField();
+  const show = () => (within.node.hidden = !group.value);
   group.addEventListener("change", show);
   show();
   return form("Show curves", async () => {
-    const r = await app.act("survival_curves", { ...asked.read(), group: group.value || null, within: (group.value && within.value) || null, at: at.value ? Number(at.value) : null, where: where() });
+    const r = await app.act("survival_curves", { ...asked.read(), group: group.value || null, within: group.value && within.chosen.length ? within.chosen : null, at: at.value ? Number(at.value) : null, where: where() });
     const unit = asked.time.value, moment = r.curves.find((c) => c.at)?.at.time, title = `How long until ${asked.event.value} is ${r.happened}`;
     const list = toned(r.curves.map((c) => ({ name: c.group ?? "All rows", until: c.until, points: [{ x: 0, y: 1, low: 1, high: 1 }, ...c.times.map((x, i) => ({ x, y: c.share[i], low: c.low[i], high: c.high[i] }))] })));
     // Ranges of many lines would cover each other.
@@ -65,22 +65,22 @@ export function curvesForm(context, answer) {
       note: `Each line starts at 100% and drops when it happens. Rows that were only watched for a while count until then.${list.length <= 3 ? " The shade is the 95% range." : ""}` }], data,
     section("Rows still watched", null, watched, h("small", null, `From left to right: after so many ${unit}. Where few rows are left, a curve says little.`)),
     section("In numbers", null, table(data.columns, data.rows, { label: "In numbers" })));
-  }, asked.nodes, field("Compare groups of", group), withinField, fold("Options", field("Read the curve at", at, `In the unit of the time column.`), whereBox));
+  }, asked.nodes, field("Compare groups of", group), within.node, fold("Options", field("Read the curve at", at, `In the unit of the time column.`), whereBox));
 }
 
 /** What makes it happen sooner, all else equal? Hazard ratios from a Cox model. */
 export function soonerForm(context, answer) {
-  const { app, columns } = context, asked = timeFields(context), factors = columnPicker("Factors", columns.all, []), within = inside(columns), [where, whereBox] = whereField();
+  const { app, columns } = context, asked = timeFields(context), factors = columnPicker("Factors", columns.all, []), within = inside(columns.labels, [], "Each group then has a curve of its own."), [where, whereBox] = whereField();
   const without = () => factors.leaveOut(asked.time.value, asked.event.value);
   for (const box of [asked.time, asked.event]) box.addEventListener("change", without);
   without();
   return form("Estimate", async () => {
-    const r = await app.act("survival_factors", { ...asked.read(), factors: factors.chosen, within: within.value || null, where: where() });
+    const r = await app.act("survival_factors", { ...asked.read(), factors: factors.chosen, within: within.chosen.length ? within.chosen : null, where: where() });
     const title = "How much more often it happens";
     const data = { columns: [{ key: "term", label: "Factor", head: true }, { key: "ratio", label: "Hazard ratio (95% range)" }, { key: "p", num: true, render: (t) => pText(t.p) }, { key: "estimate", label: "logarithm", num: true }, { key: "se", label: "std. error", num: true }], rows: r.terms.map((t) => ({ ...t, ratio: `${ratio(t.hazard_ratio)} (${t.hazard_interval.map(ratio).join(" to ")})` })) };
     answer(context, r, [{ title, tableFirst: true, data, svg: intervals(title, r.terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${ratio(t.hazard_ratio)} times as often\n${t.hazard_interval.map(ratio).join(" to ")}\np ${pText(t.p)}` })), { label: "Logarithm of the hazard ratio: right of 0 it happens sooner" }),
       note: "A hazard ratio of 2 means twice as often at any moment, 0.5 half as often. For a number column it is about one unit more." }]);
-  }, asked.nodes, factors, fold("Options", field("Compare", within, "Each group then has a curve of its own."), whereBox));
+  }, asked.nodes, factors, fold("Options", within.node, whereBox));
 }
 
 // ---- Model page
@@ -92,7 +92,7 @@ export const eventWords = (event) => `${event.column} is ${WORDS[event.value] ??
 export function survivalWords(run) {
   const { spec, curves, summary } = run, both = (m) => pct(m, 0), at = num(curves.at), first = curves.groups[0], last = curves.groups.at(-1);
   if (run.model === "baseline") return `Every row gets the same curve: by ${at}, it has happened for ${pct(1 - shareAt(curves.everyone, curves.at), 0)}.`;
-  const order = `Of two rows, the model names the one where it happens first in ${both(summary[run.metric === "concordance_within" ? run.metric : "concordance"].mean)} of the cases${run.metric === "concordance_within" ? `, comparing only rows with the same ${spec.within}` : ""}. Guessing gets 50%.`;
+  const order = `Of two rows, the model names the one where it happens first in ${both(summary[run.metric === "concordance_within" ? run.metric : "concordance"].mean)} of the cases${run.metric === "concordance_within" ? `, comparing only rows with the same ${[spec.within].flat().join(" and ")}` : ""}. Guessing gets 50%.`;
   return `${order} By ${at}, it had happened for ${pct(1 - shareAt(last, curves.at), 0)} of the rows it calls most at risk, and for ${pct(1 - shareAt(first, curves.at), 0)} of those least at risk.`;
 }
 const shareAt = (c, at) => c.share[c.times.findLastIndex((t) => t <= at)];
@@ -147,7 +147,7 @@ export function rowCurve(run, r, name, keep) {
 export function survivalChoices(app, now, info, spec) {
   const at = input(spec ? spec.times[0] : "", { type: "number", min: 0, step: "any", placeholder: "Halfway" });
   const groups = Object.keys(info.types).filter((c) => c !== now.target && c !== now.event.column && ["category", "boolean", "integer"].includes(info.types[c]) && info.roles[c] !== "id");
-  const within = select([["", "All rows together"], ...groups.map((c) => [c, `Only rows with the same ${c}`])], spec?.within ?? "");
-  return { at, within, read: () => ({ at: at.value.trim() ? Number(at.value) : null, within: within.value || null }),
-    nodes: [field(`Give chances for this time (${now.target})`, at, "The model gives a risk, a curve, and the chance that it has happened by this time."), field("Compare", within, "Which rows the concordance puts in order. Choose a column when each study or place is judged on its own.")] };
+  const within = inside(groups, [spec?.within ?? []].flat(), "Which rows the concordance puts in order. Choose a column when each study or place is judged on its own.");
+  return { at, within, read: () => ({ at: at.value.trim() ? Number(at.value) : null, within: within.chosen.length ? within.chosen : null }),
+    nodes: [field(`Give chances for this time (${now.target})`, at, "The model gives a risk, a curve, and the chance that it has happened by this time."), within.node] };
 }

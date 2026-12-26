@@ -6,6 +6,7 @@ import pytest
 import lowcodeml as lc
 from lowcodeml.forecasting import history_plan
 from lowcodeml.portable import PipelineError, apply_steps
+from lowcodeml.report import step_words
 from lowcodeml.training import scoring_plan
 
 VISITS = pl.DataFrame(
@@ -186,3 +187,145 @@ def test_the_columns_that_hold_a_value(tmp_path):
     (born,) = p.find_values("t", ["1900-01-01"])["columns"]
     assert born["column"] == "born" and born["apart"] and born["low"].startswith("1990-01-01")
     assert p.find_values("t", ["12345"])["columns"] == []
+
+
+ROUNDS = pl.DataFrame(
+    {
+        "site": ["n", "n", "s", "n", "n", "s", "n"],
+        "who": [1, 1, 1, 1, 1, 1, None],
+        "year": [2, 1, 1, 1, 2, 1, 1],
+        "visit": [1, 2, 2, 1, 2, 1, 3],
+        "weight": [None, None, None, 60, 90, 50, None],
+        "pulse": [None, 72, 80, None, 75, None, None],
+    }
+)
+
+
+def test_several_columns_say_whose_rows_they_are_and_which_comes_first():
+    """Person 1 of the north is not person 1 of the south, and visit 1 of year 2 comes after visit 2 of year 1."""
+    by = {"within": ["site", "who"], "order": ["year", "visit"]}
+    done, _ = apply_steps(ROUNDS, [{"op": "fill", "columns": ["weight", "pulse"], "how": "forward", **by}])
+    assert done["weight"].to_list() == [60, 60, 50, 60, 90, 50, None]
+    assert done["pulse"].to_list() == [72, 72, 80, None, 75, None, None]
+    # Years and visits have no common unit, so every row in between is one step of the line.
+    assert fill(ROUNDS, how="between", **by) == [80, 70, None, 60, 90, 50, None]
+    assert fill(ROUNDS, how="forward", **by | {"order": ["visit", "year"]}) == [60, 60, 50, 60, 90, 50, None]
+    assert fill(ROUNDS, how="backward", **by) == [90, 90, None, 60, 90, 50, None]
+    one = fill(VISITS, how="between", within=["who"], order=["day"])
+    assert one == fill(VISITS, how="between", **BY_VISIT)
+    with pytest.raises(PipelineError, match="'site' holds text"):
+        fill(ROUNDS, how="forward", order=["year", "site"])
+
+
+def test_a_fact_is_taken_from_any_row_of_the_same_one(study):
+    """A blank stays when nobody knows, or when two rows disagree. Nothing comes from somebody else."""
+    df = pl.DataFrame(
+        {
+            "who": [1, 1, 2, 2, 2, 3, None, 4, 4],
+            "sex": [None, "f", "m", None, "f", None, None, "m", None],
+            "born": [1950, None, None, 1960, 1960, None, None, None, None],
+        }
+    )
+    assert fill(df, columns=["sex"], how="same", within=["who"]) == [
+        "f",
+        "f",
+        "m",
+        None,
+        "f",
+        None,
+        None,
+        "m",
+        "m",
+    ]
+    assert fill(df, columns=["born"], how="same", within=["who"]) == [
+        1950,
+        1950,
+        1960,
+        1960,
+        1960,
+        *[None] * 4,
+    ]
+    with pytest.raises(PipelineError, match="Say in `within`"):
+        fill(df, columns=["sex"], how="same")
+    step = {"op": "fill", "columns": ["arm"], "how": "same", "within": ["who"]}
+    seen = study.preview_step("visits", step)
+    assert seen["changed"] == [{"column": "arm", "rows": 1}]  # b was always in the left arm, a in both
+    assert seen["still_blank"] == 3 and seen["disagree"] == 2
+    assert step_words(step) == "fill blanks in arm with the one known value of the same who"
+    with pytest.raises(PipelineError, match="Say in `within`"):
+        study.steps("visits", [step | {"within": []}])
+
+
+def test_filling_by_statistics_knows_which_rows_belong_together(tmp_path):
+    VISITS.rename({"who": "patient_id"}).write_csv(tmp_path / "visits.csv")
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(tmp_path / "visits.csv")
+    assert p.suggest_fills("visits")["repeats"] == ["patient_id"]
+
+
+def test_a_step_with_several_columns_is_checked_and_told(study):
+    step = {"op": "fill", "columns": ["weight"], "how": "forward", "within": ["who"], "order": ["day", "arm"]}
+    assert "of the same who, by day, then arm" in step_words(step)
+    with pytest.raises(PipelineError, match="order must be a column name or a list"):
+        study.steps("visits", [step | {"order": {"day": 1}}])
+    with pytest.raises(PipelineError, match="weight cannot be filled by itself"):
+        study.steps("visits", [step | {"order": ["day", "weight"]}])
+
+
+def test_one_calculation_over_many_columns_of_a_row():
+    df = pl.DataFrame({"a": [1, None, None], "b b": [2.5, 4, None], "c": ["x", None, None]})
+    steps = [
+        {"op": "derive", "name": name, "formula": f"{name}(a, [b b])"}
+        for name in ("total", "average", "filled")
+    ]
+    done = apply_steps(df, [*steps, {"op": "derive", "name": "any", "formula": "filled(a, c)"}])[0]
+    assert done["total"].to_list() == [3.5, 4, None]  # not 0: nothing was measured
+    assert done["average"].to_list() == [1.75, 4, None]
+    assert done["filled"].to_list() == [2, 1, 0] and done["any"].to_list() == [2, 0, 0]
+
+
+@pytest.mark.parametrize("model", ["xgboost", "neural_network", "custom_network"])
+def test_everything_after_the_fills_works_with_every_kind_of_model(tmp_path, request, model):
+    """Trees and networks get the same filled table, and every step after training takes either."""
+    if model == "custom_network":
+        request.getfixturevalue("torch")
+    elif model == "xgboost":
+        pytest.importorskip("xgboost")
+    rows = range(400)
+    pl.DataFrame(
+        {
+            "site": ["n" if i % 2 else "s" for i in rows],
+            "who": [i // 8 for i in rows],
+            "year": [1 + i // 4 % 2 for i in rows],
+            "visit": [i // 2 % 2 for i in rows],
+            "weight": [None if i // 2 % 4 in (1, 2) else 50.0 + i // 8 % 7 + 3 * (i % 2) for i in rows],
+            "pulse": [None if i % 5 == 0 else 60.0 + i % 11 for i in rows],
+            "y": ["yes" if i // 8 % 7 + 3 * (i % 2) > 4 else "no" for i in rows],
+        }
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target", who="ignore", year="ignore", visit="ignore")
+    by = {"within": ["site", "who"], "order": ["year", "visit"]}
+    p.steps(
+        "t",
+        [
+            {"op": "fill", "columns": ["weight", "pulse"], "how": "forward", **by},
+            {"op": "derive", "name": "both", "formula": "average(weight, pulse)"},
+        ],
+    )
+    p.split("t", folds=3)
+    params = {}
+    if model == "custom_network":
+        p.save_network("first", p.network("simple"))
+        params = {"network": "first", "max_epochs": 25}
+    run = p.train(model, params=params)
+    assert run["summary"]["roc_auc"]["mean"] > 0.75
+    assert {f["feature"] for f in p.importance(run)["features"]} >= {"weight", "both"}
+    assert p.explain_row(run, row=13)["contributions"]
+    assert p.explain_rows(run, rows=20) and p.partial_dependence(run, "weight") and p.slices(run, "site")
+    assert p.predict(run, "t", tmp_path / "out.csv")["rows"] == 400
+    p.register(run, "winner")
+    assert p.final_evaluation(run, by="me")
+    assert p.drift("winner@1", "t")
+    assert p.compare(run, p.train("logistic"))
