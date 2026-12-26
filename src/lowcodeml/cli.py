@@ -152,7 +152,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def file_options(p: argparse.ArgumentParser) -> None:
         group = p.add_argument_group("how to read the file")
-        group.add_argument("--sheet", help="Excel sheet (default: the first)")
+        group.add_argument(
+            "--sheet", help="Excel sheet (default: the first), table of a database or file in a zip"
+        )
         group.add_argument(
             "--header-row", type=int, help="row with the column names; 0 when the file has none"
         )
@@ -164,8 +166,23 @@ def build_parser() -> argparse.ArgumentParser:
         group.add_argument(
             "--long-lines", choices=["leave_out"], help="lines of a CSV file with too many values"
         )
-        group.add_argument("--separator")
-        group.add_argument("--encoding")
+        group.add_argument(
+            "--name-rows",
+            type=int,
+            choices=[1, 2],
+            help="2 when the names stand in two rows, such as 2023 over Q1",
+        )
+        group.add_argument("--skip-below", type=int, metavar="ROWS", help="rows below the names without data")
+        group.add_argument("--separator", help="the sign between values")
+        group.add_argument("--encoding", help="how letters are written, such as utf-8, cp1252 or cp1251")
+        group.add_argument("--quote", choices=['"', "'", "none"], help="the sign around values")
+        group.add_argument(
+            "--escape",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="a backslash before a quote belongs to the value",
+        )
+        group.add_argument("--comment", metavar="SIGN", help="leave out lines that begin with this sign")
         group.add_argument("--sql", help="query to read from a SQLite or DuckDB file")
 
     p = command("ui", "Open the workbench in your browser", project=False)
@@ -187,10 +204,43 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
     p.add_argument("files", nargs="+", metavar="file")
+    p.add_argument("--look", action="store_true", help="only show what would be read, and what is in doubt")
+    p.add_argument(
+        "--type",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="COLUMN=TYPE",
+        help="type of a column by its name in the file, or leave_out (may be given again)",
+    )
     p.add_argument("--name", help="name of the table, for one file (default: the name of the file)")
     p.add_argument("--like", help="reuse types, roles and steps of this table, and compare the file with it")
     fit_options(p)
     file_options(p)
+    group = p.add_argument_group("several sheets, tables or files")
+    group.add_argument("--all-sheets", action="store_true", help="take all sheets, tables or files in a zip")
+    group.add_argument(
+        "--part",
+        action="append",
+        metavar="NAME",
+        help="take this sheet, table or file in a zip (may be given again)",
+    )
+    group.add_argument("--as-one", action="store_true", help="one table from all of them, or from a folder")
+    group.add_argument("--match", metavar="PATTERN", help="with a folder: only files such as '*.csv'")
+    group.add_argument(
+        "--source-column", metavar="NAME", help="column that names the part (default: from_file)"
+    )
+    group.add_argument(
+        "--differ", choices=["keep", "refuse"], help="put parts with other columns together all the same"
+    )
+    group.add_argument(
+        "--same",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="THERE=HERE",
+        help="a column that some parts call otherwise (may be given again)",
+    )
 
     p = command("query", "Run SQL over the tables of the project")
     p.add_argument("sql", help="a SELECT, or - to read it from standard input")
@@ -954,7 +1004,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _file_options(args: argparse.Namespace) -> dict:
     """Only what was set, so that defaults stay in one place."""
-    names = ("sheet", "header_row", "separator", "encoding", "sql", "short_lines", "long_lines")
+    from .reading import SETTINGS as names
+
     return {k: v for k in names if (v := getattr(args, k)) is not None}
 
 
@@ -1725,7 +1776,27 @@ def _stop_signals() -> Iterator[threading.Event]:
 
 def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     """One table per file. A file that cannot be read stops the rest, and the message says how far it came."""
-    options = {"like": args.like, **_fits(args), **_file_options(args)}
+    options = {**_file_options(args)}
+    if args.type:
+        options["types"] = dict(args.type)
+    if args.look:
+        seen = [project.look(file, **options) for file in args.files]
+        return seen[0] if len(seen) == 1 else seen
+    options |= {"like": args.like, **_fits(args)}
+    if args.as_one:
+        more = {"source_column": args.source_column, "differ": args.differ, "same": dict(args.same)}
+        files = args.files if len(args.files) > 1 else args.files[0]
+        return project.add(
+            files, args.name, parts=args.part, as_one=True, files=args.match, **more, **options
+        )
+    if args.match or args.source_column or args.differ or args.same:
+        raise PipelineError("--match, --source-column, --differ and --same go with --as-one.", "usage")
+    if args.all_sheets or args.part:
+        if len(args.files) > 1:
+            raise PipelineError(
+                "--all-sheets and --part are for one file. Or put all together with --as-one.", "usage"
+            )
+        return project.add(args.files[0], args.name, parts=args.part or True, **options)
     if len(args.files) == 1:
         return project.add(args.files[0], args.name, **options)
     if args.name:
@@ -1846,6 +1917,8 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "rows_in_file" in result:
+        return show_look(result)
     if "imported" in result and "types" in result:
         return show_line(result)
     if "by_hand" in result and "names" in result:
@@ -2528,6 +2601,30 @@ def show_names(result: dict) -> str:
     if result["models"]:
         lines.append(f"keeps the old names, and still reads this table: {', '.join(result['models'])}")
     return "\n".join(lines)
+
+
+def show_look(seen: dict) -> str:
+    rows = "an unknown number of" if seen["rows_in_file"] is None else f"{seen['rows_in_file']:,}"
+    lines = [
+        f"{seen['file']}: {'' if seen['exact'] else 'about '}{rows} rows, {len(seen['columns'])} columns. Not added."
+    ]
+    if seen["parts"]:
+        sizes = [
+            f"{p['name']} ({p['rows']:,} rows)" if p["rows"] is not None else p["name"]
+            for p in seen["parts"][:20]
+        ]
+        lines.append(f"holds {len(seen['parts'])}: {', '.join(sizes)}. Shown is {seen['parts'][0]['name']}.")
+    lines += [f"question: {q['text']}" for q in seen["questions"]]
+    width = max(len(c["name"]) for c in seen["columns"])
+    for column in seen["columns"]:
+        values = [r[column["name"]] for r in seen["rows"][:3]]
+        shown = [str(v["raw"]) if isinstance(v, dict) else "blank" if v is None else str(v) for v in values]
+        lines.append(f"  {column['name']:{width}}  {column['type']:12}  {' | '.join(v[:30] for v in shown)}")
+    lines += [
+        f"does not fit: {c}, {f['count']:,} of {f['of']:,} values, such as {f['examples'][0]['value']}"
+        for c, f in seen["misfits"].items()
+    ]
+    return "\n".join([*lines, *(f"note: {n}" for n in seen["notes"])])
 
 
 def show_line(item: Any) -> str:

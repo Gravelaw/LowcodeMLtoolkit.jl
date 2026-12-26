@@ -33,6 +33,8 @@ from . import (
     __version__,
     data,
     formulas,
+    look,
+    parts,
     patterns,
     registry,
     report,
@@ -71,7 +73,7 @@ from .project import (
 from .serve import STOP_SECONDS
 
 UI = Path(__file__).parent / "ui"
-DATA_FILES = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
+DATA_FILES = parts.data_files() | parts.PACKED
 NO_DATA = {
     "node_modules",
     "__pycache__",
@@ -93,7 +95,7 @@ STATUS = {
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
-NOT_FROM_BROWSER = {"import": {"path"}, "export": {"out", "contract"}}
+NOT_FROM_BROWSER = {"import": {"path"}, "look": {"path", "folder"}, "export": {"out", "contract"}}
 
 
 def problem(error: PipelineError) -> JSONResponse:
@@ -448,6 +450,24 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise
         return {"upload": key, "name": name, "bytes": size}
 
+    @app.delete("/api/projects/{project}/uploads/{key}")
+    def forget_upload(project: str, key: str) -> dict:
+        """The file is not wanted after all, or every part of it is in the project."""
+        folder = workspace.store(project).path / ".tmp" / f"upload-{key}"
+        if key.isalnum():
+            shutil.rmtree(folder, ignore_errors=True)
+        return {"forgotten": key}
+
+    @app.post("/api/projects/{project}/look")
+    def look_at(project: str, params: dict = Body()) -> dict:
+        """A file before it is added. One that takes long is read by a job, and the answer says which."""
+        store = workspace.store(project)
+        params = {k: v for k, v in params.items() if k not in NOT_FROM_BROWSER["look"]}
+        found = _import_source(workspace, store, params)
+        if look.takes_long(Path(found["path"])):
+            return {"job": runner.submit(store, "look", found, f"Look into {Path(found['path']).name}")}
+        return run_action(store, "look", found)
+
     @app.post("/api/projects/{project}/jobs", status_code=202)
     def start(
         project: str, kind: str = Body(), params: dict = Body(default={}), title: str | None = Body(None)
@@ -460,8 +480,10 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
         if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
             raise PipelineError("Choose a table of this project.")
-        if kind == "import":
+        if kind in ("import", "look"):
             params = _import_source(workspace, store, dict(params))
+        if kind == "import_together":
+            params = _import_sources(workspace, store, dict(params))
         return runner.submit(store, kind, params, title)
 
     @app.get("/api/projects/{project}/jobs")
@@ -616,6 +638,29 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     if any(c in file for c in "*?[") or not path.is_file():
         raise PipelineError("Choose one file.", "not_found")
     return {**params, "path": str(path)}
+
+
+def _import_sources(workspace: Workspace, store: Store, params: dict) -> dict:
+    """Several files, or all those in an approved folder that have a name like `files`."""
+    wanted, folder = params.pop("sources", None), params.pop("folder", None)
+    if folder is not None:
+        root = folder.get("root", "")
+        place = workspace.resolve(root, folder.get("path", ""))
+        home = next((p for p in (place, *place.parents) if (p / "project.toml").is_file()), None)
+        if home and place not in (home, home / "exports"):
+            raise PipelineError(
+                "Files inside a project cannot be imported, except from exports.", "forbidden"
+            )
+        found = parts.files_in(place, params.pop("files", None), workspace.roots[root])
+        return {**params, "sources": [{"path": str(p)} for p in found], "source": place.name}
+    if not isinstance(wanted, list) or not wanted:
+        raise PipelineError("Choose at least one file.")
+    sources = []
+    for one in wanted[: parts.MOST_FILES]:
+        found = _import_source(workspace, store, {k: one[k] for k in ("upload", "root", "file") if k in one})
+        sources.append({"path": found["path"], **({"sheet": one["sheet"]} if one.get("sheet") else {})})
+    names = list(dict.fromkeys(Path(s["path"]).name for s in sources))
+    return {**params, "sources": sources, "source": names[0] if len(names) == 1 else f"{len(names)} files"}
 
 
 def _tidy(project: Path) -> None:

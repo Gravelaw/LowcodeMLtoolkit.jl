@@ -444,8 +444,32 @@ def _test_row_notes(store: Store, names: list[str]) -> list[str]:
 # ---- DuckDB files
 
 
-def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[str]]:
-    """Read one query, or the only table, from a DuckDB file. The file is opened for reading only."""
+def _inside(connection: duckdb.DuckDBPyConnection) -> list[tuple[str, tuple[str, str], int | None, int]]:
+    """The tables and views of a DuckDB file: name, place, rows if known, and number of columns."""
+    found = connection.execute(
+        "SELECT schema_name, table_name, estimated_size, column_count FROM duckdb_tables() WHERE NOT internal "
+        "UNION ALL SELECT schema_name, view_name, NULL, column_count FROM duckdb_views() WHERE NOT internal "
+        "ORDER BY 1, 2"
+    ).fetchall()
+    return [(t if s == "main" else f"{s}.{t}", (s, t), rows, columns) for s, t, rows, columns in found]
+
+
+def tables_inside(source: Path, work: Path) -> list[dict]:
+    """What a DuckDB file holds, without reading any rows."""
+    try:
+        with _connect(work, [], source) as connection:
+            _lock(connection)
+            return [{"name": n, "rows": rows, "columns": c} for n, _, rows, c in _inside(connection)]
+    except duckdb.Error as error:
+        raise explained(error, "") from error
+
+
+def copy_duckdb(
+    source: Path, work: Path, sql: str | None, table: str | None = None, limit: int | None = None
+) -> tuple[Path, list[str]]:
+    """Read one query or table from a DuckDB file, which is opened for reading only. Without either, its only table."""
+    from .parts import several
+
     if sql:
         _check(sql)
     notes: list[str] = []
@@ -453,17 +477,18 @@ def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[s
         with _connect(work, [], source) as connection:
             _lock(connection)
             if not sql:
-                found = connection.execute(
-                    "SELECT schema_name, table_name FROM duckdb_tables() WHERE NOT internal UNION ALL "
-                    "SELECT schema_name, view_name FROM duckdb_views() WHERE NOT internal ORDER BY ALL"
-                ).fetchall()
-                names = [t if s == "main" else f"{s}.{t}" for s, t in found]
-                if len(found) != 1:
+                found = _inside(connection)
+                places = {name: place for name, place, _, _ in found}
+                if not found:
+                    raise PipelineError("The database holds no tables.", "empty")
+                if table is None and len(found) > 1:
+                    raise several([{"name": n, "rows": r, "columns": c} for n, _, r, c in found], "tables")
+                if table is not None and table not in places:
                     raise PipelineError(
-                        f"Choose what to read with an SQL query. Tables: {', '.join(names) or 'none'}."
+                        f"No table named '{table}'. Tables: {', '.join(places)}.", "not_found"
                     )
-                sql = f"SELECT * FROM {'.'.join(map(quoted, found[0]))}"
-            return write(connection, sql, work / "source.parquet", None, notes), notes
+                sql = f"SELECT * FROM {'.'.join(map(quoted, places[table or found[0][0]]))}"
+            return write(connection, sql, work / "source.parquet", limit, notes), notes
     except duckdb.Error as error:
         raise explained(error, sql or "") from error
 

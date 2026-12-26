@@ -39,6 +39,26 @@ def plain(value: str) -> str:
     return " ".join(re.sub("\0(\\d+)\0", lambda m: chr(int(m[1])), text).split())
 
 
+def same_column(one: str, two: str) -> bool:
+    """Whether two names of columns may mean the same: Qty and Quantity, unit_price and "Unit price", Amont and Amount.
+    A question, never an answer."""
+    a, b = (plain(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name.replace("_", " "))) for name in (one, two))
+    if not a or not b or _fixed(a) != _fixed(b):
+        return False
+    if sorted(a.split()) == sorted(b.split()) or a.replace(" ", "") == b.replace(" ", ""):
+        return True
+    short, long = sorted((a.replace(" ", ""), b.replace(" ", "")), key=len)
+    if len(short) >= 5 and changes_between(short, long) <= (2 if len(short) >= 9 else 1):
+        return True
+    letters = iter(long)
+    return len(short) >= 3 and short[0] == long[0] and all(c in letters for c in short)
+
+
+def changes_between(one: str, two: str) -> int:
+    with duckdb.connect(":memory:") as connection:
+        return connection.execute("SELECT damerau_levenshtein(?, ?)", [one, two]).fetchone()[0]
+
+
 def _fixed(text: str) -> str:
     """What has to be equal: numbers in their order, and single letters. "visit 1" is never "visit 2"."""
     return " ".join(re.findall(r"[-+]?\d+(?:[.,/:]\d+)*|(?<!\w)[^\W\d_](?!\w)", text))

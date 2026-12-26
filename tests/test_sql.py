@@ -224,7 +224,7 @@ def test_duckdb_files(tmp_path, name):
     with duckdb.connect(str(tmp_path / name)) as db:
         db.execute("CREATE SCHEMA s; CREATE TABLE s.b AS SELECT 1 AS y")
         db.execute(f"CREATE VIEW leak AS SELECT * FROM read_text('{(tmp_path / name).as_posix()}')")
-    with pytest.raises(PipelineError, match=r"Tables: a, leak, s\.b"):
+    with pytest.raises(PipelineError, match=r"3 tables: a, leak, s\.b"):
         p.add(tmp_path / name, "t")
     p.add(tmp_path / name, "t", sql="SELECT x * 10 AS y FROM a WHERE x > 0")
     assert p.frame("t")["y"].to_list() == [10, 20]

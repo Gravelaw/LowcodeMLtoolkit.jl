@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import inspect
 import json
 import shutil
@@ -32,12 +31,14 @@ from . import (
     forecasting,
     formulas,
     insight,
+    look,
     networks,
     notes,
     origin,
     outcomes,
     overview,
     own_code,
+    parts,
     patterns,
     queries,
     rare,
@@ -68,14 +69,67 @@ from .scoring import Scorer
 Progress = Callable[[str, float | None], None]
 
 
-@functools.wraps(data.import_table)
-def import_table(store: Store, path: str | Path, *args: Any, **options: Any) -> dict:
-    """Import a file. An upload from the browser is removed once its rows are in the project."""
-    result = data.import_table(store, path, *args, **options)
-    folder = Path(path).parent
+def import_table(
+    store: Store, path: str | Path, name: str | None = None, keep: bool = False, **options: Any
+) -> dict:
+    """Import a file, see `data.import_table`. An upload from the browser is removed once its rows are in the project,
+    unless there is more to `keep` it for, such as other sheets."""
+    result = data.import_table(store, path, name, **options)
+    if not keep:
+        drop_upload(store, Path(path))
+    return result
+
+
+_known = inspect.signature(data.import_table)  # so that `run_action` can refuse a setting that does not exist
+import_table.__signature__ = _known.replace(  # type: ignore[attr-defined]
+    parameters=[
+        *_known.parameters.values(),
+        inspect.Parameter("keep", inspect.Parameter.KEYWORD_ONLY, default=False),
+    ]
+)
+
+
+def drop_upload(store: Store, path: Path) -> None:
+    folder = path.parent
     if folder.parent == store.path / ".tmp" and folder.name.startswith("upload-"):
         shutil.rmtree(folder, ignore_errors=True)
-    return result
+
+
+def look_at_file(store: Store, path: str, progress: Progress | None = None, **options: Any) -> dict:
+    """What a file holds, before it is added. Nothing is saved."""
+    (store.path / ".tmp").mkdir(exist_ok=True)
+    return look.look(path, folder=store.path / ".tmp", progress=progress or training.silent, **options)
+
+
+def import_together(
+    store: Store,
+    sources: list[dict],
+    name: str,
+    source: str,
+    progress: Progress | None = None,
+    **options: Any,
+) -> dict:
+    """Several files, or several sheets or tables of files, as one table. Each source has a `path`, and `sheet` for one
+    part of it; without it all parts count."""
+    chosen = []
+    for one in sources:
+        path = Path(one["path"])
+        several = len(sources) > 1 and one.get("sheet")
+        same_file = len({s["path"] for s in sources}) == 1
+        found = parts.parts_of([path], [one["sheet"]] if one.get("sheet") else None)
+        if several and not same_file:
+            found = [p._replace(label=f"{path.name}, {p.name}") for p in found]
+        elif len(sources) > 1 and not one.get("sheet"):
+            found = [
+                p._replace(label=path.name if len(found) == 1 else f"{path.name}, {p.name}") for p in found
+            ]
+        chosen += found
+    done = parts.import_together(
+        store, chosen, name, source=source, progress=progress or training.silent, **options
+    )
+    for one in sources:
+        drop_upload(store, Path(one["path"]))
+    return done
 
 
 def set_task(store: Store, task: str) -> dict:
@@ -290,6 +344,8 @@ def drift_check(
 
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
+    "import_together": import_together,
+    "look": look_at_file,
     "query": sql.query,
     "save_query": sql.save_query,
     "combine": combine.check,
@@ -490,7 +546,7 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
         return answer[0]
 
 
-_NEW_ROWS = {"import", "save_query", "save_combine", "save_copy", "split"}
+_NEW_ROWS = {"import", "import_together", "save_query", "save_combine", "save_copy", "split"}
 
 
 def _quick_look(store: Store, done: Any, progress: Progress) -> None:

@@ -1,0 +1,251 @@
+"""A file as it would arrive, before it is added: its first rows, the types that were found, and questions where there is
+doubt. The file goes through the same reading as at the import. Of a large text file only pieces are read. Nothing is
+written into a project."""
+
+from __future__ import annotations
+
+import codecs
+import io
+import shutil
+import tempfile
+import zipfile
+from pathlib import Path
+
+import polars as pl
+
+from . import data, reading
+from . import portable as core
+from .parts import PACKED, contents
+from .portable import ROW, PipelineError
+from .project import Progress, silent
+
+SHOWN = 8  # rows
+MOST_QUESTIONS = 3
+START, PIECE = 1 << 20, 64 << 10  # so much of the start of a text file is read, and of its middle and its end
+LONGEST_LINE = 32 << 20
+AT_ONCE = 1 << 20  # up to here a workbook or a JSON file is read without a job of its own
+MOST_ROWS = 5_000  # of a table that is not text; enough to tell the types
+
+
+def look(
+    path: str | Path,
+    *,
+    types: dict[str, str] | None = None,
+    folder: str | Path | None = None,
+    progress: Progress = silent,
+    **options,
+) -> dict:
+    """What a file holds, read with the settings of `data.import_table`. `types` are types chosen for some columns.
+
+    `columns` have the type `found` and the one in use. `rows` are the first ones, with the values that do not fit
+    their type as written, named in `misfits`. `rows_in_file` is a number or, unless `exact`, an estimate. `questions`
+    have the `setting` that answers each of them and its likely answer, with which the rows are shown. `settings` say
+    for each one if it was found or chosen. `folder` is where a working copy may lie for a moment.
+    """
+    path, given = Path(path), {k: v for k, v in options.items() if v is not None}
+    if unknown := given.keys() - set(reading.SETTINGS):
+        raise PipelineError(f"Unknown setting '{min(unknown)}'. Use: {', '.join(reading.SETTINGS)}.")
+    reading.check_settings(given)
+    questions: list[dict] = []
+    inside: list[dict] = []
+    with tempfile.TemporaryDirectory(dir=folder, prefix="look-", ignore_cleanup_errors=True) as place:
+        part, pieces = _part_of(path, Path(place))
+        if "sheet" not in given and "sql" not in given:
+            inside = contents(path, Path(place), progress) if path.is_file() else []
+            if inside:  # the first one stands for all until somebody chooses
+                given["sheet"] = inside[0]["name"]
+        while True:
+            work = Path(place) / f"try-{len(questions)}"
+            work.mkdir()
+            try:
+                seen = _shown(path, part, pieces, work, given, types or {}, questions, progress)
+                part_known = next((p for p in inside if p["name"] == given["sheet"]), {})
+                if seen["rows_in_file"] is None:
+                    seen["rows_in_file"] = part_known.get("rows")
+                return {**seen, "parts": inside if len(inside) > 1 else []}
+            except PipelineError as error:
+                answer = reading.likely_answer(error)
+                asked = {q["code"] for q in questions}
+                if answer is None or error.code in asked or len(asked) > len(reading.SETTINGS):
+                    raise
+                questions.append(
+                    {"code": error.code, "text": str(error), "setting": answer, "details": error.details}
+                )
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+
+
+def _shown(
+    path: Path,
+    part: Path,
+    pieces: list[bytes],
+    work: Path,
+    given: dict,
+    types: dict[str, str],
+    questions: list[dict],
+    progress: Progress,
+) -> dict:
+    settings = dict(given)
+    for question in questions:
+        settings |= question["setting"]
+    source, meta = data.read_file(part, work, {**settings, "rows": MOST_ROWS}, progress)
+    progress("Working out the types")
+    lf = core.scan(source, meta["dialect"])
+    names = [c for c in lf.collect_schema() if c != ROW]
+    size, whole = path.stat().st_size, part == path
+    frame = lf.head(None if source.suffix == ".csv" else MOST_ROWS).collect()
+    if not frame.height:
+        likely = data._title_rows("The file has no data rows.", meta)
+        raise likely or PipelineError("The file has no data rows.", "empty")
+    if pieces:
+        frame = pl.concat([frame, _more_rows(pieces, meta, work, frame)])
+    try:
+        found, notes = data.infer_types(
+            frame.lazy(), frame.height, prefer_comma=meta["dialect"].get("separator") == ";"
+        )
+    except pl.exceptions.PolarsError as error:
+        raise PipelineError(
+            f"The file could not be read: {data._first_line(error)}.", "unreadable"
+        ) from error
+    if "header_row" not in settings and meta.get("header") and data._header_is_data(meta["header"], found):
+        raise data._ask_names(meta["header"])
+    chosen, unused = data._chosen_types({c: t for c, t in types.items() if c in found}, found)
+    used = {**found, **chosen}
+    misfits = core.cast_failures(frame.lazy(), {c: t for c, t in chosen.items() if t != found[c]}, 3)
+    first = frame.head(SHOWN)
+    if part.suffix.lower() in data.DATABASE_FILES:
+        count, exact = (frame.height, True) if frame.height < MOST_ROWS else (None, False)
+    elif source.suffix == ".parquet":
+        rows = pl.scan_parquet(path, glob=False) if path.suffix.lower() == ".parquet" else lf
+        count, exact = rows.select(pl.len()).collect().item(), True
+    elif whole:
+        count, exact = frame.height, True
+    else:
+        rows = lf.select(pl.len()).collect().item()
+        count, exact = round(rows * size / max(part.stat().st_size, 1)), False
+    how = {k: {"value": v, "how": "found"} for k, v in meta.get("found", {}).items()}
+    how |= {k: {"value": v, "how": "likely"} for k, v in settings.items()}
+    how |= {k: {"value": v, "how": "chosen"} for k, v in given.items()}
+    return {
+        "file": path.name,
+        "bytes": size,
+        "rows_in_file": count,
+        "exact": exact,
+        "columns": [
+            {"name": c, "type": data.LEAVE_OUT if c in unused else used[c], "found": found[c]} for c in names
+        ],
+        "rows": _cells(first, used),
+        "misfits": {c: {**f, "of": frame.height} for c, f in misfits.items()},
+        "questions": questions[:MOST_QUESTIONS],
+        "settings": how,
+        "notes": meta["notes"] + notes,
+        "part": None if whole else "Read from the start, the middle and the end of the file.",
+    }
+
+
+def _cells(first: pl.DataFrame, types: dict[str, str]) -> list[dict]:
+    """The first rows as their types read them. A value that does not fit is `{"raw": …}`, as written."""
+    typed = data.json_rows(core.cast_table(first.lazy(), types).collect().drop(ROW))
+    lost = core.cast_failures(first.lazy(), types, SHOWN)
+    for column, fault in lost.items():
+        for one in fault["examples"]:
+            typed[one["row"] - 1 - first[ROW][0]][column] = {"raw": one["value"]}
+    return typed
+
+
+def takes_long(path: Path) -> bool:
+    """Whether the file has to be unpacked or read as a whole, so that somebody has to wait for it."""
+    suffix = path.suffix.lower()
+    if suffix not in data.EXCEL_FILES | data.JSON_FILES | PACKED:
+        return False
+    size = path.stat().st_size
+    if suffix in PACKED or size > AT_ONCE:
+        return True
+    try:  # a workbook is a zip, and can be much larger inside
+        with zipfile.ZipFile(path) as book:
+            return sum(one.file_size for one in book.infolist()) > 10 * AT_ONCE
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def columns_of(path: Path, settings: dict) -> list[str]:
+    """The names that a file has when it is read in this way. None when it cannot be read so."""
+    with tempfile.TemporaryDirectory(prefix="look-", ignore_cleanup_errors=True) as place:
+        part, _ = _part_of(path, Path(place))
+        work = Path(place) / "work"
+        work.mkdir()
+        try:
+            source, meta = data.read_file(part, work, settings)
+            return [c for c in core.scan(source, meta["dialect"]).collect_schema() if c != ROW]
+        except (PipelineError, pl.exceptions.PolarsError):
+            return []
+
+
+# ---- a part of a large text file
+
+
+def _part_of(path: Path, place: Path) -> tuple[Path, list[bytes]]:
+    """The file itself, or for a large text file a new one with its first lines, and pieces from further down."""
+    if path.suffix.lower() not in data.TEXT_FILES or not path.is_file():
+        return path, []
+    size = path.stat().st_size
+    if size <= START + 2 * PIECE:
+        return path, []
+    with open(path, "rb") as handle:
+        head = handle.read(START)
+        wide = _in_two_bytes(head[:4])
+        end = "\n".encode("utf-16-be" if wide == "be" else "utf-16-le") if wide else b"\n"
+        while not (cut := _last_line(head, end, bool(wide))) and len(head) < min(LONGEST_LINE, size):
+            head += handle.read(START)
+        if not cut:  # very old Mac programs end lines another way
+            cut = head.rfind(b"\r") + 1 or len(head)
+        pieces = []
+        for at in () if wide else (size // 2, size - PIECE):
+            handle.seek(max(at, cut))
+            pieces.append(handle.read(PIECE))
+    folder = place / "part"
+    folder.mkdir()
+    part = folder / path.name
+    part.write_bytes(head[:cut])
+    return part, pieces
+
+
+def _in_two_bytes(start: bytes) -> str | None:
+    if start.startswith(codecs.BOM_UTF16_BE) or (len(start) == 4 and start[0] == start[2] == 0):
+        return "be"
+    return (
+        "le"
+        if start.startswith(codecs.BOM_UTF16_LE) or (len(start) == 4 and start[1] == start[3] == 0)
+        else None
+    )
+
+
+def _last_line(head: bytes, end: bytes, wide: bool) -> int:
+    at = head.rfind(end)
+    while wide and at > 0 and at % 2:  # between two letters
+        at = head.rfind(end, 0, at)
+    return at + len(end) if at >= 0 else 0
+
+
+def _more_rows(pieces: list[bytes], meta: dict, work: Path, like: pl.DataFrame) -> pl.DataFrame:
+    """Rows from the middle and the end, for the types. Only whole lines with as many values as there are names."""
+    found, columns = meta["found"], meta["dialect"]["columns"]
+    if found["quote"] != '"' or found["escape"] or found["separator"] == " ":
+        return like.clear()  # these are written anew at the import
+    lines = []
+    for piece in pieces:
+        text = piece.decode(found["encoding"], "replace").replace("\r\n", "\n")
+        for line in text.split("\n")[1:-1]:
+            if line.count('"') % 2 == 0 and len(reading.cells(line, found["separator"])) == len(columns):
+                lines.append(line)
+    if not lines:
+        return like.clear()
+    rows = pl.read_csv(
+        io.StringIO("\n".join(lines)),
+        separator=found["separator"],
+        has_header=False,
+        new_columns=columns,
+        infer_schema=False,
+    )
+    start = like.height
+    return rows.select(pl.int_range(start, start + pl.len(), dtype=pl.Int64).alias(ROW), *like.columns[1:])

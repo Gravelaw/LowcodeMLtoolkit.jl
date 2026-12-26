@@ -37,16 +37,57 @@ class Project:
 
     # ---- data
 
-    def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
-        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file.
+    def look(self, path: str | Path, **options: Any) -> dict:
+        """A file as it would arrive: names, types, the first rows, and questions where something is in doubt, each with
+        the setting that answers it. Nothing is added. Takes the options of `add` that say how to read a file."""
+        from .look import look
+
+        return look(
+            path, folder=self.store.path / ".tmp" if (self.store.path / ".tmp").is_dir() else None, **options
+        )
+
+    def add(
+        self,
+        path: str | Path | list[str | Path],
+        name: str | None = None,
+        *,
+        parts: bool | list[str] | None = None,
+        as_one: bool = False,
+        files: str | None = None,
+        **options: Any,
+    ) -> dict | list[dict]:
+        """Import a file. Options: like, sheet, header_row, separator, encoding, sql for a database file, types such as
+        {"id": "text", "note": "leave_out"}, and more, see `data.import_table`. Where something is in doubt nothing is
+        imported, and the error names the setting that answers it.
+
+        `sheet` is one sheet of a workbook, table of a database or file in a zip. `parts` takes several of them, or all
+        with True, each as a table. With `as_one` they become one table, whose column `from_file` (`source_column`) names
+        the part of each row; then `path` can also be a folder, or a list of files. `files` is a pattern such as "*.csv"
+        for a folder. Parts that differ are refused until differ="keep", or `same` such as {"Quantity": "Qty"}.
 
         With like="sales", or under the name of a table there is, the file is compared with that table. Values that
         do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
         the type of the new file. True stands for all columns.
         """
-        from .data import import_table
+        from . import parts as several
+        from .data import import_table, table_name
 
-        return import_table(self.store, path, name, **options)
+        if not as_one and parts is None:
+            if isinstance(path, list):
+                raise PipelineError(
+                    "Add files one by one, or as_one=True to make one table of them.", "usage"
+                )
+            return import_table(self.store, path, name, **options)
+        paths = [Path(p) for p in path] if isinstance(path, list) else [Path(path)]
+        if len(paths) == 1 and paths[0].is_dir():
+            paths = several.files_in(paths[0], files)
+        first = Path(path[0] if isinstance(path, list) else path)
+        chosen = several.parts_of(paths, parts if isinstance(parts, list) else None)
+        if as_one:
+            return several.import_together(
+                self.store, chosen, name or table_name(first), source=first.name, **options
+            )
+        return several.import_each(self.store, chosen, several.names_for(chosen, name), **options)
 
     def query(self, sql: str) -> pl.DataFrame:
         """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""

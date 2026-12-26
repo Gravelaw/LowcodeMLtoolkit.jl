@@ -28,7 +28,7 @@ CLOSED = {"message": "The app closed while this was running."}
 TOLD_TO_STOP = {-1, -2, -15, 0xC000013A, 0xC000013A - 2**32}
 ENOUGH = "enough"  # a file in the folder of a tuning that should end now and keep its best trial
 CANCELLED = "cancelled"  # a file in the folder of a job that somebody stopped
-BESIDE = {"overview"}  # kinds of jobs that do not wait for a training, but run small beside it
+BESIDE = {"overview", "look"}  # kinds of jobs that do not wait for a training, but run small beside it
 BESIDE_MEMORY = 2 * 2**30
 ONE_THREAD = dict.fromkeys(
     ("POLARS_MAX_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"), "1"

@@ -60,7 +60,7 @@ from . import (
     tuning,
 )
 from .actions import run_action, set_task
-from .api import Workspace, _import_source, _table
+from .api import Workspace, _import_source, _import_sources, _table
 from .jobs import FINISHED, JobRunner, get_job
 from .portable import (
     AUTO_PREP,
@@ -89,7 +89,7 @@ GRAPH = (
 INSTRUCTIONS = """\
 Ithax-ML works on tables on the user's computer: import, explore, test, train, explain, forecast, deploy.
 
-Order: list_projects, then create_project or describe_project. list_files, import_file, profile_table, \
+Order: list_projects, then create_project or describe_project. list_files, look_at_file, import_file, profile_table, \
 suggest_cleaning, set_columns (types, and roles such as target, id, group, time). For a model: split_data, model_options, \
 train_model (search finds good settings), compare_runs, explain_model.
 
@@ -267,6 +267,9 @@ _IMPORT_CUT = (
 )
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
+    "import_together": lambda r: prune(r, *_IMPORT_CUT),
+    # Values stay out: an assistant needs the names, the types and what is in doubt.
+    "look": lambda r: prune(r, "rows", "misfits.examples", "questions.*.details"),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
     "save_result": lambda r: prune(r, *_IMPORT_CUT),
     "save_combine": lambda r: prune(r, *_IMPORT_CUT),
@@ -582,6 +585,18 @@ class Sample(BaseModel):
     values: Annotated[list[str] | None, Field(description="With chosen: the values to look for")] = None
 
 
+Sheet = Annotated[
+    str | None,
+    Field(description="Sheet of a workbook (the first if left out), table of a database or file in a zip"),
+]
+HeaderRow = Annotated[int | None, Field(description="Row with the column names; 0 when the file has none")]
+NameRows = Annotated[
+    Literal[1, 2] | None, Field(description="2 when the names stand in two rows, such as 2023 over Q1")
+]
+FileTypes = Annotated[
+    dict[str, str] | None,
+    Field(description="Types for columns, by their names in the file; leave_out keeps a column out of use"),
+]
 Accept = Annotated[
     list[str] | None,
     Field(
@@ -725,6 +740,14 @@ class Server:
         split = training.get_split(store) if store.manifest().get("active_split") else None
         return split if split and split["rows"]["test"] else None
 
+    def sources(self, project: str, folder: str, path: str, files: str | None) -> dict:
+        """The files that become one table: those in a subfolder, or the one that holds several tables."""
+        if self.workspace.resolve(folder, path).is_dir():
+            wanted = {"folder": {"root": folder, "path": path}, "files": files}
+            return _import_sources(self.workspace, self.store(project), wanted)
+        file = self.file(project, folder, path)
+        return {"sources": [{"path": str(file)}], "source": file.name}
+
     def file(self, project: str, folder: str, file: str) -> Path:
         """A data file to import. The inside of a project is closed: the locked test rows are a file there."""
         store = self.store(project)
@@ -735,6 +758,11 @@ class Server:
                 "Files inside a project cannot be imported, except from exports.", "forbidden"
             )
         return path
+
+
+def _sha256(path: Path) -> str:
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _against(store: Store, table: str) -> dict[str, str]:
@@ -841,8 +869,28 @@ def _projects_and_data(app: Server) -> None:
         folder: Annotated[str, Field(description="Name of a folder from list_projects")],
         path: Annotated[str, Field(description="Subfolder, relative to that folder")] = "",
     ) -> dict:
-        """Data files that can be imported: CSV, TSV, Excel, JSON, Parquet, SQLite and DuckDB."""
+        """Data files that can be imported: CSV, TSV, Excel, JSON, Parquet, SQLite and DuckDB, also as .gz and .zip."""
         return workspace.list(folder, path)
+
+    @app.tool("Look at a file before it is imported", reads=True)
+    async def look_at_file(
+        project: Project,
+        folder: Annotated[str, Field(description="Name of a folder from list_projects")],
+        file: Annotated[str, Field(description="Path of the file, relative to that folder")],
+        ctx: Context,
+        sheet: Sheet = None,
+        header_row: HeaderRow = None,
+        name_rows: NameRows = None,
+        separator: str | None = None,
+        encoding: str | None = None,
+        types: FileTypes = None,
+    ) -> dict:
+        """Names, types, number of rows and what is in doubt, without adding anything. Each of the `questions` has the
+        `setting` that answers it: ask the user, then pass it to import_file. `parts` are the sheets, tables or files
+        inside. Values are not shown."""
+        path = str(app.file(project, folder, file))
+        options = {"sheet": sheet, "header_row": header_row, "name_rows": name_rows, "separator": separator}
+        return await app.job(ctx, project, "look", path=path, **options, encoding=encoding, types=types)
 
     def may_import(
         project: str, folder: str, file: str, table: str, replace: bool, ctx: Context
@@ -854,9 +902,7 @@ def _projects_and_data(app: Server) -> None:
         asked = app.replacing(project, table, replace, ctx)
         if split is None or asked is not ALREADY:
             return asked
-        with open(path, "rb") as handle:
-            known = hashlib.file_digest(handle, "sha256").hexdigest()
-        if known not in split.get("origins", [split["source_sha256"]]):
+        if _sha256(path) not in split.get("origins", [split["source_sha256"]]):
             return ALREADY
         question = (
             f"Import {path.name} once more, as '{table}'? '{split['table']}' was made from the same file, so the new "
@@ -878,10 +924,13 @@ def _projects_and_data(app: Server) -> None:
         like: Annotated[
             str | None, Field(description="Reuse types, roles and steps of this earlier table")
         ] = None,
-        sheet: Annotated[str | None, Field(description="Excel sheet; the first if left out")] = None,
-        header_row: Annotated[
-            int | None, Field(description="Row with the column names; 0 when the file has none")
+        sheet: Sheet = None,
+        header_row: HeaderRow = None,
+        name_rows: NameRows = None,
+        skip_below: Annotated[
+            int | None, Field(description="Rows below the names that hold no data, such as units")
         ] = None,
+        types: FileTypes = None,
         separator: str | None = None,
         encoding: str | None = None,
         sql: Annotated[
@@ -904,10 +953,74 @@ def _projects_and_data(app: Server) -> None:
         approved(answer)
         path = str(app.file(project, folder, file))
         options = {"like": like, "sheet": sheet, "header_row": header_row, "separator": separator}
+        options |= {"name_rows": name_rows, "skip_below": skip_below, "types": types or None}
         options |= {"short_lines": short_lines, "long_lines": long_lines}
         options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(
             ctx, project, "import", path=path, name=table, **options, encoding=encoding, sql=sql
+        )
+
+    def may_import_together(
+        project: str, folder: str, path: str, table: str, replace: bool, ctx: Context
+    ) -> Approval | Elicit[Approval]:
+        """As for one file: a source of locked test rows is only read again when the user agrees."""
+        try:
+            sources, split = app.sources(project, folder, path, None), app.locked(project)
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        for one in sources["sources"] if split else []:
+            file = Path(one["path"])
+            if split and _sha256(file) in split.get("origins", [split["source_sha256"]]):
+                question = (
+                    f"Import {file.name} once more, into '{table}'? '{split['table']}' was made from the same file, so "
+                    f"the new table shows its {split['rows']['test']:,} locked test rows, and they are no longer a fair "
+                    "last check."
+                )
+                return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
+        return app.replacing(project, table, replace, ctx)
+
+    @app.tool("Import several files or sheets as one table", risky=True)
+    async def import_together(
+        project: Project,
+        folder: Annotated[str, Field(description="Name of a folder from list_projects")],
+        path: Annotated[
+            str, Field(description="A workbook, database, zip or subfolder, relative to that folder")
+        ],
+        table: Annotated[str, Field(description="Name for the new table")],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_import_together)],
+        parts: Annotated[
+            list[str] | None,
+            Field(description="Only these sheets, tables or files in a zip; all if left out"),
+        ] = None,
+        files: Annotated[str | None, Field(description='In a subfolder: a pattern such as "*.csv"')] = None,
+        same: Annotated[
+            dict[str, str] | None,
+            Field(description="Columns that some parts call otherwise: {name there: name here}"),
+        ] = None,
+        differ: Annotated[
+            Literal["keep"] | None,
+            Field(description="Put parts with other columns together all the same. Ask the user first"),
+        ] = None,
+        header_row: HeaderRow = None,
+        name_rows: NameRows = None,
+        like: str | None = None,
+        replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
+    ) -> dict:
+        """Put the sheets of a workbook, or the files of a folder, under each other as one table. Its column `from_file`
+        names the part of each row. It stops when parts have other columns: tell the user which ones."""
+        approved(answer)
+        found = app.sources(project, folder, path, files)
+        if parts:
+            if len(found["sources"]) > 1:
+                raise PipelineError("`parts` are inside one file. For a folder use `files`.", "usage")
+            found["sources"] = [{**found["sources"][0], "sheet": p} for p in parts]
+        options = {"like": like, "same": same or None, "differ": differ, "header_row": header_row}
+        options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(
+            ctx, project, "import_together", name=table, **found, **options, name_rows=name_rows
         )
 
     @app.tool("Profile a table", reads=True)
