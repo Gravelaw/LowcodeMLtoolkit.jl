@@ -19,10 +19,19 @@ WIDTH = 2 * 1.96  # standard errors from the lower to the upper end of a range
 WORDS = {"changed": "Changed", "new": "New", "gone": "Gone", "same": "The same within chance"}
 _WEAK = "too weak to be listed"
 _FEWER = "Findings about {target} are left out, because other rows are locked as test rows now."
+_NOT_LOOKED = (
+    "{table} may show locked test rows, so its overview did not look for findings. Nothing was compared. "
+    "Answer the question of the overview first."
+)
 
 
 def _pair(link: dict) -> tuple:
     return (*sorted(link["columns"]), link.get("target"))
+
+
+def _not_looked(kept: dict) -> bool:
+    """An overview that only asks whether the table shows locked test rows. Its empty list does not mean "all gone"."""
+    return any(q["kind"] == "unsure" for q in kept["questions"])
 
 
 def _links(kept: dict) -> dict[tuple, dict]:
@@ -42,6 +51,8 @@ def earlier(store: Store, table: str, understand: str | None = None, where: str 
             continue
         if kept.get("rules") != overview.RULES:
             continue  # other rules find other things in the same rows
+        if _not_looked(kept):
+            continue
         if kept["made_of"] != now_ and kept["made"] > latest.get(kept["made_of"], {"made": ""})["made"]:
             latest[kept["made_of"]] = kept
     return sorted(latest.values(), key=lambda k: k["made"], reverse=True)
@@ -135,6 +146,20 @@ def _overlap(one: dict, other: dict) -> float:
 
 def _compared(store: Store, before: dict, after: dict) -> dict:
     table, notes = after["table"], []
+    if _not_looked(after):
+        return {
+            "table": table,
+            "understand": after["understand"],
+            "where": after.get("where"),
+            "before": _about(before),
+            "after": _about(after),
+            "since": [],
+            "counts": dict.fromkeys(WORDS, 0),
+            "columns_new": [],
+            "columns_gone": [],
+            "words": _NOT_LOOKED.format(table=table),
+            "notes": [],
+        }
     here = {c["name"] for c in after["columns"]}
     there = {c["name"] for c in before["columns"]}
     was = {f["id"]: f for f in before["findings"]}

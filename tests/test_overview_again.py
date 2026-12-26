@@ -5,9 +5,10 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import data
+from lowcodeml import data, samples
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
+from lowcodeml.project import read_json, write_json
 
 
 def month(seed: int, rows: int = 1200, tie: float = 0.35, weak: float = 0.0, **more) -> pl.DataFrame:
@@ -118,3 +119,25 @@ def test_columns_that_are_blank_together_stay_one_finding(shop):
     shop(lab(2, "iron", "zinc", "lead", "tin"))
     [one] = [x for x in p.overview_since("t")["since"] if x["kind"] == "blanks"]
     assert one["now"] and one["was"] and one["status"] in ("changed", "same")
+
+
+def test_an_overview_that_did_not_look_is_not_compared(shop):
+    """A table that may show locked test rows has no findings and one question. That does not mean "all gone"."""
+    p = shop(month(1))
+    p.overview("t")
+    shop(month(2))
+    p.overview("t")
+    [last] = [
+        f
+        for f in samples.folder(p.store).glob("t-*.json")
+        if read_json(f)["made_of"] == data.fingerprint(p.store, "t")
+    ]
+    kept = read_json(last)
+    asks = {"id": "a", "kind": "unsure", "columns": [], "sentence": "May t show locked test rows?"}
+    write_json(last, kept | {"findings": [], "links": [], "with": [], "questions": [asks]})
+    found = p.overview_since("t")
+    assert found["since"] == [] and not any(found["counts"].values()) and "did not look" in found["words"]
+    shop(month(3))
+    assert [k["rows"] for k in p.overview_since("t")["choice"]] == [
+        1200
+    ]  # only the first one can be compared with
