@@ -1213,9 +1213,6 @@ section > header > .tools {
   padding: 0;
   border: 0;
 }
-.panel > .stay form > [role="alert"]:empty {
-  margin-top: -8px;
-}
 .save-as {
   display: flex;
   gap: 9px;
@@ -1264,8 +1261,9 @@ section > header > .tools {
   background: var(--bg);
   border-top: 1px solid var(--line);
 }
-.panel form > [role="alert"]:empty {
-  margin-top: -14px; /* there is no gap for a message that is not there */
+form > [role="alert"]:empty,
+.go > [role="status"]:empty {
+  position: absolute; /* there is no gap for a message that is not there */
 }
 @media (width >= 1000px) and (height >= 480px) {
   .split > .panel {
@@ -1577,6 +1575,7 @@ html:has(.savebar) {
   box-shadow: inset calc(-10px - var(--bar, 0px)) 0 8px -8px var(--control);
 }
 .scroll {
+  position: relative; /* words for screen readers in its cells stay inside, and do not make the page wider */
   max-width: 100%;
   max-height: 76vh;
   overflow: auto;
@@ -1641,7 +1640,8 @@ tbody tr:last-child > * {
 .num {
   text-align: right;
 }
-td.wrap {
+td.wrap,
+tbody th.wrap {
   min-width: 160px;
   max-width: 72ch;
   overflow-wrap: anywhere;

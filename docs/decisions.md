@@ -180,6 +180,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 174 | The new version is opened and checked in the background while the old one answers. When it cannot be opened, the old one goes on, `/health` says so and it is tried again each minute | A damaged version must not stop the answers | Stopping the service | Akshay's choice after the adversarial council, 2026-12-26 |
 | 175 | Promotion checks that the new version needs no column that the live one does not. It can be set aside with a reason | With services that follow, a promotion reaches everybody who sends rows at once | Only a line in the dialog | Akshay's choice after the adversarial council, 2026-12-26 |
 | 176 | The steps of a table are one row with where each stands. Only the step still to do is open below it | Four cards took half of a laptop screen above a table with 295 columns, and mostly one of them mattered | Smaller cards; hiding steps that are done | Akshay's choice after the adversarial council, 2026-12-26 |
+| 177 | The columns of a table and the comparison of runs fit a laptop 1440 pixels wide without moving sideways | The strength of a column and the time of a run were cut off, as nobody looks for a column that is not there | Fewer columns | Check against the Studio design |
 
 ## Dropped from the old project
 
