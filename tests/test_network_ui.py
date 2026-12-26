@@ -121,9 +121,7 @@ def test_a_network_is_drawn_with_the_mouse_and_trained(builder, page, torch):  #
     page.get_by_text("Settings of the training", exact=True).click()
     page.get_by_label(re.compile("^Rounds, at most")).fill("8")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002, Network churn, version 1")).to_be_visible(
-        timeout=90_000
-    )
+    expect(page.get_by_role("heading", name="Run 0002, Network churn, version 1")).to_be_visible()
     expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
     expect(page.locator("[data-run] .net-picture")).to_contain_text("Join 1")
     run = builder.runs()[1]  # the boosted tree beside it came first
@@ -291,7 +289,7 @@ def test_the_settings_of_blocks_are_searched_from_the_model_page(builder, page, 
     page.get_by_label("Dense 1: units: from").fill("4")
     page.get_by_label("Dense 1: units: to").fill("8")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=120_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     expect(page.get_by_role("heading", name="What the search found in 2 trials")).to_be_visible()
     run = builder.runs()[1]  # the boosted tree beside it came first
     assert run["tuning"]["space"]["custom_network"]["dense_1.units"] == {"from": 4, "to": 8}
@@ -305,6 +303,8 @@ def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # n
     page.reload()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     page.get_by_role("link", name="0001", exact=True).click()
+    # The Model page showed this run already. A part opened before the new page is there would be shut by it.
+    expect(page.get_by_role("heading", name="Model", level=1)).to_be_focused()
     net = page.locator("[data-run]")
     expect(net.get_by_text("the steps are too large")).to_be_visible()
     page.get_by_text("Step size and gradient", exact=True).click()
@@ -350,9 +350,7 @@ def test_a_network_is_compared_with_a_tree_and_the_version_before(builder, page)
     form.get_by_text("Settings of the training", exact=True).click()
     form.get_by_label(re.compile("^Rounds, at most")).fill("4")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0003, Network small, version 2")).to_be_visible(
-        timeout=90_000
-    )
+    expect(page.get_by_role("heading", name="Run 0003, Network small, version 2")).to_be_visible()
     found = page.get_by_role("region", name="Compared with the runs beside it")
     expect(found.get_by_role("row")).to_have_count(3)
     expect(found).to_contain_text("another kind of model")

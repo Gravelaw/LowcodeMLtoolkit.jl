@@ -159,12 +159,21 @@ def frame(store: Store, sql: str) -> pl.DataFrame:
         return pl.read_parquet(_run(store, sql, Path(folder))[0], glob=False, memory_map=False)
 
 
-def save_query(store: Store, sql: str, name: str, like: str | None = None) -> dict:
+def save_query(
+    store: Store,
+    sql: str,
+    name: str,
+    like: str | None = None,
+    accept_blanks: bool | list[str] = False,
+    own_types: bool | list[str] = False,
+) -> dict:
     """Keep the result as a table of the project. It remembers the query and the exact tables it read.
 
-    Saving again under the same name runs the query on today's tables and keeps types, roles and steps.
+    Saving again under the same name runs the query on today's tables and keeps types, roles and steps. Values that
+    no longer fit those types are refused, see `data.import_table`.
     """
-    return keep_result(store, sql, name, like=like, warnings=[TOTALS])
+    fits = {"accept_blanks": accept_blanks, "own_types": own_types}
+    return keep_result(store, sql, name, like=like, warnings=[TOTALS], fits=fits)
 
 
 # Added when the project makes models.
@@ -185,12 +194,15 @@ def keep_result(
     warnings: list[str] | None = None,
     defaults: dict | None = None,
     came_from: dict[str, tuple[str, str]] | None = None,
+    later: list[str] | None = None,
+    fits: dict | None = None,
 ) -> dict:
     """What `save_query` does, for any part of the tool that writes its own SQL.
 
     `options` are remembered beside the query, `warnings` only matter to projects that make models, and
     `defaults` are the types and roles of a table that is new. `came_from` names the table and column behind
-    each column, where it may have a new name.
+    each column, where it may have a new name. `later` are notes on summaries that count later rows, and `fits` says
+    what to do with values that do not fit the types from before.
     """
     name = check_name(name, "table name")
     known = store.manifest()["tables"]
@@ -214,13 +226,15 @@ def keep_result(
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
+        if made_up := _guessed(store, names, kept, came_from or {}):
+            meta["source"]["guessed"] = made_up
         if store.manifest()["task"] != "analysis" and names:
             meta["notes"] += warnings or []
+        meta["notes"] += later or []  # also without models: the project can get another purpose
         return result, meta
 
-    return tables.add_table(
-        store, name, fetch, like=like, options={"sql": sql.strip(), **(options or {})}, defaults=defaults
-    )
+    options = {"sql": sql.strip(), **(options or {})}
+    return tables.add_table(store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {}))
 
 
 def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) -> Path | None:
@@ -295,6 +309,20 @@ def _still_found(
             if source == table and name in found:
                 made = found[name]
                 out[column] = sorted({*made, *(c for c, (_, old) in came_from.items() if old in made)})
+    return out
+
+
+def _guessed(
+    store: Store, names: list[str], kept: list[str], came_from: dict[str, tuple[str, str]]
+) -> dict[str, str]:
+    """Kept columns whose blanks were filled from all rows of the table they come from, and with what."""
+    out = {}
+    for table in names:
+        filled = tables.guessed(store, table, steps=True)
+        for column in kept:
+            source, name = came_from.get(column, (table, column))
+            if source == table and name in filled:
+                out[column] = filled[name]
     return out
 
 
@@ -376,10 +404,10 @@ def _all_columns(store: Store) -> dict[str, list[str]]:
 def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
     """The imported files behind these tables, each with the splits whose test rows were left out."""
     found: dict[str, set[str]] = {}
-    active = store.manifest().get("active_split")
     for name in names:
+        lock = tables.lock_of(store, name)
         for sha, left_out in tables.origins(tables.table_meta(store, name)).items():
-            splits = set(left_out) | ({active["id"]} if active and active["table"] == name else set())
+            splits = set(left_out) | ({lock} if lock else set())
             found[sha] = found[sha] & splits if sha in found else splits
     return {sha: sorted(splits) for sha, splits in found.items()}
 
@@ -389,29 +417,22 @@ def _without(store: Store, names: list[str]) -> list[str]:
     totals of everything."""
     from .training import get_split
 
-    active, found = store.manifest().get("active_split"), []
+    found = []
     for name in names:
         found += tables.table_meta(store, name)["source"].get("without", [])
-        if active and active["table"] == name and (test := get_split(store, active["id"])["rows"]["test"]):
+        if (lock := tables.lock_of(store, name)) and (test := get_split(store, lock)["rows"]["test"]):
             found.append(f"{test:,} test rows of {name}")
     return list(dict.fromkeys(found))
 
 
 def _test_row_notes(store: Store, names: list[str]) -> list[str]:
-    """The lock covers one table. Say so when another table comes from the same file."""
-    active = store.manifest().get("active_split")
-    if not active or active["table"] not in store.manifest()["tables"]:
-        return []
-    locked = tables.origins(tables.table_meta(store, active["table"]))
-    notes = []
-    for name in names:
-        own = tables.origins(tables.table_meta(store, name))
-        if name != active["table"] and any(active["id"] not in own[sha] for sha in own.keys() & locked):
-            notes.append(
-                f"'{name}' shares a source file with '{active['table']}', so it can show rows that are locked "
-                "there as test rows."
-            )
-    return notes
+    """The lock covers a table and those with the very same rows. Say so when another one comes from the same file."""
+    return [
+        f"'{name}' shares a source file with '{other}', so it can show rows that are locked there as test rows."
+        for name in names
+        if not tables.lock_of(store, name)
+        for other in tables.shares_locked(store, name)
+    ]
 
 
 # ---- DuckDB files

@@ -6,7 +6,9 @@ from importlib import metadata
 import polars as pl
 import pytest
 from conftest import people
+from test_visits import trial
 
+import lowcodeml as lc
 from lowcodeml.cli import main
 from lowcodeml.project import Store
 
@@ -59,6 +61,7 @@ def test_usage_and_data_errors(cli, tmp_path):
     assert (code, said["code"], said["details"][0]["row"]) == (3, "type_mismatch", 1)
 
 
+@pytest.mark.parametrize("how_many", [2000])
 def test_gate_integrity_and_busy(cli, split, monkeypatch):
     cli("train", "logistic")
     cli("model", "register", "1", "m")
@@ -211,3 +214,26 @@ def test_a_stale_way_back_and_a_question_about_a_column(cli, capsys):
     assert cli("roles", "people", "--not-known-before", "income")[0] == 0
     log = [e["event"] for e in Store(".").audit_log()]
     assert log[-2:] == ["known before the outcome", "no longer known before the outcome"]
+
+
+def test_groups_side_by_side(cli, capsys):
+    code, found = cli("describe", "people", "age", "city", "--by", "left", "--figures", "both")
+    assert code == 0 and [r["name"] for r in found["rows"][:2]] == [
+        "age, median (quartiles)",
+        "age, mean (SD)",
+    ]
+    assert cli("describe", "people", "--one-row", "last", "--visit", "day=1")[0] == 2
+    assert main(["describe", "people", "age", "--by", "left"]) == 0
+    printed = capsys.readouterr().out
+    assert "age, median (quartiles)" in printed and "standardized difference" in printed
+
+
+def test_two_arms_over_several_visits(tmp_path, monkeypatch, capsys):
+    trial(effect=1.5).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "study").add(tmp_path / "t.parquet")
+    monkeypatch.chdir(tmp_path / "study")
+    words = ["test", "visits", "t", "score", "--patient", "patient", "--arm", "arm", "--visit", "week"]
+    assert main([*words, "--baseline", "before", "--main", "8"]) == 0
+    printed = capsys.readouterr().out
+    assert "At week = 8, score averages" in printed and "(main)" in printed
+    assert main([*words, "--main", "9"]) != 0

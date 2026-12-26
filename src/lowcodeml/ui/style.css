@@ -780,6 +780,18 @@ details[open] > summary::before {
   font-weight: 500;
   text-align: left;
 }
+/* The pointer is one mark, what is chosen another: two lines that look alike leave the choice in doubt. */
+.files button:hover:not([aria-current]) {
+  background: var(--panel);
+}
+.files button[aria-current] {
+  font-weight: 700;
+}
+.files button[aria-current]::after {
+  content: "✓" / "";
+  margin-left: auto;
+  color: var(--accent);
+}
 .match {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -879,11 +891,19 @@ details[open] > summary::before {
   color: var(--side-ink);
   font-weight: 600;
 }
-.project > .side > span,
-.tables a > span {
+.project > .side > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Copies differ at the end of their names, so a long name gets a second line. */
+.tables .name {
+  display: -webkit-box;
+  overflow: hidden;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .tables {
   display: grid;
@@ -909,9 +929,15 @@ details[open] > summary::before {
   min-height: 34px;
   font-size: var(--text-table);
 }
-.tables a {
-  justify-content: space-between;
+.tables li > .side {
+  position: relative;
   gap: var(--space-8);
+}
+.tables li > .side .icon {
+  flex: none;
+}
+.tables li > .side small {
+  margin-left: auto;
 }
 .tables small {
   flex: none;
@@ -922,12 +948,13 @@ details[open] > summary::before {
 .tables li {
   position: relative;
 }
-.tables li > button {
+.tables li > .bin {
   position: absolute;
-  inset: 2px 6px 2px auto;
+  inset: 2px 6px auto auto;
   display: grid;
   place-items: center;
   width: 30px;
+  height: 30px;
   min-height: 0;
   padding: 0;
   background: none;
@@ -936,28 +963,73 @@ details[open] > summary::before {
   color: var(--side-text);
   opacity: 0;
 }
-.tables li > button:hover {
+.tables li > .bin:hover {
   background: var(--side-hover);
   color: var(--side-ink);
 }
-.tables li:hover > button,
-.tables li > button:focus-visible {
+.tables li:hover > .bin,
+.tables li > .bin:focus-visible {
   opacity: 1;
 }
-.tables li:hover small,
-.tables li:has(> button:focus-visible) small {
+.tables li:has(> .bin):hover small,
+.tables li:has(> .bin:focus-visible) small {
   visibility: hidden;
+}
+/* What uses a table, below its name. The words open a menu that says more. */
+.tables .uses {
+  display: block;
+  width: 100%;
+  min-height: 24px;
+  padding: 0 var(--space-12) var(--space-4) 36px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-8);
+  color: var(--side-soft);
+  font-size: var(--text-tiny);
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+}
+.tables .uses:hover,
+.tables .uses[aria-expanded="true"] {
+  background: var(--side-hover);
+  color: var(--side-ink);
+}
+/* A table made from the one above it. A copy of a copy stands no deeper, so its name keeps its room. */
+.tables .inside {
+  margin-left: var(--space-14);
+}
+/* A table that is being worked on: a word in place of its count, and how far it is. */
+.tables .busy small {
+  color: var(--side-accent);
+  font-weight: 600;
+}
+.done-share {
+  display: none;
+}
+.tables .busy .done-share {
+  position: absolute;
+  bottom: 1px;
+  left: 12px;
+  display: block;
+  max-width: calc(100% - 24px);
+  height: 2px;
+  background: var(--side-accent);
+}
+.menu p {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
 }
 /* Without a pointer that hovers, only the open table has the button, beside its count. */
 @media (hover: none) {
-  .tables li > button {
+  .tables li > .bin {
     display: none;
   }
-  .tables [aria-current] + button {
+  .tables [aria-current] + .bin {
     display: grid;
     opacity: 1;
   }
-  .tables li:hover small {
+  .tables li:has(> .bin):hover small {
     visibility: visible;
   }
   .tables a[aria-current] {
@@ -1048,18 +1120,47 @@ details[open] > summary::before {
   inset: auto auto 16px calc(var(--menu) + 10px);
   padding: var(--space-14);
 }
-.menu > a {
+.menu > a,
+.menu > [data-tables] > a {
   display: block;
   padding: var(--space-8) var(--space-10);
   border-radius: var(--radius-6);
   color: var(--ink);
   text-decoration: none;
 }
-.menu > a:hover {
+.menu > a:hover,
+.menu > [data-tables] > a:hover {
   background: var(--tint);
 }
-.menu > a[aria-current] {
+.menu > a[aria-current],
+.menu > [data-tables] > a[aria-current] {
   font-weight: 600;
+}
+/* The tables of the folded menu. */
+#tables {
+  max-width: 340px;
+}
+#tables .inside {
+  margin-left: var(--space-14);
+}
+.of-use {
+  display: block;
+  color: var(--soft);
+  font-size: var(--text-small);
+  font-weight: 400;
+}
+.rail > button {
+  position: relative;
+}
+.rail > .busy::after {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  background: var(--side-accent);
+  border-radius: var(--radius-round);
+  content: "";
 }
 
 .menu.of-actions {
@@ -1114,8 +1215,70 @@ details[open] > summary::before {
   cursor: col-resize;
   user-select: none;
 }
+[data-sizing="height"] {
+  cursor: row-resize;
+}
 [data-sizing] #main {
   pointer-events: none; /* no chart answers to the pointer on the way */
+}
+/* The lower edge of a diagram, chart or table. A short bar always shows that there is something to hold. */
+.lower-edge {
+  height: 14px;
+  cursor: row-resize;
+}
+.lower-edge[hidden] {
+  display: none;
+}
+.lower-edge::before {
+  width: 44px;
+  height: 4px;
+  background: var(--control);
+}
+.scroll > .lower-edge {
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  width: 100%;
+}
+.sideways-board > .lower-edge {
+  flex: none;
+  margin-top: auto;
+}
+/* A part of a page on the full screen. */
+:is(section, [data-whole]) > header > .tools:has(+ .whole) {
+  margin-left: auto;
+}
+button.whole {
+  display: none;
+}
+#main section:not(section section, .panel section):has(.scroll.large:not(.chart-box .scroll)) > header > .whole,
+#main [data-whole] > section:has(.scroll.large) > header > .whole,
+:fullscreen > header > .whole,
+:fullscreen > section > header > .whole,
+.net-tools .whole {
+  display: inline-flex;
+}
+#main section:has(> header > .folder:not([aria-expanded="true"])) > header > .whole {
+  display: none;
+}
+#main :is(section, [data-whole]:not(.net-builder)):fullscreen {
+  align-content: start;
+  padding: var(--space-24);
+  overflow: auto;
+  background: var(--bg);
+  border: 0;
+  border-radius: 0;
+}
+:fullscreen > section {
+  border: 0;
+  padding: 0;
+}
+:fullscreen .scroll {
+  max-height: calc(100vh - 130px);
+}
+:fullscreen :is(.folder, .lower-edge) {
+  display: none;
 }
 
 /* ---- the row strip */
@@ -1626,6 +1789,166 @@ form > [role="alert"]:empty,
 .says > :empty:not([role]) {
   display: none;
 }
+/* A dashboard: two charts beside each other where there is room, and what filters all of them above. */
+/* The first view of Explore: all questions beside what stands out. */
+.overview {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: var(--space-20);
+  align-items: start;
+}
+.stations {
+  padding: var(--space-16) var(--space-20);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+}
+.stations h2 {
+  margin-top: var(--space-8);
+  color: var(--soft);
+  font-size: var(--text-small);
+}
+.stations ul {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+.stations li small {
+  flex: none;
+}
+.stations a {
+  flex: 1;
+  margin: 0 calc(-1 * var(--space-8));
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-6);
+  color: var(--ink);
+  text-decoration: none;
+}
+.stations a:hover,
+.stations a[aria-current] {
+  background: var(--tint);
+}
+.stations a[aria-current] {
+  font-weight: 600;
+}
+.stations li {
+  display: flex;
+  gap: var(--space-8);
+  align-items: baseline;
+  justify-content: space-between;
+}
+.understand {
+  justify-self: start;
+}
+@media (width < 1000px) {
+  .overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* FindingCard: what stands out in a table, one card each. */
+.findings {
+  display: grid;
+  gap: var(--space-12);
+  max-width: none;
+  padding: 0;
+  list-style: none;
+}
+.finding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 176px;
+  gap: var(--space-6) var(--space-20);
+  max-width: none;
+  padding: var(--space-14) var(--space-16);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+}
+.finding > * {
+  grid-column: 1;
+}
+.finding > .plot {
+  grid-row: 1 / span 3;
+  grid-column: 2;
+  align-self: center;
+  width: 100%;
+}
+.finding h3 {
+  font-weight: 600;
+  line-height: 1.4;
+}
+.finding h3 > a {
+  color: var(--ink);
+  text-decoration-color: var(--control);
+}
+.finding h3 > a:hover {
+  color: var(--accent);
+}
+.finding > .row {
+  margin-top: var(--space-4);
+}
+@media (width < 640px) {
+  .finding {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .finding > .plot {
+    grid-row: 2;
+    grid-column: 1;
+    max-width: 176px;
+  }
+  /* The button keeps its name "More" for a screen reader, and all three stay on one line. */
+  .finding button .word {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .finding > .row {
+    gap: var(--space-8);
+  }
+  .finding button:has(.word) {
+    padding: var(--space-8);
+  }
+}
+
+.tabs.of-page {
+  justify-self: start;
+  width: fit-content;
+}
+.dashboard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-20);
+}
+.dashboard > .part {
+  display: grid;
+  min-width: 0;
+}
+.dashboard > .part.full,
+.dashboard > .empty {
+  grid-column: 1 / -1;
+}
+/* The number of a tile is its largest word, so the sentence below it is plain text. */
+.dashboard .big {
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+/* The other tools of a chart are there in full screen, and its keys work in the tile too. */
+.dashboard .chart-box:not(:fullscreen) .chart-tools > :not(.larger) {
+  display: none;
+}
+.dashboard.aged {
+  opacity: 0.55;
+}
+.filter-sheet {
+  width: 280px;
+  max-height: min(420px, 70vh);
+  overflow: auto;
+}
+.filters,
+.filters > .row {
+  align-items: center;
+}
+.filters select {
+  width: auto;
+}
 /* The answer below belongs to earlier choices. */
 .stale > :not(.older) {
   opacity: 0.5;
@@ -1743,7 +2066,7 @@ dialog section,
 }
 .facts {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(60%) minmax(0, 1fr);
   gap: var(--space-6) var(--space-20);
 }
 .facts dt {
@@ -1761,6 +2084,17 @@ dialog section,
   background: var(--warn-bg);
   border-radius: var(--radius-8);
   color: var(--warn);
+}
+.notice.ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-16);
+  align-items: center;
+  background: var(--tint);
+  color: var(--ink);
+}
+.notice.ask > div:first-child {
+  flex: 1 1 320px;
 }
 .notice.bad {
   background: var(--bad-bg);
@@ -1807,7 +2141,7 @@ html:has(.savebar) {
 .scroll {
   position: relative; /* words for screen readers in its cells stay inside, and do not make the page wider */
   max-width: 100%;
-  max-height: 76vh;
+  max-height: var(--pane-height, 76vh);
   overflow: auto;
 }
 table {
@@ -2282,6 +2616,39 @@ dialog.large {
   color: var(--soft);
   font-size: var(--text-small);
 }
+.star {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--soft);
+}
+.star[aria-pressed="true"] {
+  color: var(--accent);
+}
+.star[aria-pressed="true"] .icon {
+  fill: currentcolor;
+}
+.row-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  gap: var(--space-14);
+  align-items: start;
+}
+.to-answer {
+  display: none;
+}
+@media (width < 1000px) {
+  .to-answer {
+    display: block;
+  }
+}
+.written > p {
+  white-space: pre-wrap;
+}
 .tag.gold {
   background: var(--gold-bg);
   color: var(--gold-ink);
@@ -2415,6 +2782,9 @@ dialog.large {
 }
 /* The menu becomes a bar at the top. Its tables show on the Data page only, as one line that moves sideways. */
 @media (width < 1000px) {
+  .dashboard {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .jumps {
     position: static;
   }
@@ -2447,9 +2817,11 @@ dialog.large {
   }
   .tail {
     display: flex;
+    max-width: 100%;
     margin-left: auto;
   }
   .tail .side {
+    flex: none;
     width: 40px;
     padding: 0;
     justify-content: center;
@@ -2465,6 +2837,7 @@ dialog.large {
   }
   #jobs:has(.going) {
     display: flex;
+    min-width: 0;
     max-width: 220px;
     margin: 0;
     padding: var(--space-4) var(--space-10);
@@ -2504,9 +2877,20 @@ dialog.large {
     flex: none;
     margin: 0;
   }
-  .tables .side {
+  .tables li {
     flex: none;
+  }
+  .tables .inside {
+    margin-left: 0;
+  }
+  .tables .side {
     width: auto;
+    white-space: nowrap;
+  }
+  .tables .uses {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
   .menu {
@@ -2520,7 +2904,7 @@ dialog.large {
   }
   .rail,
   #fold-menu,
-  .edge,
+  .edge:not(.lower-edge),
   .pane-head,
   .split.shut > .pane-open {
     display: none;
@@ -2645,6 +3029,8 @@ dialog.large {
   }
   .mark i,
   .waits,
+  .done-share,
+  .rail > .busy::after,
   .edge::before,
   .arrow,
   .choice::after,
@@ -2690,4 +3076,96 @@ dialog.large {
       opacity: 0;
     }
   }
+}
+/* ColumnList: on a phone the words stand under the picture, and nothing moves sideways. */
+@media (width < 640px) {
+  .quality .values {
+    flex-direction: column;
+    gap: var(--space-4);
+    align-items: flex-start;
+    white-space: normal;
+  }
+  .quality td .row,
+  .quality .column {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  .quality .kind,
+  .quality .blank > span {
+    display: none;
+  }
+  .overview .quality .kind {
+    display: grid; /* two columns leave room for it */
+  }
+}
+
+/* BeforeAfter: a wide line becomes a small block on a phone. */
+.changes {
+  width: 100%;
+}
+.changes td:last-child {
+  width: 100%;
+}
+.changes td {
+  white-space: normal;
+}
+.changes td:nth-child(-n + 3) {
+  white-space: nowrap;
+}
+.changes td .row {
+  flex-wrap: wrap;
+  margin: var(--space-6) 0 var(--space-4);
+}
+.changes td:nth-child(2) {
+  color: var(--soft);
+}
+.changes td:nth-child(3) {
+  font-weight: 600;
+}
+@media (width < 640px) {
+  .changes thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .changes :is(tr, th, td) {
+    display: block;
+    height: auto;
+    max-width: none;
+  }
+  .changes :is(th, td) {
+    padding: var(--space-2) 0;
+    border: 0;
+  }
+  .changes tr {
+    padding: var(--space-10) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .changes td[data-label]::before {
+    content: attr(data-label) ": ";
+    color: var(--soft);
+    font-weight: 400;
+  }
+}
+
+/* StateLine: one word and a time. */
+.state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-8);
+  align-items: baseline;
+  white-space: normal;
+}
+.state > b.warn {
+  color: var(--warn);
+}
+.state > b.bad {
+  color: var(--bad);
+}
+
+/* ConnectionForm: a field with a button at its end. */
+.with-button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-8);
+  align-items: center;
 }

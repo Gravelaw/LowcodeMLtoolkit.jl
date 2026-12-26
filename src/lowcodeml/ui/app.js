@@ -1,9 +1,11 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
+import { showWork, tableLinks, tableList } from "./menu-tables.js";
 import { addData } from "./pages-add.js";
 import { dataPage, removeTable, unsaved } from "./pages-data.js";
+import { toBoard } from "./pages-boards.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
@@ -12,6 +14,7 @@ import { reportPage, unsavedWords } from "./pages-report.js";
 import { queryDone, unsavedQuery } from "./pages-sql.js";
 import { unsavedCombination } from "./pages-combine.js";
 import { unsavedNetwork } from "./pages-network.js";
+import { learnNames } from "./scores.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
 const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months", survival: "Predict how long until something happens" };
@@ -51,9 +54,15 @@ app.runAddress = (run) => (run.task === "clustering" || run.task === "anomaly" ?
 app.home = () => `projects/${url(app.id)}`;
 // How often a table was given other values, and how many of those `app.view` knows of.
 let changes = 0, known = 0, saving = 0;
+/** What was asked for each result, so that one in the report can be asked again. */
+const requests = new WeakMap();
+const asks = (result, action, params) => {
+  if (result && typeof result === "object") requests.set(result, { action, params });
+  return result;
+};
 app.act = async (action, params) => {
   const other = ["steps", "types"].includes(action);
-  if (!other) return post(`${app.home()}/actions/${action}`, params);
+  if (!other) return asks(await post(`${app.home()}/actions/${action}`, params), action, params);
   saving++;
   try {
     const result = await post(`${app.home()}/actions/${action}`, params);
@@ -76,17 +85,34 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
   if (QUIET.has(kind) && (saving || known !== changes)) return undefined;
   try {
     const { result } = await start(app.id, kind, params, title, say);
+    asks(result, kind, params);
     if (QUIET.has(kind) && (saving || before !== changes)) return undefined;
     if (always || mine === turn) return result;
     toast(result ? words?.(result) ?? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
     if (stays) return result;
   } catch (error) {
-    if (always || mine === turn) throw error;
+    if (always || mine === turn) {
+      const fits = error.code === "misfits" && (await askToFit(error, params.name));
+      if (fits) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
+      throw error;
+    }
     toast(`Failed: ${title}. ${error.message}`, true);
     if (stays) throw error;
   }
   return undefined;
 };
+/** New rows no longer fit the types that the table had. Resolves with the settings that let them in, or null. */
+function askToFit(error, name) {
+  const parts = fitting(error);
+  return new Promise((done) => {
+    let answer = null;
+    const { box, close } = dialog(`The new rows do not fit ${name}`, form("Go on", () => {
+      answer = parts.read();
+      close();
+    }, h("p", null, "Nothing has changed yet. Say what happens to the values that do not fit."), parts.node), [closer("Cancel")]);
+    box.addEventListener("close", () => done(answer));
+  });
+}
 // Several parts of a page can need the same file at once: they share one question. A "not now" holds until the next page.
 const asked = new Map();
 window.addEventListener("hashchange", () => asked.clear());
@@ -112,18 +138,20 @@ async function askToRun(project, file, sha256) {
     box.addEventListener("close", () => done(yes));
   });
 }
-/** Keep a result for the report. `note` is what stands under a chart; what the finding says already is left out. */
-app.keep = async ({ note, total, ...finding }) => {
+app.board = (table, settings) => toBoard(app, table, settings);
+/** Keep a result for the report. `from` is the answer of the app it was made of. `note` is what stands under a chart; what the finding says already is left out. */
+app.keep = async ({ note, total, from, ...finding }, quiet = false) => {
+  const request = requests.get(from);
   const id = app.id, said = [finding.text, finding.scope, ...(finding.notes ?? [])].join(" ").toLowerCase();
   const more = (note ?? "").split(/(?<=[.!?]) +(?=[A-Z])/).filter((one) => one && !said.includes(one.toLowerCase().replace(/[.]$/, ""))).join(" ");
-  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }) });
+  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }), ...(request && { request }) });
   if (app.id === id) {
     app.view.findings = count;
     bar();
     // Someone who opened the report before this was saved is looking at a list without it.
     if (location.hash.split("?")[0] === app.address("report").split("?")[0]) app.reload();
   }
-  toast(again ? "This is already in the report." : "Added to the report.", false, app.address("report", {}, id));
+  if (!quiet) toast(again ? "This is already in the report." : "Added to the report.", false, app.address("report", {}, id));
 };
 
 let turn = 0, broken = false, arrived = "";
@@ -159,6 +187,7 @@ async function show(moveFocus = true) {
     link.getAttribute("href").split("?")[0] === app.address(page) ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current");
   }
   const slow = moveFocus && setTimeout(() => {
+    if (mine !== turn) return; // another page was opened since, and only that one can say that it is there
     main.setAttribute("aria-busy", "true");
     tell("Opening…");
   }, 300);
@@ -172,6 +201,7 @@ async function show(moveFocus = true) {
     if (mine !== turn) return;
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
     const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
+    learnNames(info.score_names);
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     known = now;
     bar();
@@ -250,14 +280,13 @@ function foldMenu() {
 }
 document.getElementById("top").after(edge("Width of the menu", "menu", { pane: () => document.getElementById("top"), least: 200, usual: 240, most: () => Math.min(480, Math.round(innerWidth * 0.4)),
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
-const short = (n) => (n < 1e5 ? num(n) : n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
   const dark = document.documentElement.dataset.theme === "dark", { id, view } = app, shut = document.documentElement.dataset.menu === "folded";
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
   const others = app.info.projects.filter((p) => p.id !== id && !p.error).slice(0, 8);
-  const waits = id && unsaved(id), names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
+  const waits = id && unsaved(id);
   top.dataset.page = app.page ?? "";
   if (id && app.query.table) app.looked = { id, name: app.query.table };
   top.replaceChildren(...[
@@ -269,10 +298,9 @@ function bar() {
     h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.place(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
       : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
     id && shut && h("div", { class: "rail" }, menu("tables", icon("table", 19), "Tables", "side", h("b", null, "Tables"),
-      names.map((n) => link(app.address("data", { table: n }), [n, " ", h("small", null, plural(view.tables[n].rows, "row"))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open)), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
+      tableLinks(app), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
     id && h("nav", { class: "tables", "aria-label": "Tables" }, h("h2", null, "Tables"),
-      h("ul", null, names.map((n) => h("li", null, link(app.address("data", { table: n }), [h("span", null, n), h("small", { title: plural(view.tables[n].rows, "row") }, short(view.tables[n].rows))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open, "side"),
-        button(icon("bin", 16), () => removeTable(app, n), "", { "aria-label": `Remove the table ${n}`, title: "Remove…" })))),
+      tableList(app, (name) => removeTable(app, name)),
       button([icon("plus", 16), h("span", null, "Add data…")], () => addData(app), "side", side("Add data…"))),
     h("div", { class: "tail" }, id && [
       h("div", { id: "jobs" }),
@@ -306,6 +334,7 @@ function working() {
   const going = app.id && [...jobs.going.values()].find((j) => !j.quiet && j.project === app.id);
   document.title = going ? `${going.share == null ? "Busy" : pct(going.share, 0)}: ${going.title}` : titled; // to be read from another tab
   if (!box || !app.id) return;
+  showWork(app);
   if (going) {
     const words = `${going.title}: ${going.stage}${going.share == null ? "" : `, ${pct(going.share, 0)}`}`;
     const old = box.querySelector(".going");
@@ -324,7 +353,7 @@ function recentJobs() {
     const found = (await get(`${app.home()}/jobs`)).filter((j) => !QUIET.has(j.kind)).slice(0, 10);
     if (found.length) box.replaceChildren(table([
       { key: "kind", label: "Job", render: (j) => (j.run && j.state === "succeeded" ? h("a", { href: app.runAddress({ id: j.run }) }, named(j)) : named(j)) }, { key: "created", label: "Started", render: (j) => when(j.created) },
-      { key: "state", label: "State", wrap: true, render: (j) => h("span", { class: j.state === "failed" || j.state === "interrupted" ? "bad" : "" }, j.error ? `${j.state}: ${j.error.message}` : j.state) },
+      { key: "state", label: "State", wrap: true, render: (j) => h("span", { class: j.state === "failed" || j.state === "interrupted" ? "bad" : "" }, j.error ? `${j.state}: ${j.error.message}` : j.state, j.kept && `${j.error ? "" : "."} ${j.kept.said} `, j.kept && h("a", { href: again(app.id, j) }, "Use its settings")) },
     ], found));
   };
   queueMicrotask(() => box.parentElement?.addEventListener("toggle", (e) => e.newState === "open" && load().catch((error) => box.replaceChildren(problem(error)))));
@@ -336,6 +365,9 @@ const JOBS = {
   find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
+/** Where the form of the Model page opens with the best settings that a tuning found before it was stopped. */
+const again = (project, job) => app.address("model", { job: job.id, reuse: 1 }, project);
+jobs.again = (project, job) => ({ words: "Use its settings", act: () => (location.hash = again(project, job).slice(1)) });
 const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " "), named = (job) => job.title ?? jobWords(job.kind);
 jobs.words = jobWords;
 /** Pick up jobs that were already going when the page was opened. */
@@ -348,7 +380,7 @@ async function resume(id) {
   const cut = all.filter((j) => j.state === "interrupted" && j.kind !== "profile" && !told.has(j.id));
   if (cut.length) {
     localStorage.setItem("interrupted", JSON.stringify([...told, ...cut.map((j) => j.id)].slice(-200)));
-    toast(`${named(cut[0])}: interrupted, because the app closed. Nothing was written. Start it again if you still need it.`, true);
+    toast(`${named(cut[0])}: interrupted, because the app closed. ${cut[0].kept ? cut[0].kept.said : "Nothing was written. Start it again if you still need it."}`, true, cut[0].kept ? jobs.again(id, cut[0]) : null);
   }
   for (const job of all) {
     // The page that shows a profile asks for it itself. Following it here too would draw the page again under the user's hands.
@@ -437,7 +469,7 @@ async function projectPage() {
         await app.act("task", { task: purpose.value });
         toast("Saved.");
         app.reload();
-      }, field("What do you want to do?", purpose, app.view.split && "Changing this clears the current split.")),
+      }, field("What do you want to do?", purpose, app.view.split && "Changing this clears the current split. Its test rows stay locked, except when you choose to answer questions about data. Then they can be seen again, and the project remembers it.")),
       fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),

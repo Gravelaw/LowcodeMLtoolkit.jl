@@ -41,7 +41,7 @@ ithax-ml profile passengers
 
 ithax-ml split passengers
 ithax-ml train logistic
-ithax-ml train lightgbm --grid max_depth=2,4 --grid n_estimators=100,200
+ithax-ml train lightgbm --grid max_depth=2,4
 ithax-ml compare 1 2
 ```
 
@@ -53,7 +53,7 @@ Not sure which model or settings to take? `ithax-ml train auto --minutes 10` sea
 
 ```
 0001  Logistic regression                  log_loss 0.4661 ± 0.068
-0002  LightGBM (gradient-boosted trees)    log_loss 0.4251 ± 0.079  difference -0.041, better in 4 of 5, within noise
+0002  LightGBM (gradient-boosted trees)    log_loss 0.425 ± 0.079   difference -0.041, better in 4 of 5, within noise
 ```
 
 Now use the test rows once, then score a file and export the run:
@@ -104,6 +104,8 @@ ithax-ml combine players tracking_2023 tracking_2024 --save season
 ithax-ml combine tracking_2023 tracking_2024 --stack --save tracking
 ```
 
+Tables that were recorded at different moments, such as a log per second and laboratory results now and then, are [matched by ID and time](docs/guide.md#match-by-time): each row gets the last result of its own product or patient that was known by then.
+
 If several rows belong to one player, they are summarized first, so no player is repeated. In Python, use `p.combine(...)` and `p.stack(...)`.
 
 ## SQL
@@ -139,10 +141,10 @@ Neither needs a column to predict, and both work in any project.
 
 ```
 ithax-ml groups passengers
-ithax-ml unusual passengers --share 0.02 --save "odd passengers"
+ithax-ml unusual passengers --handle 20/1000 --save "odd passengers"
 ```
 
-`groups` puts similar rows together and says what sets each group apart. It also tells you when the groups are no clearer than in shuffled data. `unusual` flags the share of rows you ask for and names the columns that make each one stand out. Both results can score new rows, be registered, served and exported like a model. In the browser they are two questions on Explore.
+`groups` puts similar rows together and says what sets each group apart. It also tells you when the groups are no clearer than in shuffled data. `unusual` flags as many rows as you can check and names the columns that make each one stand out. Both results can score new rows, be registered, served and exported like a model. In the browser they are two questions on Explore.
 
 ## Browser workbench
 
@@ -171,7 +173,7 @@ The second command prints what to paste into Claude Code, Claude Desktop or anot
 
 - A target is a number or a label with 2 to 100 classes. A row belongs to exactly one class.
 - Data must fit in memory. The design size is 10 million rows by 50 columns.
-- In "Combine tables", rows matched by nearest time and other special cases need SQL.
+- In "Combine tables", values between two results are not estimated. A row gets a value that was measured, or stays blank.
 - There are no user accounts. One person uses one project at a time.
 
 ## More

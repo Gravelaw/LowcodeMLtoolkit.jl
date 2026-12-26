@@ -19,7 +19,7 @@ from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, read_json
-from .scoring import Scorer
+from .scoring import Scorer, blank_notes, left_notes
 from .training import get_model_run, get_run, raw_inputs
 
 BACKGROUND_ROWS = 20_000  # rows behind the average that linear models are compared with
@@ -78,7 +78,7 @@ def explain_row(
 
 
 def explain_records(
-    scorer: Scorer, rows: list[dict], outcome: str | None = None
+    scorer: Scorer, rows: list[dict], outcome: str | None = None, from_rows: bool = False
 ) -> tuple[list[dict], list[str]]:
     """Why a registered model gives these records their predictions. It needs no project, only the bundle."""
     pattern = scorer.spec["task"] in core.PATTERN_TASKS
@@ -86,7 +86,8 @@ def explain_records(
     if pattern and outcome is not None:
         raise PipelineError("There are no classes to choose from when looking for unusual rows.", "usage")
     frame, notes = scorer.read_records(rows)
-    frame = scorer.frame(frame.lazy())
+    frame = scorer.frame(frame.lazy(), from_rows)
+    notes += [] if from_rows else left_notes(scorer.left_blank(frame))
     if pattern:
         return patterns.explain_unusual(scorer.fitted, frame, usual), notes
     why = _explain(scorer, frame, _stored_center(scorer))
@@ -153,7 +154,7 @@ def explain_rows(
         raise PipelineError("At least two rows are needed.", "empty")
     why = _explain(scorer, frame, _center(store, run, scorer))
     pushes, start = why.pushes[:, at], float(why.start[at])
-    size = np.abs(pushes).mean(axis=0)
+    size = np.average(np.abs(pushes), axis=0, weights=_weights(frame, spec))
     order = np.argsort(-size, kind="stable")
     shown = tables.json_rows(frame.select(spec["features"]))
     features = []
@@ -286,7 +287,7 @@ def importance(store: Store, run_id: str | int, rows: int = 2000) -> dict:
     fitted, spec, found = scorer.fitted, scorer.spec, run["explanation"]
     frame = _sample(store, run, _affordable(fitted, rows))
     why = _explain(scorer, frame, _center(store, run, scorer))
-    push = np.abs(why.pushes).mean(axis=(0, 1))
+    push = np.average(np.abs(why.pushes).mean(axis=1), axis=0, weights=_weights(frame, spec))
     shuffled = {p["feature"]: p for p in found["permutation"]}
     gain = (
         _by_feature(fitted, np.array(fitted["model"]["gain"])[None])[0] if "gain" in fitted["model"] else None
@@ -418,6 +419,7 @@ def partial_dependence(
         return answers[:, at] if many else answers
 
     sample = _sample(store, run, rows)
+    much = _weights(sample, spec)
     present = sample[column].drop_nulls()
     if present.is_empty():
         raise PipelineError(f"'{column}' has no values in these rows.")
@@ -431,7 +433,7 @@ def partial_dependence(
 
     def average(value: Any) -> float:
         same = sample.with_columns(pl.lit(value, dtype=dtype).alias(column))
-        return float(predict(same).mean())
+        return float(np.average(predict(same), weights=much))
 
     shown = [r[column] for r in tables.json_rows(chosen.to_frame(column))]
     line = [
@@ -447,7 +449,7 @@ def partial_dependence(
         "by": spec["times"][0] if core.is_survival(spec) else None,
         "points": line,
         "missing": average(None) if sample[column].null_count() else None,
-        "average": float(usual.mean()),
+        "average": float(np.average(usual, weights=much)),
         "usual_range": np.quantile(usual, [0.1, 0.9]).tolist(),
         "rows": sample.height,
         "labels_left_out": counts.height - len(chosen) if kind == "label" else 0,
@@ -512,9 +514,15 @@ def _dev(store: Store, run: dict) -> pl.LazyFrame:
     return pl.scan_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
 
 
+def _weights(frame: pl.DataFrame, spec: dict) -> np.ndarray | None:
+    """How much each of these rows counts in an average. Rows of another table have no weights."""
+    return core.row_weights(frame, spec) if spec.get("weight") in frame.columns else None
+
+
 def _sample(store: Store, run: dict, rows: int, columns: list[str] | None = None) -> pl.DataFrame:
     """The same random development rows each time."""
-    dev = _dev(store, run).select(ROW, *(columns or run["spec"]["features"]))
+    weight = [w] if (w := run["spec"].get("weight")) else []
+    dev = _dev(store, run).select(ROW, *(columns or run["spec"]["features"]), *weight)
     numbers = dev.select(ROW).collect()[ROW]
     if numbers.len() > rows:
         rng = np.random.default_rng(run["spec"]["seed"])
@@ -635,17 +643,20 @@ def _explain(scorer: Scorer, frame: pl.DataFrame, center: dict) -> Explained:
         raise PipelineError(
             "The parts do not add up to the prediction. The model file is damaged.", "integrity"
         )
-    return Explained(pushes, start, predicted, _unseen_notes(unseen, frame))
+    return Explained(pushes, start, predicted, _unseen_notes(fitted, unseen, frame))
 
 
-def _unseen_notes(unseen: dict, frame: pl.DataFrame) -> list[str]:
+def _unseen_notes(fitted: dict, unseen: dict, frame: pl.DataFrame) -> list[str]:
     what = "this label was" if frame.height == 1 else "some labels were"
-    return [f"{c}: {what} never seen in training." for c in unseen]
+    notes = [f"{c}: {what} never seen in training." for c in unseen]
+    return notes + blank_notes(core.new_blanks(fitted, frame), frame.height)
 
 
 def _estimated(fitted: dict) -> bool:
     """Whether SHAP values are estimated: this kind of model has no quick exact way to work them out."""
     kind = fitted["model"]["kind"]
+    if kind == "random_forest" and "slope" in (fitted["model"].get("chances") or {}):
+        return True  # its parts add up to the chance before the correction, not to the one after
     return kind in ("kernel", "network", "graph", "stack") or (
         kind == "random_forest" and core.is_multiclass(fitted["spec"])
     )
@@ -726,7 +737,7 @@ def _estimate(fitted: dict, frame: pl.DataFrame, center: dict) -> Explained:
             own = np.take_along_axis(change, ranks[None, None, :, j, None], axis=1)[:, 0]
             pushes[rows, :, j] = own.mean(axis=1)
     note = f"Estimated from {m} typical rows in {orders} orders. The parts add up; small ones can be noise."
-    return Explained(pushes, begins.mean(axis=0), predicted, [*_unseen_notes(unseen, frame), note])
+    return Explained(pushes, begins.mean(axis=0), predicted, [*_unseen_notes(fitted, unseen, frame), note])
 
 
 def _by_feature(fitted: dict, values: np.ndarray) -> np.ndarray:
@@ -784,6 +795,10 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         if "curve" in model:
             out[:, :, -1] -= model["curve"]["center"]
             out *= model["curve"]["slope"]
+    if "slope" in (chances := model.get("chances") or {}):  # a straight line on the scale the parts add up on
+        shifts = np.array(chances["shifts"])
+        out = chances["slope"] * out
+        out[:, :, -1] += shifts if out.shape[1] > 1 else shifts[1] - shifts[0]
     return out - out.mean(axis=1, keepdims=True) if out.shape[1] > 1 else out
 
 
@@ -888,7 +903,8 @@ def _answers(fitted: dict, totals: np.ndarray) -> np.ndarray:
 def _scale(fitted: dict) -> str:
     spec = fitted["spec"]
     if spec["classes"]:
-        if fitted["model"]["kind"] == "random_forest" and not core.is_multiclass(spec):
+        forest = fitted["model"]["kind"] == "random_forest"
+        if forest and not core.is_multiclass(spec) and not _estimated(fitted):
             return "chance"
         return "score" if core.is_multiclass(spec) else "log-odds"
     if core.is_survival(spec):

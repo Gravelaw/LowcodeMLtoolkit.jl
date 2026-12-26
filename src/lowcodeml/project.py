@@ -1,6 +1,7 @@
 """A project is a folder. This module owns its layout, its manifest and its audit log.
 
-project.toml      what the user decided: types, roles, table steps, active split. The only mutable file.
+project.toml      what the user decided: types, roles, table steps, active split. It changes by editing, and so do
+                  findings.json, report.json and notes/. All else is written once.
 steps.py          optional: the user's own table steps
 metrics.py        optional: the user's own scores in Python; runs only after the user allowed it
 scores/<run>.json scores that were added to a run after its training
@@ -11,6 +12,7 @@ networks/<name>/  drawn neural networks, one file per version, never changed
 models/<name>/    registered versions and which one is in production
 audit.jsonl       append-only record of imports, cleaning, splits, trainings, predictions, test unlocks and
                   promotions, chained by hash. It names columns and never holds values from the data
+notes/<run>.json  what people wrote about a run: a name, a note, tags, a star. The run itself stays as it was
 findings.json     results that were kept for the report; report.json has its title and summary
 """
 
@@ -39,7 +41,7 @@ from .portable import PipelineError
 
 FORMAT_VERSION = 1
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
-ROLES = ("target", "event", "id", "feature", "ignore", "group", "time")
+ROLES = ("target", "event", "id", "feature", "ignore", "group", "time", "weight")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 
@@ -177,6 +179,44 @@ def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
             path.unlink()
 
 
+@contextlib.contextmanager
+def held(path: Path, message: str) -> Iterator[None]:
+    """A lock for as long as a program runs. The system lets go of it when the program ends, also after a crash."""
+    while True:
+        handle = path.open("ab")  # open as long as the lock is held
+        try:
+            _hold(handle.fileno())
+        except (BlockingIOError, PermissionError) as error:
+            handle.close()
+            raise PipelineError(message, "locked") from error
+        except OSError:  # a network drive without locks
+            break
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.fstat(handle.fileno()), os.stat(path)):
+                break
+        handle.close()  # the one before took its file away just now
+    try:
+        yield
+    finally:
+        if os.name != "nt":  # Windows deletes no open file, and elsewhere it has to go before the lock does
+            path.unlink(missing_ok=True)
+        handle.close()
+        with contextlib.suppress(OSError):
+            if os.name == "nt":
+                path.unlink(missing_ok=True)
+
+
+def _hold(handle: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def _move_folder(source: Path, target: Path) -> bool:
     """Move a finished folder into place. False when another process took the name first."""
     try:
@@ -245,7 +285,9 @@ class Store:
             "tables": {},
         }
         write_atomic(path / "project.toml", tomli_w.dumps(manifest))
-        write_atomic(path / ".gitignore", "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\n.tmp/\n.*lock\n")
+        write_atomic(
+            path / ".gitignore", "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\nsearches/\n.tmp/\n.*lock\n"
+        )
         store = cls(path)
         store.audit("project created", task=task)
         return store

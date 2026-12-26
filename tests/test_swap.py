@@ -40,6 +40,13 @@ SETUPS = {
     "blanks estimated, components": ("two", {"prep": {"numeric_missing": "estimate", "pca": 3}}, "random"),
     "numbers in groups": ("two", {"prep": {"bins": 5}}, "random"),
     "rare outcomes count more": ("two", {"params": {"class_weight": "balanced"}}, "random"),
+    "as many as can be handled": ("two", {"handle": "300/1000"}, "random"),
+    "weights of the rows": ("two", {"params": {"class_weight": "balanced"}}, "weight"),
+    "chances corrected, three classes": (
+        "three",
+        {"params": {"class_weight": "balanced"}, "calibrate": "yes"},
+        "random",
+    ),
 }
 GOALS = ["absolute", "percentage", "quantile", "poisson", "tweedie"]
 
@@ -83,9 +90,11 @@ def project(folder, kind, strategy):
     fresh.drop(target).write_csv(folder / "new.csv")
     shop = lc.create(folder / "shop", task=task)
     shop.add(folder / "orders.csv")
-    role = {"group": {"client": "group"}, "time": {"when": "time"}}.get(strategy, {})
+    role = {"group": {"client": "group"}, "time": {"when": "time"}, "weight": {"income": "weight"}}.get(
+        strategy, {}
+    )
     shop.roles("orders", **{target: "target", "id": "id"}, **role)
-    shop.split("orders", None if strategy == "random" else strategy, folds=3)
+    shop.split("orders", None if strategy in ("random", "weight") else strategy, folds=3)
     if "custom_network" in SWAPS:
         shop.save_network("own", networks.template("simple"))
     return shop
@@ -102,19 +111,28 @@ def walk(shop, run, folder, model, options):
     about = {"outcome": "high"} if core.is_multiclass(run["spec"]) else {}
     seen = {}
     assert shop.preview_prep(model, options.get("prep"))
+    shop.note(run, "Tried in place of the tree.", tags=["swap"], favourite=True)
     simple = shop.train("ridge" if run["task"] == "regression" else "logistic")
     shop.compare(run, simple)
+    seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
     seen["slices"] = [s["rows"] for s in shop.slices(run, "plan")["groups"]]
     shop.largest_errors(run)
     row = shop.explain_row(run, id=5, **about)
     seen["explained"] = {c["feature"] for c in row["contributions"]}
+    number = (
+        "income" if "income" in run["spec"]["features"] else "a"
+    )  # where the income is the weight of a row
+    tried = shop.try_row(run, {number: 1e7, "city": None}, id=5, **about)
+    assert tried["now"]["number"] is not None and any(f"{number}: above" in n for n in tried["notes"])
+    seen["tried"] = sorted(tried["values"]), sorted(tried["was"]["answer"])
     shop.explain_rows(run, **about)
     shop.shap_values(run, **about)
     shop.importance(run)
-    for column in ("income", "city"):
+    for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)
     seen["out of fold"] = shop.out_of_fold(run).columns
     seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]
+    assert shop.report(folder / "report.html")["results"] and "Not yet" not in shop.summary(run)["text"]
     shop.predict(run, folder / "new.csv", folder / "said.csv", reasons=2)
     seen["answers"] = pl.read_csv(folder / "said.csv").columns
     # One version in use: scored by its name, one row at a time, and watched.

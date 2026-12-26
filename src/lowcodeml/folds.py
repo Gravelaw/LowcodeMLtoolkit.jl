@@ -51,6 +51,11 @@ def usable_cores() -> int:
     return max(1, min(8, allowed, psutil.cpu_count(logical=False) or allowed))
 
 
+def at_once(most: int = 4) -> int:
+    """How many columns to work on at the same time. One in a job that runs beside another one."""
+    return min(most, usable_cores(), pl.thread_pool_size())
+
+
 def stay(trials: int) -> int:
     """How many trials go on after their first fold, when weak trials stop early."""
     return max(3, math.ceil(trials / 3))
@@ -73,6 +78,7 @@ def run_folds(
     feed: Callable[[], list[tuple[int, int]]] | None = None,
     ahead: Callable[[], tuple[int, list[dict]]] | None = None,
     forgive: bool = False,
+    late: Callable[[], bool] | None = None,
 ) -> Iterator[dict]:
     """The result of `portable.fit_fold` for every fold of every trial, in order. `df` holds the rows in `path`.
     `learned` holds what each preparation learned per fold, by `prep_key`, for the folds that run here.
@@ -81,7 +87,8 @@ def run_folds(
     With `feed`, the work is not known beforehand: `feed` gives the next (trial, fold) pairs whenever all results so
     far have been used, and nothing when it is over. It may add trials to `specs`. `ahead` says about how many folds
     `feed` will still give, and which trials need the most memory. With `forgive`, a fold that cannot be computed gives
-    {"problem": why} instead of ending everything.
+    {"problem": why} instead of ending everything. When `late` says yes, the workers are stopped in the middle of
+    what they do, and this raises `TimeUpError`. A fold that runs here is finished first.
 
     The first fold runs here. Its time and memory tell whether workers are worth starting.
     """
@@ -98,6 +105,8 @@ def run_folds(
         return _without_gpu(specs[trial]) if full else specs[trial]
 
     while more():
+        if late and late():
+            raise TimeUpError
         trial, number = todo[0]
         spec, key = ready(trial), prep_key(specs[trial])
         with PeakMemory() as memory:
@@ -127,7 +136,7 @@ def run_folds(
             workers = _workers(left + len(todo), took[-1], used / max(took[-1], 1e-9), cores, need)
         yield found
         if workers > 1:
-            yield from _side_by_side(path, df, folds, workers, cores, todo, more, ready, took, forgive)
+            yield from _side_by_side(path, df, folds, workers, cores, todo, more, ready, took, forgive, late)
             # If the workers could not go on, the rest runs here: one at a time needs the least memory.
             alone = True
 
@@ -143,6 +152,7 @@ def _side_by_side(
     ready: Callable[[int], dict],
     took: list[float],
     forgive: bool,
+    late: Callable[[], bool] | None = None,
 ) -> Iterator[dict]:
     """The results of `todo` from worker processes. What is still in `todo` afterwards has not been done."""
     inner, helpers, idle = max(1, cores // workers), [], SimpleQueue()
@@ -169,6 +179,8 @@ def _side_by_side(
                         wait(list(asked)[:1], timeout=0.1)
                         if _short_of_memory():
                             raise _LostError
+                        if late and late():
+                            raise TimeUpError
                     result, seconds = asked.popleft().result()
                     took.append(seconds)
                     todo.popleft()
@@ -182,6 +194,10 @@ def _side_by_side(
             threads.shutdown()  # the pipes ended, so nobody waits any longer
             for helper in helpers:
                 helper.close()
+
+
+class TimeUpError(Exception):
+    """The time that somebody allowed is over."""
 
 
 class _LostError(Exception):

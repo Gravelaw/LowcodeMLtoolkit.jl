@@ -38,7 +38,12 @@ class Project:
     # ---- data
 
     def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
-        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file."""
+        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file.
+
+        With like="sales", or under the name of a table there is, the file is compared with that table. Values that
+        do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
+        the type of the new file. True stands for all columns.
+        """
         from .data import import_table
 
         return import_table(self.store, path, name, **options)
@@ -49,26 +54,52 @@ class Project:
 
         return frame(self.store, sql)
 
-    def save_query(self, sql: str, name: str, like: str | None = None) -> dict:
-        """Keep the result of a query as a table. `like` reuses types, roles and steps of another table."""
+    def save_query(self, sql: str, name: str, like: str | None = None, **options: Any) -> dict:
+        """Keep the result of a query as a table. `like` reuses types, roles and steps of another table.
+        Options: accept_blanks and own_types, as for `add`."""
         from .sql import save_query
 
-        return save_query(self.store, sql, name, like)
+        return save_query(self.store, sql, name, like, **options)
 
     def combine(
-        self, base: str, tables: str | list[str], save: str | None = None, on: Any = None, **options: Any
+        self,
+        base: str,
+        tables: str | list[str],
+        save: str | None = None,
+        on: Any = None,
+        like: str | None = None,
+        **options: Any,
     ) -> dict:
         """Add columns of other tables to the rows of `base`. Shows what would match, or keeps it with `save`.
 
         `on` is a column, a list of columns, or {column of base: column of the other}. Left out, it is suggested.
-        Options: keep ("all", "matching"), repeats ("summary", "each"), measures, columns, loose, and alike=True
-        for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
-        sets those one by one, see `combine.check`. Without `save`, sample chooses the rows of the preview:
+        Options: keep ("all", "matching"), repeats ("summary", "each"), measures, columns, loose, fill (columns that
+        both have, whose blanks are filled), and alike=True for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
+        sets those one by one, see `combine.check`.
+
+        In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
+        back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
+        summarizes only the time before each row. on=[] matches by time alone.
+
+        `like` takes all settings from a saved combination, for new tables of the same kind: base and tables stand
+        for those that it was made from, in the same order. Without `save`, sample chooses the rows of the preview:
         {"rows": 500}, {"rows": 500, "how": "random"} or {"column": "name", "values": ["Ann", "Bo"]}.
         """
         from . import combine
 
         others = [tables] if isinstance(tables, str) else tables
+        if like:
+            sample = {k: options.pop(k) for k in ("sample",) if k in options}
+            if on is not None or options:
+                raise PipelineError(
+                    "With like, the settings come from the saved table. Leave out the others."
+                )
+            recipe = combine.again(self.store, like, base, others)
+            return (
+                combine.save(self.store, save, **recipe, **sample)
+                if save
+                else combine.check(self.store, **recipe, **sample)
+            )
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
@@ -119,6 +150,19 @@ class Project:
         from .clean import suggest
 
         return suggest(self.store, table)
+
+    def overview(self, table: str, understand: str | None = None) -> dict:
+        """What is in a table: at most eight findings, how sure each one is and where it leads, and the facts of every
+        column. `understand` names the column whose links come first."""
+        from .overview import overview
+
+        return overview(self.store, table, understand)
+
+    def set_aside(self, table: str, finding: str, understand: str | None = None, aside: bool = True) -> dict:
+        """Leave a finding, by its id, out of the overview of a table. `aside=False` takes that back."""
+        from .overview import set_aside
+
+        return set_aside(self.store, table, finding, understand, aside)
 
     def find_values(self, table: str, values: list) -> dict:
         """Which columns hold any of these values, such as 99, and whether it lies outside all their other values."""
@@ -175,6 +219,120 @@ class Project:
 
         return summarize(self.store, table, [by] if isinstance(by, str) else by, **options)
 
+    def histogram(self, table: str, column: str, **options: Any) -> dict:
+        """How the values of a number are spread. Options: by, bars, where."""
+        from .charts import histogram
+
+        return histogram(self.store, table, column, **options)
+
+    def boxes(self, table: str, column: str, by: str | None = None, **options: Any) -> dict:
+        """The middle half, the middle value and the unusual values of a number, per group. Options: steps, where."""
+        from .charts import boxes
+
+        return boxes(self.store, table, column, by, **options)
+
+    def grouped_bars(self, table: str, by: str, split: str, **options: Any) -> dict:
+        """One figure per pair of two labels. Options: how, value, form (beside, stacked, share), where."""
+        from .charts import grouped_bars
+
+        return grouped_bars(self.store, table, by, split, **options)
+
+    def averages(self, table: str, value: str, by: str, **options: Any) -> dict:
+        """The average of a number per group or period, with its range. Options: shows (range, spread), where."""
+        from .charts import averages
+
+        return averages(self.store, table, value, by, **options)
+
+    def density(self, table: str, x: str, y: str, **options: Any) -> dict:
+        """How many rows lie where, for two numbers. Options: form (squares, hexagons), where, within."""
+        from .charts import density
+
+        return density(self.store, table, x, y, **options)
+
+    def chart(
+        self,
+        table: str,
+        across: str | None = None,
+        up: str | None = None,
+        colour: str | None = None,
+        **more: Any,
+    ) -> dict:
+        """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options (see the guide)."""
+        from .chartmaker import chart
+
+        return chart(self.store, table, across, up, colour, **more)
+
+    def find_kind(self, text: str) -> list[dict]:
+        """Kinds of chart by their name here, in Plotly, in Seaborn or in Altair."""
+        from .chartkinds import find_kind
+
+        return find_kind(text)
+
+    def saved_charts(self) -> list[dict]:
+        from .chartmaker import saved_charts
+
+        return saved_charts(self.store)["charts"]
+
+    def save_chart(self, name: str, chart: dict) -> dict:
+        """Save what `chart()` returned under a name. Its settings are saved, not its numbers."""
+        from .chartmaker import save_chart
+
+        return save_chart(self.store, name, chart["table"], chart["settings"])
+
+    def open_chart(self, name: str) -> dict:
+        """A saved chart, drawn from its table as it is now."""
+        from .chartmaker import open_chart
+
+        return open_chart(self.store, name)
+
+    def delete_chart(self, name: str) -> dict:
+        from .chartmaker import delete_chart
+
+        return delete_chart(self.store, name)
+
+    def dashboards(self) -> list[dict]:
+        from .dashboards import dashboards
+
+        return dashboards(self.store)
+
+    def dashboard(self, name: str, filters: list[dict] | None = None) -> dict:
+        """All charts of a dashboard, from the tables as they are now. `filters`, such as {"column": "city",
+        "values": ["Rome"]} or {"column": "age", "from": 18, "to": 65}, replace the saved ones for this once."""
+        from .dashboards import dashboard
+
+        return dashboard(self.store, name, filters)
+
+    def save_dashboard(
+        self, name: str, charts: list[dict] | None = None, filters: list[dict] | None = None
+    ) -> dict:
+        """Make a dashboard, or change it. `charts` are what `chart()` or `one_number()` returned, in their order; add
+        "width": "full" for a wide one. What is left out stays as it is."""
+        from .dashboards import save_dashboard
+
+        keys = ("id", "table", "settings", "width")
+        chosen = None if charts is None else [{k: c[k] for k in keys if k in c} for c in charts]
+        return save_dashboard(self.store, name, chosen, filters)
+
+    def add_to_dashboard(self, name: str, chart: dict, *, width: str = "half") -> dict:
+        """Put a chart at the end of a dashboard. A name that is new makes a new dashboard."""
+        from .dashboards import add_to_dashboard
+
+        return add_to_dashboard(self.store, name, chart["table"], chart["settings"], width=width)
+
+    def one_number(
+        self, table: str, up: str | None = None, summary: str | None = None, **options: Any
+    ) -> dict:
+        """One figure for a dashboard. With `across="ordered:month"` the last complete month beside the one before.
+        Without `up` rows are counted. Options: across, where."""
+        from .dashboards import one_number
+
+        return one_number(self.store, table, up, summary, **options)
+
+    def delete_dashboard(self, name: str) -> dict:
+        from .dashboards import delete_dashboard
+
+        return delete_dashboard(self.store, name)
+
     def explain_change(
         self, table: str, value: str, before: str, after: str, segments: list[str], **options
     ) -> dict:
@@ -194,10 +352,28 @@ class Project:
 
         return last_periods(self.store, table, date_column)
 
+    def describe_groups(
+        self, table: str, columns: list[str] | None = None, group: str | None = None, **options: Any
+    ) -> dict:
+        """The first table of a study: one row per column, one figure per group. Options: figures ("median", "mean"
+        or "both"), difference, p_values, one_row, visit_column, visit, where, family."""
+        from .describe import describe_groups
+
+        return describe_groups(self.store, table, columns, group, **options)
+
     def compare_groups(self, table: str, value: str, group: str, **options: Any) -> dict:
         from .stats import compare_groups
 
         return compare_groups(self.store, table, value, group, **options)
+
+    def compare_visits(
+        self, table: str, outcome: str, patient: str, arm: str, visit: str, **options: Any
+    ) -> dict:
+        """Do two arms differ at each of several visits? A mixed model for one row per patient and visit. Options:
+        main_visit, reference, baseline, factors, where, family."""
+        from .visits import compare_visits
+
+        return compare_visits(self.store, table, outcome, patient, arm, visit, **options)
 
     def relate(self, table: str, first: str, second: str, **options: Any) -> dict:
         """Test two columns together: a correlation for numbers, a chi-squared test for labels."""
@@ -239,11 +415,27 @@ class Project:
 
         return find_groups(self.store, table, groups, **options)
 
-    def find_unusual(self, table: str, share: float = 0.01, **options: Any) -> dict:
-        """Flag the most unusual `share` of rows, with reasons. Options: method, params, features, prep, seed."""
+    def name_groups(
+        self, run: Any, names: dict | None = None, notes: dict | None = None, **options: Any
+    ) -> dict:
+        """Name the groups of a run, such as {2: "big spenders"}. An empty name takes it away. `offered=True` takes the
+        names of the groups found before that these resemble."""
+        from .patterns import name_groups
+
+        return name_groups(self.store, _run_id(run), names, notes, **options)
+
+    def find_unusual(self, table: str, share: float | None = None, **options: Any) -> dict:
+        """Flag the most unusual rows, with reasons. `handle="20/1000"` says how many you can check, `known="fraud=1"`
+        checks the result against known cases. Options: rest_checked, method, params, features, prep, seed."""
         from .patterns import find_unusual
 
         return find_unusual(self.store, table, share, **options)
+
+    def compare_unusual(self, *runs: Any) -> dict:
+        """Two or three searches for unusual rows side by side: what they agree on, and each row's place in all."""
+        from .patterns import compare_unusual
+
+        return compare_unusual(self.store, [_run_id(r) for r in runs])
 
     def save_result(self, run: dict | str | int, name: str) -> dict:
         """Keep the rows with their group or score as a new table."""
@@ -272,7 +464,7 @@ class Project:
 
     def train(self, model: str, **options: Any) -> dict:
         """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target,
-        threshold, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
+        threshold, handle, calibrate, learn_weight, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 
         return train(self.store, model, **options)
@@ -387,10 +579,34 @@ class Project:
 
         return remove_metric(self.store, name)
 
-    def runs(self) -> list[dict]:
+    def runs(
+        self, words: str = "", *, tag: str | None = None, favourites: bool = False, hidden: bool = True
+    ) -> list[dict]:
+        """All training runs, or those with these `words` in their name, tags or note, with a `tag`, or with a star.
+        `hidden=False` leaves out the ones that were put out of sight."""
+        from .notes import choose
         from .training import list_runs
 
-        return list_runs(self.store)
+        return choose(list_runs(self.store), words=words, tag=tag, favourites=favourites, hidden=hidden)
+
+    def note(
+        self,
+        run: dict | str | int,
+        note: str | None = None,
+        *,
+        name: str | None = None,
+        tags: list[str] | None = None,
+        favourite: bool | None = None,
+        hidden: bool | None = None,
+    ) -> dict:
+        """Write something about a run, or read what is written when you give nothing else. What you leave out stays;
+        an empty text or list removes it. `name` takes the place of the label. The run itself never changes.
+
+        p.note(3, "Without the postcode.", tags=["idea"], favourite=True)"""
+        from .notes import write
+
+        new = {"note": note, "name": name, "tags": tags, "favourite": favourite, "hidden": hidden}
+        return write(self.store, _run_id(run), new)
 
     def beside(self, run: dict | str | int, metric: str | None = None) -> dict:
         """How a run does against those it was trained beside, see `beside` of `train`."""
@@ -416,6 +632,17 @@ class Project:
         from .insight import explain_row
 
         return explain_row(self.store, _run_id(run), **which)
+
+    def try_row(self, run: dict | str | int, values: dict[str, Any] | None = None, **which: Any) -> dict:
+        """What a model says about a row with other values, beside its first answer.
+
+        The start is a typical row, or one it learned from by `id` or `row`. None is a blank. Nothing is kept.
+
+        p.try_row(3, {"calls": 5}, id=12)["said"]  # 'Chance of "yes": was 63%, now 41%.'
+        """
+        from .tryrow import try_row
+
+        return try_row(self.store, _run_id(run), values, **which)
 
     def backtest(self, run: dict | str | int, series: str | None = None) -> dict:
         """What a forecasting run said for each window of one series, beside what really happened."""
@@ -451,6 +678,15 @@ class Project:
         from .insight import importance
 
         return importance(self.store, _run_id(run))
+
+    def limit(
+        self, run: dict | str | int, handle: float | str | None = None, threshold: float | None = None
+    ) -> dict:
+        """How many rows would get yes, and how many of them rightly, when you can handle so many: "20/1000" or 0.02.
+        Counted on validation rows. Train with `handle` to use the limit."""
+        from .rare import limit
+
+        return limit(self.store, _run_id(run), handle, threshold)
 
     def largest_errors(self, run: dict | str | int, limit: int = 10) -> list[dict]:
         """The validation rows the run got most wrong."""
@@ -499,6 +735,60 @@ class Project:
         from .export import export_run
 
         return export_run(self.store, _run_id(run), out, **options)
+
+    # ---- the report
+
+    def summary(
+        self, run: dict | str | int, *, add: bool = False, parts: list[str] | None = None, comment: str = ""
+    ) -> dict:
+        """The whole result of a run: the verdict in words, cautions, how it was tested, scores beside the simple
+        guess, other runs, the columns it relies on and those that new rows need. The test rows stay closed.
+
+        `add` puts it in the report. `parts` chooses some of `lowcodeml.summary.PARTS`; cautions always go along."""
+        from .report import keep_finding
+        from .summary import summary
+
+        found = summary(self.store, _run_id(run), parts)
+        if add:
+            found["added"] = keep_finding(self.store, None, {**found, "comment": comment})
+        return found
+
+    def add_to_report(self, title: str, tool: str, comment: str = "", **arguments: Any) -> dict:
+        """Work a result out and keep it for the report. `tool` is one of `lowcodeml.report.REPORTED`, for example:
+        add_to_report("Who leaves", "compare_groups", table="people", value="income", group="left")."""
+        from .report import finding_of, keep_finding
+
+        found = finding_of(self.store, tool, arguments)
+        return keep_finding(self.store, None, {**found, "title": title, "comment": comment})
+
+    def report(
+        self,
+        out: str | Path | None = None,
+        *,
+        title: str | None = None,
+        summary: str | None = None,
+        order: list[int] | None = None,
+    ) -> dict:
+        """What is in the report. With `out`, write it as one HTML file, the same as from the workbench.
+
+        `title` and `summary` are saved with the project. `order` lists the numbers of the results as they are now,
+        in the order they should get, such as [2, 1, 3].
+        """
+        from . import report as kept
+        from .report_page import save_page, usual_title
+
+        if title is not None or summary is not None:
+            kept.save_words(self.store, title, summary)
+        if order is not None:
+            kept.renumber(self.store, order)
+        file = save_page(self.store, out) if out is not None else None
+        words = kept.words(self.store)
+        results = [
+            {"number": i, "title": f.get("title"), "changed": f["changed"]}
+            for i, f in enumerate(kept.shown(self.store), 1)
+        ]
+        said = {"title": words.get("title") or usual_title(self.store), "summary": words.get("summary", "")}
+        return {**said, "results": results, "file": str(file) if file else None}
 
     # ---- operations
 

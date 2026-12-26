@@ -14,7 +14,7 @@ uv run ruff check
 uv run pytest
 ```
 
-CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
+CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: the package is built and `tests/test_design.py` reads the design system. A new test that reads a document belongs in that job too, in `.github/workflows/ci.yml`.
 
 ## Rules that protect the results
 
@@ -58,9 +58,26 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
+| `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
+| `overview.py` | what stands out in a table: findings, their next steps, one open question, and the quick first look |
+| `links.py` | how strongly two columns go together, on one scale for numbers and labels |
+| `samples.py` | rows picked at random from a large table, without test rows, and more rows of a rare outcome |
+| `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
+| `amounts.py` | areas, slopes, two dots with their distance, answers around a middle, bubbles, calendar, treemap, every pair of numbers; drawn by `ui/charts-amounts.js` |
+| `ui/charts-panels.js` | the same chart for each group, side by side with the same axes; the counting is in `chartmaker.py` |
+| `shapes.py` | density curves, violins, ridgelines, single rows, cumulative curves, trend and contour lines |
+| `chartmaker.py` | the chart builder: which kind fits which columns, and saved charts |
+| `dashboards.py` | dashboards: their choices, shared filters, drawing all their charts, one number |
+| `chartkinds.py` | the kinds of chart, what each needs, their names in other programs, and what replaces a missing one |
+| `ranks.py` | the numbers of the rank tests: p-values and ranges from one source, shuffling, typical difference |
 | `survival.py` | time until something happens without a model: curves, tests, hazard ratios. The models are in `portable.py` |
-| `report.py` | what a kept result was made from, and whether its table has changed since |
+| `tryrow.py` | a row that is changed by hand, beside its first answer |
+| `notes.py` | names, notes, tags and stars of runs |
+| `summary.py` | what a run is worth in words, its cautions by weight, and the whole result for the report |
+| `report.py` | the results kept for the report, from every door: their order, comments and requests, what they were made from, and whether that has changed |
+| `report_page.py` | the report as one HTML file |
+| `words.py` | numbers and lists as text, by the same rules as `num` and `pct` in the browser |
 | `training.py` | splits, training, comparison, final evaluation |
 | `scores.py` | which scores exist, the user's own scores, and whether `metrics.py` may run |
 | `own_code.py` | which Python files of a project (`steps.py`, `metrics.py`) this user has allowed to run |
@@ -69,6 +86,8 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `answers.py` | what a model says when a few columns change, for importance |
 | `forecasting.py` | forecasting runs, their charts, trend and season, the accuracy check |
 | `patterns.py` | groups of similar rows and unusual rows, without a target |
+| `describe.py` | the first table of a study: one row per column, one figure per group |
+| `visits.py` | two arms over several visits: the mixed model (REML, Satterthwaite) and what it refuses |
 | `cluster.py` | clustermaps, and which columns say much the same |
 | `insight.py` | why a model gives its answers: SHAP values, importance, partial dependence |
 | `features.py` | what the preparation did, as numbers for charts, and its preview |
@@ -78,7 +97,11 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `ui/tokens.css` | the design tokens: every colour, text size, distance, corner and shadow, with what it is for |
 | `scripts/design_system.py` | writes the files of the design system in Claude from the style sheets and `docs/design-system/` |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
+| `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
+| `ui/pages-charts.js` | one function per kind of chart, from its numbers to the page |
+| `ui/pages-maker.js` | the chart builder on Explore: its form and the saved charts |
+| `ui/pages-boards.js` | dashboards on Explore: filters, the charts and their menus |
 | `ui/pages-survival.js` | time until something happens, on Explore and on Model |
 | `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
 | `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |

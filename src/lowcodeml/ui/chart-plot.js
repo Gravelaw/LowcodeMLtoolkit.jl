@@ -98,8 +98,9 @@ export function placeTicks(names, at, t, right) {
       const round = span.filter((i) => floorDate(times[i], step) === times[i]);
       if (round.length < 3 || round.length > most) continue;
       // Days that are missing would leave some ticks far apart, and then counting places reads better.
-      const gaps = round.slice(1).map((i, k) => i - round[k]), widest = Math.max(...gaps, round[0] - from, to - round.at(-1));
-      if (widest > 2.2 * Math.min(...gaps)) continue;
+      // So do months of which only a few happen to begin on a Monday: an end without a tick is no longer than a gap.
+      const gaps = round.slice(1).map((i, k) => i - round[k]), widest = Math.max(...gaps), ends = Math.max(round[0] - from, to - round.at(-1));
+      if (widest > 2.2 * Math.min(...gaps) || ends > 1.2 * widest) continue;
       const list = dated(round, round.map((i) => times[i]));
       if (allFit(list, at, t, right)) return list;
     }
@@ -148,11 +149,18 @@ export const padded = (values, share = 0.04) => {
 };
 
 /** A short note beside a point: what it says, on a small sheet. */
-export function label({ x, y, tip }, { wide, height, text = 1 }) {
-  const words = tip.split("\n").map((w) => (w.length > 44 ? w.slice(0, 43) + "…" : w)), size = 11.5 * text, w = Math.max(...words.map((l) => l.length)) * 6.3 * text + 14, tall = words.length * size * 1.3 + 9;
-  const left = Math.max(2, Math.min(wide - w - 2, x + 10)), top = Math.max(2, Math.min(height - tall - 2, y - tall - 8 < 2 ? y + 10 : y - tall - 8));
+export function label({ x, y, tip, keys }, { wide, height, text = 1, taken = [] }) {
+  const words = tip.split("\n").map((w) => (w.length > 44 ? w.slice(0, 43) + "…" : w)), size = 11.5 * text, w = Math.max(...words.map((l) => l.length)) * 6.3 * text + 14 + (keys ? 19 * text : 0), tall = words.length * size * 1.3 + 9;
+  const beside = Math.max(2, Math.min(wide - w - 2, x + 10)), wanted = Math.max(2, Math.min(height - tall - 2, y - tall - 8 < 2 ? y + 10 : y - tall - 8));
+  // Another kept label may lie there. Then this one goes to the nearest free place around the others.
+  const free = ([l, at]) => l >= 2 && l + w <= wide - 2 && at >= 2 && at + tall <= height - 2 && !taken.some((o) => l < o.left + o.w + 3 && o.left < l + w + 3 && at < o.top + o.tall + 3 && o.top < at + tall + 3);
+  const tops = [wanted, ...taken.flatMap((o) => [o.top - tall - 4, o.top + o.tall + 4])], lefts = [beside, x - w - 10, ...taken.flatMap((o) => [o.left - w - 4, o.left + o.w + 4])];
+  const far = ([l, at]) => Math.hypot(l - beside, at - wanted);
+  const [left, top] = lefts.flatMap((l) => tops.map((at) => [l, at])).filter(free).sort((a, b) => far(a) - far(b))[0] ?? [beside, wanted];
+  taken.push({ left, top, w, tall });
   return s("g", { class: "pin" }, s("path", { d: `M${x},${y}L${Math.max(left, Math.min(left + w, x))},${top > y ? top : top + tall}` }), s("rect", { x: left, y: top, width: w, height: tall, rx: 4 }),
-    words.map((line, i) => s("text", { x: left + 7, y: top + 4 + size * (1.05 + i * 1.3), class: i ? "" : "value" }, line)));
+    words.map((line, i) => [keys?.[i] && s("path", { d: `M${left + 7},${top + 4 + size * (0.7 + i * 1.3)}h${14 * text}`, style: { stroke: ink(keys[i].tone) }, "stroke-width": 2.5, ...(keys[i].dashed ? { "stroke-dasharray": "4 3" } : {}) }),
+      s("text", { x: left + 7 + (keys ? 19 * text : 0) * (i > 0), y: top + 4 + size * (1.05 + i * 1.3), class: i ? "" : "value" }, line)]));
 }
 export const centre = (t) => (t.at ? t.at : t.box ? [t.box[0] + t.box[2] / 2, t.box[1] + t.box[3] / 2] : [t.x, t.y]);
 
@@ -162,6 +170,10 @@ export const idOf = (t) => t.id ?? t.tip;
 /**
  * A chart. `make(view)` returns what to draw and how to use it:
  * marks and height; targets: [{x, y, tip, tone, row, col}] or with `box` = [x, y, width, height] instead of x and y;
+ * `keys` of a target: for each line of its tip the colour and dash of its series, {tone, dashed}, or nothing;
+ * `dots` = [{x, y, tone}] light up together, and `away(x, y)` says how far a place is, squared, when that is not the distance to x and y;
+ * `line` of a target with a box: [top, bottom] of the upright line that shows it instead of the box;
+ * `near` on a target without a box: a single dot that lies on a lane with a box of its own;
  * axes: {x, y} for those that can be zoomed; box: where the data is; tones: [[name, tone]] when there is no legend;
  * pick: "x" when only the horizontal place of the pointer counts; can: which settings make sense.
  */
@@ -171,9 +183,10 @@ export function plot(title, make, start = {}) {
   /** Draw into `into` and return what `make` said about it. */
   const draw = (view, into = svg) => {
     const made = make(view), wide = view.wide ?? 640;
+    const taken = [];
     const pins = (view.pins ?? []).map((id) => made.targets.find((t) => idOf(t) === id)).filter(Boolean).map((t) => {
       const [x, y] = centre(t);
-      return label({ x, y, tip: t.tip }, { wide, height: made.height, text: view.text });
+      return label({ x, y, tip: t.tip, keys: t.keys }, { wide, height: made.height, text: view.text, taken });
     });
     into.setAttribute("viewBox", `0 0 ${wide} ${Math.ceil(made.height)}`);
     into.replaceChildren(s("g", null, made.marks), s("g", null, pins));

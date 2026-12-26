@@ -1,8 +1,9 @@
 // Cleaning one table on a page of its own. Left: the ticked columns and what to do with them. Right: every column with
 // its quality, where columns are ticked, and what a fix would change. The fixes themselves are in pages-clean.js.
-import { button, checkbox, field, form, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
+import { blankBar, shortly, valuesOf } from "./column-list.js";
+import { button, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
 import { blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
-import { brief, families, familyOf } from "./columns.js";
+import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
 import { blankWords, CARD_WORDS, describeStep, effect, firstFew, FIXES, formulaName, foundIn, KIND_WORDS, lastLook, lookedAt, lookThrough, markSeen, of, percents, prepDialog, rowCost, shortest, some } from "./pages-clean.js";
 import { columnPicture, factsOf, kindOf, QUICK } from "./pages-data.js";
@@ -50,7 +51,7 @@ function cleaning(app, name, mine) {
   const info = app.view.tables[name], models = !["analysis", "forecasting"].includes(app.view.task), large = info.rows > QUICK;
   const state = h("div", { class: "part clean-state" }), body = h("div", { class: "part" }), evidence = h("div", { class: "evidence" }), pane = h("div", { class: "form" });
   const tabs = h("div", { class: "switch", role: "group", "aria-label": "Show" }), { node: stage, say } = progress(), measuring = h("div", { class: "measuring" }, stage);
-  const node = split([state, body], [evidence, h("section", null, h("header", null, tabs, measuring), pane)]);
+  const node = split([state, body], [evidence, h("section", null, h("header", null, tabs, measuring, fullScreen()), pane)]);
   const { ticked } = mine;
   let context, profile, facts = new Map(), stop = null, words = mine.said, fix = null, suggested = "", hits = null, called = "", followers = [], blanksDrawn = null, trouble = null, looking = false, again = false;
   mine.said = "";
@@ -126,7 +127,7 @@ function cleaning(app, name, mine) {
     const draw = () => {
       const now = here(), unfit = chosen().filter((c) => !can.has(c));
       box.replaceChildren(...[h("div", { class: "row" }, h("b", null, legend), h("small", { role: "status" }, now.length ? plural(now.length, "column") : "none ticked"), ticked.size > 0 && button("Clear", () => setTicks([...ticked], false), "text")),
-        chips(now), !now.length && h("p", null, icon("table", 16), " Tick columns in the list."), hint && h("small", null, hint),
+        chips(now), !now.length && h("p", null, icon("table", 16), " Tick one or more columns in the list, or choose them here."), h("p", null, button(now.length ? "Add or remove columns…" : "Choose columns…", () => chooseHere(legend, options, now), "text")), hint && h("small", null, hint),
         unfit.length > 0 && notice("warn", unfitWords(unfit))].filter(Boolean));
     };
     followers.push(() => {
@@ -136,6 +137,17 @@ function cleaning(app, name, mine) {
     draw();
     Object.defineProperty(box, "chosen", { get: here });
     return box;
+  }
+  /** The same ticks in a window of their own, for when the list at the right is not in sight. */
+  function chooseHere(legend, options, now) {
+    const picker = columnPicker(legend, options, now, { blanksOnly: Boolean(fix?.blanks) });
+    picker.blanks(Object.fromEntries(options.map((c) => [c, (facts.get(c)?.missing_pct ?? 0) / 100])));
+    dialog("Choose columns", picker, [(end) => button("Use these columns", () => {
+      end();
+      const wanted = new Set(picker.chosen);
+      for (const c of options) if (!wanted.has(c)) ticked.delete(c);
+      setTicks([...wanted]);
+    }, "main"), closer("Cancel")]);
   }
   const unfitWords = (columns) => {
     const kinds = (fix?.needs ?? []).map((k) => KIND_WORDS[k]), target = columns.some((c) => context.fixed.includes(c));
@@ -345,22 +357,7 @@ function cleaning(app, name, mine) {
     const [low, high] = [Math.min(...values), Math.max(...values)];
     return write(low) === write(high) ? write(high) : `${write(low)} to ${write(high)}`;
   };
-  const said = (value) => ({ true: "yes", false: "no" })[value] ?? value;
-  const shortly = (text) => (text.length > 22 ? `${text.slice(0, 21)}…` : text);
-  /** The values of a column in a picture and a few words: from the lowest to the highest, or the most common ones. */
-  function valuesOf(c) {
-    const f = facts.get(c);
-    if (!f) return profile ? "–" : h("i", null, "…");
-    if (!f.count) return h("i", null, "all blank");
-    if (f.histogram) {
-      const q = f.quantiles, [low, high] = [f.min ?? f.histogram.edges[0], f.max ?? f.histogram.edges.at(-1)], write = (v) => (typeof v === "number" ? num(v) : String(v).slice(0, 10));
-      return h("span", { class: "values" }, histogram("", f.histogram, "", true), h("span", null, `${write(low)} to ${write(high)}`, q && (q["5%"] !== f.min || q["95%"] !== f.max) && h("small", { title: "Nine in ten values lie in this range." }, `most ${write(q["5%"])} to ${write(q["95%"])}`)));
-    }
-    const [first, second] = f.top ?? [];
-    if (!first || (first.count <= 0.02 * f.count && f.unique > 20)) return h("i", null, "mostly different");
-    const share = (t) => `${shortly(said(t.value))} ${pct(t.count / f.count, 0)}`;
-    return h("span", { class: "values" }, h("span", { class: "shares", "aria-hidden": "true" }, f.top.slice(0, 6).map((t, i) => h("i", { style: { width: `${(100 * t.count) / f.count}%`, opacity: 1 - i * 0.15 } }))), h("span", { title: `${first.value}${second ? `, ${second.value}` : ""}` }, share(first), second && h("small", null, share(second))));
-  }
+  const valuesHere = (c) => (facts.has(c) ? valuesOf(facts.get(c)) : profile ? "–" : h("i", null, "…"));
   function drawList() {
     if (!context || mine.tab !== "columns") return;
     const filter = mine.show && (mine.show !== "hits" || hits) ? mine.show : suggested, wanted = find.value.trim().toLowerCase();
@@ -393,7 +390,7 @@ function cleaning(app, name, mine) {
     const unused = (c) => info.roles[c] === "ignore";
     const blank = (row) => {
       const share = Math.max(0, ...row.all.map((c) => facts.get(c)?.missing_pct ?? 0)), text = spread(row.all, (f) => f.missing_pct, (v) => (v ? `${v.toFixed(row.c ? 1 : 0)}%` : "0"));
-      return share > 0 ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${share}%` } })), text) : text;
+      return blankBar(share, text);
     };
     const found = (row) => {
       const each = new Map(row.all.flatMap(findingsOf));
@@ -410,7 +407,7 @@ function cleaning(app, name, mine) {
         const tag = row.c && (context.fixed.includes(row.c) ? h("span", { class: "tag gold" }, row.c === context.target ? "target" : "event") : unused(row.c) && h("span", { class: "tag" }, "not used"));
         return [h("span", { class: `column ${row.deep ? "deep" : ""}` }, h("span", { class: "kind", "aria-hidden": "true" }, row.c ? kindOf(info.types[row.c]) : "···"), opener, tag), found(row)].filter(Boolean);
       } },
-      { key: "values", label: "Values", render: (row) => (row.c ? valuesOf(row.c) : row.all.every((c) => facts.get(c)?.kind === "number") ? `${num(Math.min(...row.all.map((c) => facts.get(c).min)))} to ${num(Math.max(...row.all.map((c) => facts.get(c).max)))}` : "")},
+      { key: "values", label: "Values", render: (row) => (row.c ? valuesHere(row.c) : row.all.every((c) => facts.get(c)?.kind === "number") ? `${num(Math.min(...row.all.map((c) => facts.get(c).min)))} to ${num(Math.max(...row.all.map((c) => facts.get(c).max)))}` : "")},
       { key: "missing", label: "Blank", num: true, render: blank },
       { key: "unique", label: "Different", num: true, render: (row) => spread(row.all, (f) => f.unique, num) },
       hits && { key: "hits", label: `Rows with ${shortly(called)}`, num: true, render: (row) => {
@@ -438,6 +435,7 @@ function cleaning(app, name, mine) {
         mine.together = e.target.checked;
         drawList();
       } })), counted].filter(Boolean);
+    find.hidden = columns.length < 12 && !mine.find; // a short list is read at a glance
     if (find.parentElement !== top) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove();
     top.append(...rest);
@@ -449,6 +447,7 @@ function cleaning(app, name, mine) {
     const items = result.found, blanks = items.find((i) => i.kind === "blanks");
     const line = (text, why, ...tools) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tools));
     const all = items.filter((i) => i !== blanks).map((item) => {
+      if (item.kind === "total row") return line(item.text, item.why, button(item.rows > 1 ? "Remove these rows…" : "Remove this row…", () => edit("where", { step: item.steps[0], now: true })));
       if (item.steps) return line(item.text, item.why, button("Fix…", () => edit(item.steps[0].op, { columns: item.columns, step: item.steps[0], now: true }), "", { "aria-label": `Fix: ${item.text}` }));
       if (item.types) return line(item.text, item.why, button("Make it a number", async () => {
         await saving(() => app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision }));
@@ -488,7 +487,7 @@ function cleaning(app, name, mine) {
         const text = `${groups.length > shown.length ? `The ${shown.length} largest of ${groups.length} groups of columns. ` : ""}Counted in ${map.note}.`;
         holder.replaceChildren(chart({ title, svg: blankMap(title, marks, map.rows), legend: legendOf([["Blank", "--gold"]]), note: `Each line is a column, or columns that belong together. ${text}`,
           data: { columns: [{ key: "columns" }, { key: "count", label: "number of columns", num: true }, { key: "rows", label: "rows with a blank", num: true }, { key: "blank", label: "share blank" }], rows: shown.map((g) => ({ columns: brief(g.columns), count: g.columns.length, rows: g.rows, blank: pct(g.share) })) },
-          keep: (extra) => app.keep({ title: `Blanks in ${name}`, table: name, text: order.value === "alike" ? "Rows with the same blanks are side by side." : "Rows are in the order of the table.", scope: map.note, ...extra }) }));
+          keep: (extra) => app.keep({ from: map, title: `Blanks in ${name}`, table: name, text: order.value === "alike" ? "Rows with the same blanks are side by side." : "Rows are in the order of the table.", scope: map.note, ...extra }) }));
       };
       draw();
       return picture.replaceChildren(field("Rows", order), holder);

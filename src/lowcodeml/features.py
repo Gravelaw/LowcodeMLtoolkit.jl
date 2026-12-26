@@ -127,7 +127,11 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
             row |= {"gain": s.get("gain"), "noise": s.get("noise"), **_steady(folds, name, None)}
         out["columns"].append(row)
         if kind == "number" and (s["clip"] or s["power"]):
-            out["numbers"].append(_before_after(df[name], s))
+            shown = _before_after(df[name], s)
+            if (
+                shown["below"] or shown["above"] or s["power"]
+            ):  # limits that touch no value change nothing here
+                out["numbers"].append(shown)
         elif kind == "bins":
             out["bins"].append({"column": name, "groups": _bins(df[name], s, truth)})
         elif kind == "target":
@@ -224,12 +228,11 @@ def _words_for(s: dict, spec: dict) -> str:
         return "each label replaced by its average target"
     if kind == "words":
         return f"{len(s['words'])} words counted"
+    held = ", kept because the drawn network cannot do without it" if s.get("held") else ""
     if kind in ("onehot", "codes"):
         count = len(s["levels"]) + (s["reference"] is not None)
         blank = f", blanks count as {s['common']}" if s.get("common") is not None else ""
-        return (
-            f"{count} label{'' if count == 1 else 's'}{', rarer ones grouped' if s['other'] else ''}{blank}"
-        )
+        return f"{count} label{'' if count == 1 else 's'}{', rarer ones grouped' if s['other'] else ''}{blank}{held}"
     parts = []
     if s["clip"]:
         parts.append(f"limited to {s['clip'][0]:.4g} to {s['clip'][1]:.4g}")
@@ -243,7 +246,7 @@ def _words_for(s: dict, spec: dict) -> str:
         parts.append(_filled(s))
     if s.get("hidden"):
         parts.append("mixed into the components")
-    return ", ".join(parts) or "used as it is"
+    return (", ".join(parts) or "used as it is") + held
 
 
 def _filled(s: dict) -> str:

@@ -40,9 +40,23 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, check, combine, data, registry, scores, space, training, tuning
+from . import (
+    __version__,
+    check,
+    combine,
+    data,
+    notes,
+    registry,
+    report,
+    report_page,
+    scores,
+    space,
+    summary,
+    training,
+    tuning,
+)
 from .actions import run_action, set_task
-from .api import Workspace, _import_source, _table, keep_finding
+from .api import Workspace, _import_source, _table
 from .jobs import FINISHED, JobRunner, get_job
 from .portable import (
     AUTO_PREP,
@@ -139,6 +153,7 @@ _RUN_PARTS = [
     "id",
     "created",
     "label",
+    "about",
     "task",
     "model",
     "metric",
@@ -149,6 +164,8 @@ _RUN_PARTS = [
     "baseline",
     "trials",
     "best_trial",
+    "handle",
+    "known",
     "tuning",
     "suggested_threshold",
     "threshold_rule",
@@ -175,7 +192,21 @@ def _best_mean(run: dict) -> float:
 def run_view(run: dict) -> dict:
     """A run without checksums and points that only a chart needs."""
     spec, curves = run["spec"], run.get("curves") or {}
-    settings = {k: spec[k] for k in ("features", "params", "threshold", "log_target", "seed") if k in spec}
+    settings = {
+        k: spec[k]
+        for k in (
+            "features",
+            "params",
+            "threshold",
+            "handle",
+            "log_target",
+            "calibrate",
+            "weight",
+            "learn_weight",
+            "seed",
+        )
+        if k in spec
+    }
     changed = {k: v for k, v in (spec.get("prep") or {}).items() if v != DEFAULT_PREP.get(k)}
     done = [f"{c['column']}: {c['did']}" for c in (run.get("preparation") or {}).get("columns", [])]
     out = {k: run[k] for k in _RUN_PARTS if run.get(k) not in (None, [], "")}
@@ -190,6 +221,8 @@ def run_view(run: dict) -> dict:
     if line := curves.get("thresholds"):  # every tenth is enough to see where it turns
         out["score_by_threshold"] = dict(zip(line["threshold"][4::10], line["score"][4::10], strict=True))
     out |= {k: curves[k] for k in _CURVES if curves.get(k)} | ({"preparation": done} if done else {})
+    said = summary.verdict(run)
+    out["in_words"] = " ".join(filter(None, [said["lead"], said["more"]]))
     return prune(out, *_RUN_CUT)
 
 
@@ -203,7 +236,25 @@ def _link_view(link: dict) -> dict:
     return {k: link[k] for k in ("tables", "to", "linked", "sentence", "own") if k in link}
 
 
-_IMPORT_CUT = ("source.sha256", "dialect", "options", "id", "file", "columns")
+# Outlines, which only a drawing needs. The quartiles and shares beside them stay.
+_CHART_CUT = (
+    "result.groups.*.shape",
+    "result.groups.*.marks",
+    "result.rings.*.lines",
+    "result.panels.*.result",
+)
+
+_IMPORT_CUT = (
+    "source.sha256",
+    "dialect",
+    "options",
+    "id",
+    "file",
+    "columns",
+    "signs",
+    "compared.labels",
+    "compared.misfits",
+)
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
@@ -220,6 +271,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     ),
     "query": rows_view,
     "profile": lambda r: prune(r, "columns.*.histogram"),
+    "overview": lambda r: prune(r, "columns", "links", "with", "findings.*.weight", "findings.*.amounts"),
     "split": lambda r: {
         k: r[k]
         for k in ("id", "table", "target", "event", "labels", "settings", "rows", "excluded", "warnings")
@@ -237,7 +289,13 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
         k: r[k] for k in ("path", "model", "rows", "columns", "renamed", "notes") if r.get(k) is not None
     },
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
-    "compare_groups": lambda r: prune(r, "quantile_plot"),
+    "boxes": lambda r: prune(r, "groups.*.points"),
+    "chart": lambda r: prune(r, *_CHART_CUT),
+    "open_chart": lambda r: prune(r, *_CHART_CUT),
+    "grouped_bars": lambda r: prune(r, "rows", "columns"),
+    "describe_groups": lambda r: prune(r, "parts"),
+    "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
+    "compare_visits": lambda r: prune(r, "visit_covariance", "log_likelihood"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
     "survival_curves": lambda r: prune(
         r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
@@ -323,7 +381,38 @@ Prep = Annotated[
 ]
 
 
-class Link(BaseModel):
+class InTime(BaseModel):
+    """Settings that say which rows belong together in time, and which blanks are filled."""
+
+    fill: Annotated[
+        list[str] | None,
+        Field(
+            description="Columns that both tables have: fill the blanks of the first, never change its values"
+        ),
+    ] = None
+    known_by: Annotated[
+        str | None, Field(description="In time: the moment of each row of the first table")
+    ] = None
+    dated: Annotated[
+        str | None,
+        Field(description="In time: when a row of the other table was known, or its period starts"),
+    ] = None
+    until: Annotated[str | None, Field(description="With period: the column with its end")] = None
+    same_day: Annotated[bool, Field(description="Days without a time count on the day itself")] = False
+    back: Annotated[
+        str | float | None,
+        Field(description="How old a value may be, or how much time a summary covers, such as '8 hours'"),
+    ] = None
+    back_of: Annotated[
+        dict[str, str | float] | None, Field(description="Limits like `back` for single columns")
+    ] = None
+    delay: Annotated[
+        str | float | None, Field(description="How long after `dated` a value was known. Ask the user")
+    ] = None
+    age: Annotated[bool, Field(description="Add a column that says how old the value is")] = True
+
+
+class Link(InTime):
     """How one added table, or several of one kind, is matched."""
 
     tables: Annotated[
@@ -337,7 +426,10 @@ class Link(BaseModel):
         Field(description="Pairs of columns: [[column of `to`, column of these tables]]"),
     ] = None
     keep: Annotated[Literal["all", "matching"], Field(description="As in the recipe")] = "all"
-    repeats: Annotated[Literal["summary", "each"] | None, Field(description="As in the recipe")] = None
+    repeats: Annotated[
+        Literal["summary", "each", "latest", "nearest", "period"] | None,
+        Field(description="As in the recipe"),
+    ] = None
     measures: Annotated[dict[str, list[str]] | None, Field(description="As in the recipe")] = None
     columns: Annotated[list[str] | None, Field(description="As in the recipe")] = None
     loose: Annotated[bool, Field(description="As in the recipe")] = False
@@ -346,7 +438,7 @@ class Link(BaseModel):
     ] = False
 
 
-class Recipe(BaseModel):
+class Recipe(InTime):
     """How to put tables together."""
 
     how: Annotated[
@@ -364,14 +456,20 @@ class Recipe(BaseModel):
     ] = []
     on: Annotated[
         list[list[str]] | None,
-        Field(description="Pairs of columns to match: [[column of base, column of other]]"),
+        Field(
+            description="Pairs of columns to match: [[column of base, column of other]]. Empty: by time alone"
+        ),
     ] = None
     keep: Annotated[
         Literal["all", "matching"], Field(description="matching leaves out rows of base without a match")
     ] = "all"
     repeats: Annotated[
-        Literal["summary", "each"] | None,
-        Field(description="Several rows for one match: summarize them, or repeat the row of base for each"),
+        Literal["summary", "each", "latest", "nearest", "period"] | None,
+        Field(
+            description="Several rows for one match. summary: summarize them, with known_by and dated only the time before "
+            "each row. each: repeat the row of base. latest: the last one known by then. nearest: also looks ahead, so "
+            "not for a model that has to answer at that moment. period: the one whose period the row falls into"
+        ),
     ] = None
     measures: Annotated[
         dict[str, list[str]] | None,
@@ -404,6 +502,21 @@ class Sample(BaseModel):
         str | None, Field(description="With chosen: a column of the first table, or of any with how=rows")
     ] = None
     values: Annotated[list[str] | None, Field(description="With chosen: the values to look for")] = None
+
+
+Accept = Annotated[
+    list[str] | None,
+    Field(
+        description="After a refusal: columns whose values that do not fit the table before may become blanks. "
+        "Those values are lost in the table, so ask the user"
+    ),
+]
+OwnTypes = Annotated[
+    list[str] | None,
+    Field(
+        description="After a refusal: columns that take the type of the new rows, not that of the table before"
+    ),
+]
 
 
 class Server:
@@ -490,6 +603,9 @@ class Server:
                 return view(now_["kind"], now_["result"])
             if now_["state"] in FINISHED:
                 error = now_.get("error") or {"message": f"The work was {now_['state']}."}
+                if found := now_.get("kept"):
+                    best = json.dumps({k: found["best"][k] for k in ("model", "params", "prep")})
+                    error["message"] += f" {found['said']} Its settings: {best}"
                 raise PipelineError(error["message"], error.get("code", "failed"), error.get("details", []))
             if passed >= WAIT:
                 share = now_.get("share")
@@ -537,8 +653,20 @@ class Server:
         return path
 
 
+def _against(store: Store, table: str) -> dict[str, str]:
+    """What the latest run of a table found against its inputs: why they may give the answer away."""
+    for entry in reversed(training.list_runs(store)):
+        if entry["table"] == table:
+            found = training.get_run(store, entry["id"]).get("suspects") or []
+            return {s["column"]: one_line(s["evidence"]) for s in found}
+    return {}
+
+
 def _words(error: PipelineError) -> str:
-    details = [", ".join(f"{k} {v}" for k, v in d.items()) for d in error.details[:10]]
+    details = [
+        ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items())
+        for d in error.details[:10]
+    ]
     return "\n".join([str(error), *(f"- {one_line(d)}" for d in details)])
 
 
@@ -597,9 +725,13 @@ def _projects_and_data(app: Server) -> None:
         manifest = store.manifest()
         cut = ("id", "options", "imported", "source.sha256", "source.inputs", "source.origins")
         split = training.get_split(store) if manifest.get("active_split") else None
+        every = training.list_runs(store)
         runs = [
-            {k: r[k] for k in ("id", "label", "table", "metric")} | {"score": r["summary"].get(r["metric"])}
-            for r in training.list_runs(store)
+            {k: r[k] for k in ("id", "label", "table", "metric")}
+            | {"score": r["summary"].get(r["metric"])}
+            | {k: r["about"][k] for k in ("tags", "favourite") if r["about"][k]}
+            for r in every
+            if not r["about"]["hidden"]
         ]
         models = [
             {
@@ -616,6 +748,7 @@ def _projects_and_data(app: Server) -> None:
             "tables": {name: prune(_table(store, name), *cut) for name in manifest["tables"]},
             "split": split and view("split", split) | {"stale": split["stale"]},
             "runs": sorted(runs, key=lambda r: r["id"], reverse=True),
+            "hidden_runs": len(every) - len(runs),
             "models": models,
         }
 
@@ -663,19 +796,32 @@ def _projects_and_data(app: Server) -> None:
         ] = None,
         sheet: Annotated[str | None, Field(description="Excel sheet; the first if left out")] = None,
         header_row: Annotated[
-            int | None, Field(description="Row with the column names, if not the first")
+            int | None, Field(description="Row with the column names; 0 when the file has none")
         ] = None,
         separator: str | None = None,
         encoding: str | None = None,
         sql: Annotated[
             str | None, Field(description="For a SQLite or DuckDB file: the query to read")
         ] = None,
+        short_lines: Annotated[
+            Literal["keep", "leave_out"] | None,
+            Field(description="CSV lines with fewer values than names. Ask the user when the import asks"),
+        ] = None,
+        long_lines: Annotated[
+            Literal["leave_out"] | None,
+            Field(description="CSV lines with too many values. Ask the user when the import asks"),
+        ] = None,
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
-        """Copy a data file into a project as a table. Types are detected from every row; read the notes."""
+        """Copy a data file into a project as a table. Types are detected from every row; read the notes. With
+        `like` or `replace` it is compared with that table: `compared.says` lists the differences, tell the user."""
         approved(answer)
         path = str(app.file(project, folder, file))
         options = {"like": like, "sheet": sheet, "header_row": header_row, "separator": separator}
+        options |= {"short_lines": short_lines, "long_lines": long_lines}
+        options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(
             ctx, project, "import", path=path, name=table, **options, encoding=encoding, sql=sql
         )
@@ -698,10 +844,52 @@ def _projects_and_data(app: Server) -> None:
             ctx, project, "profile", table=table, columns=columns, scoring_table=scoring_table
         )
 
+    def may_say(
+        project: str,
+        table: str,
+        types: dict[str, str] | None,
+        accept_blanks: bool,
+        known_before: list[str] | None,
+        ctx: Context,
+    ) -> Approval | Elicit[Approval]:
+        """Both answers belong to the user: one lets a model through a check, the other gives values up."""
+        try:
+            store, asked, ways = app.store(project), [], []
+            if known_before:
+                entry = store.table_entry(table)
+                goal = next((c for c, r in {**entry["roles"]}.items() if r == "target"), "the target")
+                new = [c for c in known_before if c not in data.known_before(store, table, goal)]
+                against = _against(store, table)
+                for column in new:
+                    why = f" Against it: {against[column]}" if column in against else ""
+                    asked.append(f"Is '{column}' always known before '{goal}' is?{why}")
+                if new:
+                    ways.append(f"ithax-ml roles {table} " + " ".join(f"--known-before {c}" for c in new))
+            if types and accept_blanks:
+                lost = data.core.cast_failures(data.source_scan(store, table), types)
+                for column, found in lost.items():
+                    shown = ", ".join(f'"{one_line(str(e["value"]), 40)}"' for e in found["examples"][:3])
+                    asked.append(
+                        f"Turn {found['count']:,} values of '{column}' into blanks, because they are not "
+                        f"{data.core.TYPES[types[column]]}: {shown}?"
+                    )
+                if lost:
+                    ways.append(
+                        f"ithax-ml types {table} "
+                        + " ".join(f"{c}={types[c]}" for c in lost)
+                        + " --accept-blanks"
+                    )
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        if not asked:
+            return ALREADY
+        return ask(ctx, " ".join(asked), f"answer in the workbench (ithax-ml ui), or run: {'; '.join(ways)}")
+
     @app.tool("Set types and roles")
     def set_columns(
         project: Project,
         table: Table,
+        answer: Annotated[Answered, Resolve(may_say)],
         types: Annotated[
             dict[str, str] | None,
             Field(
@@ -710,8 +898,12 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
         roles: Annotated[
-            dict[str, Literal["target", "event", "id", "group", "time", "feature", "ignore"] | None] | None,
-            Field(description="Column to role; null takes a role away. group: rows that belong together"),
+            dict[str, Literal["target", "event", "id", "group", "time", "weight", "feature", "ignore"] | None]
+            | None,
+            Field(
+                description="Column to role; null takes a role away. group: rows that belong together. weight: how "
+                "many people or cases a row stands for, as in a survey"
+            ),
         ] = None,
         accept_blanks: Annotated[
             bool, Field(description="Turn values that do not fit the new type into blanks. Ask the user")
@@ -727,15 +919,21 @@ def _projects_and_data(app: Server) -> None:
             list[str] | None, Field(description="Take that answer back, so that it is asked again")
         ] = None,
     ) -> dict:
-        """Say what columns hold and what they are for. The result lists all types and roles."""
+        """Say what columns hold and what they are for. The result lists all types and roles. The user is asked first
+        when `known_before` or `accept_blanks` is used."""
+        by = approved(answer)
         store = app.store(project)
         out: dict = {}
         if types:
-            out |= app.act(project, "types", table=table, types=types, accept_blanks=accept_blanks)
+            lost = app.act(project, "types", table=table, types=types, accept_blanks=accept_blanks)
+            if lost:
+                counts = {c: f["count"] for c, f in lost.items()}
+                store.audit("values turned into blanks", table=table, columns=counts, by=by)
+            out |= lost
         if roles:
             run_action(store, "roles", {"table": table, "roles": roles})
         if known_before:
-            out |= app.act(project, "known_before", table=table, columns=known_before)
+            out |= app.act(project, "known_before", table=table, columns=known_before, by=by)
         if not_known_before:
             out |= app.act(project, "known_before", table=table, columns=not_known_before, known=False)
         return out | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
@@ -746,6 +944,21 @@ def _projects_and_data(app: Server) -> None:
         text. `steps` go to set_table_steps, `types` and `roles` to set_columns. Ask the user before fixing. A
         finding without any of these is a question for the user. `limits` says what the search cannot see."""
         return await app.job(ctx, project, "suggest_cleaning", table=table)
+
+    @app.tool("Overview of a table", reads=True)
+    async def overview(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        understand: Annotated[
+            str | None, Field(description="Column of interest, whose links come first")
+        ] = None,
+    ) -> dict:
+        """What stands out in a table: at most eight findings, each with its id, how sure it is and next steps with
+        exact settings. `questions` hold what only the user knows: ask, do not guess. Links are what goes together,
+        not causes. A test of a listed link on the same rows does
+        not confirm it. Start here with a table nobody has looked at."""
+        return await app.job(ctx, project, "overview", table=table, understand=understand)
 
     @app.tool("Suggest how to fill blanks", reads=True)
     async def suggest_fills(project: Project, table: Table, ctx: Context) -> dict:
@@ -784,7 +997,7 @@ def _projects_and_data(app: Server) -> None:
                 '{"op":"fill","columns":["age"],"value":0}, {"op":"blank","columns":["age"],"values":[999],"below":0}, '
                 '{"op":"tidy","columns":["city"],"case":"title"}, {"op":"drop_missing","columns":["price"]}. '
                 'fill takes a fixed value, or "how" in place of it: forward, backward or between (a straight line), with '
-                '"within":["patient"] and "order":"day". Only in a project without models also mean, median and common; '
+                '"within":["patient"] and "order":"day", or several in "order":["year","visit"]; or same, the one known value of the same patient, for facts that never change. Only in a project without models also mean, median and common; '
                 "elsewhere averages belong to the preparation"
             ),
         ],
@@ -812,10 +1025,13 @@ def _projects_and_data(app: Server) -> None:
         answer: Annotated[Answered, Resolve(may_save)],
         like: Annotated[str | None, Field(description="Reuse types, roles and steps of this table")] = None,
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
         """Keep the result of a query as a table that can be explored, split and trained on."""
         approved(answer)
-        return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like)
+        fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like, **fits)
 
     @app.tool("Try a combination of tables", reads=True)
     async def try_combine(
@@ -835,10 +1051,13 @@ def _projects_and_data(app: Server) -> None:
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_save)],
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
         """Keep a combination as a table. Use try_combine first and pass on its warnings."""
         approved(answer)
-        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump())
+        fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump(), **fits)
 
     def may_remove(project: str, table: str, ctx: Context) -> Elicit[Approval]:
         app.store(project).table_entry(table)
@@ -884,28 +1103,6 @@ def _projects_and_data(app: Server) -> None:
         return await app.job(ctx, project, "free_space", items=items, accept_losses=True)
 
 
-# What a report can repeat, and the action behind it.
-REPORTED = {
-    "query": "query",
-    "summarize": "summarize",
-    "explain_change": "explain_change",
-    "compare_groups": "compare_groups",
-    "relate_columns": "relate_columns",
-    "regression": "regression",
-    "survival_curves": "survival_curves",
-    "survival_factors": "survival_factors",
-}
-
-
-def _relate(app: Server, project: str, table: str, first: str, second: str, **options: Any) -> dict:
-    types = data.table_types(app.store(project), table)
-    numbers = all(types.get(c) in ("integer", "number", "amount", "amount_comma") for c in (first, second))
-    if not numbers:
-        options.pop("method", None)
-    action = "relate_numbers" if numbers else "relate_categories"
-    return app.act(project, action, table=table, first=first, second=second, **options)
-
-
 def _questions(app: Server) -> None:
     @app.tool("Summarize a table", reads=True)
     def summarize(
@@ -921,6 +1118,148 @@ def _questions(app: Server) -> None:
         return rows_view(
             app.act(project, "summarize", table=table, by=by, value=value, how=how, where=where, limit=limit)
         )
+
+    @app.tool("Make a chart", reads=True)
+    def chart(
+        project: Project,
+        table: Annotated[str | None, Field(description="Name of the table; not needed with saved")] = None,
+        across: Annotated[
+            str | None,
+            Field(description="A label, a number, or a date with a period: signup:month, :weekday or :hour"),
+        ] = None,
+        up: Annotated[str | None, Field(description="A number. Without it rows are counted")] = None,
+        colour: Annotated[str | None, Field(description="Split by this label")] = None,
+        summary: Literal["sum", "mean", "median", "min", "max", "unique"] | None = None,
+        kind: Annotated[
+            str | None,
+            Field(description="Only to overrule the suggested kind. The answer lists the kinds that fit"),
+        ] = None,
+        also: Annotated[
+            str | None,
+            Field(description="A second number: the size of bubbles, or the other one of two dots"),
+        ] = None,
+        panels: Annotated[
+            str | None, Field(description="The same chart for each of up to 12 values of this label")
+        ] = None,
+        options: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description="Settings of a kind: order, groups, smoothing; parts=share for area, "
+                "middle=<answer> for lean, week=sunday for calendar"
+            ),
+        ] = None,
+        where: Where = None,
+        saved: Annotated[str | None, Field(description="Name of a saved chart to draw instead")] = None,
+    ) -> dict:
+        """The numbers and a sentence of the chart that fits these columns, or of a saved chart."""
+        if saved:
+            return app.act(project, "open_chart", chart=saved)
+        if not table:
+            raise PipelineError("Name a table, or a saved chart.", "usage")
+        asked = {"across": across, "up": up, "colour": colour, "summary": summary, "kind": kind}
+        asked |= {"also": also, "panels": panels, "options": options}
+        return app.act(project, "chart", table=table, **asked, where=where)
+
+    @app.tool("List the saved charts", reads=True)
+    def saved_charts(project: Project) -> dict:
+        """Charts that were saved by name, with their settings."""
+        return app.act(project, "saved_charts")
+
+    @app.tool("Save a chart")
+    def save_chart(
+        project: Project,
+        name: Annotated[str, Field(description="A name that no other saved chart has")],
+        table: Table,
+        settings: Annotated[dict[str, Any], Field(description="The settings that the tool chart returned")],
+    ) -> dict:
+        """Save the settings of a chart, so that it can be drawn again from the table as it is then."""
+        return app.act(project, "save_chart", name=name, table=table, settings=settings)
+
+    @app.tool("List the dashboards", reads=True)
+    def list_dashboards(project: Project) -> list[dict]:
+        """Dashboards with the number of their charts and their tables."""
+        return app.act(project, "dashboards")
+
+    @app.tool("Read a dashboard", reads=True)
+    def read_dashboard(
+        project: Project,
+        name: Annotated[str, Field(description="Name of the dashboard")],
+        filters: Annotated[
+            list[dict[str, Any]] | None,
+            Field(
+                description='For this once: {"column": "city", "values": ["Rome"]} or {"column": "age", "from": 18, "to": 65}'
+            ),
+        ] = None,
+    ) -> dict:
+        """The sentence and the first numbers of every chart on a dashboard, from the tables as they are now."""
+        from .dashboards import in_words
+
+        return in_words(app.act(project, "dashboard", name=name, filters=filters))
+
+    @app.tool("Add a chart to a dashboard")
+    def add_to_dashboard(
+        project: Project,
+        name: Annotated[str, Field(description="Name of the dashboard. A new name makes a new one")],
+        table: Table,
+        settings: Annotated[
+            dict[str, Any],
+            Field(
+                description="The settings that the tool chart returned, or for one number: "
+                '{"kind": "number", "up": "income", "summary": "mean", "across": "day:month"}'
+            ),
+        ],
+        width: Literal["half", "full"] = "half",
+    ) -> dict:
+        """Put a chart, or one number, at the end of a dashboard with at most eight."""
+        held = app.act(project, "add_to_dashboard", name=name, table=table, settings=settings, width=width)
+        return {"name": held["name"], "charts": len(held["charts"])}
+
+    @app.tool("Show how values are spread", reads=True)
+    def value_spread(
+        project: Project,
+        table: Table,
+        column: Annotated[str, Field(description="Column with numbers")],
+        by: Annotated[str | None, Field(description="Compare the groups of this column")] = None,
+        kind: Annotated[
+            Literal["histogram", "boxes"],
+            Field(description="histogram: rows per class, up to 3 groups. boxes: quartiles, up to 30 groups"),
+        ] = "histogram",
+        where: Where = None,
+    ) -> dict:
+        """How the values of a number are spread: classes of a histogram, or quartiles and unusual values per group."""
+        return app.act(project, kind, table=table, column=column, by=by, where=where)
+
+    @app.tool("Show averages with ranges", reads=True)
+    def averages(
+        project: Project,
+        table: Table,
+        value: Annotated[str, Field(description="Column with numbers, or yes/no for a share")],
+        by: Annotated[str, Field(description="Column with groups, or a date with a period: signup:month")],
+        shows: Annotated[
+            Literal["range", "spread"],
+            Field(description="range: how sure the average is (95%). spread: one standard deviation"),
+        ] = "range",
+        where: Where = None,
+    ) -> dict:
+        """The average of a number per group or period, with its 95% range or the spread of the rows."""
+        return app.act(project, "averages", table=table, value=value, by=by, shows=shows, where=where)
+
+    @app.tool("Compare two labels", reads=True)
+    def grouped_bars(
+        project: Project,
+        table: Table,
+        by: Annotated[str, Field(description="Column with the groups to compare")],
+        split: Annotated[str, Field(description="Column with the parts of each group")],
+        how: Literal["rows", "sum", "mean", "median", "min", "max", "unique"] = "rows",
+        value: Annotated[str | None, Field(description="Column to summarize; not needed for rows")] = None,
+        form: Annotated[
+            Literal["beside", "stacked", "share"], Field(description="share compares parts of 100%")
+        ] = "beside",
+        where: Where = None,
+    ) -> dict:
+        """One figure for each pair of two labels, such as patients by treatment and age group."""
+        options = {"how": how, "value": value, "form": form, "where": where}
+        return app.act(project, "grouped_bars", table=table, by=by, split=split, **options)
 
     @app.tool("Get month filters", reads=True)
     def month_filters(
@@ -949,6 +1288,51 @@ def _questions(app: Server) -> None:
             project, "explain_change", table=table, value=value, before=before, after=after, **options
         )
 
+    @app.tool("Describe groups side by side")
+    def describe_groups(
+        project: Project,
+        table: Table,
+        columns: Annotated[
+            list[str] | None, Field(description="Up to 50; the first 15 without ids if left out")
+        ] = None,
+        group: Annotated[str | None, Field(description="Column with at most 6 groups")] = None,
+        figures: Annotated[
+            Literal["median", "mean", "both"],
+            Field(description="For numbers: with quartiles, with SD, or both"),
+        ] = "median",
+        difference: Annotated[
+            bool | None, Field(description="Standardized difference; on for two groups")
+        ] = None,
+        p_values: Annotated[
+            bool, Field(description="Test each column. Only if the user wants tests: each one is logged")
+        ] = False,
+        one_row: Annotated[
+            Literal["first", "last", "visit", "all"] | None,
+            Field(
+                description="Which row counts for a person with several; ask the user if choose_one_row is set"
+            ),
+        ] = None,
+        visit_column: Annotated[str | None, Field(description="With one_row visit")] = None,
+        visit: Annotated[
+            str | None, Field(description="With one_row visit: the value of that column")
+        ] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """The first table of a study ("Table 1"): one row per column, one figure per group."""
+        options = {
+            "figures": figures,
+            "difference": difference,
+            "p_values": p_values,
+            "one_row": one_row,
+            "visit_column": visit_column,
+            "visit": visit,
+        }
+        shared = {"where": where, "family": family}
+        return app.act(
+            project, "describe_groups", table=table, columns=columns, group=group, **options, **shared
+        )
+
     @app.tool("Compare groups")
     def compare_groups(
         project: Project,
@@ -957,9 +1341,19 @@ def _questions(app: Server) -> None:
         group: str,
         groups: Annotated[list[str] | None, Field(description="Only these groups")] = None,
         pair: Annotated[
-            str | None, Field(description="Column that links two measurements of one case")
+            str | list[str] | None,
+            Field(
+                description="Column that links two measurements of one case, or several that do so together"
+            ),
         ] = None,
         method: Annotated[Literal["mean", "rank"], Field(description="rank suits skewed numbers")] = "mean",
+        permutation: Annotated[
+            bool, Field(description="With rank: shuffle the groups, fairer below 10 rows per group")
+        ] = False,
+        one_row: Annotated[
+            Literal["first", "last", "average"] | None,
+            Field(description="With rank: what stands for a person with several rows, if asked for"),
+        ] = None,
         smallest_effect: Annotated[
             float | None, Field(description="Smallest difference that would matter, in units of value")
         ] = None,
@@ -967,7 +1361,14 @@ def _questions(app: Server) -> None:
         family: Family = "",
     ) -> dict:
         """Test if a number differs between groups, with effect size, interval and checks. It is logged."""
-        options = {"groups": groups, "pair": pair, "method": method, "smallest_effect": smallest_effect}
+        options = {
+            "groups": groups,
+            "pair": pair,
+            "method": method,
+            "permutation": permutation,
+            "one_row": one_row,
+            "smallest_effect": smallest_effect,
+        }
         return app.act(
             project,
             "compare_groups",
@@ -977,6 +1378,35 @@ def _questions(app: Server) -> None:
             **options,
             where=where,
             family=family,
+        )
+
+    @app.tool("Compare two arms over several visits")
+    def compare_visits(
+        project: Project,
+        table: Table,
+        outcome: Annotated[str, Field(description="A number, measured at each visit")],
+        patient: Annotated[str, Field(description="Column that names who was measured")],
+        arm: Annotated[str, Field(description="Column with exactly two labels")],
+        visit: Annotated[str, Field(description="Column with 2 to 10 visits")],
+        main_visit: Annotated[
+            str | None, Field(description="The visit whose p-value counts; the last if left out")
+        ] = None,
+        reference: Annotated[
+            str | None, Field(description="The arm to compare with; placebo or control if left out")
+        ] = None,
+        baseline: Annotated[
+            str | None, Field(description="Column with the number before the treatment")
+        ] = None,
+        factors: Annotated[list[str] | None, Field(description="What else to hold equal")] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """A mixed model for repeated measures (MMRM), for a table with one row per patient and visit. Patients who
+        miss a visit stay in. The p-value of the main visit is logged; the other visits are not adjusted."""
+        options = {"main_visit": main_visit, "reference": reference, "baseline": baseline, "factors": factors}
+        columns = {"outcome": outcome, "patient": patient, "arm": arm, "visit": visit}
+        return app.act(
+            project, "compare_visits", table=table, **columns, **options, where=where, family=family
         )
 
     @app.tool("Test two columns together")
@@ -996,7 +1426,8 @@ def _questions(app: Server) -> None:
     ) -> dict:
         """Do two columns go together? A correlation for two numbers, a chi-squared test for labels. It is
         logged. For a number and a label use compare_groups."""
-        return _relate(app, project, table, first, second, method=method, where=where, family=family)
+        options = {"method": method, "where": where, "family": family}
+        return report.relate(app.store(project), table, first, second, **options)
 
     @app.tool("Fit a regression")
     def regression(
@@ -1004,7 +1435,10 @@ def _questions(app: Server) -> None:
         table: Table,
         outcome: str,
         factors: list[str],
-        cluster: Annotated[str | None, Field(description="Column of rows that are not independent")] = None,
+        cluster: Annotated[
+            str | list[str] | None,
+            Field(description="Rows that share a value of this column, or of all these, are not independent"),
+        ] = None,
         references: Annotated[
             dict[str, str] | None,
             Field(
@@ -1032,7 +1466,8 @@ def _questions(app: Server) -> None:
         group: Annotated[str | None, Field(description="Compare the groups of this column")] = None,
         groups: Annotated[list[str] | None, Field(description="Only these groups")] = None,
         within: Annotated[
-            str | None, Field(description="Compare only rows that share a value of this column")
+            str | list[str] | None,
+            Field(description="Compare only rows that share a value of this column, or of all these"),
         ] = None,
         at: Annotated[float | None, Field(description="A moment to read the curves at")] = None,
         where: Where = None,
@@ -1055,7 +1490,8 @@ def _questions(app: Server) -> None:
             str | None, Field(description="Value of the event column that means it happened")
         ] = None,
         within: Annotated[
-            str | None, Field(description="Compare only rows that share a value of this column")
+            str | list[str] | None,
+            Field(description="Compare only rows that share a value of this column, or of all these"),
         ] = None,
         references: Annotated[
             dict[str, str] | None, Field(description="{factor: label} the other labels are compared with")
@@ -1128,24 +1564,62 @@ def _questions(app: Server) -> None:
         options = {"groups": groups, "method": method, "features": features, "prep": prep, "metric": metric}
         return await app.job(ctx, project, "find_groups", table=table, **options)
 
+    @app.tool("Name the groups of a run")
+    def name_groups(
+        project: Project,
+        run: RunId,
+        names: Annotated[
+            dict[str, str] | None, Field(description='Group number to name, such as {"2": "big spenders"}')
+        ] = None,
+        notes: Annotated[dict[str, str] | None, Field(description="Group number to a short note")] = None,
+        offered: Annotated[
+            bool, Field(description="Take the names from an earlier run that the result offers")
+        ] = False,
+    ) -> dict:
+        """Give groups names people can work with. They go into answers, versions registered afterwards and exports.
+        Suggest names, and use them once the user agrees."""
+        return app.act(project, "name_groups", run_id=run, names=names, notes=notes, offered=offered)
+
     @app.tool("Find unusual rows")
     async def find_unusual(
         project: Project,
         table: Table,
         ctx: Context,
         share: Annotated[
-            float, Field(gt=0, lt=0.5, description="Share of rows to flag. The data cannot tell it")
-        ] = 0.01,
-        method: Literal["distance", "isolation_forest"] = "distance",
+            float | None, Field(gt=0, lt=0.5, description="Share of rows to flag, instead of handle")
+        ] = None,
+        handle: Annotated[
+            str | None,
+            Field(description="Rows the user can check, such as 20/1000. Ask; the data cannot tell it"),
+        ] = None,
+        known: Annotated[
+            str | None,
+            Field(
+                description="Known cases as column=value, such as fraud=1. Only checks the result afterwards"
+            ),
+        ] = None,
+        rest_checked: Annotated[
+            bool, Field(description="True only if the user says that all other rows were checked too")
+        ] = False,
+        method: Literal["distance", "isolation_forest", "neighbours"] = "distance",
         features: list[str] | None = None,
         prep: Prep = None,
     ) -> dict:
         """Flag the most unusual rows, with the columns that make each one stand out. The result is a run."""
         options = {"share": share, "method": method, "features": features, "prep": prep}
+        options |= {"handle": handle, "known": known, "rest_checked": rest_checked}
         return await app.job(ctx, project, "find_unusual", table=table, **options)
 
     def may_save(project: str, table: str, replace: bool, ctx: Context) -> Approval | Elicit[Approval]:
         return app.replacing(project, table, replace, ctx)
+
+    @app.tool("Compare searches for unusual rows")
+    def compare_unusual(
+        project: Project,
+        runs: Annotated[list[RunId], Field(min_length=2, max_length=3, description="Runs of find_unusual")],
+    ) -> dict:
+        """What two or three searches of the same table agree on, and the place of each row in all of them."""
+        return app.act(project, "compare_unusual", run_ids=runs)
 
     @app.tool("Save groups or scores as a table", risky=True)
     async def save_result(
@@ -1163,65 +1637,75 @@ def _questions(app: Server) -> None:
     @app.tool("Add a result to the report")
     def add_to_report(
         project: Project,
-        title: str,
-        tool: Literal[tuple(REPORTED)],
+        title: Annotated[
+            str, Field(description="Stands below the program's own title, marked as yours. Can be left empty")
+        ],
+        tool: Literal[tuple(report.REPORTED)],
         arguments: Annotated[
             dict[str, Any], Field(description="The arguments of that tool, without the project")
         ],
         comment: Annotated[str, Field(description="What it means, in a sentence or two")] = "",
     ) -> dict:
         """Put a result in the project's report. The numbers are computed again from the tool and arguments
-        you name, so you cannot type them in. The user opens the report in the workbench."""
+        you name, so you cannot type them in. The program writes the title from the question. The user opens the report in the workbench."""
         if "project" in arguments:
             raise PipelineError("Leave the project out of the arguments.")
-        found = _finding(app, project, tool, arguments)
-        said = f"{one_line(comment, 1000)} (Comment by an assistant.)" if comment.strip() else ""
-        new = {**found, "title": one_line(title, 200), "comment": said}
-        return {"count": keep_finding(app.store(project), f"mcp-{time.time_ns():x}", new)["count"]}
-
-
-def _finding(app: Server, project: str, tool: str, arguments: dict) -> dict:
-    """A result in the form the report page shows."""
-    if tool == "relate_columns":
-        try:
-            result = _relate(app, project, **arguments)
-        except TypeError as error:
-            raise PipelineError(f"{tool}: {error}.") from error
-    else:
         store = app.store(project)
-        result = run_action(store, REPORTED[tool], {k: v for k, v in arguments.items() if v is not None})
-    scope = result.get("scope")
-    out: dict = {
-        "table": arguments.get("table"),
-        "text": " ".join(filter(None, [result.get("sentence"), result.get("verdict")])),
-        "scope": scope["note"] if isinstance(scope, dict) else result.get("note"),
-        "method": result.get("method"),
-        "notes": [c["detail"] for c in result.get("checks", []) if not c["ok"]]
-        + result.get("warnings", [])
-        + result.get("notes", [])
-        + ([result["doubt"]] if result.get("doubt") else []),
-        "code": arguments.get("sql") or result.get("code"),
-        "query": "sql" in arguments or None,
-        "rows_total": result.get("groups") if tool == "summarize" else None,
-    }
-    if tool in ("query", "summarize"):
-        rows = result["rows"][:200]
-        number = {
-            n: all(isinstance(r[n], int | float | None) for r in rows) and any(r[n] is not None for r in rows)
-            for n in result["columns"]
-        }
-        out |= {
-            "columns": [{"key": n, "label": n, "num": number[n]} for n in result["columns"]],
-            "rows": rows,
-        }
-    return {k: v for k, v in out.items() if v not in (None, [])}
+        found = report.finding_of(store, tool, arguments)
+        title, comment = one_line(title, 200).strip(), one_line(comment, 1000).strip()
+        said = f"“{title}” (Title by an assistant.)" if title else ""
+        said += f"{chr(10) if said else ''}{comment} (Comment by an assistant.)" if comment else ""
+        return report.keep_finding(store, None, {**found, "comment": said}, name=(tool, arguments))
+
+    def may_write(
+        project: str, title: str | None, summary: str | None, ctx: Context
+    ) -> Approval | Elicit[Approval]:
+        """Words that a person wrote are only replaced when they agree."""
+        old = report.words(app.store(project))
+        marked = old.get("by_assistant", [])
+        lost = [
+            f"the {name} “{one_line(old[name], 200)}” with “{one_line(new, 200)}”"
+            for name, new in (("title", title), ("summary", summary))
+            if new is not None and old.get(name) and new != old[name] and name not in marked
+        ]
+        if not lost:
+            return ALREADY
+        return ask(
+            ctx,
+            f"Replace {' and '.join(lost)}?",
+            "change them on the Report page, or run: ithax-ml report --title",
+        )
+
+    @app.tool("Save the report as a file")
+    def save_report(
+        project: Project,
+        answer: Annotated[Answered, Resolve(may_write)],
+        out: Annotated[
+            str, Field(description="Name of the .html file in the exports folder")
+        ] = "report.html",
+        title: Annotated[str | None, Field(description="Left out, the present title stays")] = None,
+        summary: Annotated[str | None, Field(description="For people who read nothing else")] = None,
+        replace: Replace = False,
+    ) -> dict:
+        """Write the report as one HTML file that opens offline. It is the same file as from the workbench. Only
+        change the title or the summary when the user asks for it. Both are marked as written by an assistant."""
+        approved(answer)
+        store = app.store(project)
+        file = store.path / "exports" / Path(out).name
+        if file.exists() and not replace:
+            raise PipelineError(f"{file.name} already exists in the exports folder.", "exists")
+        file.parent.mkdir(exist_ok=True)
+        if title is not None or summary is not None:
+            report.save_words(store, title, summary, assistant=True)
+        return {"file": str(report_page.save_page(store, file)), "results": len(report.findings(store))}
 
 
 def _model(entry: dict, task: str) -> dict:
     """A model with the settings it has for this task."""
-    also = entry.get("also", {}).get(task, {})
-    choices = {k: v for k, v in entry.get("choices", {}).items() if k in entry["params"] or k in also}
-    out = {"label": entry["label"], "params": {**entry["params"], **also}}
+    settings = {**entry["params"], **entry.get("also", {}).get(task, {})}
+    settings = {k: v for k, v in settings.items() if k not in entry.get("not_for", {}).get(task, ())}
+    choices = {k: v for k, v in entry.get("choices", {}).items() if k in settings}
+    out = {"label": entry["label"], "params": settings}
     return out | ({"choices": choices} if choices else {}) | {k: entry[k] for k in ("usual",) if k in entry}
 
 
@@ -1273,11 +1757,19 @@ def _models(app: Server) -> None:
         season: Annotated[
             int | None, Field(description="Forecasting: periods in a season; 1 for none")
         ] = None,
+        move_fills: Annotated[
+            bool | None,
+            Field(
+                description="Undo blanks that were filled from all rows, and let the preparation fill them the same way "
+                "from training rows"
+            ),
+        ] = None,
     ) -> dict:
         """Lock test rows away and make validation folds. Set the target role first. Training needs this.
         The user is asked first if there is a split already."""
         approved(answer)
         options = {"strategy": strategy, "folds": folds, "test_size": test_size, "positive": positive}
+        options["move_fills"] = move_fills
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
         return await app.job(
             ctx, project, "split", table=table, seed=seed, season=season, **options, **time_options
@@ -1478,13 +1970,35 @@ def _models(app: Server) -> None:
                 "on validation rows, for scores of yes and no such as f1, mcc or costs"
             ),
         ] = None,
+        handle: Annotated[
+            str | None,
+            Field(
+                description='Two classes, instead of threshold: how many rows the user can look at, such as "20/1000". '
+                "Best for a rare outcome"
+            ),
+        ] = None,
+        calibrate: Annotated[
+            Literal["auto", "yes", "no"] | None,
+            Field(
+                description="Make chances real shares (30% happens in 30 of 100 cases). auto: for two outcomes, "
+                "when class_weight was used"
+            ),
+        ] = None,
+        learn_weight: Annotated[
+            bool | None,
+            Field(
+                description="False: learn as if every row counted the same, to compare. The scores still use the "
+                "column with the role weight"
+            ),
+        ] = None,
         at: Annotated[
             float | None, Field(description="Survival: the time that chances are about, such as 365")
         ] = None,
         within: Annotated[
-            str | None,
+            str | list[str] | None,
             Field(
-                description="Survival: compare rows only within the groups of this column (concordance_within)"
+                description="Survival: compare rows only within the groups of this column, or of several together "
+                "(concordance_within)"
             ),
         ] = None,
         beside: Annotated[
@@ -1501,7 +2015,15 @@ def _models(app: Server) -> None:
         """Train on the folds and score on validation rows. Compare with `baseline` in the result. Start with
         a simple model. Test rows are not touched."""
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
-        more = {"log_target": log_target, "threshold": threshold, "seed": seed, "label": label}
+        more = {
+            "log_target": log_target,
+            "threshold": threshold,
+            "handle": handle,
+            "calibrate": calibrate,
+            "learn_weight": learn_weight,
+            "seed": seed,
+        }
+        more["label"] = label
         more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within, "beside": beside}
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
@@ -1509,6 +2031,29 @@ def _models(app: Server) -> None:
     def get_run(project: Project, run: RunId) -> dict:
         """Scores, settings, importance and notes of an earlier run."""
         return run_view(training.get_run(app.store(project), run))
+
+    @app.tool("Write a note about a run")
+    def note_run(
+        project: Project,
+        run: RunId,
+        note: Annotated[str | None, Field(description="Up to 2,000 characters")] = None,
+        name: Annotated[str | None, Field(description="Shown in place of the label")] = None,
+        add_tags: list[str] | None = None,
+        remove_tags: list[str] | None = None,
+        favourite: bool | None = None,
+        hidden: Annotated[bool | None, Field(description="Out of sight in the list of runs")] = None,
+        replace: Annotated[
+            bool, Field(description="Take the place of words that a person wrote. Only when the user asks")
+        ] = False,
+    ) -> dict:
+        """Name a run, keep a note about it, tag it, or mark it as a favourite. What you leave out stays. The user
+        sees that an assistant wrote it. The run itself never changes."""
+        store, changes = app.store(project), {"favourite": favourite, "hidden": hidden}
+        changes |= {"note": note, "name": None if name is None else one_line(name, 80)}
+        if add_tags or remove_tags:
+            have, gone = notes.read(store, training.get_run(store, run)["id"])["tags"], remove_tags or []
+            changes["tags"] = [t for t in [*have, *(add_tags or [])] if t not in gone]
+        return notes.write(store, run, changes, assistant=True, replace=replace)
 
     @app.tool("Compare runs", reads=True)
     def compare_runs(project: Project, runs: list[str], metric: str | None = None) -> dict:
@@ -1546,10 +2091,42 @@ def _models(app: Server) -> None:
         """Why one row got its prediction, or was flagged as unusual: how much each column pushed."""
         return app.act(project, "explain_row", run_id=run, id=id, row=row, table=table, outcome=outcome)
 
+    @app.tool("Try a row by hand", reads=True)
+    def try_row(
+        project: Project,
+        run: Run,
+        values: Annotated[
+            dict[str, Any], Field(description="Inputs to change; null is a blank. {} shows the start")
+        ],
+        id: Annotated[
+            str | None, Field(description="Start from the row with this id; a typical row if left out")
+        ] = None,
+        row: Annotated[int | None, Field(description="Or from this row number; 1 is the first")] = None,
+        outcome: Outcome = None,
+    ) -> dict:
+        """What a model says when some values of a row change, beside its first answer. It shows what the model
+        says, not what would happen: do not present it as the effect of a change. Nothing is kept."""
+        return app.act(project, "try_row", model=run, values=values, id=id, row=row, outcome=outcome)
+
     @app.tool("Show the effect of a column", reads=True)
     def column_effect(project: Project, run: Run, column: str, outcome: Outcome = None) -> dict:
         """The average prediction as one column changes and the others stay the same (partial dependence)."""
         return app.act(project, "partial_dependence", run_id=run, column=column, outcome=outcome)
+
+    @app.tool("Show what a limit would find", reads=True)
+    def rows_to_handle(
+        project: Project,
+        run: RunId,
+        handle: Annotated[
+            str | None, Field(description='Rows the user can look at, such as "20/1000"')
+        ] = None,
+        threshold: Annotated[
+            float | None, Field(description="Or the chance from which the answer is yes")
+        ] = None,
+    ) -> dict:
+        """For a model that answers yes or no: how many rows would get yes, and how many of them rightly, on
+        validation rows. Train with `handle` to use the limit."""
+        return app.act(project, "limit", run_id=run, handle=handle, threshold=threshold)
 
     @app.tool("Show the largest errors", reads=True)
     def largest_errors(project: Project, run: RunId, limit: Annotated[int, Field(ge=1, le=50)] = 10) -> list:

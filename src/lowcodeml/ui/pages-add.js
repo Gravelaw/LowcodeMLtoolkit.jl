@@ -1,5 +1,5 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
-import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, notice, num, plural, problem, select, size, start, tell, toast, upload, url } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, fitting, grouped, get, h, input, notice, num, plural, problem, select, size, start, table, tell, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 
 const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
@@ -11,8 +11,8 @@ const columnsOf = (result) => result.columns.map((c) => c.toLowerCase()).sort().
 
 export function addData(app) {
   const project = app.id, here = location.hash, names = Object.keys(app.view.tables);
-  const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "");
-  const sheet = input(""), header = input(1, { type: "number", min: 1 }), sql = h("textarea", { rows: 2, class: "mono" });
+  const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "", () => files.forEach(again));
+  const sheet = input(""), header = input("", { type: "number", min: 0, placeholder: "1" }), sql = h("textarea", { rows: 2, class: "mono" });
   let files = [], running = false, leaving = false;
 
   // ---- choosing
@@ -27,7 +27,10 @@ export function addData(app) {
   }
   function add(key, source, label, bytes) {
     if (files.some((f) => f.key === key)) return;
-    const name = input(nameFor(label), { maxlength: 64, required: true, "aria-label": `Table name for ${label}`, oninput: () => hint(file) });
+    const name = input(nameFor(label), { maxlength: 64, required: true, "aria-label": `Table name for ${label}`, oninput: () => {
+      again(file);
+      hint(file);
+    } });
     const file = { key, source, label, bytes, name, hint: h("small"), said: h("div", { class: "wide" }) };
     files.push(file);
   }
@@ -39,6 +42,11 @@ export function addData(app) {
     if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }
+  /** Another table to compare with: what was asked about the old one no longer counts. */
+  const again = (file) => {
+    if (file.fits) file.said.replaceChildren();
+    file.fits = null;
+  };
   const remove = (file) => {
     files = files.filter((f) => f !== file);
     draw();
@@ -92,6 +100,8 @@ export function addData(app) {
 
   // ---- importing
 
+  /** The row with the names as somebody set it. Null: nobody did, so the import asks when the first row looks like data. */
+  const rowOf = (file) => ((said) => (said === "" ? null : Number(said)))(file.header?.value ?? header.value);
   /** Upload if needed, then import. Resolves with undefined when it was cancelled. */
   async function bring(file, params, say, place) {
     if (file.source.upload instanceof Blob) {
@@ -99,14 +109,40 @@ export function addData(app) {
       if (!sent) return undefined;
       file.source = { upload: sent.upload };
     }
-    const told = { ...params, name: file.name.value, header_row: Number(file.header?.value ?? header.value) || 1, ...file.source };
+    const told = { ...params, name: file.name.value, header_row: rowOf(file), short_lines: file.short?.value ?? null, long_lines: file.long?.value ?? null, ask_header: !file.header, ...file.fits?.read(), ...file.source };
     const { result } = await start(project, "import", told, `Import ${file.name.value}`, (text, ...more) => say(place ? `${place}, ${file.label}: ${text}` : text, ...more));
     return result;
   }
   function failed(file, error) {
-    if (error.code === "title_rows" && !file.header) file.header = input(1, { type: "number", min: 1 });
-    if (file.header) file.header.value = error.details?.[0]?.header_row ?? file.header.value;
-    file.said.replaceChildren(...[problem(error), file.header && field(`Row with the column names in ${file.label}`, file.header)].filter(Boolean));
+    file.asks = ["names_or_data", "short_lines", "long_lines"].includes(error.code);
+    file.fits = error.code === "misfits" ? fitting(error) : null;
+    if (file.fits) {
+      file.said.replaceChildren(h("div", { class: "form" }, notice("warn", `${file.label} does not fit ${like.value || file.name.value.trim()}. Nothing was imported yet. Choose what happens to these values, then import it again.`), file.fits.node));
+      return file.fits.node.querySelector("select").focus({ preventScroll: true });
+    }
+    if (error.code === "title_rows") return askHeader(file, error.details);
+    const [asked] = error.details ?? [], them = asked?.lines === 1 ? "this line" : `these ${num(asked?.lines ?? 0)} lines`;
+    if (error.code === "names_or_data") file.header = select([["0", "No, they are the first row of data"], ["1", "Yes, these are the names"]]);
+    if (error.code === "short_lines") file.short = select([["leave_out", `Leave out ${them}`], ["keep", `Read ${them}, with blanks at the end`]]);
+    if (error.code === "long_lines") file.long = select([["leave_out", `Leave out ${them}`]]);
+    error.message = error.message.replace(/ \((?:short|long)_lines = \w+\)/g, ""); // the choice is a field below
+    const named = file.header?.tagName === "SELECT" ? "Are these the names of the columns?" : `Row with the column names in ${file.label}`;
+    file.said.replaceChildren(...[problem(error), file.header && field(named, file.header), file.short && field("Lines with fewer values than names", file.short), file.long && field("Lines with too many values", file.long), file.asks && h("small", null, "Then import again.")].filter(Boolean));
+    return undefined;
+  }
+  /** The names seem to stand further down: the first rows to look at, and one press for the row that looks right. */
+  function askHeader(file, [{ header_row: likely }, ...seen]) {
+    const wide = Math.max(...seen.map((r) => r.cells.length)), title = `First rows of ${file.label}`;
+    const cells = Array.from({ length: wide }, (_, i) => ({ key: `${i}`, label: `${i + 1}`, render: (r) => r.cells[i] ?? "" }));
+    file.header = input(likely, { type: "number", min: 1 });
+    const yes = button(`Yes, import from row ${likely}`, () => {
+      file.header.value = likely;
+      box.querySelector(".go > .main").click();
+    });
+    file.asks = true;
+    file.said.replaceChildren(h("div", { class: "form" }, notice("warn", `Are the names in row ${likely}? ${file.label} seems to begin with a title. Nothing was imported yet.`),
+      table([{ key: "row", label: "Row" }, ...cells], seen, { label: title, picked: (r) => r.row === likely }), h("div", { class: "row" }, yes), field(`Row with the column names in ${file.label}`, file.header, "Or type another row, then import again.")));
+    return yes.focus({ preventScroll: true });
   }
   async function importAll(say) {
     const open = files.filter((f) => !f.done);
@@ -122,13 +158,13 @@ export function addData(app) {
     let stopped = false, wrong = null;
     try {
       for (const [i, file] of open.entries()) {
-        file.said.replaceChildren();
         try {
           const result = await bring(file, params, say, open.length > 1 && `File ${i + 1} of ${open.length}`);
           if (!result) {
             stopped = true;
             break;
           }
+          file.said.replaceChildren();
           file.old = file.replaces;
           file.done = result;
           if (files.length > 1 && app.id === project) app.menu().catch(() => {}); // the import went well, whatever the menu shows
@@ -150,10 +186,12 @@ export function addData(app) {
     if (!box.open) return away(added, stopped, wrong, count, replaced);
     if (stopped) {
       if (files.length > 1) note.replaceChildren(h("p", null, `Stopped. ${count}.`));
-    } else if (wrong) throw files.length > 1 ? new ApiError({ title: `${count}. The reason is below each file that is missing. Fix it or remove the file, then import again.` }) : hushed();
+    } else if (wrong && files.length === 1 && (files[0].fits || files[0].asks)) return; // the question stands below the file
+    else if (wrong) throw files.length > 1 ? new ApiError({ title: `${count}. The reason is below each file that is missing. Fix it or remove the file, then import again.` }) : hushed();
     else if (added.length > 1) finished(added, replaced);
     else {
       if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`);
+      else if (added[0].compared?.says.length) toast(`Added ${added[0].table}. ${plural(added[0].compared.says.length, "difference")} from ${added[0].compared.with}, listed under File.`);
       leave("data", { table: added[0].table });
     }
   }
@@ -196,7 +234,7 @@ export function addData(app) {
     title.focus();
   }
 
-  const options = fold("File options", h("small", null, "These hold for every file you import here."), field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table."), field("SQL query (SQLite and DuckDB files only)", sql, "Needed when the file holds more than one table. For other files, import them first and then use Query with SQL."));
+  const options = fold("File options", h("small", null, "These hold for every file you import here."), field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table. 0 means that the file has no names."), field("SQL query (SQLite and DuckDB files only)", sql, "Needed when the file holds more than one table. For other files, import them first and then use Query with SQL."));
   const what = h("fieldset", { class: "form" }, folder.node, note, rows, names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."), options);
   let box = null;
   box = dialog("Add data", form("Import", importAll, what), [closer()]).box;

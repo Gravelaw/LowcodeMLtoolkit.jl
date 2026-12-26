@@ -20,8 +20,12 @@ function fill(node, props, children) {
   return node;
 }
 
+/** Columns with values that were accepted as blanks, because they did not fit the type of the table before. A new type brings them back. */
+export const madeBlank = (info) => Object.entries(info.compared?.misfits ?? {}).filter(([c, f]) => (info.types[c] ?? f.type) === f.type).map(([c]) => c);
 /** Whether a column called this, such as customer_id, only tells rows apart, unlike an amount such as different_customer_id. `names_rows` in data.py asks the same. */
-export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) && !/^(number_of|different|average|total|median|spread)_/.test(column);
+const WORDS_IN_ID = /(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|rapid|hybrid|android|steroid|centroid|thyroid)$|^(aid|bid|did|hid|kid|lid|mid|rid|arid|avid|laid|maid|raid|said|skid|braid|plaid|rigid|vivid|lipid|timid|squid|orchid|pyramid|plasmid|sigmoid|opioid|asteroid|medicaid)$/;
+const inSmall = (column) => ((word) => Boolean(word) && !WORDS_IN_ID.test(word))(column.match(/(?:^|[^A-Za-z])([a-z]+id)$/)?.[1]);
+export const namesRows = (column) => (/(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) || inSmall(column)) && !/^(number_of|different|average|total|median|spread)_/.test(column);
 
 /** Columns that a fix made as dates. The other new columns do not say what they hold. */
 export const madeDates = (info) => info.steps.filter((s) => s.op === "derive" && /^\s*(with_time|read_date|from_unix)\(/.test(s.formula) && info.derived.includes(s.name)).map((s) => s.name);
@@ -118,7 +122,8 @@ export const get = async (path) => (await send("GET", path)).json();
 export const post = async (path, body = {}) => (await send("POST", path, body)).json();
 export const put = async (path, body) => (await send("PUT", path, body)).json();
 export const del = async (path) => (await send("DELETE", path)).json();
-export const blob = async (path) => (await send("GET", path)).blob();
+/** A file from the app. With `body` the file is made of what is sent. */
+export const blob = async (path, body) => (await send(body ? "POST" : "GET", path, body)).blob();
 export const url = encodeURIComponent;
 
 // ---- numbers and words
@@ -267,53 +272,117 @@ function setFolded(title, on) {
   localStorage.setItem("folds", JSON.stringify(folds));
 }
 /**
- * The edge of a pane, which makes it wider or narrower: by dragging, with the arrow keys, and back to the usual width with
- * a double click. The width is remembered in this browser and stands in --menu-width or --panel-width, which `theme.js` sets
- * before the first paint. `pane` finds the pane, `most` says how wide it may get. `shut` and `fold` are for a pane that also
- * folds when it is made very narrow.
+ * What can be held to make something larger or smaller: by dragging, with the arrow keys, and back to the usual size with
+ * a double click or Enter. `upright` is an edge between left and right. `turned` is for a pane that lies on the other side of it.
+ * `say` is called when the size changes in another way. now(), least() and most() are in pixels, `set` takes the wanted size, or null for the usual one.
  */
-export function edge(label, key, { pane, least, usual, most, shut = () => false, fold }) {
-  const width = () => Math.round(pane().getBoundingClientRect().width);
+function holdable(kind, label, { upright, turned = false, folds = false, now, least, most, set, says = (size) => `${size} pixels` }) {
+  const [less, larger] = upright ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"], way = turned ? -1 : 1;
+  const place = (e) => way * (upright ? e.clientX : e.clientY);
   const say = () => {
-    const now = shut() ? 0 : width();
-    for (const [name, value] of [["valuemin", fold ? 0 : least], ["valuemax", most()], ["valuenow", now], ["valuetext", now ? `${now} pixels` : "Folded"]]) node.setAttribute(`aria-${name}`, value);
+    for (const [name, value] of [["valuemin", folds ? 0 : least()], ["valuemax", most()], ["valuenow", now()], ["valuetext", says(now())]]) node.setAttribute(`aria-${name}`, value);
   };
-  const set = (wanted) => {
-    const folds = Boolean(fold) && wanted < least * 0.6;
-    if (folds !== shut()) fold?.();
-    if (!folds) {
-      const next = Math.round(Math.max(least, Math.min(most(), wanted)));
-      document.documentElement.style.setProperty(`--${key}-width`, `${next}px`);
-      localStorage.setItem(`${key}-width`, next);
-    }
+  const to = (wanted) => {
+    set(wanted);
     say();
   };
-  let from = null; // where the drag began, and how wide the pane was
+  let from = null; // where the drag began, and how large it was
   const end = () => {
     from = null;
     delete document.documentElement.dataset.sizing;
   };
-  const node = h("div", { class: `edge ${key}-edge`, role: "separator", tabindex: 0, "aria-orientation": "vertical", "aria-label": label, title: "Drag to change the width. Double-click for the usual width.",
+  const node = h("div", { class: `edge ${kind}`, role: "separator", tabindex: 0, "aria-orientation": upright ? "vertical" : "horizontal", "aria-label": label, title: `Drag to change the ${upright ? "width" : "height"}. Double-click or press Enter for the usual ${upright ? "width" : "height"}.`,
     onfocus: say,
     onpointerdown: (e) => {
       if (e.button) return;
       e.preventDefault(); // no text gets selected on the way
+      e.stopPropagation();
       node.setPointerCapture(e.pointerId);
-      from = { x: e.clientX, width: width() };
-      document.documentElement.dataset.sizing = "";
+      from = { at: place(e), size: now() };
+      document.documentElement.dataset.sizing = upright ? "width" : "height";
     },
-    onpointermove: (e) => from && e.clientX !== from.x && set(from.width + e.clientX - from.x),
+    onpointermove: (e) => from && place(e) !== from.at && to(from.size + place(e) - from.at),
     onpointerup: end, onpointercancel: end, onlostpointercapture: end,
-    ondblclick: () => set(usual),
+    ondblclick: () => to(null),
     onkeydown: (e) => {
-      const now = shut() ? 0 : width();
-      const wanted = { ArrowLeft: now <= least ? 0 : now - 16, ArrowRight: now ? now + 16 : least, Home: least, End: most() }[e.key];
+      if (e.key === "Enter") return to(null);
+      const size = now(), step = { [less]: -16 * way, [larger]: 16 * way }[e.key];
+      const wanted = step ? (step < 0 && size <= least() ? 0 : step > 0 && !size ? least() : size + step) : { Home: least(), End: most() }[e.key];
       if (wanted == null || e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
-      set(wanted);
+      e.stopPropagation();
+      to(wanted);
     } });
-  return node;
+  // Read out with its value also by those who only pass by it.
+  new ResizeObserver(() => node.isConnected && say()).observe(node);
+  return Object.assign(node, { say });
 }
+/**
+ * The edge of a pane, which makes it wider or narrower. The width is remembered in this browser and stands in --menu-width
+ * or --panel-width, which `theme.js` sets before the first paint. `pane` finds the pane, `most` says how wide it may get.
+ * `shut` and `fold` are for a pane that also folds when it is made very narrow.
+ */
+export function edge(label, key, { pane, least, usual, most, shut = () => false, fold, turned }) {
+  return holdable(`${key}-edge`, label, { upright: true, turned, folds: Boolean(fold), least: () => least, most,
+    now: () => (shut() ? 0 : Math.round(pane().getBoundingClientRect().width)), says: (size) => (size ? `${size} pixels` : "Folded"),
+    set: (wanted) => {
+      const size = wanted ?? usual, folds = Boolean(fold) && size < least * 0.6;
+      if (folds !== shut()) fold?.();
+      if (folds) return;
+      const next = Math.round(Math.max(least, Math.min(most(), size)));
+      document.documentElement.style.setProperty(`--${key}-width`, `${next}px`);
+      localStorage.setItem(`${key}-width`, next);
+    } });
+}
+/** How high the reader made a diagram, chart or table, by page and name: remembered in this browser. */
+const tall = JSON.parse(localStorage.getItem("heights") ?? "{}");
+export const heightOf = (name) => tall[place()]?.[name];
+function keepHeight(name, size) {
+  const { [name]: _, ...others } = tall[place()] ?? {};
+  tall[place()] = Object.fromEntries(Object.entries(size == null ? others : { ...others, [name]: size }).slice(-40));
+  localStorage.setItem("heights", JSON.stringify(tall));
+}
+const LOW = 160; // a heading and three lines
+/** Nothing gets higher than twice the window. */
+export const highest = () => 2 * innerHeight;
+/** The lower edge of a diagram, chart or table. `set` gets the height, or null for the usual one. */
+export function lowerEdge(label, { name, now, least = () => LOW, most, set }) {
+  return holdable("lower-edge", `Height of ${label}`, { least, now, most, set: (wanted) => {
+    const size = wanted == null ? null : Math.round(Math.max(least(), Math.min(most(), wanted)));
+    keepHeight(name(), size);
+    set(size);
+  } });
+}
+const OPENS = 320; // what is lower than this has nothing to gain from an edge or the full screen
+/**
+ * Give a box that scrolls a lower edge. It lies on the last pixels of the box, so it is always at its end. A `free` box can
+ * also be made higher than what is in it, as a sheet to work on.
+ */
+export function sizable(box, label, name = () => label, free = false) {
+  const show = (size) => (size ? box.style.setProperty("--pane-height", `${size}px`) : box.style.removeProperty("--pane-height"));
+  const node = lowerEdge(label, { name, now: () => box.offsetHeight, most: () => Math.max(LOW, Math.min(highest(), free ? Infinity : box.scrollHeight + box.offsetHeight - box.clientHeight)), set: show });
+  let first = true;
+  box.append(node);
+  new ResizeObserver(() => {
+    if (!box.isConnected) return;
+    if (first) show(heightOf(name()));
+    first = false;
+    node.say();
+    const high = free || box.scrollHeight > OPENS;
+    node.hidden = !high && !heightOf(name());
+    box.classList.toggle("large", high || box.scrollWidth > box.clientWidth + 24);
+  }).observe(box);
+  return box;
+}
+/**
+ * The button that opens a part of a page on the full screen. The styles show it only where the part has a large table
+ * or diagram; a chart has its own. A part that is drawn again on the way needs a parent with `data-whole`.
+ */
+export const fullScreen = () => button(document.fullscreenElement ? "Leave full screen" : "Full screen", (e) => (document.fullscreenElement ? document.exitFullscreen() : (e.currentTarget.closest("[data-whole]") ?? e.currentTarget.closest("section")).requestFullscreen()), "text whole");
+document.addEventListener("fullscreenchange", () => {
+  for (const node of document.querySelectorAll(".whole")) node.textContent = document.fullscreenElement ? "Leave full screen" : "Full screen";
+  if (!document.fullscreenElement && !messages.closest("dialog[open]")) document.body.append(messages);
+});
 const PANEL = "*panel"; // the whole left panel, next to the titles of the parts
 /**
  * The small button that folds a part and opens it again. The styles read its state and hide what belongs to it, so a
@@ -342,7 +411,7 @@ function openAnswers() {
 const STEPS = new Set();
 /** A part of the page: heading, tools on the right, content. */
 export const section = (title, tools, ...body) =>
-  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools), typeof title === "string" && folder(title)), body);
+  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools), fullScreen(), typeof title === "string" && folder(title)), body);
 /** Something is wrong or needs care. There is no "good" notice: success is the result itself. */
 export const notice = (kind, text, ...more) => h("div", { class: `notice ${kind}` }, h("p", null, text), more);
 /** The items by what `key` says of them, as a Map. */
@@ -424,7 +493,7 @@ let choices = 0;
  * others stand in here (docs/design-system). Use buttons and links as for `section`.
  */
 export function more(...items) {
-  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, "More", h("span", { class: "arrow", "aria-hidden": "true" }));
+  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, h("span", { class: "word" }, "More"), h("span", { class: "arrow", "aria-hidden": "true" }));
   const menu = h("div", { id, popover: "auto", class: "menu of-actions" }, items);
   const place = () => beneath(menu, opener);
   menu.addEventListener("toggle", (e) => {
@@ -523,6 +592,30 @@ export function select(options, value, onchange, more = {}) {
   }
   if (options.length > MANY) searchable(node);
   return node;
+}
+/**
+ * One column or more, in their order: a list for the first, and once that is chosen a list for the next one below it.
+ * options: names. start: the names chosen at first. More:
+ *   none: the first line of the first list, when nothing is chosen; then: the label of every list after the first;
+ *   words: how the first list calls a column; hint: a line below the first list.
+ * Returns {node, chosen}. `node` sends "change", as every field does.
+ */
+export function chain(label, options, start = [], { none = "Choose a column", then = "And", words = (c) => c, hint } = {}) {
+  let chosen = start.filter((c) => options.includes(c));
+  const node = h("div", { class: "form" });
+  const draw = (focus) => {
+    const open = chosen.length < options.length ? chosen.length + 1 : chosen.length;
+    const lists = Array.from({ length: open }, (_, i) => select([["", i ? "Nothing else" : none], ...options.filter((c) => c === chosen[i] || !chosen.includes(c)).map((c) => [c, i ? c : words(c)])], chosen[i] ?? "", (c) => {
+      const had = lists[i] === document.activeElement;
+      chosen = chosen.flatMap((old, at) => (at !== i ? [old] : c ? [c] : []));
+      if (c && i === chosen.length) chosen.push(c);
+      draw(had ? i : null);
+    }));
+    node.replaceChildren(...lists.map((list, i) => field(i ? then : label, list, i ? null : hint)));
+    if (focus != null) lists[focus]?.focus({ preventScroll: true });
+  };
+  draw();
+  return { node, get chosen() { return [...chosen]; } };
 }
 const MANY = 30;
 /** A list with hundreds of columns opens as a list with a search. Everything else about it stays a normal select. */
@@ -636,6 +729,22 @@ export function form(label, submit, ...body) {
   }, body, h("div", { class: "row go" }, go, stage), said);
 }
 
+/**
+ * What to do with values that do not fit the types of the table before, asked per column. `error` is the refusal, with
+ * examples. `read` gives the settings that the same import or query needs to go through.
+ */
+export function fitting(error) {
+  const columns = [...grouped(error.details, (d) => d.column).entries()], OWN = "Use the type of the new rows";
+  const choices = columns.map(([, [{ own }]]) => select([["own", `${OWN} (${typeWords(own)})`], ["blank", "Make them blank"]], "own"));
+  const all = select([["", "Choose for each column"], ["own", OWN], ["blank", "Make them blank"]], "", () => all.value && choices.forEach((one) => { one.value = all.value; }));
+  const some = (rows) => [...new Set(rows.map((r) => `"${r.value.trim().slice(0, 40)}"`))].slice(0, 3).join(", ");
+  return {
+    node: h("fieldset", { class: "form" }, h("legend", null, "Values that do not fit"), columns.length > 3 && field("All columns", all),
+      columns.map(([column, rows], i) => field(`${column}: ${plural(rows[0].count, "value")}`, choices[i], `Expected: ${typeWords(rows[0].type)}. Found, for example: ${some(rows)}.`))),
+    read: () => ({ own_types: columns.flatMap(([c], i) => (choices[i].value === "own" ? [c] : [])), accept_blanks: columns.flatMap(([c], i) => (choices[i].value === "blank" ? [c] : [])) }),
+  };
+}
+
 /** Mark the field that `said` is about, until something else is typed there. */
 export function wrong(control, said) {
   control.setAttribute("aria-invalid", "true");
@@ -661,7 +770,7 @@ export function toast(text, bad = false, link = null) {
   const node = h("div", { class: `toast ${bad ? "bad" : ""}` }, h("span", null, text, link && [" ", link.act ? button(link.words, () => { node.remove(); return link.act(); }, "text") : h("a", { href: link }, "Open")]),
     (bad || link) && h("button", { type: "button", class: "text", "aria-label": "Close this message", onclick: () => node.remove() }, "×"));
   // What lies behind an open dialog is dimmed and cannot be clicked.
-  const place = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body;
+  const place = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.fullscreenElement ?? document.body;
   if (messages.parentElement !== place) place.append(messages);
   messages.replaceChildren(node);
   if (!bad) setTimeout(() => node.remove(), link ? 10000 : 4000);
@@ -761,7 +870,14 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
     lines.set(row, all);
     return all;
   };
-  const draw = (list) => body.replaceChildren(...(listed = list).flatMap(made));
+  let wanted = null;
+  const sift = () => {
+    for (const [row, all] of lines) for (const line of all) line.hidden = Boolean(wanted) && !wanted(row);
+  };
+  const draw = (list) => {
+    body.replaceChildren(...(listed = list).flatMap(made));
+    sift();
+  };
   let first = rows;
   const heads = shown.map((c) => {
     if (sorting && c.sort !== false) {
@@ -790,12 +906,19 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
   draw(first);
   const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, h("table", null, h("thead", null, h("tr", null, heads)), body));
   sizes.observe(box);
+  sizable(box, label ?? "the table", () => label ?? box.closest("section")?.querySelector("h2")?.textContent ?? "");
   box.addEventListener("scroll", () => beyond(box), { passive: true });
-  return Object.assign(box, { listed: () => listed, again: (row) => {
+  /** Show only the rows for which `test` holds. */
+  const only = (test) => {
+    wanted = test;
+    sift();
+  };
+  return Object.assign(box, { listed: () => listed, only, again: (row) => {
     const [line, ...extra] = lines.get(row) ?? [];
     if (!line) return;
     for (const old of extra) old.remove();
     line.replaceWith(...made(row));
+    sift();
   } });
 }
 const plain = (v) => (v == null ? "" : String(v));
@@ -825,12 +948,12 @@ export function save(content, name) {
 // ---- background jobs
 
 /** Jobs that a page starts by itself. */
-export const QUIET = new Set(["profile", "suggest_cleaning"]);
+export const QUIET = new Set(["profile", "suggest_cleaning", "overview"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 /** Whether a job tries several settings, so that it can end early with the best so far. */
 const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.model === "auto");
 /** Jobs that are still going, by id. The top bar draws them; `changed` and `words`, the name of a kind of job, are set by app.js. */
-export const jobs = { going: new Map(), changed: () => {}, words: (kind) => kind };
+export const jobs = { going: new Map(), changed: () => {}, again: () => null, words: (kind) => kind };
 /** One job runs at a time. The title of the one that `job` waits for, which may have been started in another tab. */
 async function ahead(project, job) {
   const before = Date.parse(job.created), here = [...jobs.going.values()].find((j) => j.queued < before);
@@ -852,14 +975,14 @@ export async function follow(project, job, title, say = () => {}) {
     ending = true;
     toast("Ending after the models that are being trained now. The best one is kept.");
   };
-  const entry = { title, stage: "Waiting", share: null, cancel, enough, kind: job.kind, quiet: QUIET.has(job.kind), project, queued: Date.parse(job.created) };
+  const entry = { title, stage: "Waiting", share: null, cancel, enough, kind: job.kind, params: job.params, quiet: QUIET.has(job.kind), running: false, since: Date.now(), project, queued: Date.parse(job.created) };
   jobs.going.set(job.id, entry);
   let state = job, missed = 0;
   try {
     while (!FINISHED.has(state.state)) {
       const first = state.state === "queued" && await ahead(project, job).catch(() => null);
       const words = first ? `Waits for: ${first}` : state.stage ?? "Waiting";
-      Object.assign(entry, { stage: words, share: state.share });
+      Object.assign(entry, { stage: words, share: state.share, running: state.state === "running" });
       entry.enough = ending || state.state !== "running" ? null : enough;
       say(words, cancel, state.share, entry.enough);
       jobs.changed();
@@ -879,8 +1002,11 @@ export async function follow(project, job, title, say = () => {}) {
     jobs.changed();
   }
   if (state.state === "succeeded") return { result: state.result };
-  if (state.state === "cancelled") return {};
-  throw new ApiError({ title: state.error?.message ?? "The job stopped before it was done.", code: state.error?.code, details: state.error?.details });
+  if (state.state === "cancelled") {
+    if (state.kept) toast(`Cancelled: ${title}. ${state.kept.said}`, false, jobs.again(project, state));
+    return {};
+  }
+  throw new ApiError({ title: [state.error?.message ?? "The job stopped before it was done.", state.kept?.said].filter(Boolean).join(" "), code: state.error?.code, details: state.error?.details });
 }
 /** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. */
 export async function upload(project, file, say) {
@@ -901,6 +1027,6 @@ export async function upload(project, file, say) {
 }
 export async function start(project, kind, params, title, say) { // the job keeps its title, for when the page is loaded again
   // Measuring and looking for problems only fill in what can be read, so they make way for work the person asked for.
-  if (!QUIET.has(kind)) for (const j of jobs.going.values()) if (j.quiet) j.cancel().catch(() => {});
+  if (!QUIET.has(kind)) for (const j of jobs.going.values()) if (j.quiet && j.kind !== "overview") j.cancel().catch(() => {});
   return asking(project, async () => follow(project, await post(`projects/${url(project)}/jobs`, { kind, params, title }), title, say));
 }

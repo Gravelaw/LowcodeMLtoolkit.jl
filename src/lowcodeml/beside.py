@@ -63,6 +63,8 @@ def train(
                 continue
             same = {k: spec[k] for k in ("prep", "features", "log_target", "seed")}
             own = core.check_model(run["model"], task, spec["params"])
+            same["calibrate"] = spec.get("calibrate", "no" if task == "classification" else "auto")
+            same["learn_weight"] = spec.get("learn_weight", True)
             asked.append(("run", run["model"], own, {**options, **same}, None))
         else:  # as it was drawn: a changed setting of a block is part of what is compared
             plain = {k: v for k, v in params.items() if "." not in k and k != "network"}
@@ -94,12 +96,20 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
     if run["split"] != split["id"] or run["model"] != model or len(run["trials"]) > 1:
         return False
     rule = run["threshold_rule"] or (0.5 if spec["threshold"] is None else spec["threshold"])
+    asked = how["threshold"]
+    if how.get("handle") is not None:
+        asked = "handle"
+    elif asked is None:
+        asked = "weights" if core.undoes_weights(spec) else 0.5
     return (
         spec["params"] == params
         and sorted(spec["features"]) == sorted(how["features"])
         and all(spec[k] == how[k] for k in ("prep", "log_target", "seed"))
+        and ("calibrate" not in spec or spec["calibrate"] == how["calibrate"])
         and run["metric"] == how["metric"]
-        and rule == how["threshold"]
+        and rule == asked
+        and spec.get("learn_weight", True) == how.get("learn_weight", True)
+        and spec.get("handle") == how.get("handle")
     )
 
 

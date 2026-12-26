@@ -1,6 +1,6 @@
 // How the charts are used: read a value, zoom, move, change axes and colours, with mouse, touch or keys.
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
-import { beneath, button, copyTable, field, fold, h, input, num, s, save, select, table, tick, toast } from "./core.js";
+import { beneath, button, copyTable, field, fold, h, heightOf, highest, input, lowerEdge, num, s, save, select, table, tick, toast } from "./core.js";
 import { centre, idOf, ink, short } from "./chart-plot.js";
 import { copyPicture, csv, picture, png } from "./chart-file.js";
 
@@ -39,7 +39,7 @@ function hex(node, tone) {
   return pen.fillStyle;
 }
 
-const KEYS = [["Arrow keys", "go from value to value"], ["Enter", "keep the value beside its mark, or take it away"], ["+ and −", "zoom in and out"], ["Shift and arrow keys", "move the part that is shown"], ["0", "show the whole chart again"], ["Esc", "close the value"]];
+const KEYS = [["Arrow keys", "go from value to value"], ["Enter", "keep the value beside its mark, or take it away"], ["+ and −", "zoom in and out"], ["Shift and arrow keys", "move the part that is shown"], ["Page up and page down", "go to the same place in another panel"], ["0", "show the whole chart again"], ["Esc", "close the value"]];
 const MOUSE = [["Point", "read the values"], ["Click", "keep the value beside its mark, also in images. Click again to take it away"], ["Drag", "zoom into the area. A flat or narrow area changes one axis only"], ["Shift and drag", "move the part that is shown"], ["Ctrl and wheel", "zoom at the pointer. Over the numbers of an axis: only that axis. After a click on the chart, the wheel alone is enough"], ["Double-click", "show the whole chart again"], ["Two fingers", "zoom and move on a touch screen"]];
 const ROWS = 1000; // of the numbers behind a chart, in its table and in the report
 const uses = (pairs) => h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
@@ -47,8 +47,10 @@ const uses = (pairs) => h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt
 /**
  * Wraps a drawing with its title, values on hover, table view and tools. `data` = {columns, rows}.
  * `detail` = async ({x, y}) => {points, note}: more points for the part that is shown, when only a sample was drawn.
+ * `board()` puts the chart on a dashboard. `choose(pick)`: when the value of a mark that
+ * stands for a group is kept, a button "Show only ..." gives {column: name} to it. `keep()` of the answer does what "Add to report" does.
  */
-export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail }) {
+export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail, board, choose }) {
   const { plot } = svg, look = remembered(), view = plot.view;
   view.colors = { ...look.colors };
   view.palette = look.palette in PALETTES ? look.palette : "";
@@ -61,8 +63,17 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
 
   const tip = h("div", { class: "tip", hidden: true }), said = h("div", { class: "unseen", role: "status" });
   const over = s("g", { class: "over" });
-  const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything. The same numbers are under Table.` }, svg);
-  const viewBox = h("div", null, legend, stage, tip);
+  const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything.${made.frames ? " Page down goes to the same place in the next panel." : ""} The same numbers are under Table.` }, svg);
+  // On Explore a chart keeps its height when other columns are chosen.
+  const name = () => ((q) => (location.hash.split("/")[2]?.startsWith("explore") ? `chart ${q.get("q") ?? ""}` : title))(new URLSearchParams(location.hash.split("?")[1]));
+  // The charts of a dashboard stand in rows and keep one height, so those have no edge.
+  const kept = () => (choose ? undefined : heightOf(name()));
+  view.tall = kept();
+  const lower = lowerEdge(title, { name, now: () => Math.round(svg.getBoundingClientRect().height), least: () => made.can?.least ?? 160, most: () => Math.max(made.can?.least ?? 160, highest()), set: (size) => {
+    view.tall = size ?? undefined;
+    draw();
+  } });
+  const viewBox = h("div", null, legend, stage, lower, tip);
   // Thousands of rows take a while to draw, so they wait until somebody asks for the table.
   const numbers = h("div", { class: "form" }), fillNumbers = () => numbers.firstChild || numbers.append(...[table(data.columns, data.rows.slice(0, ROWS), { label: `Numbers behind ${title}` }),
     data.rows.length > ROWS && h("p", null, h("small", null, `The first ${num(ROWS)} of ${num(data.rows.length)} rows. Copy and Download give all of them.`))].filter(Boolean));
@@ -92,6 +103,8 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     drawn = { x: view.x, y: view.y };
     svg.append(over);
     over.replaceChildren();
+    lower.hidden = Boolean(choose) || !made.can?.tall;
+    if (lower.isConnected) lower.say();
     whole.disabled = !zoomed();
     closer.disabled = further.disabled = !made.axes.x && !made.axes.y;
     state.textContent = [view.said, made.cut && "An axis is cut off, so the length of the bars does not show their size."].filter(Boolean).join(" ");
@@ -107,18 +120,24 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const box = svg.getBoundingClientRect(), size = box.width / svg.viewBox.baseVal.width || 1;
     return [(event.clientX - box.left) / size, (event.clientY - box.top) / size];
   };
+  /** With several panels: the one at this place. Its box is where its data is. */
+  const frameAt = ([x, y]) => made.frames?.find(({ cell: [left, top, right, bottom] }) => x >= left && x < right && y >= top && y < bottom);
+  const boxAt = (place) => frameAt(place)?.box ?? made.box;
   const inBox = ([x, y], slack = 0) => {
-    const [left, top, right, bottom] = made.box ?? [0, 0, Infinity, Infinity];
+    const [left, top, right, bottom] = boxAt([x, y]) ?? [0, 0, Infinity, Infinity];
     return x >= left - slack && x <= right + slack && y >= top - slack && y <= bottom + slack;
   };
   function nearest([x, y]) {
-    const boxed = made.targets.find(({ box: b }) => b && x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]);
+    const frame = frameAt([x, y]), all = frame ? made.targets.filter((t) => t.frame === frame) : made.targets;
+    const close = (t) => (t.x - x) ** 2 + (t.y - y) ** 2, dot = all.filter((t) => t.near && close(t) < 81).sort((a, b) => close(a) - close(b))[0];
+    if (dot) return dot;
+    const boxed = all.find(({ box: b }) => b && x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]);
     if (boxed) return boxed;
     if (!inBox([x, y], 8)) return null;
     let best = null, least = made.pick === "x" ? Infinity : 28 ** 2; // near enough is enough: nobody hits a small dot
-    for (const t of made.targets) {
-      if (t.box) continue;
-      const far = made.pick === "x" ? Math.abs(t.x - x) : (t.x - x) ** 2 + (t.y - y) ** 2;
+    for (const t of all) {
+      if (t.box || t.near) continue;
+      const far = t.away ? t.away(x, y) : made.pick === "x" ? Math.abs(t.x - x) : (t.x - x) ** 2 + (t.y - y) ** 2;
       if (far < least) [best, least] = [t, far];
     }
     return best;
@@ -129,15 +148,17 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     tip.hidden = !target;
     if (!target) return;
     const [x, y] = centre(target), marks = [];
-    if (target.box) marks.push(s("rect", { class: "ring", x: target.box[0], y: target.box[1], width: target.box[2], height: target.box[3] }));
+    if (target.line) marks.push(s("path", { class: "cross", d: `M${x},${target.line[0]}V${target.line[1]}` }), s("circle", { cx: x, cy: y, r: 5.5, style: { fill: ink(target.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
+    else if (target.box) marks.push(s("rect", { class: "ring", x: target.box[0], y: target.box[1], width: target.box[2], height: target.box[3] }));
     else {
-      const [left, top, right, bottom] = made.box;
-      marks.push(s("path", { class: "cross", d: `M${x},${top}V${bottom}${made.pick === "x" ? "" : `M${left},${y}H${right}`}` }));
-      for (const dot of target.dots ?? [{ y, tone: target.tone }]) marks.push(s("circle", { cx: x, cy: dot.y, r: 5.5, style: { fill: ink(dot.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
+      const [left, top, right, bottom] = target.frame?.box ?? made.box;
+      // Dots with places of their own, such as both ends of a line, need no cross.
+      if (target.dots?.[0]?.x == null) marks.push(s("path", { class: "cross", d: `M${x},${top}V${bottom}${made.pick === "x" ? "" : `M${left},${y}H${right}`}` }));
+      for (const dot of target.dots ?? [{ y, tone: target.tone }]) marks.push(s("circle", { cx: dot.x ?? x, cy: dot.y, r: 5.5, style: { fill: ink(dot.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
     }
     over.append(...marks);
     const [first, ...rest] = target.tip.split("\n");
-    tip.replaceChildren(h("b", null, first), ...rest.map((line) => h("div", null, line)));
+    tip.replaceChildren(h("b", null, first), ...rest.map((line, i) => h("div", { class: target.keys?.[i + 1] ? "of-series" : null }, target.keys?.[i + 1] && h("i", { class: target.keys[i + 1].dashed ? "dash" : null, style: { "border-top-color": ink(target.keys[i + 1].tone) } }), line)));
     const outer = figure.getBoundingClientRect(), box = svg.getBoundingClientRect(), size = box.width / svg.viewBox.baseVal.width;
     const px = box.left - outer.left + x * size, py = box.top - outer.top + (target.box && !target.at ? target.box[1] : y) * size;
     tip.style.left = `${Math.max(0, Math.min(px - tip.offsetWidth / 2, outer.width - tip.offsetWidth))}px`;
@@ -148,6 +169,10 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     if (!target) return;
     const old = view.pins.indexOf(idOf(target));
     old < 0 ? view.pins.push(idOf(target)) : view.pins.splice(old, 1);
+    if (choose) {
+      const { pick } = made.targets.findLast((t) => t.pick && view.pins.includes(idOf(t))) ?? {};
+      only.replaceChildren(...(pick ? [button(`Show only ${Object.values(pick).join(" and ")}`, () => choose(pick))] : []));
+    }
     draw();
   }
 
@@ -231,13 +256,15 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   // ---- mouse and touch
 
   const fingers = new Map();
-  let drag = null, spread = null;
-  const zone = ([x, y]) => (!made.box ? null : x < made.box[0] && made.axes.y ? "y" : y > made.box[3] && made.axes.x ? "x" : null);
+  const only = h("div", { class: "row" });
+  let drag = null, spread = null, touched = null;
+  const zone = (place) => ((box) => (!box ? null : place[0] < box[0] && made.axes.y ? "y" : place[1] > box[3] && made.axes.x ? "x" : null))(boxAt(place));
   svg.addEventListener("pointerdown", (event) => {
     fingers.set(event.pointerId, at(event));
     if (event.pointerType === "touch") {
+      touched = current;
       if (fingers.size === 2) {
-        drag = null;
+        drag = touched = null;
         spread = [...fingers.values()];
         event.preventDefault();
       }
@@ -272,7 +299,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   });
   /** The part between two corners. When it is flat or narrow, only one axis is meant. */
   function area(from, to) {
-    const [left, top, right, bottom] = made.box, held = (v, low, high) => Math.max(low, Math.min(high, v));
+    const [left, top, right, bottom] = boxAt(from), held = (v, low, high) => Math.max(low, Math.min(high, v));
     const x = [from[0], to[0]].map((v) => held(v, left, right)).sort((a, b) => a - b), y = [from[1], to[1]].map((v) => held(v, top, bottom)).sort((a, b) => a - b);
     const along = made.axes.x && zone(from) !== "y" && !(x[1] - x[0] < 12 && y[1] - y[0] > 24), up = made.axes.y && zone(from) !== "x" && !fills() && !(y[1] - y[0] < 12 && x[1] - x[0] > 24);
     const upOnly = made.axes.y && zone(from) === "y";
@@ -284,7 +311,11 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const done = drag;
     drag = null;
     if (event.type === "pointercancel") return done?.area && draw();
-    if (event.pointerType === "touch") return point(nearest(at(event)));
+    if (event.pointerType === "touch") { // the first tap reads a value, a second one on it does what a click does
+      const hit = nearest(at(event));
+      point(hit);
+      return hit && touched && idOf(hit) === idOf(touched) ? pin(hit) : undefined;
+    }
     if (!done) return;
     if (!done.far) {
       held = true; // from now on the wheel alone zooms, until the focus leaves
@@ -321,6 +352,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const way = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[event.key], width = made.box ? [made.box[2] - made.box[0], made.box[3] - made.box[1]] : [0, 0];
     if (way && event.shiftKey) zoom(1, middle(), null, [-way[0] * width[0] * 0.15, -way[1] * width[1] * 0.15]);
     else if (way) step(way);
+    else if (made.frames && (event.key === "PageDown" || event.key === "PageUp")) turn(event.key === "PageDown" ? 1 : -1);
     else if (event.key === "Home" || event.key === "End") tell(made.targets.at(event.key === "Home" ? 0 : -1));
     else if (event.key === "+" || event.key === "=") zoom(1 / 1.4, middle());
     else if (event.key === "-" || event.key === "_") zoom(1.4, middle());
@@ -335,17 +367,25 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     point(target ?? null);
     said.textContent = target ? target.tip.replaceAll("\n", ", ") : "";
   }
+  /** To the same place in the next panel, or in the one before. */
+  function turn(by) {
+    if (!current) return tell(made.targets[0]);
+    const now = made.frames.findIndex((f) => f === current.frame), next = made.frames[Math.max(0, Math.min(made.frames.length - 1, now + by))], [x, y] = centre(current);
+    const far = (t) => Math.hypot(centre(t)[0] - next.box[0] - (x - current.frame.box[0]), centre(t)[1] - next.box[1] - (y - current.frame.box[1]));
+    const there = made.targets.filter((t) => t.frame === next), same = there.filter((t) => t.row === current.row);
+    if (there.length) tell((same.length ? same : there).reduce((a, b) => (far(b) < far(a) ? b : a)));
+  }
   /** To the next value along its line, or to the same place on the next line. */
   function step([along, down]) {
-    const all = made.targets;
+    const all = current?.frame ? made.targets.filter((t) => t.frame === current.frame) : made.targets;
     if (!current || !all.length) return tell(all[0]);
     const rows = [...new Set(all.map((t) => t.row))].sort((a, b) => a - b), byRow = all.filter((t) => t.row === current.row);
     // In a chart with one value per line, or with one line, both pairs of keys do the same.
     if (byRow.length === 1) down ||= along;
     else if (rows.length === 1) along ||= down;
     if (down && rows.length > 1) {
-      const next = rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(current.row) + Math.sign(down)))], line = all.filter((t) => t.row === next), [x] = centre(current);
-      return tell(line.reduce((a, b) => (Math.abs(centre(b)[0] - x) < Math.abs(centre(a)[0] - x) ? b : a)));
+      const next = rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(current.row) + Math.sign(down)))], line = all.filter((t) => t.row === next && Boolean(t.near) === Boolean(current.near)), [x] = centre(current);
+      return tell((line.length ? line : all.filter((t) => t.row === next)).reduce((a, b) => (Math.abs(centre(b)[0] - x) < Math.abs(centre(a)[0] - x) ? b : a)));
     }
     tell(byRow[Math.max(0, Math.min(byRow.length - 1, byRow.indexOf(current) + Math.sign(along || down)))]);
   }
@@ -375,6 +415,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const closer = small("+", "Zoom in", () => zoom(1 / 1.4, middle())), further = small("−", "Zoom out", () => zoom(1.4, middle())), whole = small("Reset zoom", "Reset zoom: show the whole chart", everything);
   const moving = button("Move", () => moving.setAttribute("aria-pressed", String(moving.getAttribute("aria-pressed") !== "true")), "text", { "aria-pressed": "false", title: "Drag moves the chart instead of zooming into an area" });
   const zooms = Boolean(made.axes.x || made.axes.y);
+  const finding = () => ({ image: picture(svg, legend, { wide: 640, tips: true }), note: [zoomed() && shownPart(), note].filter(Boolean).join(" "), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.total ?? data.rows.length });
   const file = title.replace(/[^\w -]+/g, "").trim() || "chart";
   const image = () => picture(svg, legend);
   const menu = h("div", { class: "menu of-actions", popover: "auto" },
@@ -403,21 +444,21 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     flip();
   }, "text");
   flip();
-  const larger = button("Full screen", () => (document.fullscreenElement === box ? document.exitFullscreen() : box.requestFullscreen()), "text");
+  const larger = button("Full screen", () => (document.fullscreenElement === box ? document.exitFullscreen() : box.requestFullscreen()), "text larger");
   const tools = h("div", { class: "tools chart-tools" }, ofDrawing, toggle,
     button("Copy", () => (viewBox.hidden ? copyTable(data.columns, data.rows) : copyPicture(image(), data)), "text", { title: "Copy the picture, or the numbers when the table is shown" }),
-    saving, menu, larger, keep && button("Add to report", () => keep({ image: picture(svg, legend, { wide: 640, tips: true }), note: [zoomed() && shownPart(), note].filter(Boolean).join(" "), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.total ?? data.rows.length }), "text"),
+    saving, menu, larger, keep && button("Add to report", () => keep(finding()), "text"), board && button("Add to dashboard", board, "text"),
     zooms && h("small", { class: "hint" }, "Drag to zoom, click to keep a value, Ctrl and wheel to zoom."));
-  const box = h("div", { class: "form chart-box" }, figure, state, note && h("p", null, h("small", null, note)), tools, panel, said);
+  const box = h("div", { class: "form chart-box" }, figure, choose && only, state, note && h("p", null, h("small", null, note)), tools, panel, said);
   box.addEventListener("fullscreenchange", () => {
     const full = document.fullscreenElement === box;
     larger.textContent = full ? "Leave full screen" : "Full screen";
-    view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (tools.getBoundingClientRect().bottom - box.getBoundingClientRect().top - svg.clientHeight) - 24) : undefined;
+    view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (tools.getBoundingClientRect().bottom - box.getBoundingClientRect().top - svg.clientHeight) - 24) : kept();
     draw();
   });
   // Drawn at the size it has on the page, so letters keep their size. Small changes, such as a scroll bar, do not count.
   new ResizeObserver(() => {
-    const now = Math.min(2400, Math.max(360, Math.round(svg.clientWidth)));
+    const now = Math.min(2400, Math.max(280, Math.round(svg.clientWidth)));
     if (!svg.clientWidth || Math.abs(now - (view.wide ?? 640)) < 16) return;
     view.wide = now;
     point(null);
@@ -526,5 +567,6 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const first = keys.map((k) => k.lastChild.textContent);
   plot.redraw = draw;
   draw();
+  box.keep = keep && (() => keep(finding()));
   return box;
 }
