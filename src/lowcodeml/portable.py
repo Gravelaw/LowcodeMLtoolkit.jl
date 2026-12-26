@@ -3333,7 +3333,7 @@ def training_matrix(
 
 # What a model tries to get right while it learns. The settings under "also" exist for one task only.
 _GOAL = {"objective": "squared", "quantile": 0.5}
-STEP_SIZES = {"adamw": 0.001, "sgd": 0.05}  # the usual learning_rate of each optimizer
+STEP_SIZES = {"adamw": 0.001, "sgd": 0.05, "muon": 0.001}  # the usual learning_rate of each optimizer
 OBJECTIVES = ["squared", "absolute", "percentage", "quantile", "poisson", "tweedie"]
 LOG_OBJECTIVES = ("poisson", "tweedie")  # the model adds up on a logarithm, so its answers are above 0
 TWEEDIE_POWER = 1.5  # between counts (1) and amounts without zeros (2)
@@ -3413,6 +3413,9 @@ MODELS: dict[str, dict] = {
             "momentum": 0.9,  # of SGD alone
             "gradient_limit": 1.0,  # 0: none
             "schedule": "careful",
+            "warm_up": 0,  # rounds until the steps have their full size
+            "average_weights": "no",  # answers with the average of the weights over about the last round
+            "second_memory": 0.999,  # of AdamW alone: how long it remembers the size of past gradients
             "refit": "auto",
             "device": "cpu",
             "rebuild_first": 0,  # rounds of learning to give the rows back, before the target is looked at
@@ -3427,8 +3430,9 @@ MODELS: dict[str, dict] = {
         # Usual values that follow another setting.
         "usual": {"learning_rate": {"optimizer": STEP_SIZES}},
         "choices": {
-            "optimizer": ["adamw", "sgd"],
+            "optimizer": ["adamw", "sgd", "muon"],
             "schedule": ["careful", "steady", "falling"],
+            "average_weights": ["no", "yes"],
             "refit": ["auto", "yes", "no"],
             "device": ["cpu", "auto", "cuda"],
             "noise_kind": ["swap", "blank"],
@@ -3593,6 +3597,8 @@ _LIMITS = {  # lowest and highest value for each setting
         "patience": (1, 10_000),
         "momentum": (0, 0.99),
         "gradient_limit": (0, 100),
+        "warm_up": (0, 1000),
+        "second_memory": (0.5, 0.99999),
         "rebuild_first": (0, 10_000),
         "noise": (0, 0.9),
         "extreme_from": (0.1, 10),

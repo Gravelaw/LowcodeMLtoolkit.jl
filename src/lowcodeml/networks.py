@@ -93,6 +93,23 @@ BUILT_IN = {
         ],
     },
 }
+BUILT_IN["Gated block"] = {
+    "about": "One half of it decides how much of the other half passes. Known as a gated linear unit.",
+    "nodes": [
+        _node("entry", "entry"),
+        _node("dense_1", "dense", units=64, activation="none"),
+        _node("dense_2", "dense", units=64, activation="sigmoid"),
+        _node("join_1", "join", how="multiply"),
+        _node("exit", "exit"),
+    ],
+    "edges": [
+        ["entry", "dense_1"],
+        ["entry", "dense_2"],
+        ["dense_1", "join_1"],
+        ["dense_2", "join_1"],
+        ["join_1", "exit"],
+    ],
+}
 _INSIDE = ("name", "nodes", "edges")
 
 
@@ -951,7 +968,11 @@ def check_network(
     said["table"]["log_target"] = any(p.get("log_target") for p in table["advice"])
     found = ranges(graph, table["inputs"], table["outputs"], ahead=ahead) if said["ready"] else {}
     said["ranges"] = {name: tuning.shown(place) for name, place in found.items()}
-    said["settings"] = pn.tunable(graph) if said["ready"] else {}
+    said["settings"] = {
+        name: rule
+        for name, rule in (pn.tunable(graph) if said["ready"] else {}).items()
+        if rule.get("only") in (None, _task(store))
+    }
     said["pytorch"] = pn.installed()
     return said
 
@@ -1081,7 +1102,7 @@ def ranges(
     kinds = {"units": [], "rate": [], "repeat": [], "size": []}
     for name, one in pn.tunable(graph).items():
         value, setting = one["value"], one["setting"]
-        if setting == "units" and value:
+        if setting == "units" and value and one.get("like", "units") == "units":
             place = (max(4, value // 4), min(4096, value * 4), "log")
         elif setting == "rate":
             place = (0.0, 0.5, "even")
@@ -1117,6 +1138,10 @@ _TORCH = {
     "leaky_relu": "nn.LeakyReLU()",
     "tanh": "nn.Tanh()",
     "sigmoid": "nn.Sigmoid()",
+    "mish": "nn.Mish()",
+    "softplus": "nn.Softplus()",
+    "prelu": f"nn.PReLU(init={pn.FIRST_SLOPE})",
+    "softmax": "nn.Softmax(dim=-1)",
 }
 
 
@@ -1129,6 +1154,8 @@ _STARTS = {
 def _bend_code(settings: dict, key: str) -> str | None:
     if settings.get(key) == "leaky_relu":
         return f"nn.LeakyReLU({settings['slope']})"
+    if settings.get(key) == "elu":
+        return f"nn.ELU({settings['alpha']})"
     return _TORCH.get(settings.get(key, "none"))
 
 
@@ -1307,6 +1334,13 @@ def _loss_code(answer: dict, task: str) -> list[str]:
         lines.append(f"    truth = truth.repeat_interleave({s['members']}, dim=0)")
     if loss == "focal":
         lines.append(f'    each = nn.functional.{entropy}(said, truth, reduction="none")')
+    if loss == "cross_entropy" and s["smoothing"]:
+        if many:
+            return [
+                *lines,
+                f"    return nn.functional.{entropy}(said, truth, label_smoothing={s['smoothing']})",
+            ]
+        lines.append(f"    truth = truth * (1 - {s['smoothing']}) + {s['smoothing']} / 2")
     kept = {k: v for k, v in s.items() if isinstance(v, int | float)}
     return [*lines, f"    return {_LOSS_CODE[loss].format(**kept, p=core.TWEEDIE_POWER, entropy=entropy)}"]
 
@@ -1486,7 +1520,7 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             make.append(f"self.{me} = {_bend_code(s, 'kind')}")
             run.append(f"{me} = self.{me}({come})")
         elif kind == "dropout":
-            make.append(f"self.{me} = nn.Dropout({s['rate']})")
+            make.append(f"self.{me} = nn.Dropout{'1d' if s['hides'] == 'lines' else ''}({s['rate']})")
             run.append(f"{me} = self.{me}({come})")
         elif kind == "normalize":
             what = (
@@ -1542,6 +1576,11 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             make.append(f"self.{me} = nn.MultiheadAttention({', '.join(asked)})")
             hide = f", key_padding_mask=(~{full}) * {pn.FAR}" if full else ""
             run.append(f"{me} = self.{me}({come}, {come}, {come}, need_weights=False{hide})[0]")
+        elif kind == "factor":
+            make.append(f"self.{me} = nn.Parameter(torch.ones({size}))")
+            run.append(f"{me} = {come} * self.{me}")
+        elif kind == "join" and s["how"] == "likeness":
+            run.append(f"{me} = nn.functional.cosine_similarity({got[0]}, {got[1]}, dim=-1)[..., None]")
         elif kind == "join":
             sign = {"add": " + ", "multiply": " * ", "take_away": " - "}.get(s["how"])
             if s["how"] == "take_away":  # one row can be taken from every line

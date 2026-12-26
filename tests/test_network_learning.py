@@ -1,0 +1,307 @@
+"""How a drawn network learns, and the smaller blocks and choices: activations, widths, whole lines, factors."""
+
+import itertools
+
+import numpy as np
+import pytest
+from test_networks import INPUTS, chain, node, prepared, problem, trained
+
+from lowcodeml import networks
+from lowcodeml import portable as core
+from lowcodeml import portable_network as pn
+from lowcodeml.portable import PipelineError
+
+
+def lines(*nodes):
+    """A network in which `nodes` work on one line per column."""
+    begin = node("tokens_1", "tokens", size=8)
+    return chain(begin, *nodes, node("pool_1", "pool"), node("output", "output"))
+
+
+def same_everywhere(torch, graph, kind="numbers"):
+    """Trains a drawing and compares its answers: by NumPy, by PyTorch, and by the exported code with its weights."""
+    df, fitted = trained(graph, kind, max_epochs=3)
+    model, x = fitted["model"], core.apply_prep(df, fitted["prep"])[0]
+    pn.check(model, x.shape[1], 3 if kind == "three" else 1)
+    ours = pn._say(model["steps"], pn._weights(model), x, False)
+    weights = [{k: torch.tensor(v) for k, v in own.items()} for own in pn._weights(model)]
+    theirs = pn._forward(torch, model["steps"], weights, torch.tensor(x), False)
+    np.testing.assert_allclose(ours, theirs.numpy(), atol=1e-9)
+    np.testing.assert_allclose(
+        pn._say(model["steps"], pn._weights(model), x, True), ours, atol=1e-2, rtol=1e-3
+    )
+    return model, x, ours
+
+
+def given(torch, graph, model, task="regression"):
+    """The exported code with the weights of a trained model, for networks of plain layers."""
+    inputs = [
+        {"name": f"x{i}", "of": [f"x{i}"], "at": i, "label": False, "codes": []}
+        for i in range(len(model["steps"][0]["reads"]["numbers"]))
+    ]
+    steps = pn.measure(pn.take_apart(graph), inputs, 1)
+    made: dict = {}
+    exec(networks.code_of(steps, inputs, task), made)
+    net = made["Network"]().double().eval()
+    with torch.no_grad():
+        for step, own in zip(model["steps"], pn._weights(model), strict=True):
+            own = {k: torch.tensor(v) for k, v in own.items()}
+            part = getattr(net, step["id"].replace(".", "_"), None)
+            if step["kind"] in ("dense", "output"):
+                part.weight.copy_(own["weights"].T)
+                part.bias.copy_(own["shift"])
+            if step["kind"] == "factor":
+                part.copy_(own["scale"])
+            if "bend" in own:
+                (part if step["kind"] == "activation" else getattr(net, f"{step['id']}_bend")).weight.copy_(
+                    own["bend"]
+                )
+    return net
+
+
+def plain_fit(graph, task="regression", rows=300, **params):
+    """A network on three plain numbers, without a preparation."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(rows, 3))
+    y = x[:, 0] - x[:, 1] ** 2 + rng.normal(size=rows) / 4
+    y = y if task == "regression" else (y > 0.7).astype(float)
+    spec = {
+        "task": task, "model": "custom_network", "seed": 0, "networks": {"n@1": graph},
+        "params": core.check_model("custom_network", task, {"network": "n@1", "max_epochs": 10, **params}),
+    }  # fmt: skip
+    state = [{"name": f"x{i}", "kind": "number", "flag": False} for i in range(3)]
+    out = np.arange(rows) % 5 == 0
+    return spec, x, y, lambda **k: pn.fit(spec, x, y, state, inner=lambda _: [(~out, out)], **k)
+
+
+# ---------------------------------------------------------------- blocks and choices
+
+
+@pytest.mark.parametrize("bend", [*pn.ACTIVATIONS, "softmax"])
+def test_every_activation_says_the_same_in_training_answers_and_code(torch, bend):
+    more = {"alpha": 1.7} if bend == "elu" else {"slope": 0.2} if bend == "leaky_relu" else {}
+    middle = [node("dense_1", "dense", units=6, activation="none" if bend == "softmax" else bend, **more)]
+    if bend != "none":
+        middle += [node("dense_2", "dense", units=5, activation="none"), node("activation_1", "activation", kind=bend, **more)]  # fmt: skip
+    graph = chain(node("input_1", "input"), *middle, node("output", "output"))
+    _, x, _, fit = plain_fit(graph)
+    model = fit()
+    said = pn._say(model["steps"], pn._weights(model), x, False)
+    weights = [{k: torch.tensor(v) for k, v in own.items()} for own in pn._weights(model)]
+    np.testing.assert_allclose(
+        said, pn._forward(torch, model["steps"], weights, torch.tensor(x), False), atol=1e-9
+    )
+    net = given(torch, graph, model)
+    np.testing.assert_allclose(net(torch.tensor(x)).detach(), said, atol=1e-9)
+    if bend == "prelu":
+        assert pn._weights(model)[1]["bend"].item() != pn.FIRST_SLOPE  # it has learned
+
+
+def test_a_layer_can_follow_the_width_of_its_block(torch):
+    block = {
+        "name": "Wide", "about": "",
+        "nodes": [
+            node("entry", "entry"),
+            node("dense_1", "dense", like="block", times=2.0),
+            node("dense_2", "dense", like="input", times=0.25),
+            node("dense_3", "dense", like="block"),
+            node("join_1", "join", how="add"),
+            node("exit", "exit"),
+        ],
+        "edges": [*itertools.pairwise(["entry", "dense_1", "dense_2", "dense_3", "join_1", "exit"]), ["entry", "join_1"]],
+    }  # fmt: skip
+    own = {"id": "custom_1", "kind": "custom", "block": "w", "settings": {"repeat": 2}}
+    graph = chain(node("input_1", "input"), node("dense_1", "dense", units=12), own, node("output", "output"))
+    graph["blocks"] = {"w": block}
+    sizes = [s["out"][0] for s in pn.inspect(graph, INPUTS)["steps"]]
+    assert sizes == [2, 12, 24, 6, 12, 12, 24, 6, 12, 12, 1]
+    assert pn.inspect_block(block, {}, (10,))["steps"][0]["out"] == [20]
+    same_everywhere(torch, graph)
+
+    alone = chain(node("input_1", "input"), node("dense_1", "dense", like="block"), node("output", "output"))
+    said = problem(alone)
+    assert "only inside a block of your own" in said["text"] and said["fix"]["setting"] == "like"
+    assert (
+        "dense_1.units" not in networks.ranges(graph, INPUTS, 1)
+        or graph["nodes"][1]["settings"]["units"] == 12
+    )
+
+
+def test_whole_lines_are_hidden_while_learning(torch):
+    graph = lines(node("dropout_1", "dropout", rate=0.5, hides="lines"))
+    steps = pn.measure(pn.take_apart(graph), INPUTS, 1)
+    v, dice = torch.ones(200, 5, 8), torch.Generator().manual_seed(0)
+    hidden = _run_one(torch, {**steps[1], "from": ["start"]}, v, dice)
+    kept = hidden[:, :, 0]
+    assert set(kept.unique().tolist()) == {0.0, 2.0} and torch.equal(
+        hidden, kept[:, :, None].expand(-1, -1, 8)
+    )
+    assert 0.4 < (kept == 0).float().mean() < 0.6
+    same_everywhere(torch, graph)
+    assert "nn.Dropout1d(0.5)" in networks.code_of(steps, INPUTS, "regression")
+
+    rows = chain(
+        node("input_1", "input"), node("dropout_1", "dropout", hides="lines"), node("output", "output")
+    )
+    said = problem(rows)
+    assert "no whole lines" in said["text"] and said["fix"]["value"] == "numbers"
+
+
+def _run_one(torch, step, v, dice):
+    """What one step makes of these numbers while learning."""
+    before = {"id": "start", "kind": "cut", "settings": {"length": v.shape[2]}, "from": ["x"]}
+    first = {"id": "x", "kind": "input", "settings": {}, "from": [], "reads": {"numbers": list(range(v[0].numel())), "labels": []}}  # fmt: skip
+    return pn._forward(torch, [first, before, step], [{}, {}, {}], v.flatten(1), True, dice)
+
+
+def test_a_factor_for_each_column_is_learned(torch):
+    graph = chain(
+        node("input_1", "input"),
+        node("factor_1", "factor"),
+        node("dense_1", "dense"),
+        node("output", "output"),
+    )
+    _, x, _, fit = plain_fit(graph)
+    model = fit()
+    scale = pn._weights(model)[1]["scale"]
+    assert scale.shape == (3,) and (scale != 1).all()
+    net = given(torch, graph, model)
+    np.testing.assert_allclose(
+        net(torch.tensor(x)).detach(), pn._say(model["steps"], pn._weights(model), x, False), atol=1e-9
+    )
+    assert "does not say how important" in pn.BLOCKS["factor"]["about"]
+
+
+def test_the_likeness_of_two_paths(torch):
+    graph = {
+        "nodes": [node("input_1", "input"), node("dense_1", "dense", units=4), node("dense_2", "dense", units=4), node("join_1", "join", how="likeness"), node("output", "output")],
+        "edges": [["input_1", "dense_1"], ["input_1", "dense_2"], ["dense_1", "join_1"], ["dense_2", "join_1"], ["join_1", "output"]],
+    }  # fmt: skip
+    _, x, _, fit = plain_fit(graph)
+    model = fit()
+    said = pn._say(model["steps"], pn._weights(model), x, False)
+    net = given(torch, graph, model)
+    np.testing.assert_allclose(net(torch.tensor(x)).detach(), said, atol=1e-9)
+    graph["edges"].append(["input_1", "join_1"])
+    assert "Only two paths" in problem(graph)["text"]
+
+
+def test_the_gated_block_comes_with_the_app(torch):
+    block = next(b for b in networks.list_blocks() if b["name"] == "Gated block")
+    graph, key = networks.with_block(
+        {"nodes": [], "edges": [], "blocks": {}}, networks.get_block(block["name"])
+    )
+    whole = chain(
+        node("input_1", "input"), {"id": "custom_1", "kind": "custom", "block": key}, node("output", "output")
+    )
+    same_everywhere(torch, {**whole, "blocks": graph["blocks"]}, "two")
+
+
+# ---------------------------------------------------------------- how it learns
+
+
+NET = chain(node("input_1", "input"), node("dense_1", "dense", units=16), node("output", "output"))
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"warm_up": 3}, {"average_weights": "yes"}, {"optimizer": "muon"}, {"second_memory": 0.9}],
+    ids=["warm_up", "average", "muon", "memory"],
+)
+def test_each_way_of_learning_counts_and_works(torch, params):
+    _, x, y, usual = plain_fit(NET, max_epochs=30)
+    _, _, _, other = plain_fit(NET, max_epochs=30, **params)
+    one, two = usual(), other()
+    assert one["learning"]["validation"] != two["learning"]["validation"]
+    error = np.square(pn.predict(two, x) - y).mean()
+    assert error < 0.6 * y.var()
+
+
+def test_a_warm_up_begins_with_small_steps(torch):
+    """After one round the weights have moved less, the more rounds the steps take to reach their full size."""
+    begun = pn._start_weights(torch, pn.measure(pn.take_apart(NET), [*INPUTS, {**INPUTS[0], "at": 2}], 1), 0)[
+        1
+    ]["weights"]
+    moved = []
+    for rounds in (0, 2, 50):
+        _, _, _, fit = plain_fit(NET, max_epochs=1, warm_up=rounds, refit="no")
+        moved.append(np.abs(pn._weights(fit())[1]["weights"] - begun.numpy()).mean())
+    assert moved[0] > 1.5 * moved[1] > 1.5 * moved[2] > 0
+
+
+def test_averaged_weights_change_less_from_round_to_round(torch):
+    jumps = []
+    for average in ("no", "yes"):
+        _, _, _, fit = plain_fit(
+            NET, max_epochs=40, patience=40, learning_rate=0.05, batch_size=16, average_weights=average
+        )
+        curve = np.array(fit()["learning"]["validation"])
+        jumps.append(np.abs(np.diff(curve[10:])).mean())
+    assert jumps[1] < 0.5 * jumps[0]
+
+
+def test_muon_moves_only_the_weights_between_layers(torch, monkeypatch):
+    values = {k: torch.nn.Parameter(torch.randn(4, 4)) for k in ("between", "other")}
+    groups = [{"params": list(values.values()), "weight_decay": 0.0, "speed": 0.5}]
+    params = {"learning_rate": 0.001, "optimizer": "muon"}
+    adam, muon = pn._movers(torch, params, groups, {id(values["between"])})
+    assert isinstance(adam, torch.optim.AdamW) and adam.param_groups[0]["params"][0] is values["other"]
+    assert isinstance(muon, torch.optim.Muon) and muon.param_groups[0]["params"][0] is values["between"]
+    assert muon.param_groups[0]["speed"] == 0.5
+    monkeypatch.delattr(torch.optim, "Muon")
+    with pytest.raises(PipelineError, match=r"needs PyTorch 2\.9"):
+        pn._movers(torch, params, groups, set())
+
+
+@pytest.mark.parametrize("kind", ["two", "three"])
+def test_softer_classes_make_it_less_sure(torch, kind):
+    sure = []
+    for soft in (0.0, 0.3):
+        graph = chain(
+            node("input_1", "input"), node("dense_1", "dense"), node("output", "output", smoothing=soft)
+        )
+        df, fitted = trained(graph, kind, max_epochs=40, refit="no")
+        said = core.predict_pipeline(fitted, df)[0]
+        sure.append(np.abs(said - 0.5).mean() if kind == "two" else said.max(1).mean())
+        assert any("less sure" in n for n in fitted["model"]["notes"]) == bool(soft)
+    assert sure[1] < sure[0]
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_the_code_softens_classes_in_the_same_way(torch, many):
+    out = (3,) if many else (1,)
+    [step] = [{"settings": pn.settings_of(node("output", "output", smoothing=0.2)), "out": out}]
+    made: dict = {}
+    exec(
+        "import torch\nfrom torch import nn\n" + "\n".join(networks._loss_code(step, "classification")), made
+    )
+    if many:
+        assert "label_smoothing=0.2" in "\n".join(networks._loss_code(step, "classification"))
+    said, truth = (
+        (torch.zeros(4, 3), torch.tensor([0, 1, 2, 0])) if many else (torch.ones(4, 1) * 2, torch.ones(4))
+    )
+    wanted = np.log(3) if many else 0.9 * np.log1p(np.exp(-2)) + 0.1 * np.log1p(np.exp(2))
+    assert made["loss"](said, truth).item() == pytest.approx(wanted, rel=1e-5)
+
+
+@pytest.mark.parametrize(("kind", "members"), [("two", 1), ("three", 1), ("two", 3)])
+def test_it_can_begin_at_the_usual_share_of_each_class(torch, kind, members):
+    """With steps of almost no size it says for every row what it said at the start."""
+    graph = chain(node("input_1", "input"), node("output", "output", starts_at="share", members=members))
+    df, spec = prepared(kind)
+    few = {"max_epochs": 1, "learning_rate": 1e-7, "refit": "no"}
+    learned = df.filter(np.arange(len(df)) % 5 != 0)[spec["target"]]
+    share = np.array([(learned == c).mean() for c in spec["classes"]])
+    _, fitted = trained(graph, kind, **few)
+    said = core.predict_pipeline(fitted, df)[0]
+    middle = said.mean(0) if kind == "three" else said.mean()
+    np.testing.assert_allclose(middle, share if kind == "three" else share[1], atol=0.03)
+    _, fitted = trained(graph, kind, **few, class_weight="balanced")
+    weighed = pn._weights(fitted["model"])[-1]["shift"]
+    assert np.abs(weighed - weighed.mean()).max() < 0.05  # every class counts the same, and so is as likely
+
+
+def test_a_start_at_the_share_means_nothing_for_a_number(torch):
+    graph = chain(node("input_1", "input"), node("output", "output", starts_at="share", smoothing=0.2))
+    _, fitted = trained(graph, "numbers", max_epochs=2)
+    assert not any("less sure" in n for n in fitted["model"]["notes"])

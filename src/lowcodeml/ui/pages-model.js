@@ -253,6 +253,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box, standard]) => [p, field(SETTINGS[p] ?? p, box, [h("span", { class: "mono" }, p), p === "n_estimators" && standard === "auto" && ": auto stops in time"])]));
     const of = Object.fromEntries(boxes), tidy = () => {
       if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd";
+      if (fields.second_memory) fields.second_memory.hidden = of.optimizer.value === "sgd";
       for (const p of ["noise", "noise_kind"]) if (fields[p]) fields[p].hidden = of.rebuild_first.value.trim() === "0"; // only then is anything hidden
     };
     // A usual value that follows another setting changes with it, unless somebody chose a value.

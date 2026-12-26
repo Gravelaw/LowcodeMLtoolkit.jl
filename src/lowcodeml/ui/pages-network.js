@@ -13,12 +13,12 @@ import { searchForm } from "./tuning.js";
 const HINTS = {
   input: "what the table holds", embedding: "for many labels", tokens: "what Attention reads", dense: "the usual layer", attention: "compares lines", activation: "bends the numbers",
   readings: "a log, in order", recurrent: "reads line by line", window: "short patterns", per_step: "for whole forecasts", cut: "pieces of a series", neighbours: "smooths a series",
-  normalize: "keeps one scale", dropout: "less learning by heart", join: "brings paths together", pool: "after Attention", output: "the prediction",
+  normalize: "keeps one scale", dropout: "less learning by heart", factor: "some count more", join: "brings paths together", pool: "after Attention", output: "the prediction",
 };
 const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
   part: "Part of the series", length: "Lines in each piece", columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
-  slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
+  slope: "Slope below zero", alpha: "How far below zero it goes", like: "Width", times: "Times that", hides: "Ignore", smoothing: "Share of doubt in each class", starts_at: "Before learning, it answers", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
   loss: "Loss, what it learns to get right", level: "Level, 0.9: 9 in 10 stay below", extreme_from: "Extreme from this distance, in usual spreads", focus: "Focus on the hard rows", members: "Members, networks that learn side by side",
   latest: "The latest reading is", longest: "Longest series", memory: "Kind of memory", layers: "Layers", direction: "Reads", gives: "Gives on", window: "Lines at a time", gaps: "Distance between them", sees: "Looks at", order: "Order of the lines",
   momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift", learns: "Learns",
@@ -26,6 +26,9 @@ const FIELDS = {
 const FIELD_HINTS = {
   part: "In a forecast of whole series, the past is what is known up to the start. Ahead is what is known in advance about each period to forecast.", length: "The number of lines must divide by it. 7 makes a line for each week of daily values.",
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
+  alpha: "ELU ends at this number below zero. 1 is usual.", like: "Follow another width, and the block fits wherever you put it.", times: "2 is twice as wide. Residual networks often widen their inside.",
+  hides: "Whole lines teach Attention not to lean on a single column or moment.", smoothing: "0.1 lets it learn 90% yes instead of a plain yes, so it is less sure of itself. Its chances then lie closer to the middle. Only while it learns. Known as label smoothing.",
+  starts_at: "With a rare class, the first rounds then do not go into learning how rare it is. Class weights count.",
   slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others.", waves: "More waves can follow finer patterns.", ranges: "Each column is cut so that about as many rows fall into each range. More can follow finer patterns, and need more rows.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
   bias: "One learned number per unit that is added. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
   penalty: "Multiplies the penalty of the training for this block. 0: none. Known as weight decay.", speed: "Multiplies the size of a step for this block. Known as learning rate.", learns: "No keeps the weights as they begin.",
@@ -37,13 +40,14 @@ const FIELD_HINTS = {
 };
 // What the settings are called in PyTorch, for people who look them up there.
 const IN_PYTORCH = {
+  alpha: "alpha", hides: "Dropout, Dropout1d", smoothing: "label_smoothing",
   units: "out_features", size: "embedding_dim", slope: "negative_slope", heads: "num_heads", dropout: "dropout", rate: "p", over: "BatchNorm1d, LayerNorm, RMSNorm", momentum: "momentum", epsilon: "eps", learned: "affine", bias: "bias",
   memory: "GRU, LSTM", layers: "num_layers", direction: "bidirectional", window: "kernel_size", gaps: "dilation",
   start: "kaiming_normal_, xavier_normal_", penalty: "weight_decay", speed: "lr", learns: "requires_grad",
 };
 const VALUES = {
-  relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
-  batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", take_away: "Take the others from the first", average: "Their average", largest: "The largest", last: "The last one", all: "All of them, side by side",
+  relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", elu: "ELU, bends softly below zero", mish: "Mish, a smoother ReLU", softplus: "Softplus, always above zero", prelu: "PReLU, learns its slope below zero", softmax: "Softmax, shares that add up to 1", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
+  batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", take_away: "Take the others from the first", likeness: "How alike two paths are (cosine)", average: "Their average", largest: "The largest", last: "The last one", all: "All of them, side by side",
   yes: "Yes", no: "No", auto: "To suit the activation", he: "He, for ReLU", glorot: "Glorot (Xavier), for tanh and sigmoid",
   squared: "Squared error, aims for the average", huber: "Huber, extreme values count less", absolute: "Absolute error, aims for the middle", percentage: "Error in percent", quantile: "A low or high level (quantile)", poisson: "Poisson, for counts", tweedie: "Tweedie, for amounts with many zeros",
   cross_entropy: "Cross-entropy, for chances", focal: "Focal, for rare outcomes",
@@ -53,14 +57,15 @@ const VALUES = {
 const VALUES_OF = {
   part: { all: "All of it", past: "The past", ahead: "The periods ahead" }, latest: { first: "Number 1", last: "The highest number" }, memory: { gru: "GRU, the usual one", lstm: "LSTM" }, direction: { forward: "From the oldest to the latest", both: "Both ways" },
   gives: { last: "What it knows at the end", every: "What it knows at every line" }, sees: { earlier: "Only earlier lines", around: "Lines on both sides" },
+  like: { units: "This many units", input: "As wide as what comes in", block: "As wide as what comes into this block" }, hides: { numbers: "Single numbers", lines: "Whole lines" }, starts_at: { zero: "The same for every class", share: "The usual share of each class" },
   order: { none: "Does not matter", waves: "Counted back from the last (waves)", learned: "Learned for each place" },
 };
 /** The settings of the training, in the words of the Model page. */
 export const TRAINING = {
-  learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", momentum: "Share of the last step to keep", gradient_limit: "Longest gradient allowed, 0 for any", refit: "Learn from the left-out rows at the end", device: "Runs on",
+  learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", momentum: "Share of the last step to keep", gradient_limit: "Longest gradient allowed, 0 for any", warm_up: "Rounds of small steps first, 0 for none", average_weights: "Answer with the average of the last weights", second_memory: "How long it remembers past gradients (beta 2)", refit: "Learn from the left-out rows at the end", device: "Runs on",
   rebuild_first: "Rounds of learning the rows first, 0 for none", noise: "Share of values hidden meanwhile", noise_kind: "Hide a value by",
 };
-export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No", swap: "Taking it from another row", blank: "Leaving it at the average" };
+export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", muon: "Muon, for the weights between layers", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No", swap: "Taking it from another row", blank: "Leaving it at the average" };
 
 const said = (text) => `${text[0].toUpperCase()}${text.slice(1)}`;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -73,7 +78,8 @@ function partsOf(app) {
   const { parts } = app.info.networks, { settings } = parts.output, may = settings.loss.for[app.view.task === "forecasting" ? "regression" : app.view.task];
   if (!may) return parts;
   const loss = { ...settings.loss, choices: may, usual: may[1], words: { auto: `${said(lossName(may[1]))}, the usual one` } };
-  return { ...parts, output: { ...parts.output, settings: { ...settings, loss } } };
+  const fits = Object.fromEntries(Object.entries(settings).filter(([, rule]) => !rule.only || rule.only === app.view.task));
+  return { ...parts, output: { ...parts.output, settings: { ...fits, loss } } };
 }
 /** A choice of values. One that no longer suits is still shown, so that it can be changed. */
 const choiceOf = (rule, value, use, key) => select([...new Set([...rule.choices, value])].map((c) => [c, wordOf(rule, c, key)]), value, use);

@@ -301,6 +301,7 @@ def every_setting():
             node("attention_1", "attention", heads=2, dropout=0.3, bias="no", start="glorot", **learns),
             node("pool_1", "pool", how="largest"),
             node("embedding_1", "embedding", size=3, **learns),
+            node("factor_1", "factor", speed=0.5, learns="no"),
             node("dense_1", "dense", units=9, activation="leaky_relu", slope=0.3, start="he", **learns),
             node("dense_2", "dense", units=8, activation="none", bias="no", learns="no"),
             node("normalize_2", "normalize", over="batch", momentum=0.5, epsilon=0.1, speed=0.5),
@@ -312,7 +313,9 @@ def every_setting():
         ],
         "edges": [
             *itertools.pairwise(["tokens_1", "normalize_1", "attention_1", "pool_1", "join_1", "output"]),
-            *itertools.pairwise(["embedding_1", "dense_1", "dense_2", "normalize_2", "activation_1"]),
+            *itertools.pairwise(
+                ["embedding_1", "factor_1", "dense_1", "dense_2", "normalize_2", "activation_1"]
+            ),
             *itertools.pairwise(["activation_1", "normalize_3", "dropout_1", "join_1"]),
         ],
     }
@@ -345,6 +348,17 @@ def test_the_example_leaves_no_setting_out():
     never |= {(kind, k) for kind in ("per_step", "cut", "neighbours") for k in pn.BLOCKS[kind]["settings"]}
     never |= {("tokens", "ranges")}  # it takes the place of waves, see `ranged`
     never |= {("output", k) for k in [*pn._LOSS, "members"]}  # these have tests of their own
+    never |= {
+        ("dense", "alpha"),
+        ("dense", "like"),
+        ("dense", "times"),
+        ("dropout", "hides"),
+        ("activation", "alpha"),
+    }
+    never |= {
+        ("output", "smoothing"),
+        ("output", "starts_at"),
+    }  # in test_network_learning.py, as the ones above
     assert seen == every - never
 
 
@@ -382,6 +396,8 @@ def test_every_setting_counts_in_training_answers_and_code(torch, kind):
                     part.bias.copy_(own["shift"])
                 elif at == "output":
                     middle = own["shift"]  # where the target lies, which is no weight of the network
+            elif at == "factor":
+                part.copy_(own["scale"])
             elif at == "attention":
                 part.in_proj_weight.copy_(own["ask"].T)
                 part.out_proj.weight.copy_(own["weights"].T)

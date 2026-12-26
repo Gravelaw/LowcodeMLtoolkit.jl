@@ -5,9 +5,9 @@ import { button, h, num, s } from "./core.js";
 const WIDTH = 184, HEIGHT = 54, ROW = 104, GAP = 34, EDGE = 48; // of a block, from row to row, between neighbours, around everything
 export const STEP_DOWN = ROW;
 
-const BEND = { relu: "ReLU", gelu: "GELU", silu: "SiLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh", sigmoid: "Sigmoid", none: "straight" };
+const BEND = { relu: "ReLU", gelu: "GELU", silu: "SiLU", selu: "SELU", leaky_relu: "Leaky ReLU", elu: "ELU", mish: "Mish", softplus: "Softplus", prelu: "PReLU", softmax: "Softmax", tanh: "tanh", sigmoid: "Sigmoid", none: "straight" };
 export const bendName = (key) => BEND[key] ?? key;
-const HOW = { beside: "side by side", add: "added up", multiply: "multiplied", take_away: "the first less the others", average: "their average", largest: "the largest", last: "the last one", all: "all of them" };
+const HOW = { beside: "side by side", add: "added up", multiply: "multiplied", take_away: "the first less the others", likeness: "how alike they are", average: "their average", largest: "the largest", last: "the last one", all: "all of them" };
 const OF = { all: "all columns", numbers: "numbers", labels: "labels" };
 
 /** What a person calls a block. `name_of` in portable_network.py says the same. */
@@ -31,12 +31,13 @@ export function brief(node, graph, parts) {
 function main(node, graph, parts) {
   const all = Object.fromEntries(Object.entries(parts[node.kind].settings).map(([k, rule]) => [k, node.settings?.[k] ?? rule.standard]));
   const columns = Array.isArray(all.columns) ? (all.columns.length === 1 ? all.columns[0] : `${all.columns.length} columns`) : OF[all.columns];
-  const units = all.units === 0 ? "same size" : `${num(all.units)} units`;
+  const wide = { input: "as wide", block: "as wide as the block" }[all.like];
+  const units = wide ? `${wide}${all.times === 1 ? "" : `, times ${num(all.times)}`}` : all.units === 0 ? "same size" : `${num(all.units)} units`;
   return {
     input: () => columns, embedding: () => columns, tokens: () => `${columns}, ${all.size} each`,
     readings: () => (all.columns !== "all" ? columns : { all: "the oldest first", past: "the past, the oldest first", ahead: "the periods ahead" }[all.part]), per_step: () => `${num(all.size)} for each period`, cut: () => `${num(all.length)} lines in each`, neighbours: () => `${num(all.window)} at a time`, recurrent: () => `${all.memory.toUpperCase()}, ${num(all.units)} units${all.layers > 1 ? `, ${all.layers} layers` : ""}`, window: () => `${all.window} at a time, ${num(all.units)} units`,
     dense: () => `${units}, ${bendName(all.activation)}`, attention: () => `${all.heads} heads`, activation: () => bendName(all.kind),
-    normalize: () => ({ batch: "over the rows", layer: "within a row", rms: "by the size of a row" })[all.over], dropout: () => `ignores ${num(100 * all.rate)}%`, join: () => HOW[all.how], pool: () => HOW[all.how],
+    normalize: () => ({ batch: "over the rows", layer: "within a row", rms: "by the size of a row" })[all.over], dropout: () => `ignores ${num(100 * all.rate)}%${all.hides === "lines" ? " of the lines" : ""}`, factor: () => "one factor each", join: () => HOW[all.how], pool: () => HOW[all.how],
     output: () => {
       const loss = lossName(all.loss === "auto" ? parts.output.settings.loss.usual ?? "the usual loss" : all.loss);
       return all.members > 1 ? `${all.members} members, ${loss}` : `learns by ${loss}`;

@@ -156,6 +156,7 @@ export function forecastTrainForm(app, now, old) {
     }
     const tidy = () => {
       fields.momentum.hidden = boxes.optimizer.value !== "sgd";
+      fields.second_memory.hidden = boxes.optimizer.value === "sgd";
       aims.quantile.hidden = boxes.objective.value !== "quantile";
       aims.extreme_from.hidden = boxes.objective.value !== "huber";
     };
