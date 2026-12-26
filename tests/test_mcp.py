@@ -213,6 +213,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             "rollback_model": {"name": "churn", "reason": "I like it"},
             "remove_table": {"table": "people"},
             "free_disk_space": {"items": [unused["id"]]},
+            "change_storage": {"form": "duckdb"},
             "import_file": {"folder": "shared", "file": "people.csv", "table": "people", "replace": True},
             "set_project_task": {"task": "analysis"},
             "split_data": {"table": "people", "seed": 7},
@@ -269,6 +270,19 @@ async def test_disk_space_is_freed_after_a_yes(home):
         assert (await call("free_disk_space", project="demo", items=[item["id"]]))["freed"] > 0
         assert "for good? people (" in asked[0]
     assert p.disk_space()["items"] == []
+
+
+async def test_tables_are_moved_to_the_other_form_after_a_yes(home):
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "people.csv", "people")
+    rows, other = p.frame("people"), {"parquet": "duckdb", "duckdb": "parquet"}[p.storage()["form"]]
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        done = await call("change_storage", project="demo", form=other)
+        assert done["converted"] == 1 and "Keep the tables of the project 'demo' as" in asked[0]
+        assert (await call("storage", project="demo"))["other_form"] == 0
+    assert p.frame("people").equals(rows)
 
 
 async def test_the_model_cannot_answer_for_the_user(home):

@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, kept, notes, outcomes, summary, training
+from . import Project, __version__, kept, notes, outcomes, storage, summary, training
 from . import portable as core
 from .data import table_name
 from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
@@ -437,6 +437,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("profile", "Describe every column and warn about leakage")
     p.add_argument("table")
     p.add_argument("--scoring-table")
+
+    p = command("storage", "Show or choose how the project keeps its tables: DuckDB or Parquet files")
+    p.add_argument(
+        "form", nargs="?", choices=list(storage.NAMES), help="for everything that is stored from now on"
+    )
+    p.add_argument("--convert", action="store_true", help="also move the tables that are stored already")
+
+    p = command("save-all", "Write every table to a file of its own in the exports folder")
+    p.add_argument("--kind", choices=storage.KINDS, default="parquet")
 
     p = command("space", "Show what can be deleted to free disk space, and delete it")
     p.add_argument("--delete", nargs="+", metavar="ID", help="delete these for good (ids are in the list)")
@@ -1205,6 +1214,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.file:
             return data.save_file(store, args.table, args.file), 0
         return data.save_copy(store, args.table, args.new_name, args.restore), 0
+    if name == "storage":
+        if args.form:
+            storage.set_storage(store, args.form)
+        return storage.convert_storage(store) if args.convert else storage.storage(store), 0
+    if name == "save-all":
+        return storage.save_tables(store, args.kind), 0
     if name == "space":
         wanted = list(args.delete or [])
         if args.safe:

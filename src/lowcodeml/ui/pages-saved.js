@@ -77,7 +77,7 @@ export function saveAsDialog(app, name) {
     while (taken(next)) next = `${start} ${n++}`;
     return next;
   };
-  const called = input(free(`${name} cleaned`.slice(0, 60), (n) => n in tables), { maxlength: 64, required: true }), kind = select([["csv", "CSV, opens in Excel"], ["parquet", "Parquet, for other data tools"]], "csv", null);
+  const called = input(free(`${name} cleaned`.slice(0, 60), (n) => n in tables), { maxlength: 64, required: true }), kind = select([["csv", "CSV, opens in Excel"], ["parquet", "Parquet, for other data tools"], ["duckdb", "DuckDB, for SQL in other programs"]], "csv", null);
   const back = checkbox(false), backLine = tick(`Also undo the ${plural(count, "change")} in ${name}, so that it is as imported again`, back), models = ["classification", "regression", "survival"].includes(task);
   const kindField = field("Kind of file", kind), note = h("div", { class: "form" });
   const show = (what) => {
@@ -145,4 +145,43 @@ export function whatStays(app, name) {
     "Every test is noted by itself in the list of tests, because the number of tests matters for how far to trust them.",
     "Groups and unusual rows are saved by themselves and stay in their list. They can also be saved as a new table.",
   ]), h("p", null, h("a", { href: app.address("report") }, "Open the report")));
+}
+
+/** In the project's settings: whether tables are kept as DuckDB or Parquet files, and all of them as files to take away. */
+export function storedTables(app, stored) {
+  const names = { duckdb: "DuckDB files", parquet: "Parquet files" }, other = stored.other_form;
+  return fold("Stored tables", facts([["Stored as", names[stored.form]], ["Size", `${size(stored.bytes)} in ${plural(stored.files, "file")}`],
+    other > 0 && ["In the other form", `${plural(other, "file")}, ${size(stored.other_bytes)}. ${other === 1 ? "It works" : "They work"} as before.`]]),
+  h("div", { class: "row" }, button("Change how tables are stored…", () => storageDialog(app, stored, names)),
+    Object.keys(app.view.tables).length > 0 && button("Save all tables as files…", () => saveAllDialog(app))));
+}
+
+function storageDialog(app, stored, names) {
+  const move = checkbox(true), line = h("div"), left = (form) => (form === stored.form ? stored.other_form : stored.files - stored.other_form);
+  const show = (form) => line.replaceChildren(...(left(form) ? [tick(`Also convert the ${plural(left(form), "file")} stored so far. You can stop at any time and go on later.`, move)] : []));
+  const chosen = picks("Store tables as", "storage", [
+    ["duckdb", names.duckdb, "Large tables take less room, and sorting them is faster."],
+    ["parquet", names.parquet, "Other data tools can open them where they are. SQL works the same here."],
+  ], stored.form, show);
+  const { close } = dialog("How tables are stored", form("Save", async (say) => {
+    const { value } = chosen, moves = left(value) > 0 && move.checked;
+    await app.act("set_storage", { form: value });
+    const done = moves && (await app.run("convert_storage", {}, "Convert the stored tables", { say, at: app.address("project") }));
+    close();
+    const open = done ? [...done.still_open, ...done.failed] : [];
+    toast(`Tables are stored as ${names[value]}.${done ? ` ${plural(done.converted, "file")} converted.` : ""}${open.length ? ` Not finished, try again later: ${open.join(", ")}.` : ""}`, open.length > 0);
+    app.reload();
+  }, h("p", null, "Rows, splits and models are the same in both forms."), chosen.node, line), [closer("Cancel")]);
+  show(stored.form);
+}
+
+function saveAllDialog(app) {
+  const kind = select([["parquet", "Parquet, for other data tools"], ["csv", "CSV, opens in Excel"], ["duckdb", "DuckDB, for SQL in other programs"]], "parquet", null);
+  const body = form("Save all tables", async (say) => {
+    const made = await app.run("save_tables", { kind: kind.value }, "Save all tables as files", { say, always: true });
+    if (!made) return;
+    body.replaceChildren(h("p", { class: "lead" }, `Saved ${plural(made.files.length, "table")}`), facts([["On this computer", h("code", null, made.folder)], ["Size", size(made.bytes)]]),
+      h("div", { class: "row" }, button("Copy the path", () => copyText(made.folder)), button("Close", () => close())));
+  }, h("p", null, "Every table becomes a file with all its rows, also its test rows. The tables here stay as they are."), field("Kind of file", kind));
+  const { close } = dialog("Save all tables as files", body, [closer("Cancel")]);
 }

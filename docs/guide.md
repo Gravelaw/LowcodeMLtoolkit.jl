@@ -381,7 +381,7 @@ p.steps(
 
 ```python
 p.save_copy("passengers", "passengers cleaned")  # restore=True also undoes the steps on the first table
-p.save_file("passengers", "cleaned.csv")  # into the exports folder; .parquet works too
+p.save_file("passengers", "cleaned.csv")  # into the exports folder; .parquet and .duckdb work too
 ```
 
 On the command line: `ithax-ml save passengers --as "passengers cleaned"` or `--file cleaned.csv`. To predict new files, train on the first table: its models repeat the steps on every new file, and models of a copy do not.
@@ -395,6 +395,15 @@ The table keeps its blanks. `p.prep("passengers", {"numeric_missing": "auto"})` 
 **Choosing among many columns.** Wherever you choose several columns, there is a search, numbered columns can be ticked as a whole, and what you chose stays in view above the list.
 
 Where models learn, filling with an average, scaling (standardizing) and encoding are not steps, because they learn from many rows. They are under "4 Prepare for models" on the same page, and learn from the training rows only.
+
+**How tables are stored.** A project keeps the rows of its tables and splits as Parquet or as DuckDB files. Every number, model and query is the same in both. Large tables usually take less room as DuckDB files, and sorting them is faster. Parquet files can be opened where they are by many other data tools. The choice is under "Project settings and log", "Stored tables", and there you can also save all tables as files.
+
+```python
+p.storage("duckdb", convert=True)  # or "parquet"; without convert, only for what is stored from now on
+p.save_tables("parquet")  # one file for each table, in a new folder of the exports; "csv" and "duckdb" too
+```
+
+On the command line: `ithax-ml storage duckdb --convert` and `ithax-ml save-all --kind parquet`. Converting goes one file at a time and checks every value before the old file goes. You can stop it at any time and go on later. A table that a DuckDB file cannot hold exactly, such as one with whole numbers of 128 bits, stays a Parquet file. A project that has used DuckDB files cannot be opened by versions of the app from before this choice.
 
 **Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. To remove a table, point at it in the menu and press the bin beside its name, or use "Details…" on the Data page. You see what used it before you confirm. Removing a table keeps its files, because runs may need them. *Disk space* in the menu lists what no table uses any more.
 

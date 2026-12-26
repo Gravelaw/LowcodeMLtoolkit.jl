@@ -2215,19 +2215,24 @@ def save_file(store: Store, table: str, name: str, progress: Progress = silent) 
     if out.exists():
         raise PipelineError(f"There is already a file {out}. Choose another name.", "exists")
     progress("Applying the fixes")
+    rows = write_file(store, table, out, progress)
+    store.audit("table written to a file", table=table, file=name, rows=rows)
+    return {"file": name, "path": str(out), "rows": rows, "bytes": out.stat().st_size}
+
+
+def write_file(store: Store, table: str, out: Path, progress: Progress = silent) -> int:
+    """Write every row of a table as it is now to a .csv, .parquet or .duckdb file. Returns how many there are."""
     lf = store_files.scan(view_path(store, table)).drop(ROW)
     for folder in (out.parent, store.path / ".tmp"):
         folder.mkdir(exist_ok=True)
-    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{kind}"
+    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{out.suffix}"
     progress("Writing the file")
     try:
         store_files.save_as(lf, temporary)
         replace(temporary, out)
     finally:
         temporary.unlink(missing_ok=True)
-    rows = lf.select(pl.len()).collect().item()
-    store.audit("table written to a file", table=table, file=name, rows=rows)
-    return {"file": name, "path": str(out), "rows": rows, "bytes": out.stat().st_size}
+    return lf.select(pl.len()).collect().item()
 
 
 def fills_ahead(steps: list[dict], task: str, *, now: bool = False) -> list[dict]:

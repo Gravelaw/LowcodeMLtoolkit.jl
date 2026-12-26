@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import itertools
 import shutil
 from pathlib import Path
 
 import duckdb
 import polars as pl
 
+from . import data
 from . import store_files as files
 from .jobs import busy_elsewhere
 from .portable import PipelineError
 from .project import FORMATS, Progress, Store, held, silent
 
 NAMES = {"duckdb": "DuckDB files", "parquet": "Parquet files"}
+KINDS = ("parquet", "csv", "duckdb")
 FOLDERS = ("data", "splits", "locked")  # a finished run never changes, so its few rows stay as they are
 
 
@@ -32,7 +35,7 @@ def storage(store: Store) -> dict:
 
 
 def set_storage(store: Store, form: str) -> dict:
-    """Choose the form of new rows. What is stored stays readable, and `convert` moves it over."""
+    """Choose the form of new rows. What is stored stays readable, and `convert_storage` moves it over."""
     if form not in NAMES:
         raise PipelineError(f"Unknown storage '{form}'. Use one of: {', '.join(NAMES)}.", "usage")
     before = files.form(store)
@@ -48,7 +51,7 @@ def set_storage(store: Store, form: str) -> dict:
     return storage(store)
 
 
-def convert(store: Store, progress: Progress = silent) -> dict:
+def convert_storage(store: Store, progress: Progress = silent) -> dict:
     """Move the tables and splits of a project to its form, one file at a time. Ids, splits, runs and row numbers stay.
 
     It can be stopped at any moment: every table stays readable, and the next call goes on."""
@@ -104,6 +107,26 @@ def _convert(store: Store, progress: Progress) -> dict:
         "still_open": open_,
         "failed": failed,
     }
+
+
+def save_tables(store: Store, kind: str = "parquet", progress: Progress = silent) -> dict:
+    """Write every table as it is now, with all its rows, to a file of its own in a new folder of the exports."""
+    if kind not in KINDS:
+        raise PipelineError(f"Unknown kind of file '{kind}'. Use one of: {', '.join(KINDS)}.", "usage")
+    tables = list(store.manifest()["tables"])
+    if not tables:
+        raise PipelineError("This project has no tables yet.", "empty")
+    exports = store.path / "exports"
+    names = ("tables" if n == 1 else f"tables {n}" for n in itertools.count(1))
+    folder = next(exports / n for n in names if not (exports / n).exists())
+    folder.mkdir(parents=True)
+    saved = []
+    for at, table in enumerate(tables):
+        progress(f"Writing {table}", at / len(tables))
+        out = folder / f"{table}.{kind}"
+        saved.append({"table": table, "file": out.name, "rows": data.write_file(store, table, out)})
+    store.audit("tables written to files", folder=folder.name, tables=tables, kind=kind)
+    return {"folder": str(folder), "files": saved, "bytes": sum(_size(folder / f["file"]) for f in saved)}
 
 
 def _stored(store: Store) -> list[Path]:

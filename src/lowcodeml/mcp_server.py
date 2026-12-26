@@ -1280,6 +1280,33 @@ def _projects_and_data(app: Server) -> None:
         again; `loses` says what would stop working."""
         return app.act(project, "disk_space")
 
+    @app.tool("Show how tables are stored", reads=True)
+    def storage(project: Project) -> dict:
+        """Whether new tables are kept as DuckDB or Parquet files, and how many files still have the other form."""
+        return app.act(project, "storage")
+
+    def may_store(project: str, form: Literal["duckdb", "parquet"], ctx: Context) -> Elicit[Approval]:
+        now = app.act(project, "storage")
+        names = {"duckdb": "DuckDB files", "parquet": "Parquet files"}
+        question = (
+            f"Keep the tables of the project '{project}' as {names[form]}? All stored tables are moved over "
+            f"({now['files']} files, {size_words(now['bytes'])}). Rows, splits and models stay the same."
+        )
+        return ask(ctx, question, "do it under Project settings and log in the workbench (ithax-ml ui).")
+
+    @app.tool("Change how tables are stored", risky=True)
+    async def change_storage(
+        project: Project,
+        form: Literal["duckdb", "parquet"],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_store)],
+    ) -> dict:
+        """Keep all tables of a project as DuckDB or as Parquet files, also those that are stored already. The user is
+        asked first."""
+        approved(answer)
+        app.act(project, "set_storage", form=form)
+        return await app.job(ctx, project, "convert_storage")
+
     def may_free(project: str, items: list[str], ctx: Context) -> Elicit[Approval]:
         store = app.store(project)
         known = {i["id"]: i for i in space.disk_space(store)["items"]}

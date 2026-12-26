@@ -200,7 +200,7 @@ class Project:
         return save_copy(self.store, table, name, restore)
 
     def save_file(self, table: str, name: str) -> dict:
-        """Write a table as it is now to a .csv or .parquet file in the exports folder of the project."""
+        """Write a table as it is now to a .csv, .parquet or .duckdb file in the exports folder of the project."""
         from .data import save_file
 
         return save_file(self.store, table, name)
@@ -275,6 +275,21 @@ class Project:
         from .data import scoped_scan
 
         return scoped_scan(self.store, table, scope)[0].collect()
+
+    def save_tables(self, kind: str = "parquet") -> dict:
+        """Write every table to a file of its own, in a new folder of the exports: "parquet", "csv" or "duckdb"."""
+        from .storage import save_tables
+
+        return save_tables(self.store, kind)
+
+    def storage(self, form: str | None = None, *, convert: bool = False) -> dict:
+        """How the project keeps its tables. Choose "duckdb" or "parquet" for what is stored from now on, and with
+        `convert` also move the tables that are stored already."""
+        from . import storage
+
+        if form:
+            storage.set_storage(self.store, form)
+        return storage.convert_storage(self.store) if convert else storage.storage(self.store)
 
     def disk_space(self) -> dict:
         """What the project takes up, and what no table uses any more."""
