@@ -18,10 +18,12 @@ export function nameOf(node, graph, parts) {
   const number = node.id.split("_").at(-1);
   return `${parts[node.kind].label}${/^\d+$/.test(number) ? ` ${number}` : ""}`;
 }
+/** How many of the settings that are folded away are not as usual. */
+const rarely = (node, parts) => Object.entries(parts[node.kind].settings).filter(([k, rule]) => rule.more && (node.settings?.[k] ?? rule.standard) !== rule.standard).length;
 /** The settings of a block in a few words. */
-export function brief(node, graph, parts, short = false) {
-  const rare = Object.entries(parts[node.kind].settings).filter(([k, rule]) => rule.more && (node.settings?.[k] ?? rule.standard) !== rule.standard).length;
-  return `${main(node, graph, parts)}${rare ? (short ? ` +${rare}` : `, ${rare} more set`) : ""}`;
+export function brief(node, graph, parts) {
+  const rare = rarely(node, parts);
+  return `${main(node, graph, parts)}${rare ? `, ${rare} changed` : ""}`;
 }
 function main(node, graph, parts) {
   const all = Object.fromEntries(Object.entries(parts[node.kind].settings).map(([k, rule]) => [k, node.settings?.[k] ?? rule.standard]));
@@ -30,7 +32,7 @@ function main(node, graph, parts) {
   return {
     input: () => columns, embedding: () => columns, tokens: () => `${columns}, ${all.size} each`,
     dense: () => `${units}, ${bendName(all.activation)}`, attention: () => `${all.heads} heads`, activation: () => bendName(all.kind),
-    normalize: () => (all.over === "batch" ? "over the rows" : "within a row"), dropout: () => `ignores ${num(100 * all.rate)}%`, join: () => HOW[all.how], pool: () => HOW[all.how],
+    normalize: () => ({ batch: "over the rows", layer: "within a row", rms: "by the size of a row" })[all.over], dropout: () => `ignores ${num(100 * all.rate)}%`, join: () => HOW[all.how], pool: () => HOW[all.how],
     output: () => "the prediction", custom: () => [all.repeat > 1 ? `${all.repeat} times in a row` : `${(graph.blocks?.[node.block]?.nodes.length ?? 2) - 2} blocks inside`, Object.keys(node.set ?? {}).length && "changed"].filter(Boolean).join(", "),
   }[node.kind]?.() ?? "";
 }
@@ -139,7 +141,10 @@ function extent(spots) {
   const [x, y] = ["x", "y"].map((k) => Math.min(...all.map((p) => p[k])));
   return { x, y, width: Math.max(...all.map((p) => p.x)) + WIDTH - x, height: Math.max(...all.map((p) => p.y)) + HEIGHT - y };
 }
-const words = (node, graph, parts) => [h("b", null, nameOf(node, graph, parts)), h("small", null, brief(node, graph, parts, true))];
+const words = (node, graph, parts) => {
+  const rare = rarely(node, parts);
+  return [h("b", null, h("span", null, nameOf(node, graph, parts)), rare > 0 && h("i", null, `${rare} changed`)), h("small", null, main(node, graph, parts))];
+};
 
 /** A picture of a network that cannot be changed, small enough for `height`. */
 export function picture(graph, parts, { height = 220, label = "", sizes = {} } = {}) {
@@ -449,6 +454,10 @@ export function canvas(on) {
       if (linking || e.key === " ") return press(id, !linking);
       if (!now.selected.has(id)) on.select([id], null);
       return on.open();
+    }
+    if (["+", "=", "-"].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      taken();
+      return scale(e.key === "-" ? zoom / 1.2 : zoom * 1.2);
     }
     if (e.key.toLowerCase() === "c" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       taken();

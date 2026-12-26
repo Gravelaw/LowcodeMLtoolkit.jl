@@ -99,7 +99,7 @@ def test_a_network_is_drawn_with_the_mouse_and_trained(builder, page, torch):  #
     assert abs(aside()) < 2
 
     block(page, "Dense 1").click()
-    units = page.locator(".net-side").get_by_label("Units")
+    units = page.locator(".net-side").get_by_label(re.compile("^Units"))
     units.fill("16")
     units.press("Tab")
     expect(block(page, "Dense 1")).to_contain_text("16 units")
@@ -152,7 +152,7 @@ def test_the_builder_works_with_the_keyboard_only(builder, page):  # noqa: F811
 
     # Enter goes to the settings, and what is typed there does not lose its place.
     page.keyboard.press("Enter")
-    units = page.locator(".net-side").get_by_label("Units")
+    units = page.locator(".net-side").get_by_label(re.compile("^Units"))
     expect(units).to_be_focused()
     page.keyboard.press("Control+a")
     page.keyboard.type("5000")
@@ -225,13 +225,23 @@ def test_every_setting_can_be_changed_in_the_pane(builder, page):  # noqa: F811
     side.get_by_label(re.compile("^Add a constant")).select_option("no")
     side.get_by_label(re.compile("^Penalty for large weights")).fill("2.5")
     page.keyboard.press("Tab")
-    expect(block(page, "Dense 1")).to_contain_text("Leaky ReLU +2")
+    expect(block(page, "Dense 1")).to_contain_text(re.compile("2 changed.*Leaky ReLU"))
+    expect(side).to_contain_text("2.5 × 0.01 = 0.025")
+    expect(side).to_contain_text("Changed. Usual: 1")
+
+    # Back to the usual value, and from the pane to the drawing, by keyboard.
+    side.get_by_role("button", name="Use the usual value of Penalty for large weights").press("Enter")
+    expect(side.get_by_label(re.compile("^Penalty for large weights"))).to_be_focused()
+    expect(side.get_by_label(re.compile("^Penalty for large weights"))).to_have_value("1")
+    expect(block(page, "Dense 1")).to_contain_text(re.compile("1 changed.*Leaky ReLU"))
+    page.keyboard.press("Escape")
+    expect(block(page, "Dense 1")).to_be_focused()
 
     # The same inside a block of several, for this place only. What was folded open stays so at the next block.
     block(page, "Residual block").first.click()
     side.locator("summary", has_text="Settings inside").click()
     inner = side.locator(".form", has=page.get_by_role("heading", name="Dense 2", exact=True)).last
-    inner.get_by_label(re.compile("^Weights begin")).select_option("zeros")
+    inner.get_by_label(re.compile("^Weights begin")).select_option("glorot")
     block(page, "Dense 1").click()
     expect(side.get_by_label(re.compile("^Add a constant"))).to_have_value("no")
     expect(page.locator(".net-state")).to_contain_text("Ready to train.")
@@ -241,9 +251,9 @@ def test_every_setting_can_be_changed_in_the_pane(builder, page):  # noqa: F811
     expect(page.get_by_role("heading", level=1)).to_have_text("tuned")
     nodes = {n["id"]: n for n in builder.network("tuned")["nodes"]}
     assert nodes["dense_1"]["settings"] | {"units": 64} == {
-        "units": 64, "activation": "leaky_relu", "slope": 0.2, "bias": "no", "penalty": 2.5,
+        "units": 64, "activation": "leaky_relu", "slope": 0.2, "bias": "no", "penalty": 1,
     }  # fmt: skip
-    assert [n["set"] for n in nodes.values() if n["kind"] == "custom"] == [{"dense_2.start": "zeros"}]
+    assert [n["set"] for n in nodes.values() if n["kind"] == "custom"] == [{"dense_2.start": "glorot"}]
 
 
 def test_advice_is_followed_with_one_click(builder, page):  # noqa: F811

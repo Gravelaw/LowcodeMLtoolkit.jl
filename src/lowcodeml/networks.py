@@ -892,9 +892,6 @@ _TORCH = {
 _STARTS = {
     "he": "nn.init.kaiming_normal_({})",
     "glorot": "nn.init.xavier_normal_({})",
-    "lecun": 'nn.init.kaiming_normal_({}, nonlinearity="linear")',
-    "orthogonal": "nn.init.orthogonal_({})",
-    "zeros": "nn.init.zeros_({})",
 }
 
 
@@ -916,6 +913,8 @@ def _more_code(me: str, step: dict) -> list[str]:
         for key, words in (("speed", "learning rate"), ("penalty", "weight decay"))
         if key in s and s[key] != usual[key]
     ]
+    if s.get("learns") == "no":
+        return [*out, f"self.{me}.requires_grad_(False)"]
     return out + (
         [f"# In the optimizer, a group of its own for self.{me}: {', '.join(told)}"] if told else []
     )
@@ -1007,13 +1006,15 @@ def code_of(steps: list[dict], inputs: list[dict]) -> str:
             run.append(f"{me} = self.{me}({come})")
         elif kind == "normalize":
             what = (
-                "LayerNorm"
-                if s["over"] == "layer"
+                {"layer": "LayerNorm", "rms": "RMSNorm"}[s["over"]]
+                if s["over"] != "batch"
                 else "BatchLines"
                 if len(step["out"]) == 2
                 else "BatchNorm1d"
             )
-            asked = [str(size)] + ([f"eps={s['epsilon']}"] if s["epsilon"] != 1e-5 else [])
+            asked = [str(size)] + (
+                [f"eps={s['epsilon']}"] if s["epsilon"] != 1e-5 or s["over"] == "rms" else []
+            )
             if s["over"] == "batch" and s["momentum"] != 0.1:
                 asked.append(f"momentum={s['momentum']}")
             if s["learned"] == "no":

@@ -294,17 +294,18 @@ def every_setting():
             node("pool_1", "pool", how="largest"),
             node("embedding_1", "embedding", size=3, **learns),
             node("dense_1", "dense", units=9, activation="leaky_relu", slope=0.3, start="he", **learns),
-            node("dense_2", "dense", units=8, activation="none", bias="no", start="orthogonal", **learns),
+            node("dense_2", "dense", units=8, activation="none", bias="no", learns="no"),
             node("normalize_2", "normalize", over="batch", momentum=0.5, epsilon=0.1, speed=0.5),
             node("activation_1", "activation", kind="leaky_relu", slope=0.2),
+            node("normalize_3", "normalize", over="rms", epsilon=0.02),
             node("dropout_1", "dropout", rate=0.1),
             node("join_1", "join", how="multiply"),
-            node("output", "output", bias="no", start="lecun", **learns),
+            node("output", "output", bias="no", start="he", **learns),
         ],
         "edges": [
             *itertools.pairwise(["tokens_1", "normalize_1", "attention_1", "pool_1", "join_1", "output"]),
             *itertools.pairwise(["embedding_1", "dense_1", "dense_2", "normalize_2", "activation_1"]),
-            *itertools.pairwise(["activation_1", "dropout_1", "join_1"]),
+            *itertools.pairwise(["activation_1", "normalize_3", "dropout_1", "join_1"]),
         ],
     }
 
@@ -329,7 +330,8 @@ def test_the_example_leaves_no_setting_out():
         for k in part["settings"]
         if k != "columns"
     }
-    assert seen == every
+    never = {("attention", "learns"), ("embedding", "learns")}  # dense_2 stands for them
+    assert seen == every - never
 
 
 @pytest.mark.parametrize("kind", ["numbers", "two", "three"])
@@ -374,13 +376,16 @@ def test_every_setting_counts_in_training_answers_and_code(torch, kind):
                 part.bias.copy_(own["shift"])
                 part.running_mean.copy_(own["mean"])
                 part.running_var.copy_(own["spread"])
+            elif key == "normalize_3":
+                part.weight.copy_(own["scale"])
         np.testing.assert_allclose((net(torch.tensor(x)) + middle).numpy(), said, atol=1e-5)
     assert net.attention_1.dropout == 0.3 and net.normalize_2.momentum == 0.5
+    assert not net.dense_2.weight.requires_grad and net.dense_1.weight.requires_grad
 
 
 def test_what_is_not_learned_stays(torch):
     ends = node("input_1", "input"), node("output", "output")
-    still = node("dense_1", "dense", units=6, bias="no", speed=0)
+    still = node("dense_1", "dense", units=6, learns="no")
     calm = node("normalize_1", "normalize", learned="no")
     models = [
         trained(chain(ends[0], still, calm, ends[1]), max_epochs=n, refit="no")[1]["model"] for n in (1, 5)
@@ -418,15 +423,55 @@ def test_networks_from_before_a_setting_existed_still_answer(torch):
         np.testing.assert_array_equal(core.predict_pipeline(fitted, df)[0], said)
 
 
-def test_a_start_at_zero_that_never_learns_is_pointed_out():
-    def said(*layers):
-        found = pn.inspect(chain(node("input_1", "input"), *layers, node("output", "output")), INPUTS)
-        assert found["ready"]
-        return [p["fix"] for p in found["problems"] if "starts at zero" in p["text"]]
+def begun(torch, *layers):
+    graph = chain(node("input_1", "input"), *layers, node("output", "output"))
+    steps = pn.measure(pn.take_apart(graph), INPUTS, 1)
+    return {s["id"]: w for s, w in zip(steps, pn._start_weights(torch, steps, 3), strict=True)}
 
-    stuck = said(node("dense_1", "dense", start="zeros"))
-    assert (stuck[0]["setting"], stuck[0]["value"]) == ("start", "auto")
-    assert not said(node("dense_1", "dense", start="zeros", activation="none"))
+
+@pytest.mark.parametrize("bend", ["relu", "tanh"])
+def test_an_activation_of_its_own_changes_nothing_at_the_start(torch, bend):
+    one = begun(torch, node("dense_1", "dense", units=8, activation=bend))
+    calm = node("dropout_1", "dropout")
+    two = begun(
+        torch, node("dense_1", "dense", units=8, activation="none"), calm, node("activation_1", "activation", kind=bend)
+    )  # fmt: skip
+    for key in ("dense_1", "output"):
+        assert torch.equal(one[key]["weights"], two[key]["weights"])
+
+
+def test_normalize_needs_two_rows_in_a_step(torch):
+    ends = node("input_1", "input"), node("output", "output")
+    with pytest.raises(PipelineError, match="at least 2 rows"):
+        trained(chain(ends[0], node("normalize_1", "normalize"), ends[1]), batch_size=1, max_epochs=1)
+    trained(
+        chain(ends[0], node("normalize_1", "normalize", over="layer"), ends[1]), batch_size=1, max_epochs=1
+    )
+    lines = node("tokens_1", "tokens", size=4), node("normalize_1", "normalize"), node("pool_1", "pool")
+    trained(chain(*lines, ends[1]), batch_size=1, max_epochs=1)  # one row, but several lines
+
+
+def test_normalize_keeps_what_pytorch_keeps(torch):
+    x = torch.tensor([[0.0, 1.0], [2.0, 5.0]])
+    theirs = torch.nn.BatchNorm1d(2)
+    theirs(x)
+    settings = pn.settings_of({"id": "n", "kind": "normalize"})
+    steps = [
+        {"id": "i", "kind": "input", "settings": {}, "from": [], "reads": {"numbers": [0, 1], "labels": []}},
+        {"id": "n", "kind": "normalize", "settings": settings, "from": ["i"]},
+    ]
+    own = {"scale": torch.ones(2), "shift": torch.zeros(2), "mean": torch.zeros(2), "spread": torch.ones(2)}
+    pn._forward(torch, steps, [{}, own], x, True)
+    np.testing.assert_allclose(own["mean"], theirs.running_mean)
+    np.testing.assert_allclose(own["spread"], theirs.running_var)
+
+
+def test_a_falling_plan_learns_all_its_rounds(torch):
+    graph = networks.template("simple")
+    _, fitted = trained(graph, schedule="falling", max_epochs=25, patience=2, learning_rate=0.05)
+    learned = fitted["model"]["learning"]
+    assert len(learned["validation"]) == 25 and learned["best"] == int(np.argmin(learned["validation"])) + 1
+    assert not fitted["model"]["notes"]
 
 
 @pytest.mark.parametrize("name", list(networks.TEMPLATES))

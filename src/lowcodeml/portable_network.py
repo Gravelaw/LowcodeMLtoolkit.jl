@@ -44,15 +44,14 @@ ACTIVATIONS = ["relu", "gelu", "silu", "selu", "leaky_relu", "tanh", "sigmoid", 
 # the block has one of these values. The standard is always what a network did before the setting existed, because a
 # stored network does not name settings that are newer than itself.
 _YES = {"standard": "yes", "choices": ["yes", "no"], "more": True}
-_START = {
-    "standard": "auto",
-    "choices": ["auto", "he", "glorot", "lecun", "orthogonal", "zeros"],
-    "more": True,
-}
+_START = {"standard": "auto", "choices": ["auto", "he", "glorot"], "more": True}
 _TIMES = {"standard": 1.0, "low": 0.0, "high": 100.0, "more": True}
 _SLOPE = {"standard": 0.01, "low": 0.0, "high": 1.0}
 # penalty and speed multiply weight_decay and learning_rate of the training, for the weights of this block alone.
-_LEARNS = {"start": _START, "penalty": _TIMES, "speed": _TIMES}
+# A block that does not learn keeps the weights it begins with.
+_FASTER = {**_TIMES, "low": 0.001}
+_MAY_LEARN = {"learns": _YES, "speed": {**_FASTER, "when": {"learns": ["yes"]}}}
+_LEARNS = {"start": _START, "penalty": {**_TIMES, "when": {"learns": ["yes"]}}, **_MAY_LEARN}
 # takes: the fewest and the most arrows into a block. None: any number.
 BLOCKS: dict[str, dict] = {
     "input": {
@@ -71,8 +70,8 @@ BLOCKS: dict[str, dict] = {
         "settings": {
             "columns": {"standard": "labels", "columns": True},
             "size": {"standard": 0, "low": 0, "high": 512, "whole": True},  # 0: from the number of labels
-            "penalty": {**_TIMES, "standard": 0.0},
-            "speed": _TIMES,
+            "penalty": {**_TIMES, "standard": 0.0, "when": {"learns": ["yes"]}},
+            **_MAY_LEARN,
         },
     },
     "tokens": {
@@ -94,7 +93,7 @@ BLOCKS: dict[str, dict] = {
             },
             "bias": _YES,
             "penalty": _TIMES,
-            "speed": _TIMES,
+            "speed": _FASTER,
         },
     },
     "dense": {
@@ -139,7 +138,7 @@ BLOCKS: dict[str, dict] = {
         "takes": (1, 1),
         "about": "Keeps the numbers on one scale, which makes deep networks learn faster.",
         "settings": {
-            "over": {"standard": "batch", "choices": ["batch", "layer"]},
+            "over": {"standard": "batch", "choices": ["batch", "layer", "rms"]},
             "momentum": {
                 "standard": 0.1,
                 "low": 0.001,
@@ -149,7 +148,7 @@ BLOCKS: dict[str, dict] = {
             },
             "epsilon": {"standard": 1e-5, "low": 1e-10, "high": 1.0, "more": True},
             "learned": _YES,
-            "speed": _TIMES,
+            "speed": {**_FASTER, "when": {"learned": ["yes"]}},
         },
     },
     "dropout": {
@@ -178,7 +177,7 @@ BLOCKS: dict[str, dict] = {
         "group": "end",
         "takes": (1, 1),
         "about": "The prediction. Its size follows from the target.",
-        "settings": {"bias": _YES, **_LEARNS},
+        "settings": {"bias": _YES, "start": _START, "penalty": _TIMES, "speed": _FASTER},
     },
     "custom": {
         "label": "Your block",
@@ -618,6 +617,8 @@ def measure(
             shape = first
         elif kind == "normalize":
             weights = {"scale": (first[-1],), "shift": (first[-1],)}
+            if s["over"] == "rms":  # it moves nothing, so it has nothing to shift back
+                del weights["shift"]
             weights |= {"mean": (first[-1],), "spread": (first[-1],)} if s["over"] == "batch" else {}
             shape = first
         elif kind == "join":
@@ -746,16 +747,6 @@ def _advice(graph: dict, steps: list[dict], total: int, rows: int | None) -> lis
                 step["node"],
                 "Two straight layers in a row can do no more than one. Give the first an activation.",
             )
-        if step["kind"] == "dense" and step["settings"]["start"] == "zeros":
-            behind = [b for b in steps if step["id"] in b["from"] and b["settings"].get("start") == "zeros"]
-            if behind or step["settings"]["activation"] in ("relu", "leaky_relu"):
-                usual = {"do": "set", "node": step["node"], "step": step["id"], "setting": "start"}
-                say(
-                    step["node"],
-                    "This layer starts at zero and hardly learns from there: "
-                    + ("the next one does too." if behind else "its activation passes nothing on at first."),
-                    {**usual, "value": "auto", "words": "Use the usual start"},
-                )
         if step["kind"] == "attention" and before and before[0]["out"][0] > MANY_LINES:
             wide = before[0]["out"][0]
             if not any("compares" in p["text"] for p in found):
@@ -883,7 +874,7 @@ def fit(
     notes = (
         [f"Trained on the CPU instead of the GPU. {reason}"] if reason and params["device"] == "cuda" else []
     )
-    if curve["best"] == int(params["max_epochs"]):
+    if curve["best"] == int(params["max_epochs"]) and params["schedule"] != "falling":
         notes.append("The error was still falling at the last round. Raise max_epochs.")
     kept = [
         {k: s[k] for k in ("id", "kind", "settings", "from", "node", "out", "reads") if k in s} for s in steps
@@ -902,25 +893,45 @@ def fit(
     }
 
 
+_GAINS = {"relu": 2.0, "gelu": 2.0, "silu": 2.0, "leaky_relu": 2.0}
+
+
+def _bends(steps: list[dict]) -> dict[str, str]:
+    """The activation that the numbers of each layer meet first: its own, or that of a block of its own right behind
+    it. Two drawings that mean the same then begin with the same weights."""
+    behind: dict[str, list[dict]] = {}
+    for step in steps:
+        for source in step["from"]:
+            behind.setdefault(source, []).append(step)
+    out = {}
+    for step in steps:
+        kind, key = step["settings"].get("activation", "none"), step["id"]
+        while kind == "none" and len(after := behind.get(key, [])) == 1:
+            if after[0]["kind"] == "activation":
+                kind = after[0]["settings"]["kind"]
+            elif after[0]["kind"] != "dropout":
+                break
+            key = after[0]["id"]
+        out[step["id"]] = kind
+    return out
+
+
 def _start_weights(torch: Any, steps: list[dict], seed: int) -> list[dict]:
     """First values. How large they are follows from the activation behind them, so that signals keep their size."""
     dice = torch.Generator().manual_seed(seed % 2**63)
-    gains = {"relu": 2.0, "gelu": 2.0, "silu": 2.0, "leaky_relu": 2.0}
-    out = []
+    bends, out = _bends(steps), []
     for step in steps:
         own, still, start = {}, fixed(step), step["settings"].get("start", "auto")
         for name, shape in step["weights"].items():
             if name in ("scale", "spread"):
                 value = torch.ones(shape)
-            elif start == "zeros" or name in still or (name.endswith("shift") and step["kind"] != "tokens"):
+            elif name in still or (name.endswith("shift") and step["kind"] != "tokens"):
                 value = torch.zeros(shape)
-            elif start == "orthogonal":
-                value = torch.nn.init.orthogonal_(torch.empty(shape), generator=dice)
             elif start != "auto":
-                spread = {"he": 2 / shape[0], "glorot": 2 / sum(shape), "lecun": 1 / shape[0]}[start]
+                spread = {"he": 2 / shape[0], "glorot": 2 / sum(shape)}[start]
                 value = torch.randn(shape, generator=dice) * math.sqrt(spread)
             else:
-                gain = gains.get(step["settings"].get("activation"), 1.0)
+                gain = _GAINS.get(bends[step["id"]], 1.0) if step["kind"] == "dense" else 1.0
                 small = 0.1 if step["kind"] == "output" else 1.0
                 wide = shape[0] if step["kind"] in ("dense", "output", "attention") else shape[-1]
                 spread = small * math.sqrt(gain / wide)
@@ -990,17 +1001,20 @@ def _forward(
                 keep = torch.rand(v.shape, generator=dice, device=v.device) >= s["rate"]
                 v = v * keep / (1 - s["rate"])
         elif kind == "normalize":
-            if s["over"] == "layer":
+            if s["over"] == "rms":
+                mean, spread = 0.0, (v * v).mean(-1, keepdim=True)
+            elif s["over"] == "layer":
                 mean, spread = v.mean(-1, keepdim=True), v.var(-1, keepdim=True, unbiased=False)
             elif learning:
                 over = tuple(range(v.dim() - 1))
                 mean, spread = v.mean(over), v.var(over, unbiased=False)
-                with torch.no_grad():
+                n = math.prod(v.shape[:-1])
+                with torch.no_grad():  # as PyTorch does it: what is kept for later is the spread of a sample
                     w["mean"].lerp_(mean, s["momentum"])
-                    w["spread"].lerp_(spread, s["momentum"])
+                    w["spread"].lerp_(spread * n / max(1, n - 1), s["momentum"])
             else:
                 mean, spread = w["mean"], w["spread"]
-            v = (v - mean) / torch.sqrt(spread + s["epsilon"]) * w["scale"] + w["shift"]
+            v = (v - mean) / torch.sqrt(spread + s["epsilon"]) * w["scale"] + w.get("shift", 0.0)
         elif kind == "attention":
             n, t, d = v.shape
             asked = (
@@ -1025,6 +1039,18 @@ def _forward(
             v = v.mean(1) if s["how"] == "average" else v.amax(1) if s["how"] == "largest" else v.flatten(1)
         made[step["id"]] = v
     return v
+
+
+def _enough_rows(steps: list[dict], rows: int) -> None:
+    """Normalize compares the rows of a step with each other. With a single one it would give nothing but zeros."""
+    for step in steps:
+        lines = step["out"][0] if len(step["out"]) == 2 else 1
+        if step["kind"] == "normalize" and step["settings"]["over"] == "batch" and rows * lines < 2:
+            raise PipelineError(
+                "Normalize over the rows of a step needs at least 2 rows at a time, but it would get 1. Raise the "
+                'rows per step (batch_size), or let Normalize work within each row ("layer").',
+                "network",
+            )
 
 
 def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round):
@@ -1060,10 +1086,10 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
         for step, own in zip(steps, weights, strict=True):
             s = step["settings"]
             for name, value in own.items():
-                if name in fixed(step):
+                if name in fixed(step) or s.get("learns") == "no":
                     continue
                 large = name in ("weights", "ask") or step["kind"] == "embedding"
-                key = (s["penalty"] if large else 0.0, s["speed"])
+                key = (s.get("penalty", 0.0) if large else 0.0, s["speed"])
                 parts.setdefault(key, []).append(value.requires_grad_(True))
         groups = [
             {"params": own, "weight_decay": float(params["weight_decay"]) * penalty, "speed": speed}
@@ -1103,13 +1129,17 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             return float(sum(n * v for n, v in parts) / len(places))
 
     learn, check = (torch.as_tensor(np.flatnonzero(m), device=device) for m in inner(5)[-1])
+    _enough_rows(steps, min(batch, len(learn)))
     some = learn if len(learn) <= 20_000 else learn[:: len(learn) // 20_000]
     rounds, patience = int(params["max_epochs"]), int(params["patience"])
     curve: dict[str, Any] = {"training": [], "validation": []}
     run, shares, share, best, calm = begin(), [], 1.0, 0, 0
     kept: list[dict] = []
+    planned = (
+        params["schedule"] == "falling"
+    )  # its last rounds are the smallest steps, so they are all needed
     for done in range(1, rounds + 1):
-        if params["schedule"] == "falling":
+        if planned:
             share = 0.5 * (1 + math.cos(math.pi * (done - 1) / rounds))
         shares.append(share)
         one_round(run, learn, share)
@@ -1129,7 +1159,7 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
         calm += 1
         if params["schedule"] == "careful" and calm % max(2, patience // 3) == 0:
             share /= 2  # smaller steps when the error no longer falls
-        if done - best >= patience:
+        if done - best >= patience and not planned:
             break
     if not best:
         raise PipelineError(
@@ -1180,6 +1210,8 @@ _READ: dict[tuple, list[dict]] = {}
 
 def _filled(steps: list[dict]) -> list[dict]:
     """The steps of a stored network with the settings that are newer than it."""
+    if all(len(s["settings"]) == len(BLOCKS[s["kind"]]["settings"]) for s in steps):
+        return steps
     return [{**s, "settings": settings_of({**s, "settings": s["settings"]})} for s in steps]
 
 
@@ -1285,11 +1317,13 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
         elif kind == "activation":
             v = _bent(v, s["kind"], s["slope"])
         elif kind == "normalize":
-            if s["over"] == "layer":
+            if s["over"] == "rms":
+                mean, spread = 0.0, (v * v).mean(-1, keepdims=True)
+            elif s["over"] == "layer":
                 mean, spread = v.mean(-1, keepdims=True), v.var(-1, keepdims=True)
             else:
                 mean, spread = w["mean"], w["spread"]
-            v = (v - mean) / np.sqrt(spread + s["epsilon"]) * w["scale"] + w["shift"]
+            v = (v - mean) / np.sqrt(spread + s["epsilon"]) * w["scale"] + w.get("shift", 0.0)
         elif kind == "attention":
             n, t, d = v.shape
             size = d // s["heads"]
