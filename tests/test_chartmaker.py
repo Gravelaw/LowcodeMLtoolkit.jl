@@ -100,13 +100,16 @@ def test_every_name_finds_a_kind():
     # What the libraries write, with and without their own beginning.
     for name, kind in {
         "sns.boxenplot": "steps",
-        "px.strip": "box",
-        "violinplot": "box",
+        "px.strip": "strip",
+        "violinplot": "violin",
         "go.Histogram2d": "density",
         "mark_circle": "scatter",
         "hexbin": "hexagons",
         "clustermap": "together",
         "px.pie": "share",
+        "ecdfplot": "cumulative",
+        "regplot": "trend",
+        "px.density_contour": "contours",
         "px.density_heatmap": "density",
         "pointplot": "averages",
         "countplot": "bars",

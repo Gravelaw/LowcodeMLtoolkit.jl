@@ -144,7 +144,8 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     tip.hidden = !target;
     if (!target) return;
     const [x, y] = centre(target), marks = [];
-    if (target.box) marks.push(s("rect", { class: "ring", x: target.box[0], y: target.box[1], width: target.box[2], height: target.box[3] }));
+    if (target.line) marks.push(s("path", { class: "cross", d: `M${x},${target.line[0]}V${target.line[1]}` }), s("circle", { cx: x, cy: y, r: 5.5, style: { fill: ink(target.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
+    else if (target.box) marks.push(s("rect", { class: "ring", x: target.box[0], y: target.box[1], width: target.box[2], height: target.box[3] }));
     else {
       const [left, top, right, bottom] = made.box;
       marks.push(s("path", { class: "cross", d: `M${x},${top}V${bottom}${made.pick === "x" ? "" : `M${left},${y}H${right}`}` }));

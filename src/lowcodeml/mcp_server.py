@@ -203,6 +203,9 @@ def _link_view(link: dict) -> dict:
     return {k: link[k] for k in ("tables", "to", "linked", "sentence", "own") if k in link}
 
 
+# Outlines, which only a drawing needs. The quartiles and shares beside them stay.
+_CHART_CUT = ("result.groups.*.shape", "result.groups.*.marks", "result.rings.*.lines")
+
 _IMPORT_CUT = ("source.sha256", "dialect", "options", "id", "file", "columns")
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
@@ -238,6 +241,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     },
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
     "boxes": lambda r: prune(r, "groups.*.points"),
+    "chart": lambda r: prune(r, *_CHART_CUT),
+    "open_chart": lambda r: prune(r, *_CHART_CUT),
     "grouped_bars": lambda r: prune(r, "rows", "columns"),
     "describe_groups": lambda r: prune(r, "parts"),
     "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),

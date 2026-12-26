@@ -11,7 +11,7 @@ from typing import Any
 
 import polars as pl
 
-from . import charts, cluster, explore
+from . import charts, cluster, explore, shapes
 from . import data as tables
 from .chartkinds import DATE, KINDS, LABEL, NUMBER, find_kind, fitting
 from .portable import PipelineError
@@ -32,11 +32,24 @@ SAID = {
 }
 SETTINGS = ("kind", "across", "up", "colour", "summary", "where", "columns", "options")
 MOST = 30
-ORDERED = ("bars", "beside", "stacked", "share", "box", "steps", "averages")  # they take `order` and `groups`
+ORDERED = (
+    "bars",
+    "beside",
+    "stacked",
+    "share",
+    "box",
+    "steps",
+    "strip",
+    "swarm",
+    "averages",
+)  # they take `order` and `groups`
 OPTIONS: dict[str, tuple[str, ...]] = {
     "histogram": ("bars", "height"),
     "averages": ("shows", "order", "groups"),
     "together": ("method",),
+    "curve": ("smoothing",),
+    "violin": ("smoothing", "order", "groups"),
+    "ridges": ("smoothing", "order", "groups"),
 } | {kind: ("order", "groups") for kind in ORDERED if kind != "averages"}
 
 __all__ = ["chart", "delete_chart", "find_kind", "open_chart", "save_chart", "saved_charts"]
@@ -150,7 +163,9 @@ def chart(
     ):
         kinds.append("histogram")  # few whole numbers: labels, or a number after all
     if yes_no:
-        kinds = [k for k in kinds if k not in ("box", "steps", "scatter", "density", "hexagons")]
+        kinds = [
+            k for k in kinds if k in ("bars", "line", "averages", "beside", "stacked", "share", "heatmap")
+        ]
     suggested = None if maps else _suggest(lf, s, holds, kinds)
     if suggested not in kinds and kinds:
         suggested = kinds[0]
@@ -159,7 +174,7 @@ def chart(
             raise PipelineError(f"{KINDS[kind].title}: this needs {KINDS[kind].needs}.")
         kind = None
     chosen = kind or suggested
-    if chosen == "box" or chosen == "steps":
+    if chosen in ("box", "steps", *shapes.LANES):
         s["summary"] = None
     if chosen == "averages" or (chosen in ("line", "bars") and s["up"] and not s["summary"]):
         s["summary"] = "mean"
@@ -349,6 +364,18 @@ def _draw(
     if kind in ("box", "steps"):
         number, by = (up, across) if up else (across, None)
         return charts.boxes(store, table, number, by, steps=kind == "steps", where=where)
+    if kind == "curve":
+        return shapes.curves(store, table, across, by=colour, where=where, **options)
+    if kind == "cumulative":
+        return shapes.cumulative(store, table, across, by=colour, where=where)
+    if kind in shapes.LANES:
+        number, by = (up, across) if up else (across, None)
+        smoothing = options.get("smoothing")
+        return shapes.lanes(store, table, number, by, form=kind, smoothing=smoothing, where=where)
+    if kind in ("trend", "smooth"):
+        return shapes.trend(store, table, across, up, smooth=kind == "smooth", where=where)
+    if kind == "contours":
+        return shapes.contours(store, table, across, up, where=where)
     if kind == "averages":
         return charts.averages(store, table, up, across, where=where, shows=options.get("shows", "range"))
     if kind == "scatter":

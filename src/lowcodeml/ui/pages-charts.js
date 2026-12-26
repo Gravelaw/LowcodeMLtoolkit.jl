@@ -2,7 +2,7 @@
 // The server counts all rows, chooses the kind (chartmaker.py) and writes the sentence above the chart. The settings
 // are those that draw the same chart again, so a saved chart and a chart on a dashboard need nothing else.
 import { button, field, h, input, notice, num, pct, plural, section } from "./core.js";
-import { bars, boxPlot, chart, curve, densityGrid, grouped, heatmap, histogram, intervals, legendOf, line, outlines, padded, scatterPlot, timeline } from "./charts.js";
+import { bars, boxPlot, chart, contourLines, curve, densityGrid, grouped, heatmap, histogram, intervals, lanes, legendOf, line, lines, outlines, padded, scatterPlot, timeline } from "./charts.js";
 import { openClean } from "./pages-quality.js";
 
 export const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Median", min: "Lowest", max: "Highest", unique: "Different values" };
@@ -87,8 +87,8 @@ function scatter(app, name, r, s) {
     return { points: pointsOf(part.points), note: `In this area: ${part.note}.` };
   });
   return shown(app, name, r, s, title, {
-    legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
-    more: [`${r.note}.`, r.points.length > 500 && "The table shows the first 500 points."], action: testLink(app, name, "relate", r.x, r.y, "Test whether they go together"),
+    legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }, { trend: r.trend }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
+    more: [`${r.note}.`, r.points.length > 500 && "The table shows the first 500 points.", r.trend && !r.smooth && "The band is the 95% range of the line, not of the points."], action: testLink(app, name, "relate", r.x, r.y, "Test whether they go together"),
   });
 }
 
@@ -127,6 +127,32 @@ function averages(app, name, r, s) {
     : intervals(title, r.groups.map((g) => ({ label: `${byWords(r.by)} = ${g.name}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: tip(g), pick: pick([r.by, g.name]) })), { zero: r.overall, label });
   const test = !r.timed && r.groups.length > 1 && testLink(app, name, share ? "relate" : "groups", r.value, r.by, "Test whether they differ");
   return shown(app, name, r, s, title, { data, action: test, more: [!r.timed && "The dashed line is the figure of all rows.", others(r, byWords(r.by ?? ""))], svg });
+}
+
+const DASH = [null, "7 4", "2 3"];
+/** Smooth curves or the share at or below each value, for all rows or up to three groups. */
+function curves(app, name, r, s) {
+  const adds = s.kind === "cumulative", title = adds ? `Share of rows up to each ${r.column}` : `Shape of ${r.column}`, full = `${title}${r.by ? ` by ${byWords(r.by)}` : ""}`;
+  const series = r.groups.map((g, i) => ({ name: r.by ? `${byWords(r.by)} = ${g.name}` : g.name, tone: TONES[i], dash: DASH[i], dashed: i > 0, fill: !adds && r.groups.length === 1, marks: g.marks,
+    points: g.points.map(([x, y, low, high]) => (adds ? { x, y: 100 * y, low: 100 * low, high: 100 * high, said: `${pct(y)} (${pct(low, 0)} to ${pct(high, 0)})` } : { x, y, said: `${pct(low)} of its rows up to here` })) }));
+  const heights = r.groups.map((g) => new Map(g.points.map(([x, y, share]) => [x, adds ? y : share]))), places = [...new Set(heights.flatMap((g) => [...g.keys()]))].sort((a, b) => a - b), data = { columns: [{ key: "x", label: r.column, num: true }, ...series.map((one, i) => ({ key: `g${i}`, label: `${one.name}, share up to here`, num: true, render: (row) => (row[`g${i}`] == null ? "" : pct(row[`g${i}`])) }))], rows: places.map((x) => ({ x, ...Object.fromEntries(heights.map((g, i) => [`g${i}`, g.get(x) ?? null])) })) };
+  return shown(app, name, r, s, full, { data, legend: r.by && legendOf(series.map((one) => [one.name, one.tone])), more: [r.by && others(r, byWords(r.by)), adds && "The band holds the whole curve 95% of the time.", !adds && r.groups.some((g) => g.marks.length) && "Each short stroke on the axis is a row."],
+    svg: lines(full, series, { x: r.column, y: adds ? "Percent of the rows at or below" : "Density", head: (x) => `${adds ? "up to " : ""}${r.column} ${num(x)}` }, null, { zero: true, half: adds }) });
+}
+
+/** A lane for each group, with its shape or its rows. */
+function shapes(app, name, r, s) {
+  const by = r.by ? byWords(r.by) : "", title = r.by ? `${r.column} by ${by}` : `How ${r.column} is spread`, figures = [["rows", "rows"], ["min", "lowest"], ["q1", "a quarter is below"], ["median", "middle value"], ["q3", "three quarters are below"], ["max", "highest"]];
+  const data = { columns: [{ key: "name", label: by || "group" }, ...figures.map(([key, label]) => ({ key, label, num: true, sort: true }))], rows: r.groups };
+  return shown(app, name, r, s, title, { data, action: r.by && r.groups.length > 1 && testLink(app, name, "groups", r.column, r.by, "Test whether they differ"), more: [others(r, by)],
+    svg: lanes(title, r.groups.map((g) => ({ ...g, pick: r.by && pick([r.by, g.name]) })), r.column, { by, form: r.form }) });
+}
+
+function hills(app, name, r, s) {
+  const title = `Where the rows lie: ${r.y} against ${r.x}`;
+  const data = { columns: [{ key: "share", label: "share of rows inside", render: (row) => pct(row.share, 0) }, { key: "parts", num: true }, { key: "x_from", label: `${r.x} from`, num: true }, { key: "x_to", label: "to", num: true }, { key: "y_from", label: `${r.y} from`, num: true }, { key: "y_to", label: "to", num: true }],
+    rows: r.rings.map((ring) => { const all = ring.lines.flat(), ends = (k) => [Math.min(...all.map((p) => p[k])), Math.max(...all.map((p) => p[k]))], [[a, b], [c, d]] = [ends(0), ends(1)]; return { share: ring.share, parts: ring.lines.length, x_from: a, x_to: b, y_from: c, y_to: d }; }) };
+  return shown(app, name, r, s, title, { data, svg: contourLines(title, r, { x: r.x, y: r.y }), action: testLink(app, name, "relate", r.x, r.y, "Test whether they go together") });
 }
 
 /** Two labels: bars beside each other, stacked or as shares. */
@@ -182,4 +208,4 @@ function groupMap(app, name, r, s) {
   return shown(app, name, r, s, title, { svg, data, more: [text, "What is alike sits side by side."] });
 }
 
-export const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, scatter, density, hexagons: density, together, groups: groupMap };
+export const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, contours: hills, density, hexagons: density, together, groups: groupMap };

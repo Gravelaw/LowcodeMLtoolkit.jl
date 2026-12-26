@@ -99,15 +99,17 @@ p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
 | --- | --- | --- |
 | A date | A line of the number of rows | Bars |
 | A date and a number | A line of the average | Bars; averages with their range |
-| A number | A histogram. Zoom in for finer bars | Box plot |
+| A number | A histogram. Zoom in for finer bars | Density curve; cumulative curve; box plot; single rows. With a colour, the two curves compare up to three groups |
 | A label | Bars | |
-| A label and a number | A box plot. With a summary: bars | Box with many steps; averages with their range |
-| Two numbers | Points; from 20,000 rows a density grid | Hexagons |
+| A label and a number | A box plot. With a summary: bars | Box with many steps; violins; ridgelines; single rows; averages with their range |
+| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; hexagons; contour lines |
 | Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100% |
 
 A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together" and "Groups compared on many columns" take a list of columns instead, under Options.
 
-If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.strip and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
+If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.violin and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
+
+Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. Contour lines hold 50%, 80% and 95% of the rows.
 
 "Save this chart" keeps your choices under a name, in `charts.json` in the project. No numbers are saved, so a saved chart always shows the table as it is now, after cleaning too.
 

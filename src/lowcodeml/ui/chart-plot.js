@@ -171,6 +171,7 @@ export const idOf = (t) => t.id ?? t.tip;
  * A chart. `make(view)` returns what to draw and how to use it:
  * marks and height; targets: [{x, y, tip, tone, row, col}] or with `box` = [x, y, width, height] instead of x and y;
  * `keys` of a target: for each line of its tip the colour and dash of its series, {tone, dashed}, or nothing;
+ * `line` of a target with a box: [top, bottom] of the upright line that shows it instead of the box;
  * `near` on a target without a box: a single dot that lies on a lane with a box of its own;
  * axes: {x, y} for those that can be zoomed; box: where the data is; tones: [[name, tone]] when there is no legend;
  * pick: "x" when only the horizontal place of the pointer counts; can: which settings make sense.

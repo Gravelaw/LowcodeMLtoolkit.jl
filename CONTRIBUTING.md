@@ -61,6 +61,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
+| `shapes.py` | density curves, violins, ridgelines, single rows, cumulative curves, trend and contour lines |
 | `chartmaker.py` | the chart builder: which kind fits which columns, and saved charts |
 | `dashboards.py` | dashboards: their choices, shared filters, drawing all their charts, one number |
 | `chartkinds.py` | the kinds of chart, what each needs, their names in other programs, and what replaces a missing one |

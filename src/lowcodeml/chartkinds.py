@@ -36,9 +36,32 @@ KINDS: dict[str, Kind] = {
     "histogram": Kind(
         "Histogram", "Which values are common?", "a number", "hist histplot displot distribution px.histogram bin"
     ),
+    "curve": Kind(
+        "Density curve", "Which shape have the values?", "a number",
+        "kde kdeplot rug rugplot distplot create_distplot transform_density density",
+    ),
+    "cumulative": Kind(
+        "Cumulative curve", "Which share lies below a value?", "a number", "ecdf ecdfplot px.ecdf cumulative"
+    ),
     "box": Kind("Box plot", "Where do most values lie?", "a number", "box boxplot catplot mark_boxplot px.box whisker"),
     "steps": Kind(
         "Box with many steps", "How do large groups spread?", "a number", "boxenplot boxen letter value plot"
+    ),
+    "violin": Kind(
+        "Violins", "Which shape has each group?", "a number, and a label for the groups",
+        "violin violinplot px.violin catplot",
+    ),
+    "ridges": Kind(
+        "Ridges", "How do the shapes of many groups differ?", "a number, and a label for the groups",
+        "ridgeline ridgeplot joyplot kdeplot",
+    ),
+    "strip": Kind(
+        "Rows in strips", "Where is every row?", "a number, and a label for the groups",
+        "strip stripplot px.strip jitter mark_tick",
+    ),
+    "swarm": Kind(
+        "Rows side by side", "Where is every row, and where are many?", "a number, and a label for the groups",
+        "swarm swarmplot beeswarm",
     ),
     "averages": Kind(
         "Averages with their range", "How sure is each average?", "a number, and a label or a date",
@@ -48,11 +71,23 @@ KINDS: dict[str, Kind] = {
         "Points", "Do two numbers go together?", "two numbers",
         "scatter scatterplot relplot dots mark_point mark_circle px.scatter",
     ),
+    "trend": Kind(
+        "Points with a trend line", "Which direction does it take?", "two numbers",
+        "regplot lmplot trendline trendline=ols transform_regression regression line",
+    ),
+    "smooth": Kind(
+        "Points with a smooth line", "Does the direction change?", "two numbers",
+        "lowess loess trendline=lowess transform_loess smooth",
+    ),
     "density": Kind(
         "Density grid", "Where do most rows lie?", "two numbers",
         "density_heatmap 2d histogram histogram2d hist2d px.density_heatmap mark_rect",
     ),
     "hexagons": Kind("Hexagons", "Where do most rows lie?", "two numbers", "hexbin hexbin_mapbox create_hexbin"),
+    "contours": Kind(
+        "Contour lines", "Where are the hills?", "two numbers",
+        "contour density_contour px.density_contour contourf kdeplot",
+    ),
     "heatmap": Kind(
         "Heatmap", "Which pair stands out?", "two labels", "heatmap imshow px.imshow cross table crosstab matrix"
     ),
@@ -68,13 +103,8 @@ KINDS: dict[str, Kind] = {
 
 # Kinds that come later: what to use until then.
 LATER: dict[str, tuple[str, str]] = {
-    "Violin or ridgeline": ("violin violinplot ridgeline ridgeplot joyplot px.violin", "box"),
-    "Strip or swarm": ("strip stripplot swarm swarmplot beeswarm px.strip jitter", "box"),
-    "Cumulative curve": ("ecdf ecdfplot px.ecdf cumulative", "histogram"),
-    "Density curve": ("kde kdeplot rug rugplot distplot create_distplot transform_density", "histogram"),
-    "Contour lines": ("contour density_contour px.density_contour contourf", "density"),
     "Small multiples": ("facet facetgrid facet_row facet_col small multiples trellis row column", "beside"),
-    "Trend line": ("regplot lmplot trendline residplot lowess loess transform_regression", "scatter"),
+    "Distance from the line": ("residplot", "trend"),
     "Area": ("area px.area mark_area stackplot stackgroup", "line"),
     "Slope": ("slope slopegraph", "line"),
     "Dumbbell or lollipop": ("dumbbell lollipop dot plot stem ranged dot plot", "averages"),
@@ -168,9 +198,17 @@ def fitting(across: str | None, up: str | None, colour: str | None, summary: str
     if across == LABEL and colour:
         return ["beside", *(["stacked", "share"] if adds_up else []), "heatmap"]
     if across == LABEL:
-        return ["bars", *(["box", "steps", "averages"] if up == NUMBER else [])]
+        return [
+            "bars",
+            *(["box", "steps", "violin", "ridges", "strip", "swarm", "averages"] if up == NUMBER else []),
+        ]
     if across == NUMBER and up:
-        return ["scatter", *(["density", "hexagons"] if not colour else [])]
+        return ["scatter", *(["trend", "smooth", "density", "hexagons", "contours"] if not colour else [])]
     if across == NUMBER:
-        return ["histogram", *(["box", "steps", "bars"] if not colour else [])]
+        return [
+            "histogram",
+            "curve",
+            "cumulative",
+            *(["box", "steps", "strip", "swarm", "bars"] if not colour else []),
+        ]
     return []

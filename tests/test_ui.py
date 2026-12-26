@@ -1992,13 +1992,13 @@ def test_the_button_of_the_left_panel_is_always_in_reach(page, workbench, csv, t
     question = page.get_by_role("button", name="Question: Why did a number change?")
     question.press("Enter")
     cards = page.get_by_role("group", name="Question", exact=True).get_by_role("button")
-    expect(cards.nth(5)).to_be_focused()
+    expect(cards.nth(6)).to_be_focused()
     page.keyboard.press("ArrowUp")
-    expect(cards.nth(3)).to_be_focused()
+    expect(cards.nth(4)).to_be_focused()
     page.keyboard.press("Escape")
     expect(question).to_be_focused()
     question.press("Enter")
-    expect(cards.nth(5)).to_be_focused()
+    expect(cards.nth(6)).to_be_focused()
     page.keyboard.press("Home")
     page.keyboard.press("Enter")
     expect(page.get_by_role("button", name="Question: Make a chart")).to_be_visible()
@@ -3691,8 +3691,8 @@ def test_a_chart_is_made_found_saved_and_opened_again(page, workbench, tmp_path)
     # Names of other programs. The first columns that fit are filled in, and a missing kind names what to use.
     panel.get_by_text("Find a kind of chart").click()
     name = panel.get_by_role("searchbox", name="Name")
-    name.fill("px.strip")
-    expect(panel).to_contain_text("Not drawn yet. Until then: box plot.")
+    name.fill("candlestick")
+    expect(panel).to_contain_text(re.compile("Not drawn yet. Until then: line"))
     name.fill("hexbin")
     panel.get_by_role("button", name="Hexagons").click()
     expect(lead).to_contain_text("hexagons that hold any")
@@ -3721,6 +3721,88 @@ def test_a_chart_is_made_found_saved_and_opened_again(page, workbench, tmp_path)
     panel.get_by_role("button", name="Delete Where they lie").click()
     panel.get_by_role("button", name="Put it back").click()
     expect(panel.get_by_role("link", name="Where they lie")).to_be_visible()
+    assert not problems
+
+
+def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
+    rng = np.random.default_rng(5)
+    n = 600
+    size = rng.normal(60, 12, n)
+    table = {
+        "size": size,
+        "price": 40 + 2 * size + rng.normal(0, 9, n),
+        "city": rng.choice(["Oslo", "Rome"], n),
+    }
+    pl.DataFrame(table).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "shapes").add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/shapes/explore?table=t")
+    panel, stage = page.locator(".panel").first, page.locator(".says .stage-plot").first
+    lead, tip = page.locator(".says .lead"), page.locator(".says .tip").first
+
+    def choose(name, value):
+        panel.locator(f'label.field:has(> span:text-is("{name}")) select').select_option(value)
+
+    def redrawn(old):
+        changed = "(old) => document.querySelector('.says .stage-plot svg')?.innerHTML !== old"
+        page.wait_for_function(changed, arg=old)
+
+    choose("Across", "size")
+    choose("Kind of chart", "curve")
+    expect(stage).to_contain_text("Density")
+    expect(lead).to_contain_text("Half of the values lie between")
+    before = stage.locator("svg").inner_html()
+    panel.get_by_text("Options", exact=True).click()
+    choose("Smoothing", "0.5")
+    redrawn(before)
+    stage.focus()
+    page.keyboard.press("ArrowRight")
+    expect(tip).to_contain_text("of its rows up to here")
+    choose("Colour", "city")
+    choose("Kind of chart", "cumulative")
+    expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ and \d+% for \w+"))
+
+    choose("Colour", "")
+    choose("Across", "city")
+    choose("Up", "price")
+    for kind in ("violin", "ridges", "strip", "swarm"):
+        before = stage.locator("svg").inner_html()
+        choose("Kind of chart", kind)
+        redrawn(before)
+        expect(lead).to_contain_text("The middle value of price")
+        expect(stage).to_contain_text("Oslo (")
+        # No dot of a swarm lies on another one, and the ridges are read by an upright line.
+        if kind == "swarm":
+            dots = stage.locator("svg circle").evaluate_all(
+                "(all) => all.map((c) => [Number(c.getAttribute('cx')), Number(c.getAttribute('cy'))])"
+            )
+            places = np.array(dots)
+            apart = np.hypot(*(places[:, None] - places[None]).transpose(2, 0, 1)) + 99 * np.eye(len(places))
+            assert len(places) == 400 and apart.min() >= 5.2
+    before = stage.locator("svg").inner_html()
+    choose("Kind of chart", "ridges")
+    redrawn(before)
+    stage.focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    expect(tip).to_contain_text("of its rows up to here")
+
+    choose("Across", "size")
+    choose("Kind of chart", "trend")
+    expect(lead).to_contain_text(re.compile("price rises by (1.9|2|2.0)"))
+    stage.focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowDown")
+    expect(tip).to_contain_text("95% range")
+    choose("Kind of chart", "smooth")
+    expect(lead).to_contain_text("The smooth line of price is highest near")
+    choose("Kind of chart", "contours")
+    expect(lead).to_contain_text("Rows are densest near")
+    box = stage.locator("svg").bounding_box()
+    page.mouse.move(box["x"] + box["width"] * 0.52, box["y"] + box["height"] * 0.48)
+    expect(tip).to_contain_text("50% of the rows")
     assert not problems
 
 

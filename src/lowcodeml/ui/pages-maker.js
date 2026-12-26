@@ -6,7 +6,7 @@ import { byWords, DRAW, HOW, whereField } from "./pages-charts.js";
 
 const PERIODS = [["fit", "What fits the dates"], ["day", "Each day"], ["week", "Each week"], ["month", "Each month"], ["quarter", "Each quarter"], ["year", "Each year"], ["weekday", "Weekday, Monday to Sunday"], ["hour", "Hour of the day"]];
 const MAPS = [["together", "Columns that move together"], ["groups", "Groups compared on many columns"]];
-const PAIRS = ["beside", "stacked", "share", "heatmap"], POINTS = ["scatter", "density", "hexagons"], ORDERED = ["bars", "beside", "stacked", "share", "box", "steps", "averages"];
+const PAIRS = ["beside", "stacked", "share", "heatmap"], POINTS = ["scatter", "trend", "smooth", "contours", "density", "hexagons"], ORDERED = ["bars", "beside", "stacked", "share", "box", "steps", "averages", "violin", "ridges", "strip", "swarm"];
 
 /** The columns of a clustermap. Until someone ticks a box, the choice is left to the server. */
 function columnChoice(options, usual, start) {
@@ -27,7 +27,7 @@ export function makerForm({ app, name, columns, holder }) {
   const across = select([...spans, ...rest.map((c) => [c, c])], dates[0] ?? columns.labels[0] ?? rest[0]);
   const period = select(PERIODS, "fit"), up = select([["", "Number of rows"], ...columns.values.map((c) => [c, c])], ""), colour = select([["", "Nothing"], ...columns.labels.map((c) => [c, c]), ...parts], "");
   const how = select([["", "Every value"], ...Object.entries(HOW).filter(([key]) => key !== "rows")], ""), kind = select([["", "What fits the columns"]], "");
-  const bars = input("", { type: "number", min: 1, max: 100, placeholder: "Decided by the data" }), height = select([["share", "Percent of each group"], ["rows", "Number of rows"]], "share");
+  const smoothing = select([["0.5", "Less, more detail"], ["1", "Usual"], ["2", "More"]], "1"), bars = input("", { type: "number", min: 1, max: 100, placeholder: "Decided by the data" }), height = select([["share", "Percent of each group"], ["rows", "Number of rows"]], "share");
   const shows = select([["range", "How sure the average is (95% range)"], ["spread", "How far the rows spread (SD)"]], "range"), method = select([["spearman", "Steady rise or fall (Spearman)"], ["pearson", "Straight line (Pearson)"], ["strength", "Any link, labels too (0 to 1)"]], "spearman");
   const order = select([["size", "The largest first"], ["name", "By name"]], "size"), groups = input("", { type: "number", min: 1, max: 30, placeholder: "30" }), [where, whereBox] = whereField();
   const own = { kind: "", summary: false, saved: null }; // what somebody chose; the rest is left to the rules
@@ -54,7 +54,7 @@ export function makerForm({ app, name, columns, holder }) {
     }
     return {
       across: dates.includes(across.value) ? `${across.value}:${period.value}` : across.value, up: up.value || null, colour: colour.value || null, summary: (up.value && own.summary && how.value) || null,
-      kind: own.kind || null, where: where(), options: { bars: number(bars), height: height.value, shows: shows.value, order: order.value, groups: number(groups) }, loose: true,
+      kind: own.kind || null, where: where(), options: { smoothing: Number(smoothing.value), bars: number(bars), height: height.value, shows: shows.value, order: order.value, groups: number(groups) }, loose: true,
     };
   };
   const swap = button("Swap the two", () => {
@@ -66,13 +66,13 @@ export function makerForm({ app, name, columns, holder }) {
   }, "text", { title: "What is across changes places with the other column" });
   const fields = {
     across: field("Across", across), period: field("By", period), up: field("Up", up), summary: field("Summary", how), colour: field("Colour", colour), kind: field("Kind of chart", kind),
-    bars: field("Number of bars", bars), height: field("Height", height), shows: field("Lines show", shows), order: field("Order", order), groups: field("Most groups", groups), method: field("Look for", method),
+    smoothing: field("Smoothing", smoothing), bars: field("Number of bars", bars), height: field("Height", height), shows: field("Lines show", shows), order: field("Order", order), groups: field("Most groups", groups), method: field("Look for", method),
   };
   /** Only the fields that change this chart. */
   const fit = (now) => {
     const map = isMap(), labels = PAIRS.includes(now) || POINTS.includes(now);
     const seen = {
-      across: now !== "together", period: !map && dates.includes(across.value), up: !map, summary: !map && Boolean(up.value), colour: !map, bars: now === "histogram", height: now === "histogram" && Boolean(colour.value),
+      across: now !== "together", period: !map && dates.includes(across.value), up: !map, summary: !map && Boolean(up.value), colour: !map, smoothing: ["curve", "violin", "ridges"].includes(now), bars: now === "histogram", height: now === "histogram" && Boolean(colour.value),
       shows: now === "averages", order: ORDERED.includes(now), groups: ORDERED.includes(now), method: now === "together",
     };
     for (const [key, on] of Object.entries(seen)) fields[key].hidden = !on;
@@ -127,7 +127,7 @@ export function makerForm({ app, name, columns, holder }) {
       else if (key === "groups" || (key === "bars" && !isLabel)) across.value = labels[0] ?? across.value;
       else if (PAIRS.includes(key)) [across.value, up.value, colour.value] = isLabel ? [across.value, "", other(labels, across.value)] : [labels[0], "", other(labels, labels[0])];
       else if (POINTS.includes(key)) [across.value, up.value, colour.value] = [numbers[0], other(numbers, numbers[0]), ""];
-      else if (key === "histogram" || (!isLabel && key !== "averages")) [across.value, up.value, colour.value] = [numbers[0], "", ""];
+      else if (["histogram", "curve", "cumulative"].includes(key) || (!isLabel && key !== "averages")) [across.value, up.value, colour.value] = [numbers[0], "", ""];
       else if (key !== "together") [across.value, up.value, colour.value] = isLabel || dates.includes(across.value) ? [across.value, up.value || other(values, across.value), ""] : [labels[0], other(values, labels[0]), ""];
     }
     redraw();
@@ -187,7 +187,7 @@ export function makerForm({ app, name, columns, holder }) {
     Object.assign(own, { saved: one, kind: settings.kind, summary: Boolean(settings.summary) });
     if (settings.across) [across.value, period.value] = dates.includes(base) ? [base, span] : [settings.across, "fit"];
     [up.value, colour.value, how.value] = [settings.up ?? "", settings.colour ?? "", settings.summary ?? ""];
-    [bars.value, height.value, shows.value, method.value, order.value, groups.value] = [options.bars ?? "", options.height ?? "share", options.shows ?? "range", options.method ?? "spearman", options.order ?? "size", options.groups ?? ""];
+    [smoothing.value, bars.value, height.value, shows.value, method.value, order.value, groups.value] = [String(options.smoothing ?? 1), options.bars ?? "", options.height ?? "share", options.shows ?? "range", options.method ?? "spearman", options.order ?? "size", options.groups ?? ""];
     whereBox.querySelector("input").value = settings.where ?? "";
     if (isMap()) offer(settings.columns ?? null);
   };
@@ -216,6 +216,6 @@ export function makerForm({ app, name, columns, holder }) {
   begin();
   return h("div", { class: "form" }, board && h("p", null, piece ? "This changes a chart on the dashboard " : "This chart is for the dashboard ", h("b", null, board), "."),
     h("form", { onchange: redraw, onsubmit: (e) => { e.preventDefault(); redraw(); } }, fields.across, fields.period, fields.up, fields.summary, fields.colour, swap, fields.kind, fields.method, fields.shows,
-      fold("Options", ticks, fields.bars, fields.height, fields.order, fields.groups, whereBox)),
+      fold("Options", ticks, fields.smoothing, fields.bars, fields.height, fields.order, fields.groups, whereBox)),
     fold("Find a kind of chart", field("Name", search, "Names from Plotly, Seaborn and Altair work too."), found), place, h("div", { class: "actions" }, save), saved);
 }

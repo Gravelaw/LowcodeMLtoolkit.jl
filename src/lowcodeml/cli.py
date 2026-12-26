@@ -158,6 +158,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--where", metavar="FILTER", help='only these rows, such as "age > 18"')
     p.add_argument("--order", choices=("size", "name"), help="order of the groups (default: size)")
     p.add_argument("--groups", type=int, metavar="N", help="draw at most N groups (default and most: 30)")
+    p.add_argument(
+        "--smoothing", type=float, metavar="N", help="for curves: above 1 smoother, below 1 more detail"
+    )
     p.add_argument("--find", metavar="NAME", help="find a kind by its name in Plotly, Seaborn or Altair")
     p.add_argument("--save", metavar="NAME", help="save the settings of this chart under a name")
     p.add_argument("--open", metavar="NAME", help="draw a saved chart from the table as it is now")
@@ -1292,7 +1295,7 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
     if not args.table:
         raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
     names = ("across", "up", "colour", "summary", "kind", "where", "columns")
-    chosen = {"order": args.order, "groups": args.groups}
+    chosen = {"order": args.order, "groups": args.groups, "smoothing": args.smoothing}
     drawn = chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
     if args.save:
         saved = chartmaker.save_chart(store, args.save, args.table, drawn["settings"])

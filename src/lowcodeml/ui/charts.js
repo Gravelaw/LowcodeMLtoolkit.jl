@@ -126,8 +126,8 @@ export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot(title
   };
 });
 
-/** points: [{x, y, tone, tip}]. The chart can be given other points later, such as all rows of the part shown. */
-export function scatterPlot(title, points, labels, { diagonal, zero, logX } = {}) {
+/** points: [{x, y, tone, tip}]. The chart can be given other points later, such as all rows of the part shown. `trend` = [{x, y, low, high}] is a line through them, with a band if it has a range. */
+export function scatterPlot(title, points, labels, { diagonal, zero, logX, trend } = {}) {
   const spread = (key) => padded(zero && key === "y" ? [...points.map((p) => p.y), 0] : points.map((p) => p[key]));
   const both = diagonal ? padded(points.flatMap((p) => [p.x, p.y])) : null, xs = both ?? spread("x"), ys = both ?? spread("y");
   const least = { x: labels.dates ? 0 : smallest(points.map((p) => p.x)), y: smallest(points.map((p) => p.y)) };
@@ -139,11 +139,14 @@ export function scatterPlot(title, points, labels, { diagonal, zero, logX } = {}
     const straight = !x.log && !y.log;
     const targets = drawn.map((p) => ({ x: x(p.x), y: y(p.y), tip: p.tip ?? `${labels.x} ${labels.dates ? new Date(p.x).toISOString().slice(0, 16).replace("T", " ") : num(p.x)}\n${labels.y} ${num(p.y)}`, tone: p.tone ?? "--c1", row: 0 })).sort((a, b) => a.x - b.x || a.y - b.y);
     targets.forEach((one, i) => (one.col = i));
+    if (trend) targets.push(...trend.filter((p) => within(x(p.x), y(p.y))).map((p, col) => ({ x: x(p.x), y: y(p.y), row: 1, col, id: `line ${col}`, tone: "--c2", tip: `${labels.x}: ${num(p.x)}\n${labels.y} on the line: ${num(p.y)}${p.low == null ? "" : `\n95% range: ${num(p.low)} to ${num(p.high)}`}` })));
     return {
       height, box, axes: { x, y }, targets, tones: [["Points", points[0]?.tone ?? "--c1"]], can: { size: true, tall: true },
       marks: [parts, inside(box, diagonal && straight && line(both[0], both[0], both[1], both[1]), zero && !y.log && s("path", { class: "ref", d: `M${box[0]},${y(0)}H${box[2]}` }),
         // The grey of "all others" is close to some blues and purples for colour-blind readers, so those are rings.
-        drawn.map((p) => p.tone === "--c-rest" ? s("circle", { cx: x(p.x), cy: y(p.y), r: (few ? 4 : 2.7) * size, style: { fill: "none", stroke: ink(p.tone) }, "stroke-width": 1.2 }) : s("circle", { cx: x(p.x), cy: y(p.y), r: (few ? 5 : 3.5) * size, style: { ...color(p.tone ?? "--c1"), stroke: "var(--bg)" }, "stroke-width": few ? 2 : 0.7, "fill-opacity": few ? 1 : 0.75 }))), most],
+        drawn.map((p) => p.tone === "--c-rest" ? s("circle", { cx: x(p.x), cy: y(p.y), r: (few ? 4 : 2.7) * size, style: { fill: "none", stroke: ink(p.tone) }, "stroke-width": 1.2 }) : s("circle", { cx: x(p.x), cy: y(p.y), r: (few ? 5 : 3.5) * size, style: { ...color(p.tone ?? "--c1"), stroke: "var(--bg)" }, "stroke-width": few ? 2 : 0.7, "fill-opacity": few ? 1 : trend ? 0.45 : 0.75 })),
+        trend && [trend[0].low != null && s("path", { d: `${trend.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.high)}`).join("")}${trend.toReversed().map((p) => `L${x(p.x)},${y(p.low)}`).join("")}z`, style: color("--c2"), "fill-opacity": 0.22 }),
+          s("path", { d: trend.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join(""), fill: "none", style: { stroke: ink("--c2") }, "stroke-width": 2.5 * size, "stroke-linejoin": "round" })]), most],
     };
   }, logX ? { logX } : {});
 }
@@ -205,11 +208,11 @@ const together = (x, head, rows) => {
   });
   return { x, y: Math.min(...known.map((r) => r.y)), dots: known.map((r) => ({ y: r.y, tone: r.one.tone })), tip: [head, ...words].join("\n"), keys, row: 0 };
 };
-/** Several lines over the same axis. `labels.head(x)` names a place, such as "Round 3". `said` of a point is its value in words, or "" when the name says it. series: [{name, tone, points: [{x, y, said}], loose}], where `loose` leaves the points without a line. `at` = {x, text} marks one place. */
-export const lines = (title, series, labels, at) => plot(title, (view) => {
+/** Several lines over the same axis. `labels.head(x)` names a place, such as "Round 3". `said` of a point is its value in words, or "" when the name says it. series: [{name, tone, points: [{x, y, said}], loose}], where `loose` leaves the points without a line. `at` = {x, text} marks one place. Points with `low` and `high` get a band, a series with `fill` a pale area below it, and `marks` are values that stand as short strokes on the axis. `zero` starts the vertical axis at zero, `half` marks 50. */
+export const lines = (title, series, labels, at, { zero = false, half = false } = {}) => plot(title, (view) => {
   const shown = series.filter((one) => seen(view, one.tone)), all = (shown.length ? shown : series).flatMap((one) => one.points);
-  const xs = [smallest(all.map((p) => p.x)), -smallest(all.map((p) => -p.x))];
-  const { x, y, box, height, parts, most, within, t } = frame(view, xs, padded(all.map((p) => p.y)), 320, labels, { least: { x: xs[0], y: smallest(all.map((p) => p.y)) }, yOf: ([a, b]) => padded(all.filter((p) => p.x >= a && p.x <= b).map((p) => p.y)) });
+  const xs = [smallest(all.map((p) => p.x)), -smallest(all.map((p) => -p.x))], reachOf = (some) => (zero ? [0, -smallest(some.map((p) => -(p.high ?? p.y))) * 1.04 || 1] : padded(some.flatMap((p) => [p.low ?? p.y, p.high ?? p.y])));
+  const { x, y, box, height, parts, most, within, t } = frame(view, xs, reachOf(all), 320, labels, { least: { x: xs[0], y: smallest(all.map((p) => p.y)) }, yOf: ([a, b]) => reachOf(all.filter((p) => p.x >= a && p.x <= b)) });
   const known = shown.map((one) => new Map(one.points.map((p) => [p.x, p])));
   const dots = view.dots ?? all.length <= 60, size = view.size ?? 1, back = at && x(at.x) > (box[0] + box[2]) / 2;
   return {
@@ -219,7 +222,12 @@ export const lines = (title, series, labels, at) => plot(title, (view) => {
       return found.some((f) => f.y != null) && together(x(at), labels.head?.(at) ?? `${labels.x}: ${num(at)}`, found);
     }).filter(Boolean).map((one, col) => ({ ...one, col })),
     marks: [parts, at && at.x >= x.low && at.x <= x.high && [s("path", { class: "ref", d: `M${x(at.x)},${box[1]}V${box[3]}` }), s("text", { x: x(at.x) + (back ? -6 : 6), y: box[1] + 10 * t, "text-anchor": back ? "end" : "start" }, at.text)],
-      inside(box, shown.map((one) => [!one.loose && s("path", { d: one.points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join(""), fill: "none", style: { stroke: ink(one.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round" }),
+      half && inside(box, s("path", { class: "ref", d: `M${box[0]},${y(50)}H${box[2]}` })),
+      inside(box, shown.map((one) => [
+        one.fill && s("path", { d: `M${x(one.points[0].x)},${y(0)}${one.points.map((p) => `L${x(p.x)},${y(p.y)}`).join("")}V${y(0)}z`, style: color(one.tone), "fill-opacity": 0.12 }),
+        one.points[0]?.low != null && s("path", { d: `${one.points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.high)}`).join("")}${one.points.toReversed().map((p) => `L${x(p.x)},${y(p.low)}`).join("")}z`, style: color(one.tone), "fill-opacity": shown.length > 1 ? 0.08 : 0.14 }),
+        one.marks && s("path", { d: one.marks.map((v) => `M${x(v)},${box[3]}v${-6 * t}`).join(""), style: { stroke: ink(one.tone) }, "stroke-width": 1, "stroke-opacity": 0.5 }),
+        !one.loose && s("path", { d: one.points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join(""), fill: "none", style: { stroke: ink(one.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round", "stroke-dasharray": one.dash || null }),
         (one.loose || (dots && !series.some((other) => other.loose))) && one.points.map((p) => s("circle", { cx: x(p.x), cy: y(p.y), r: 3 * size, style: color(one.tone) }))])), most],
   };
 });
@@ -660,3 +668,81 @@ export const blankMap = (title, rows, total) => plot(title, (view) => {
 /** A share as a small bar for a table cell. */
 export const shareMark = (share, tone = "--c1") => s("svg", { class: "plot", viewBox: "0 0 60 12", style: { width: "60px" }, "aria-hidden": "true" },
   s("rect", { x: 0, y: 2, width: Math.max(share > 0 ? 1 : 0, 60 * Math.min(1, share)), height: 8, rx: 2, style: color(tone) }));
+
+const named = (g) => `${clip(g.name, 20)} (${num(g.rows)})`;
+/** Where the dots of a swarm lie: by value, each as near the middle as it can without touching another one. */
+function side(xs, wide) {
+  const placed = [];
+  return xs.map((at) => {
+    const near = placed.filter((p) => at - p.x < wide), tries = [0, ...near.flatMap((p) => { const up = Math.sqrt(wide ** 2 - (at - p.x) ** 2) + 1e-6; return [p.y + up, p.y - up]; })];
+    const free = tries.filter((y) => near.every((p) => (at - p.x) ** 2 + (y - p.y) ** 2 >= wide ** 2)).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
+    placed.push({ x: at, y: free });
+    return free;
+  });
+}
+/**
+ * One lane per group with its shape or its rows. groups: [{name, rows, q1, median, q3, min, max, shape: [[value, 0 to 1]],
+ * points: [value]}]. `form`: "violin" mirrors the shape, "ridges" lets it stand on a line and reach into the lane above,
+ * "strip" shakes the rows a little, "swarm" sets them side by side.
+ */
+export const lanes = (title, groups, label, { by = "", form = "violin" } = {}) => plot(title, (view) => {
+  const t = view.text ?? 1, wide = view.wide ?? 640, size = view.size ?? 1, ridges = form === "ridges", head = (by ? 20 : 4) * t + (ridges ? 26 * t : 0), alone = groups.length === 1 ? 2.5 : 1;
+  const list = ORDERS[view.order] ? groups.map((g) => ({ ...g, label: g.name, value: g.median })).sort(ORDERS[view.order]) : groups;
+  const left = Math.min(220, 16 + longest([by, ...groups.map(named)], 32) * LETTER) * t, right = wide - 16, targets = [];
+  const whole = padded(groups.flatMap((g) => [g.min, g.max]), 0.03), x = Object.assign(axis(...(view.x ?? whole), left, right), { whole, kind: "number", words: view.xLabel ?? label });
+  // A swarm takes the height that it needs. Without room for all of its lanes, all of them become strips.
+  const within = (g) => g.points.filter((v) => v >= x.low && v <= x.high).map(x), usual = (ridges ? 34 : 56) * t * alone, tallest = Math.max(480, view.tall ?? 0) * t;
+  const swarms = form === "swarm" ? list.map((g) => side(within(g), 5.4 * size)) : [], need = Math.max(usual, ...swarms.map((ups) => (2 * Math.max(3, ...ups.map(Math.abs)) + 8) / 0.84));
+  const crowded = need * list.length > tallest, lane = crowded ? usual : need;
+  const step = Math.max(lane, view.tall ? (view.tall - 42 * t - head) / list.length : 0), bottom = head + list.length * step, height = bottom + 42 * t, box = [left, head, right, bottom];
+  const drawn = list.map((g, i) => {
+    const middle = head + (i + 0.5) * step, room = step * 0.84, base = ridges ? head + (i + 1) * step - 4 * t : middle, high = ridges ? step * (list.length > 1 ? 1.6 : 0.9) : room / 2;
+    const at = (v) => Math.max(left, Math.min(right, x(v))), words = `${by ? `${by} = ` : ""}${g.name} (${num(g.rows)} rows)`;
+    // On a ridge an upright line follows the pointer. The other forms are read as a whole lane.
+    if (ridges && g.shape.length) targets.push(...g.shape.filter(([v]) => v >= x.low && v <= x.high).map(([v, k, share], col, all) => {
+      const from = col ? (x(all[col - 1][0]) + x(v)) / 2 : left, to = col < all.length - 1 ? (x(all[col + 1][0]) + x(v)) / 2 : right;
+      return { box: [from, base - step, to - from, step], at: [x(v), base - k * high], line: [base - k * high, base], row: i, col, id: `lane ${g.name} ${v}`, tone: "--c1", pick: g.pick, tip: `${words}\n${label} ${num(v)}\n${pct(share)} of its rows up to here\nmiddle value ${num(g.median)}` };
+    }));
+    else targets.push({ box: [0, middle - step / 2, wide, step], at: [at(g.median), middle], row: i, col: 0, id: `lane ${g.name}`, tone: "--c1", pick: g.pick, tip: `${words}\nmiddle value ${num(g.median)}\nmiddle half ${num(g.q1)} to ${num(g.q3)}\nfrom ${num(g.min)} to ${num(g.max)}` });
+    if (g.shape.length) {
+      const top = g.shape.map(([v, k], n) => `${n ? "L" : "M"}${x(v)},${base - k * high}`).join(""), path = `${top}${ridges ? `L${x(g.shape.at(-1)[0])},${base}H${x(g.shape[0][0])}` : g.shape.toReversed().map(([v, k]) => `L${x(v)},${base + k * high}`).join("")}z`;
+      const tall = (v) => { const k = Math.max(1, g.shape.findIndex(([a]) => a >= v)), [[a, p], [b, q]] = [g.shape[k - 1], g.shape[k]]; return (p + ((q - p) * (v - a)) / (b - a || 1)) * high; };
+      const stroke = (v, part, width) => s("path", { d: `M${x(v)},${base - tall(v) * part}V${ridges ? base : base + tall(v) * part}`, style: { stroke: "var(--ink)" }, "stroke-width": width * size });
+      return [ridges && s("path", { d: path, style: { fill: "var(--bg)" } }), s("path", { d: path, style: { ...color("--c1"), stroke: ink("--c1") }, "fill-opacity": 0.24, "stroke-width": 1.5 * size, "stroke-linejoin": "round" }), stroke(g.q1, 0.55, 1.2), stroke(g.q3, 0.55, 1.2), stroke(g.median, 1, 2.5)];
+    }
+    const values = g.points.filter((v) => v >= x.low && v <= x.high), places = values.map(x), swarm = form === "swarm" && !crowded;
+    const ups = swarm ? swarms[i] : values.map((_, k) => (((k * 0.618) % 1) - 0.5) * room * 0.7);
+    values.forEach((v, k) => targets.push({ x: places[k], y: middle + ups[k], near: true, row: i, col: k + 1, id: `row ${g.name} ${k}`, tone: "--c1", tip: `${label} ${num(v)}\n${by ? `${by} = ` : ""}${g.name}\none row` }));
+    return [places.map((p, k) => s("circle", { cx: p, cy: middle + ups[k], r: 2.6 * size, style: color("--c1"), "fill-opacity": swarm ? 0.85 : 0.55 })),
+      s("path", { d: `M${x(g.median)},${middle - room / 2.4}V${middle + room / 2.4}`, style: { stroke: "var(--ink)" }, "stroke-width": 2.5 * size })];
+  });
+  return {
+    height, box, targets, axes: { x }, tones: [["Lanes", "--c1"]], can: { order: groups.length > 1, size: true, tall: true },
+    marks: [ticks(x, 5).map((v) => [view.grid !== false && s("path", { class: "grid", d: `M${x(v)},${head}V${bottom}` }), s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, short(v))]),
+      by && s("text", { class: "name", x: 4, y: 12 * t }, clip(by, 26)), crowded && s("text", { class: "value", x: right, y: 12 * t, "text-anchor": "end" }, "Too many rows to sit side by side, so they overlap."),
+      list.map((g, i) => s("text", { x: left - 10, y: head + (i + (ridges ? 0.86 : 0.5)) * step + 4 * t, "text-anchor": "end" }, named(g))),
+      inside([left - 4, 0, right + 4, bottom], drawn), references(view, { x }, box), s("text", { class: "name", x: (left + right) / 2, y: height - 6, "text-anchor": "middle" }, x.words)],
+  };
+});
+
+/** Lines around the fullest places of two numbers. given: {rings: [{share, lines: [[[x, y]]]}], top, x_ends, y_ends}, the innermost ring first. */
+export const contourLines = (title, given, labels) => plot(title, (view) => {
+  const { x, y, box, height, parts, most, within, t } = frame(view, given.x_ends, given.y_ends, 400, labels), size = view.size ?? 1, targets = [];
+  const [tx, ty] = given.top, add = (px, py, tip) => within(px, py) && targets.push({ x: px, y: py, tip, tone: "--c1", row: 0 });
+  add(x(tx), y(ty), `the fullest place\n${labels.x} about ${num(tx)}\n${labels.y} about ${num(ty)}`);
+  const rings = given.rings.toReversed().map((ring) => {
+    const path = ring.lines.map((line) => `${line.map(([a, b], i) => `${i ? "L" : "M"}${x(a)},${y(b)}`).join("")}z`).join("");
+    return s("path", { d: path, "fill-rule": "evenodd", style: { ...color("--c1"), stroke: ink("--c1") }, "fill-opacity": 0.14, "stroke-width": 1.6 * size, "stroke-linejoin": "round" });
+  });
+  const names = given.rings.map((ring) => {
+    const [a, b] = ring.lines[0].reduce((best, p) => (p[1] > best[1] ? p : best)), px = x(a), py = y(b);
+    return within(px, py) && s("text", { class: "value halo", x: px, y: Math.max(py + 4 * t, box[1] + 10 * t), "text-anchor": "middle" }, pct(ring.share, 0));
+  });
+  // Every place inside the lines names the innermost one around it.
+  const crosses = (line, a, b) => line.filter(([x1, y1], i) => { const [x2, y2] = line[(i + 1) % line.length]; return y1 > b !== y2 > b && a < x1 + ((b - y1) * (x2 - x1)) / (y2 - y1); }).length;
+  for (let py = box[1] + 7, row = 1; py < box[3]; py += 14, row++) for (let px = box[0] + 7, col = 0; px < box[2]; px += 14, col++) {
+    const ring = given.rings.find((one) => one.lines.reduce((all, line) => all + crosses(line, x.back(px), y.back(py)), 0) % 2);
+    if (ring) targets.push({ x: px, y: py, row, col, id: `place ${row} ${col}`, tone: "--c1", tip: `${pct(ring.share, 0)} of the rows\nlie inside this line` });
+  }
+  return { height, box, axes: { x, y }, targets, tones: [["Lines", "--c1"]], can: { size: true, tall: true }, marks: [parts, inside(box, rings, within(x(tx), y(ty)) && s("path", { d: `M${x(tx) - 5},${y(ty)}h10M${x(tx)},${y(ty) - 5}v10`, style: { stroke: "var(--ink)" }, "stroke-width": 1.6 })), names, most] };
+});
