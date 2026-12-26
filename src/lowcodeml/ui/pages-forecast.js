@@ -1,5 +1,5 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
-import { aged, button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
+import { aged, button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTest, trained, worth } from "./pages-model.js";
 import { testRowsNext } from "./strip.js";
@@ -170,8 +170,9 @@ export function forecastDetail(app, run, metric) {
   }
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
-      !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), button("Export…", () => exportRun(app, run)),
-      h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Forecast"), h("a", { href: app.address("model", { run: run.id, reuse: 1 }) }, "Reuse settings"))),
+      !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }),
+      h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Forecast"),
+      more(button("Export…", () => exportRun(app, run)), h("a", { href: app.address("model", { run: run.id, reuse: 1 }) }, "Reuse settings")))),
     worth(run),
     rowsGone(run),
     notesOf(run),
