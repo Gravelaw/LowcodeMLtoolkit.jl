@@ -24,6 +24,7 @@ import polars as pl
 
 from . import connections, passwords
 from . import data as tables
+from . import store_files as files
 from .folds import kill_tree
 from .portable import PipelineError
 from .project import Progress, Store, silent, size_words
@@ -430,7 +431,7 @@ def copy_table(
         if left_out:
             many = "a column that looks" if len(left_out) == 1 else f"{len(left_out)} columns that look"
             notes = [*notes, f"Left out: {many} personal by name: {', '.join(left_out[:20])}."]
-        meta = tables.new_meta(f"{connection}: {full}", rows_sha256(to), to.stat().st_size, {}, notes)
+        meta = tables.new_meta(f"{connection}: {full}", files.rows_sha256(to), to.stat().st_size, {}, notes)
         meta["source"]["remote"] = {
             "connection": connection,
             "kind": server["kind"],
@@ -489,21 +490,6 @@ def update(
 def _free_name(name: str) -> str:
     kept = "".join(c if c.isascii() and (c.isalnum() or c in " _-") else "_" for c in name)[:64].lstrip(" _-")
     return kept or "table"
-
-
-def rows_sha256(path: Path) -> str:
-    """A checksum of names, types and values in order. Takes the place of `store_files.rows_sha256` until that is in main."""
-    import hashlib
-
-    found = hashlib.sha256()
-    lf = pl.scan_parquet(path, glob=False)
-    schema = lf.collect_schema()
-    found.update(json.dumps([[c, str(t)] for c, t in schema.items()], ensure_ascii=False).encode())
-    size = 122_880
-    for at in range(0, lf.select(pl.len()).collect().item(), size):
-        for column in lf.slice(at, size).collect().get_columns():
-            found.update(column.is_null().hash().to_numpy().tobytes() + column.hash().to_numpy().tobytes())
-    return found.hexdigest()
 
 
 # ---- how the other doors ask
