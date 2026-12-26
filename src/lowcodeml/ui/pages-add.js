@@ -1,8 +1,11 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
-import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, notice, num, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, notice, num, plural, problem, select, size, start, tell, toast, upload, url } from "./core.js";
+import { icon } from "./icons.js";
 
 const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
 const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
+const ICONS = { xlsx: "table", xls: "table", xlsm: "table", xlsb: "table", ods: "table", parquet: "stack", sqlite: "data", sqlite3: "data", db: "data", duckdb: "data", ddb: "data" };
+const iconOf = (kind) => ICONS[kind] ?? "sheet";
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 const columnsOf = (result) => result.columns.map((c) => c.toLowerCase()).sort().join("\n");
 
@@ -65,7 +68,7 @@ export function addData(app) {
     rows.hidden = !files.length;
     rows.replaceChildren(h("li", { "aria-hidden": "true" }, h("small", null, "File"), h("small", null, "Table name")), ...files.map((f) => {
       hint(f);
-      return h("li", null, h("span", null, f.label, h("small", null, f.done ? (f.old != null ? `Replaced, ${plural(f.done.rows, "row")} instead of ${num(f.old)}` : `Added, ${plural(f.done.rows, "row")}`) : size(f.bytes))),
+      return h("li", null, h("span", { class: "file" }, icon(iconOf(f.label.split(".").at(-1).toLowerCase()), 20), h("span", null, f.label), h("small", null, f.done ? (f.old != null ? `Replaced, ${plural(f.done.rows, "row")} instead of ${num(f.old)}` : `Added, ${plural(f.done.rows, "row")}`) : size(f.bytes))),
         f.done ? h("span", null, f.done.table) : h("div", null, f.name, f.hint), !f.done && button("Remove", () => remove(f), "text", { "aria-label": `Remove ${f.label}` }), f.said);
     }));
     label();
@@ -76,7 +79,9 @@ export function addData(app) {
     addFiles([...picker.files]);
     picker.value = ""; // the list below says what is chosen, and the same file can be chosen again
   } });
-  const folder = browser(app, {
+  const drop = h("div", { class: "drop" }, icon("upload", 36), h("b", null, "Drop files here"), button("Choose files…", () => picker.click()), picker, h("small", null, "CSV, TSV, Excel, Parquet, SQLite or DuckDB. Each file becomes a table."));
+  const last = before; // opening the dialog begins at the files of this computer and forgets it
+  const folder = places(app, drop, {
     find: (root, path) => files.find((f) => f.key === `${root}:${path}`),
     add: (root, entries) => {
       for (const [path, e] of entries) add(`${root}:${path}`, { root, file: path }, e.name, e.bytes);
@@ -84,8 +89,6 @@ export function addData(app) {
     },
     remove,
   });
-  const drop = h("div", { class: "drop form" }, h("p", null, "Drop one or more files here, or choose them. Each file becomes a table."), h("div", { class: "row" }, button("Choose files…", () => picker.click()), picker),
-    fold("Open from an approved folder (best for large files)", folder.node));
 
   // ---- importing
 
@@ -194,18 +197,20 @@ export function addData(app) {
   }
 
   const options = fold("File options", h("small", null, "These hold for every file you import here."), field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table."), field("SQL query (SQLite and DuckDB files only)", sql, "Needed when the file holds more than one table. For other files, import them first and then use Query with SQL."));
-  const what = h("fieldset", { class: "form" }, drop, note, rows, names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."), options);
+  const what = h("fieldset", { class: "form" }, folder.node, note, rows, names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."), options);
   let box = null;
   box = dialog("Add data", form("Import", importAll, what), [closer()]).box;
+  box.classList.add("large");
+  if (last && last.root in app.info.roots) folder.open(last.root, last.path);
   // Anywhere in the dialog, because a browser opens a file that is dropped beside the marked area.
   box.addEventListener("dragover", (e) => {
     e.preventDefault();
-    drop.classList.toggle("over", !running);
+    folder.node.classList.toggle("over", !running);
   });
-  box.addEventListener("dragleave", () => drop.classList.remove("over"));
+  box.addEventListener("dragleave", () => folder.node.classList.remove("over"));
   box.addEventListener("drop", (e) => {
     e.preventDefault();
-    drop.classList.remove("over");
+    folder.node.classList.remove("over");
     addFiles([...e.dataTransfer.files]);
   });
   box.addEventListener("close", () => {
@@ -216,35 +221,111 @@ export function addData(app) {
   draw();
 }
 
-/** The approved folders, with a tick for each file. `chosen` is the list of the dialog. */
-function browser(app, chosen) {
-  const node = h("div", { class: "form" });
-  let shown = null;
+/** Where files came from last, so that the next visit begins there: null for this computer, or { root, path }. */
+let before = null;
+
+/**
+ * Two ways to files, like in the file window of an operating system: the places at the left, what is in them at the right.
+ * `own` is the part for files of this computer. `chosen` is the list of the dialog.
+ */
+function places(app, own, chosen) {
+  const roots = Object.entries(app.info.roots), side = h("ul"), list = h("ul", { class: "entries" }), path = h("ol", { class: "crumbs" });
+  const search = input("", { type: "search", placeholder: "Search in this folder", "aria-label": "Search in this folder", oninput: () => entries() });
+  const foot = h("div", { class: "row" }), folder = h("div", { class: "folder-view", hidden: true }, h("nav", { "aria-label": "Path" }, path), search, list, foot);
+  let shown = null, asked = 0, all = false;
+
+  const place = (name, words, more, here, act) => h("li", null, button([icon(name, 20), h("span", null, words, more && h("small", null, more))], act, "", { "aria-current": here ? "true" : null }));
+  const sides = (root) => side.replaceChildren(place("upload", "Drop or choose", "Up to 4 GB each", root === null, () => show(null)), h("li", null, h("small", null, "Folders, for files of any size")),
+    ...roots.map(([name]) => place("folder", name, null, root === name, () => open(name, ""))),
+    h("li", null, h("small", null, "To see another folder here, start the app with ", h("code", null, "--root FOLDER"), ".")));
+  /** This computer (null), or the folder that was read last. */
+  function show(root) {
+    own.hidden = root !== null;
+    folder.hidden = root === null;
+    if (root === null) {
+      asked += 1; // a folder that is still being read must not take the place
+      before = null;
+    }
+    sides(root);
+  }
+
+  const inside = (name) => (shown.path ? `${shown.path}/${name}` : name);
+  const about = (e) => (e.files ? plural(e.files, "data file") : e.data ? "Data in its folders" : e.data === false ? "No data files" : "");
+  function folderRow(e) {
+    return h("li", null, button([icon("folder", 20), h("span", null, e.name), h("small", null, about(e)), icon("next", 16)], () => open(shown.root, inside(e.name)), "entry", { value: inside(e.name) }));
+  }
+  function fileRow(e) {
+    const at = inside(e.name), file = chosen.find(shown.root, at), kind = e.name.split(".").at(-1).toLowerCase();
+    const box = checkbox(Boolean(file), { value: at, disabled: Boolean(file?.done), onchange: () => (box.checked ? chosen.add(shown.root, [[at, e]]) : chosen.remove(chosen.find(shown.root, at))) });
+    return h("li", null, h("label", { class: "entry" }, box, icon(iconOf(kind), 20), h("span", null, e.name), h("small", null, file?.done ? "Added" : new Date(e.changed).toLocaleDateString([], { dateStyle: "medium" })), h("small", null, size(e.bytes))));
+  }
+  function entries() {
+    const wanted = search.value.trim().toLowerCase(), found = shown.entries.filter((e) => e.name.toLowerCase().includes(wanted));
+    const files = found.filter((e) => !e.folder), folders = found.filter((e) => e.folder);
+    // Folders that certainly hold nothing are put away, unless somebody looks for one by its name.
+    const bare = wanted || all ? [] : folders.filter((e) => e.data === false), rest = folders.filter((e) => !bare.includes(e));
+    const scrolled = list.scrollTop, focused = list.contains(document.activeElement) ? document.activeElement.value : null;
+    list.replaceChildren(...rest.map(folderRow), ...files.map(fileRow),
+      ...(rest.length + files.length ? [] : [h("li", { class: "nothing" }, wanted ? "Nothing here has this name." : "No data files here. The app reads CSV, TSV, Excel, Parquet, SQLite and DuckDB files.")]));
+    list.scrollTop = scrolled;
+    if (focused) [...list.querySelectorAll("button, input")].find((n) => n.value === focused)?.focus();
+    const open_ = files.map((e) => [inside(e.name), e]).filter(([at]) => !chosen.find(shown.root, at));
+    foot.replaceChildren(...[
+      files.length > 1 && open_.length > 0 && button(open_.length < files.length ? `Choose the other ${plural(open_.length, "file")}` : `Choose all ${num(open_.length)} files${wanted ? " found" : " here"}`, () => chosen.add(shown.root, open_), "text"),
+      bare.length > 0 && button(`Show ${plural(bare.length, "folder")} without data files`, () => {
+        all = true;
+        entries();
+        list.querySelector(".entry")?.focus();
+      }, "text"),
+      shown.total > shown.entries.length && h("small", null, `Only the first ${num(shown.entries.length)} of ${num(shown.total)} are shown.`),
+    ].filter(Boolean));
+  }
   function draw() {
     if (!shown) return;
-    const { root, path, entries } = shown, inside = (n) => (path ? `${path}/${n}` : n);
-    const here = entries.filter((e) => !e.folder).map((e) => [inside(e.name), e]);
-    const scrolled = node.querySelector("ul")?.scrollTop ?? 0, focused = node.contains(document.activeElement) ? document.activeElement.value : null;
-    node.replaceChildren(...[field("Folder", select(Object.keys(app.info.roots), root, (r) => open(r, ""))), h("small", null, `/${path}`),
-      h("ul", { class: "files" }, path && h("li", null, button("↑ Up", () => open(root, path.split("/").slice(0, -1).join("/")))),
-        entries.filter((e) => e.folder).map((e) => h("li", null, button(`▸ ${e.name}`, () => open(root, inside(e.name))))),
-        here.map(([at, e]) => {
-          const file = chosen.find(root, at);
-          return h("li", null, tick(`${e.name}, ${size(e.bytes)}`, checkbox(Boolean(file), { value: at, disabled: Boolean(file?.done), onchange: (event) => (event.target.checked ? chosen.add(root, [[at, e]]) : chosen.remove(chosen.find(root, at))) })));
-        }),
-        !entries.length && h("li", null, "No data files here.")),
-      here.length > 1 && button(`Choose all ${num(here.length)} files here`, () => chosen.add(root, here), "text")].filter(Boolean));
-    node.querySelector("ul").scrollTop = scrolled;
-    if (focused) [...node.querySelectorAll("input")].find((i) => i.value === focused)?.focus();
+    const steps = shown.path ? shown.path.split("/") : [];
+    path.replaceChildren(...[shown.root, ...steps].map((name, i) => h("li", null, i === steps.length ? h("b", { "aria-current": "location" }, name) : button(name, () => open(shown.root, steps.slice(0, i).join("/")), "text"))));
+    search.hidden = shown.entries.length < 12;
+    entries();
   }
-  async function open(root, path) {
+  async function open(root, at) {
+    const mine = (asked += 1), held = folder.contains(document.activeElement), from = shown;
+    const slow = setTimeout(() => folder.setAttribute("aria-busy", "true"), 300);
     try {
-      shown = { ...(await get(`files?root=${url(root)}&path=${url(path)}`)), root, path };
+      const read = await get(`files?root=${url(root)}&path=${url(at)}`);
+      if (mine !== asked) return;
+      shown = before = { ...read, root, path: at };
+      search.value = "";
+      all = false;
+      show(root);
       draw();
+      list.scrollTop = 0;
+      // The keyboard goes on in the new folder, or on the way back at the folder that it came from.
+      const rows = [...list.querySelectorAll(".entry")];
+      if (held) (rows.find((n) => from.root === root && n.value && `${from.path}/`.startsWith(`${n.value}/`)) ?? rows[0] ?? path.querySelector("button"))?.focus();
+      tell(`${at.split("/").at(-1) || root}: ${plural(shown.entries.filter((e) => e.folder).length, "folder")}, ${plural(shown.entries.filter((e) => !e.folder).length, "file")}.`);
     } catch (error) {
-      node.replaceChildren(problem(error));
+      if (mine !== asked) return;
+      shown = before = null;
+      show(root);
+      path.replaceChildren(h("li", null, h("b", null, root)));
+      search.hidden = true;
+      list.replaceChildren(h("li", { class: "nothing" }, problem(error)));
+      foot.replaceChildren(at ? button(`Open ${root}`, () => open(root, ""), "text") : "");
+    } finally {
+      clearTimeout(slow);
+      if (mine === asked) folder.removeAttribute("aria-busy");
     }
   }
-  open(Object.keys(app.info.roots)[0], "");
-  return { node, draw };
+  // Up and down move from line to line, as in every list of files.
+  list.addEventListener("keydown", (e) => {
+    const rows = [...list.querySelectorAll("button.entry, .entry input:enabled")], now = rows.indexOf(document.activeElement);
+    const next = { ArrowDown: now + 1, ArrowUp: now - 1, Home: 0, End: rows.length - 1 }[e.key];
+    if (next == null || now < 0) return;
+    e.preventDefault();
+    rows[Math.max(0, Math.min(rows.length - 1, next))].focus();
+  });
+
+  show(null);
+  own.hidden = false;
+  return { node: h("div", { class: "places" }, h("nav", { "aria-label": "Where the files are" }, side), h("div", { class: "place" }, own, folder)), draw: () => !folder.hidden && shown && entries(), open };
 }

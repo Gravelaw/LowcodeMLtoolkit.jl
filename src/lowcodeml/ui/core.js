@@ -262,6 +262,54 @@ function setFolded(title, on) {
   folds[place()] = on ? [...others, title].slice(-40) : others;
   localStorage.setItem("folds", JSON.stringify(folds));
 }
+/**
+ * The edge of a pane, which makes it wider or narrower: by dragging, with the arrow keys, and back to the usual width with
+ * a double click. The width is remembered in this browser and stands in --menu-width or --panel-width, which `theme.js` sets
+ * before the first paint. `pane` finds the pane, `most` says how wide it may get. `shut` and `fold` are for a pane that also
+ * folds when it is made very narrow.
+ */
+export function edge(label, key, { pane, least, usual, most, shut = () => false, fold }) {
+  const width = () => Math.round(pane().getBoundingClientRect().width);
+  const say = () => {
+    const now = shut() ? 0 : width();
+    for (const [name, value] of [["valuemin", fold ? 0 : least], ["valuemax", most()], ["valuenow", now], ["valuetext", now ? `${now} pixels` : "Folded"]]) node.setAttribute(`aria-${name}`, value);
+  };
+  const set = (wanted) => {
+    const folds = Boolean(fold) && wanted < least * 0.6;
+    if (folds !== shut()) fold?.();
+    if (!folds) {
+      const next = Math.round(Math.max(least, Math.min(most(), wanted)));
+      document.documentElement.style.setProperty(`--${key}-width`, `${next}px`);
+      localStorage.setItem(`${key}-width`, next);
+    }
+    say();
+  };
+  let from = null; // where the drag began, and how wide the pane was
+  const end = () => {
+    from = null;
+    delete document.documentElement.dataset.sizing;
+  };
+  const node = h("div", { class: `edge ${key}-edge`, role: "separator", tabindex: 0, "aria-orientation": "vertical", "aria-label": label, title: "Drag to change the width. Double-click for the usual width.",
+    onfocus: say,
+    onpointerdown: (e) => {
+      if (e.button) return;
+      e.preventDefault(); // no text gets selected on the way
+      node.setPointerCapture(e.pointerId);
+      from = { x: e.clientX, width: width() };
+      document.documentElement.dataset.sizing = "";
+    },
+    onpointermove: (e) => from && e.clientX !== from.x && set(from.width + e.clientX - from.x),
+    onpointerup: end, onpointercancel: end, onlostpointercapture: end,
+    ondblclick: () => set(usual),
+    onkeydown: (e) => {
+      const now = shut() ? 0 : width();
+      const wanted = { ArrowLeft: now <= least ? 0 : now - 16, ArrowRight: now ? now + 16 : least, Home: least, End: most() }[e.key];
+      if (wanted == null || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      set(wanted);
+    } });
+  return node;
+}
 const PANEL = "*panel"; // the whole left panel, next to the titles of the parts
 /**
  * The small button that folds a part and opens it again. The styles read its state and hide what belongs to it, so a
@@ -388,7 +436,8 @@ export function split(left, right) {
     say();
   } }, words);
   say();
-  return h("div", { class: "split" }, panel, line, h("div", { class: "says" }, right));
+  const size = edge("Width of the settings", "panel", { pane: () => panel, least: 260, usual: 300, most: () => Math.min(600, Math.round(panel.parentElement.clientWidth / 2)) });
+  return h("div", { class: "split" }, panel, line, size, h("div", { class: "says" }, right));
 }
 /** For a link that fills in the panel: it must not lead to a folded one. */
 export const openPanel = () => setFolded(PANEL, false);

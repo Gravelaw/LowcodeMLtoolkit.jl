@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { addData } from "./pages-add.js";
@@ -229,6 +229,8 @@ function foldMenu() {
   bar();
   if (held) document.getElementById("fold-menu").focus();
 }
+document.getElementById("top").after(edge("Width of the menu", "menu", { pane: () => document.getElementById("top"), least: 200, usual: 240, most: () => Math.min(480, Math.round(innerWidth * 0.4)),
+  shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 const short = (n) => (n < 1e5 ? num(n) : n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;

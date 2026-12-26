@@ -17,6 +17,8 @@ import threading
 import time
 import uuid
 import webbrowser
+from collections import deque
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +59,7 @@ from .project import (
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = data.TEXT_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
+NO_DATA = {"node_modules", "__pycache__", "site-packages", "venv", "$recycle.bin", "system volume information"}
 MAX_UPLOAD = 4 << 30
 CONTENT_POLICY = "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 STATUS = {
@@ -118,19 +121,63 @@ class Workspace:
         folder = self.resolve(root, relative)
         if not folder.is_dir():
             raise PipelineError("That folder does not exist.", "not_found")
-        entries = []
+        entries, until = [], time.monotonic() + 0.5
         for entry in sorted(os.scandir(folder), key=lambda e: e.name.lower()):
             if entry.name.startswith("."):
                 continue
             try:
-                if entry.is_dir() and not (Path(entry.path) / "project.toml").is_file():
-                    entries.append({"name": entry.name, "folder": True})
+                if entry.is_dir():
+                    inside = Path(entry.path).resolve().is_relative_to(self.roots[root])
+                    if inside and not (Path(entry.path) / "project.toml").is_file():
+                        entries.append({"name": entry.name, "folder": True, **_peek(entry, until)})
                 elif entry.is_file() and Path(entry.name).suffix.lower() in DATA_FILES:
-                    entries.append({"name": entry.name, "folder": False, "bytes": entry.stat().st_size})
-            except OSError:
+                    about = entry.stat()
+                    changed = datetime.fromtimestamp(about.st_mtime, UTC).isoformat(timespec="seconds")
+                    entries.append(
+                        {"name": entry.name, "folder": False, "bytes": about.st_size, "changed": changed}
+                    )
+            except (OSError, ValueError, OverflowError):
                 continue
         entries.sort(key=lambda e: not e["folder"])
-        return {"root": root, "path": relative, "entries": entries[:1000]}
+        return {"root": root, "path": relative, "entries": entries[:1000], "total": len(entries)}
+
+
+def _peek(folder: os.DirEntry, until: float) -> dict:
+    """How many data files lie in a folder, and whether it or a folder below it holds any. None: not known.
+
+    A guide for the person who chooses, so it stops after 200 folders or when the time is up. Links are not followed.
+    """
+    if folder.name.lower() in NO_DATA:
+        return {"files": 0, "data": False}
+    files, sure, waiting = None, True, deque([folder.path])
+    for _ in range(200):
+        if not waiting or time.monotonic() > until:
+            break
+        count, below, project = 0, [], False
+        try:
+            with os.scandir(waiting.popleft()) as found:
+                for entry in found:
+                    if time.monotonic() > until:
+                        return {"files": None, "data": True if count else None}
+                    project |= entry.name == "project.toml"
+                    if entry.name.startswith(".") or entry.name.lower() in NO_DATA:
+                        continue
+                    if entry.is_symlink() or getattr(entry, "is_junction", bool)():
+                        sure = False
+                    elif entry.is_dir():
+                        below.append(entry.path)
+                    elif Path(entry.name).suffix.lower() in DATA_FILES:
+                        count += 1
+        except OSError:
+            sure = False
+            continue
+        if project:  # the tables of a project are not files to import
+            continue
+        files = count if files is None else files
+        if count:
+            return {"files": files, "data": True}
+        waiting.extend(below)
+    return {"files": files, "data": None if waiting or not sure else False}
 
 
 def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner | None = None) -> FastAPI:
