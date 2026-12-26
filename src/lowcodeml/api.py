@@ -57,6 +57,7 @@ from .project import (
     slow_drive,
     write_json,
 )
+from .serve import STOP_SECONDS
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
@@ -630,4 +631,6 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
 
     app = create_app(workspace, token, port, runner=runner)
     with contextlib.suppress(KeyboardInterrupt):
-        Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).run()
+        # A page that connects just while the app stops keeps asking, and uvicorn would wait for it without end.
+        settings = {"log_level": "warning", "timeout_graceful_shutdown": STOP_SECONDS}
+        Server(uvicorn.Config(app, host="127.0.0.1", port=port, **settings)).run()

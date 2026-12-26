@@ -3,7 +3,9 @@
 import datetime as dt
 import json
 import os
+import re
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -419,3 +421,27 @@ def test_the_dockerfile_installs_what_the_model_needs(model, tmp_path, capsys):
     place = ["--project", str(model.store.path)]
     assert main(["model", "dockerfile", *place, "--model", "m@1"]) == 0
     assert "[gpu]" not in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows ends a program without asking it")
+def test_the_workbench_stops_although_a_page_still_asks(tmp_path):
+    """A browser that connected in the moment of the stop kept the app running for as long as the page was open."""
+    lc.create(tmp_path / "p" / "lab")
+    order = [sys.executable, "-m", "lowcodeml.cli", "ui", str(tmp_path / "p"), "--port", "0", "--no-browser"]
+    app = subprocess.Popen(order, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        port, token = re.search(r":(\d+)/#token=(\S+)", app.stdout.readline()).groups()
+        head = f"POST /api/projects/lab/uploads?name=t.csv HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+        head += f"Authorization: Bearer {token}\r\nContent-Length: 100\r\n\r\na,b\n"
+        with socket.create_connection(("127.0.0.1", int(port))) as page:
+            page.sendall(head.encode())
+            unfinished = tmp_path / "p" / "lab" / ".tmp"
+            deadline = time.monotonic() + 20
+            while not list(unfinished.glob("upload-*")) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert list(unfinished.glob("upload-*"))
+            app.terminate()
+            app.wait(20)
+    finally:
+        app.kill()
+        app.communicate()
