@@ -738,12 +738,10 @@ def learned(store: Store, run: dict, scorer: Any) -> dict | None:
         return None
     try:
         if run["task"] in core.PATTERN_TASKS:
-            rows = pl.read_parquet(
-                store.path / "runs" / run["id"] / "rows.parquet", columns=[ROW], glob=False
-            )
+            rows = store_files.read(store.path / "runs" / run["id"] / "rows", [ROW])
             frame = scorer.frame(raw_inputs(store, run, scorer.spec["inputs"], rows[ROW]).lazy())
         else:
-            frame = pl.read_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
+            frame = store_files.read(tables.split_file(store, run["split"], "dev"))
     except (PipelineError, OSError):
         return None
     return each_row.learned_from(frame, scorer.spec)
