@@ -1,5 +1,5 @@
 // Scores: what each one means, choosing one to train by, and the user's own: costs, a formula or Python.
-import { ApiError, button, checkbox, closer, copyText, dialog, field, fold, form, h, input, notice, num, pct, picks, problem, select, table, tick, toast } from "./core.js";
+import { ApiError, button, checkbox, closer, copyText, dialog, field, fold, form, h, input, notice, num, pct, picks, plural, problem, select, table, tick, toast } from "./core.js";
 import { chart, legendOf, lines } from "./charts.js";
 
 const refuse = (text) => { throw new ApiError({ title: text }); };

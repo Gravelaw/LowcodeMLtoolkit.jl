@@ -590,3 +590,27 @@ def test_a_network_is_exported_for_other_programs(builder, page, tmp_path):  # n
         window.get_by_role("button", name="Export", exact=True).click()
         expect(window.get_by_text(f"run-0001-{way}")).to_be_visible()
         assert (builder.store.path / "exports" / f"run-0001-{way}" / name).is_file()
+
+
+def test_the_run_shows_what_its_range_held(page, workbench, tmp_path):  # noqa: F811
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rows = [{"a": i % 50, "b": i % 7, "y": 3 * (i % 50) + (i * 37) % 11} for i in range(240)]
+    pl.DataFrame(rows).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "projects" / "demo", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=3)
+    graph = p.network("simple")
+    graph["nodes"][-1]["settings"]["loss"] = "range"
+    p.save_network("wide", graph)
+    p.train("custom_network", params={"network": "wide", "max_epochs": 3})
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="0001", exact=True).click()
+    expect(page.get_by_role("heading", name="Does the range hold what it should?")).to_be_visible()
+    expect(
+        page.get_by_text(re.compile("The range should hold 80% of the real values, and held"))
+    ).to_be_visible()
+    assert not problems
