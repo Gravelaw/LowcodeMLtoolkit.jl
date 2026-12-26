@@ -9,15 +9,16 @@ import polars as pl
 import pytest
 from test_store_files import every_kind
 
-from lowcodeml import storage
+from lowcodeml import project, storage
 from lowcodeml import store_files as files
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import Store, held
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
     """A project with two tables, a typed copy and a split, as Parquet files."""
+    monkeypatch.setattr(project, "STORAGE", "parquet")
     store = Store.create(tmp_path / "project")
     for place, rows in {
         "data/aa/source": every_kind(),
@@ -92,7 +93,7 @@ def test_it_waits_for_a_pipeline(store):
 def test_a_stop_at_any_moment_leaves_every_table_readable(store):
     before = content(store)
     code = f"""
-from lowcodeml import storage
+from lowcodeml import project, storage
 from lowcodeml.project import Store
 print("on", flush=True)
 storage.convert(Store({str(store.path)!r}))

@@ -13,7 +13,7 @@ from test_jobs import wait
 from test_leakage import split_folder
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, folds, jobs, training, tuning
+from lowcodeml import PipelineError, folds, jobs, store_files, training, tuning
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 
@@ -85,7 +85,7 @@ def test_the_best_kinds_are_tried_together_at_the_end(split):
 
 
 def test_a_search_works_without_the_test_rows(split):
-    (split_folder(split) / "test.parquet").unlink()
+    store_files.find(split_folder(split) / "test").unlink()
     run = split.tune(trials=6, models=["logistic", "lightgbm"], stack=True)
     assert run["tuning"]["said"]
 

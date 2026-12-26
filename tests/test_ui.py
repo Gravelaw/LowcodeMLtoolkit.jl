@@ -38,7 +38,7 @@ from test_weights import drawn, population
 from test_whole_rows import islands
 
 import lowcodeml as lc
-from lowcodeml import dashboards
+from lowcodeml import dashboards, store_files
 
 expect.set_options(timeout=PATIENCE * 1000)
 
@@ -4281,9 +4281,9 @@ def test_a_row_is_tried_by_hand(page, workbench, tmp_path):
     expect(answer.locator(".lead")).to_contain_text("was ")
     expect(answer.get_by_text("above all values the model has learned from")).to_be_visible()
     expect(answer.get_by_text("not what would happen if you changed it")).to_be_visible()
-    known, locked = (p.store.path.glob(f"splits/*/{n}.parquet") for n in ("dev", "test"))
+    known, locked = (p.store.path.glob(f"splits/*/{n}.*") for n in ("dev", "test"))
     key = run["spec"]["id"]
-    mine, closed = (str(pl.read_parquet(next(f))[key][0]) for f in (known, locked))
+    mine, closed = (str(store_files.read(next(f))[key][0]) for f in (known, locked))
     page.get_by_label("Start from").select_option("own")
     page.get_by_role("textbox", name=key).last.fill(closed)
     page.get_by_role("button", name="Start from this row").click()

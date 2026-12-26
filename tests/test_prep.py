@@ -14,6 +14,7 @@ from test_multiclass import medals, start
 
 import lowcodeml as lc
 from lowcodeml import portable as core
+from lowcodeml import store_files
 from lowcodeml.answers import _Part
 from lowcodeml.cli import main
 from lowcodeml.scoring import Scorer
@@ -231,7 +232,7 @@ def test_rows_of_one_group_do_not_tell_on_each_other():
 def test_validation_rows_change_nothing_that_is_learned(store, model):
     spec = store.train(model, prep=EVERYTHING)["spec"]
     split = store.store.manifest()["active_split"]["id"]
-    df = pl.read_parquet(store.store.path / "splits" / split / "dev.parquet")
+    df = store_files.read(store.store.path / "splits" / split / "dev")
     train, valid = core.fold_masks(df[core.FOLD].to_numpy(), spec["split"])[0]
     outside = pl.Series(valid)
     ruined = df.with_columns(

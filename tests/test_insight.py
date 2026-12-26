@@ -9,7 +9,7 @@ import pytest
 from test_multiclass import NAMES, SMALL, medals, start
 
 import lowcodeml as lc
-from lowcodeml import PipelineError
+from lowcodeml import PipelineError, store_files
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.insight import _contributions
@@ -110,8 +110,8 @@ def test_a_log_target_adds_up_in_logs_and_answers_in_units(tmp_path):
 def test_locked_test_rows_are_not_explained(split):
     run = split.train("logistic")
     folder = split.store.path / "splits" / run["split"]
-    locked = pl.read_parquet(folder / "test.parquet")
-    (folder / "test.parquet").unlink()
+    locked = store_files.read(folder / "test")
+    store_files.find(folder / "test").unlink()
     with pytest.raises(PipelineError, match="Locked test rows"):
         split.explain_row(run, id=locked["id"][0])
     with pytest.raises(PipelineError, match="Locked test rows"):
@@ -255,10 +255,10 @@ def test_errors_and_questions_with_three_classes(games):
 
 def test_a_class_without_training_rows_is_named(games):
     run = games.train("logistic")
-    path = games.store.path / "splits" / run["split"] / "dev.parquet"
-    fitted = core.fit_pipeline(pl.read_parquet(path).filter(pl.col("medal") != "gold"), run["spec"])
+    path = games.store.path / "splits" / run["split"] / "dev"
+    fitted = core.fit_pipeline(store_files.read(path).filter(pl.col("medal") != "gold"), run["spec"])
     write_json(games.store.path / "runs" / run["id"] / "model.json", fitted)
-    number = pl.read_parquet(path)["__row"][0] + 1
+    number = store_files.read(path)["__row"][0] + 1
     parts = [games.explain_row(run, row=number, outcome=c)["prediction"] for c in ("bronze", "silver")]
     assert sum(parts) == pytest.approx(1)
     with pytest.raises(PipelineError, match="No training row was 'gold'"):
@@ -310,7 +310,7 @@ def test_shap_values_as_a_table(split, tmp_path):
 
 def test_many_rows_never_open_the_test_rows(split):
     run = split.train("logistic")
-    (split.store.path / "splits" / run["split"] / "test.parquet").unlink()
+    store_files.find(split.store.path / "splits" / run["split"] / "test").unlink()
     split.explain_rows(run)
     split.importance(run)
     split.shap_values(run, rows=None)

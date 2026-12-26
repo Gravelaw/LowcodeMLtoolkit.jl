@@ -11,7 +11,7 @@ import polars as pl
 from . import store_files as files
 from .jobs import busy_elsewhere
 from .portable import PipelineError
-from .project import Progress, Store, held, silent
+from .project import FORMATS, Progress, Store, held, silent
 
 NAMES = {"duckdb": "DuckDB files", "parquet": "Parquet files"}
 FOLDERS = ("data", "splits", "locked")  # a finished run never changes, so its few rows stay as they are
@@ -39,10 +39,8 @@ def set_storage(store: Store, form: str) -> dict:
 
     def change(manifest: dict) -> None:
         manifest["storage"] = form
-        if form == "duckdb":
-            manifest["format_version"] = (
-                2  # an older version of the app must not open a project it cannot read
-            )
+        # An older version of the app must not open a project that it cannot read. The way back leaves some files.
+        manifest["format_version"] = max(manifest["format_version"], FORMATS[form])
 
     if form != before:
         store.update(change)

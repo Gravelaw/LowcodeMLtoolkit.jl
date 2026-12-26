@@ -39,8 +39,8 @@ import tomli_w
 
 from .portable import PipelineError
 
-FORMAT_VERSION = 1
-READS = (1, 2)  # 2 has DuckDB files, which older versions of the app cannot read
+FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1 only
+STORAGE = "parquet"  # how a new project keeps its tables, see store_files.py
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
 ROLES = ("target", "event", "id", "feature", "ignore", "group", "time", "weight")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
@@ -309,9 +309,9 @@ class Store:
         if not (self.path / "project.toml").is_file():
             raise PipelineError(f"No project found in {self.path}.", "not_found")
         version = self.manifest().get("format_version")
-        if version not in READS:
+        if version not in FORMATS.values():
             raise PipelineError(
-                f"This project uses format {version}; this version of Ithax-ML reads formats up to {max(READS)}."
+                f"This project uses format {version}; this version of Ithax-ML reads formats up to {max(FORMATS.values())}."
             )
 
     @classmethod
@@ -325,10 +325,11 @@ class Store:
         for folder in ("data", "splits", "runs", "models", "jobs", "exports", ".tmp"):
             (path / folder).mkdir(parents=True, exist_ok=True)
         manifest = {
-            "format_version": FORMAT_VERSION,
+            "format_version": FORMATS[STORAGE],
             "revision": 1,
             "name": name,
             "task": task,
+            "storage": STORAGE,
             "created": now(),
             "tables": {},
         }

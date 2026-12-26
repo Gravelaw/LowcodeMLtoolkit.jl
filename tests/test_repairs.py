@@ -30,6 +30,7 @@ from lowcodeml import (
     ranks,
     report,
     sql,
+    store_files,
     training,
 )
 from lowcodeml import portable as core
@@ -94,8 +95,8 @@ def test_the_guess_is_worked_out_for_scores_from_before(turned):
     path.write_text(json.dumps([{k: v for k, v in e.items() if k != "simple"} for e in seen]))
     split = training.get_split(turned.store)
     guess = training.simple_on_test(turned.store, run, split)
-    dev = pl.read_parquet(data.split_file(turned.store, split["id"], "dev"))["y"]
-    test = pl.read_parquet(data.split_file(turned.store, split["id"], "test"))["y"]
+    dev = store_files.read(data.split_file(turned.store, split["id"], "dev"))["y"]
+    test = store_files.read(data.split_file(turned.store, split["id"], "test"))["y"]
     assert guess["rmse"] == pytest.approx(float(((test - dev.mean()) ** 2).mean() ** 0.5))
     assert "better than the average on the test rows" in failed_gates(turned)
 
@@ -721,7 +722,7 @@ def locked(tmp_path):
     p.save_query("SELECT * FROM rows WHERE number >= 0", "joined")
     p.split("rows")
     split = p.store.manifest()["active_split"]["id"]
-    test = pl.read_parquet(p.store.path / "splits" / split / "test.parquet")["number"]
+    test = store_files.read(p.store.path / "splits" / split / "test")["number"]
     return p, set(test.to_list())
 
 

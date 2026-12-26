@@ -16,6 +16,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import store_files
 from .portable import ROW
 from .project import Store, digest, replace, write_atomic
 
@@ -61,7 +62,7 @@ def _remove_others(store: Store, table: str, rows: Path) -> None:
 
 def _rows(store: Store, table: str) -> tuple[Path, pl.LazyFrame, int]:
     path, hidden, scope = tables.scoped_file(store, table)
-    return path, pl.scan_parquet(path, glob=False).drop(set(hidden) - {ROW}), scope["total"]
+    return path, store_files.scan(path).drop(set(hidden) - {ROW}), scope["total"]
 
 
 def _at(lf: pl.LazyFrame, places: np.ndarray) -> pl.LazyFrame:

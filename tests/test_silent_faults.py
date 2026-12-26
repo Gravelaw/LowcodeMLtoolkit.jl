@@ -18,7 +18,7 @@ import pytest
 from conftest import PATIENCE, until
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, combine, data, forecasting, registry, stream, survival
+from lowcodeml import PipelineError, combine, data, forecasting, registry, store_files, stream, survival
 from lowcodeml import portable as core
 from lowcodeml import portable_forecast as pf
 from lowcodeml.scoring import Scorer
@@ -242,7 +242,7 @@ def test_blanks_after_the_last_value_are_not_the_test(tmp_path):
     p.roles("t", day="time", n="target")
     split = p.split("t", horizon=5, gaps="zero")
     assert split["rows"]["test"] == 5 and split["excluded"] == 10
-    test = pl.read_parquet(data.split_file(p.store, split["id"], "test"))
+    test = store_files.read(data.split_file(p.store, split["id"], "test"))
     assert test["n"].null_count() == 0
 
 

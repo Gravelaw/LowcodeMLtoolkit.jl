@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 import lowcodeml as lc
 from lowcodeml import portable_forecast as pf
+from lowcodeml import store_files
 from lowcodeml.actions import set_task
 from lowcodeml.cli import main
 from lowcodeml.forecasting import _panel, forecast_view
@@ -140,7 +141,7 @@ def test_a_forecast_never_depends_on_later_values(sales, model):
 
 def test_training_never_opens_the_test_rows(sales):
     folder = sales.store.path / "splits" / sales.store.manifest()["active_split"]["id"]
-    (folder / "test.parquet").unlink()
+    store_files.find(folder / "test").unlink()
     run = sales.train("ridge")
     sales.backtest(run)
     sales.time_pattern("sales", "sales", "month")

@@ -11,7 +11,7 @@ import pytest
 import lowcodeml as lc
 from lowcodeml import portable as core
 from lowcodeml import registry as reg
-from lowcodeml import training
+from lowcodeml import store_files, training
 from lowcodeml.portable import PipelineError
 from lowcodeml.scoring import Scorer
 
@@ -63,7 +63,7 @@ def test_trees_stop_before_they_learn_the_rows_by_heart(cases, model):
 @pytest.mark.parametrize("model", BOOSTED)
 def test_the_number_of_trees_never_depends_on_the_rows_that_give_the_score(cases, model):
     split = training.get_split(cases.store)
-    df = pl.read_parquet(cases.store.path / "splits" / split["id"] / "dev.parquet")
+    df = store_files.read(cases.store.path / "splits" / split["id"] / "dev")
     spec = cases.train(model)["spec"]
     learn = (df[core.FOLD] != 0).to_numpy()
     turned = df.with_columns(

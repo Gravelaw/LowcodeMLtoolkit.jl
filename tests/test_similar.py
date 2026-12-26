@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import similar
+from lowcodeml import similar, store_files
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -105,7 +105,7 @@ def test_a_value_only_in_locked_rows_never_shows(tmp_path):
     p.types("t", city="text")
     p.roles("t", y="target")
     split = p.split("t")
-    open_rows = pl.read_parquet(p.store.path / "splits" / split["id"] / "dev.parquet")["city"]
+    open_rows = store_files.read(p.store.path / "splits" / split["id"] / "dev")["city"]
     seen = set(odd) & set(open_rows)
     assert set(pairs(p.similar_spellings("t", "city"))) == seen and len(seen) < len(odd)
 

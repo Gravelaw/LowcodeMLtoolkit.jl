@@ -11,7 +11,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import mcp_server, report, report_page
+from lowcodeml import mcp_server, report, report_page, store_files
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
@@ -318,7 +318,8 @@ async def test_locked_test_rows_cannot_be_reached_by_a_detour(home, split):
     async with client:
         call = Assistant(client, asked)
         take = {"project": "demo", "table": "again", "folder": root}
-        for inside in (f"demo/splits/{active}/test.parquet", "demo/data"):
+        locked = store_files.find(split.store.path / "splits" / active / "test").name
+        for inside in (f"demo/splits/{active}/{locked}", "demo/data"):
             await call.refused("import_file", **take, file=inside)
         assert asked == []
         assert "said no" in await call.refused("import_file", **take, file="people.csv")
