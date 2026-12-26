@@ -241,8 +241,12 @@ def keep_result(
         return result, meta
 
     options, names = dict(options or {}), {}
-    kind = next((k for k in ("combine", "reshape") if k in options), None)
+    kind, unsure = next((k for k in ("combine", "reshape") if k in options), None), []
     if kind and made:
+        if name in store.manifest()["tables"]:
+            meta = tables.table_meta(store, name)
+            if was := meta["options"].get(kind):
+                unsure = renames.unsure(store, was, meta["source"].get("made") or {})
         stored, names = renames.pass_on(store, name, kind, made, options)
         if stored:
             chosen = ", ".join(f"{quoted(c)} AS {quoted(stored[c])}" for c in made)
@@ -261,10 +265,18 @@ def keep_result(
     result = tables.add_table(
         store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
     )
+    if kind and "named" in options[kind]:
+        tables.keep_named(store, name, kind, options[kind]["named"])
     if names:
         tables.set_steps(store, name, [*store.table_entry(name)["steps"], {"op": "rename", "names": names}])
         said = ", ".join(f"{a} is now {b}" for a, b in names.items())
         result["notes"] = [*result.get("notes", []), f"New names from the tables behind it: {said}."]
+    if unsure:
+        result["notes"] = [
+            *result.get("notes", []),
+            f"{', '.join(unsure)}: this name belonged to another column before, and this table was saved when the app did "
+            "not note which one was meant. The column that has the name today was used. Check that it is the right one.",
+        ]
     return result
 
 

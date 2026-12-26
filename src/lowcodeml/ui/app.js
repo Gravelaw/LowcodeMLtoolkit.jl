@@ -253,7 +253,7 @@ async function show(moveFocus = true) {
     const shown = await draw(app);
     if (mine !== turn) return;
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
-    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about)), shown.actions && h("div", { class: "acts" }, shown.actions));
+    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about), app.id && app.view?.practice && h("small", { class: "tag" }, "Made-up data for practice")), shown.actions && h("div", { class: "acts" }, shown.actions));
     const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
@@ -325,6 +325,7 @@ document.getElementById("top").after(edge("Width of the menu", "menu", { pane: (
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
+  const typing = document.activeElement?.matches(".tables .table-search input") ? document.activeElement.selectionStart : null;
   const dark = document.documentElement.dataset.theme === "dark", { id, view } = app, shut = document.documentElement.dataset.menu === "folded";
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
@@ -359,6 +360,11 @@ function bar() {
   ].filter(Boolean));
   const list = top.querySelector(".tables ul");
   if (list) list.scrollTop = scrolled;
+  if (typing !== null) {
+    const search = top.querySelector(".tables .table-search input");
+    search?.focus();
+    search?.setSelectionRange(typing, typing);
+  }
   working(); // first, because its line takes room from the list
   showTable();
 }
@@ -481,7 +487,7 @@ function projectsPage() {
     title: "Projects",
     about: `Each project is a folder in ${app.info.workspace}. Nothing leaves this computer.`,
     actions: rows.length > 0 && begin,
-    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file."), begin)
+    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file. Without a file at hand, practice data shows how it works: made-up customers of a shop, some of whom leave, and their orders."), h("div", { class: "row" }, begin, button("Try it with practice data", async () => (location.hash = `#/${url((await post("practice", {})).project)}/data`))))
       : h("ul", { class: "cards" }, rows.map((p) => h("li", null,
         h("h2", null, icon("folder", 20), p.error ? p.id : h("a", { href: `#/${url(p.id)}/data` }, p.id)),
         h("p", { class: p.error ? "bad" : "" }, p.error ?? TASK_WORDS[p.task]),
