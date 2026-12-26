@@ -86,6 +86,8 @@ def test_many_columns_can_be_searched(page, workbench, tmp_path):  # noqa: F811
     page.goto(workbench)
     page.get_by_role("link", name="shop").first.click()
     page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    # The Data page has a box of the same name, which is still there for a moment.
+    expect(page.get_by_role("heading", name="Explore", level=1)).to_be_visible()
     page.get_by_label("Find column").fill("copy")
     expect(page.get_by_text("4 columns left")).to_be_visible(timeout=60_000)
 

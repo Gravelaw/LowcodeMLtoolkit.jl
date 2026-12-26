@@ -9,8 +9,12 @@ import { openClean } from "./pages-quality.js";
 const AT_FIRST = 5, COLUMNS = 40, FIRST = 20000, PICKED = 200000;
 /** The overview that is being made for a table, so that coming back to the page does not start another one. */
 const going = new Map();
-/** What was typed into Find column, which stays when the page is drawn again. */
-const typed = new Map();
+/** The box Find column of each table. The page may be drawn again while somebody types, so the box itself is kept. */
+const boxes = new Map();
+const findBox = (key) => {
+  if (!boxes.has(key)) boxes.set(key, input("", { type: "search", placeholder: "Find column", "aria-label": "Find column" }));
+  return boxes.get(key);
+};
 
 /** All questions, by what they are about: [key, words, whether it counts as a test, settings]. */
 export const STATIONS = [
@@ -75,7 +79,7 @@ function card(app, name, r, f, facts, redraw) {
   const steps = leads(app, name, f, r.target), sentence = f.sentence, [first] = steps;
   // A step to another page is a link, also where it takes something along. The rest are buttons.
   const lead = ([words, where, take], text = words) => (typeof where === "string" ? h("a", { href: where, ...(take && { onclick: (e) => { e.preventDefault(); take(); } }) }, text) : button(text, where, "text"));
-  const keep = () => app.keep({ title: f.columns.length ? f.columns.join(" and ") : "Rows", table: name, text: sentence, scope: `${r.scope.note[0].toUpperCase()}${r.scope.note.slice(1)}`, notes: [f.hint && `Strength ${f.hint}.`, f.sample && `From ${num(r.looked.used)} rows picked at random.`].filter(Boolean), overview: { id: f.id, understand: r.understand } });
+  const keep = () => app.keep({ title: f.columns.length ? f.columns.join(" and ") : "Rows", table: name, text: sentence, scope: `${r.scope.note[0].toUpperCase()}${r.scope.note.slice(1)}`, method: f.hint && `Strength ${f.hint}, from 0 to 1.`, notes: [f.sample && `From ${num(r.looked.used)} rows picked at random.`].filter(Boolean), overview: { id: f.id, understand: r.understand } });
   const aside = async () => {
     await app.act("set_aside", { table: name, finding: f.id, understand: r.understand });
     toast("Set aside. It comes back if the table changes and this does too.", false, { words: "Undo", act: async () => {
@@ -127,10 +131,12 @@ function findingsPart(app, name, r, redraw, show) {
     r.asleep && h("p", null, h("a", { href: app.address("model") }, "Set test rows aside"), `, then see what goes with ${r.target}.`), h("p", null, h("small", null, notes)));
 }
 
-/** The columns of the table. Before the overview is there, `r` is null: names and types stand, and the rest follows. */
-function columnsPart(app, name, r, find, order = {}) {
+/** The columns of the table. Until `update` gets an overview, names and types stand, and the rest follows in place: the
+ * box stays where it is, so nobody loses a letter while typing. */
+function columnsPart(app, name, find) {
+  const order = {}, from = h("p", { hidden: true });
+  let r = null, all = [], link = new Map();
   const { types, roles, derived } = app.view.tables[name], holder = h("div", { class: "wide quality" }), said = h("small", { role: "status" }), narrow = innerWidth < 640;
-  const all = r?.columns ?? [...Object.keys(types), ...derived].map((c) => ({ name: c })), link = new Map((r?.with ?? []).map((k) => [k.columns.find((c) => c !== r.understand) ?? r.understand, k]));
   const known = (render) => (f) => (r ? render(f) : h("i", null, "…")), goes = (f) => (link.has(f.name) ? `${link.get(f.name).word}, ${Math.abs(link.get(f.name).strength).toFixed(2)}` : "–");
   const draw = () => {
     const wanted = find.value.trim().toLowerCase(), left = all.filter((f) => f.name.toLowerCase().includes(wanted));
@@ -144,12 +150,18 @@ function columnsPart(app, name, r, find, order = {}) {
       !narrow && r?.understand && { key: "link", label: `Goes with ${r.understand}`, sort: (f) => link.get(f.name)?.low ?? null, render: goes },
     ], left.slice(0, COLUMNS), { label: `Columns of ${name}`, order }), left.length > COLUMNS ? h("p", null, h("small", null, `The first ${COLUMNS} of ${num(left.length)}. Use Find column for the others.`)) : "");
   };
-  find.oninput = () => {
-    typed.set(find.dataset.of, find.value);
+  const update = (now) => {
+    r = now;
+    all = r?.columns ?? [...Object.keys(types), ...derived].map((c) => ({ name: c }));
+    link = new Map((r?.with ?? []).map((k) => [k.columns.find((c) => c !== r.understand) ?? r.understand, k]));
+    from.hidden = !r?.first;
+    if (r?.first) from.replaceChildren(h("small", null, `From ${num(r.first)} of ${num(r.scope.total)} rows. The exact numbers follow.`));
     draw();
   };
-  draw();
-  return section("Columns", null, all.length >= 12 && h("div", { class: "row" }, find, said), r?.first && h("p", null, h("small", null, `From ${num(r.first)} of ${num(r.scope.total)} rows. The exact numbers follow.`)), holder);
+  find.oninput = draw;
+  update(null);
+  const node = section("Columns", null, all.length >= 12 && h("div", { class: "row" }, find, said), from, holder);
+  return { node, update };
 }
 
 function linksPart(app, name, r) {
@@ -168,21 +180,27 @@ function linksPart(app, name, r) {
 
 /** The page: the questions at the left, what the table holds at the right. */
 export function overviewPart(app, name, dates) {
-  const key = JSON.stringify([app.id, name]), find = input(typed.get(key) ?? "", { type: "search", placeholder: "Find column", "aria-label": "Find column" }), wanted = app.query.understand || null, holder = h("div", { class: "says" }), { node: stage, say } = progress(), id = JSON.stringify([key, wanted]);
+  const key = JSON.stringify([app.id, name]), find = findBox(key), wanted = app.query.understand || null, holder = h("div", { class: "says" }), { node: stage, say } = progress(), id = JSON.stringify([key, wanted]);
   const { types, roles, derived, rows } = app.view.tables[name], target = Object.keys(roles).find((c) => roles[c] === "target");
   const waits = target && app.view.task !== "analysis" && app.view.split?.table !== name;
   const all = [...Object.keys(types), ...derived].filter((c) => !["id", "ignore"].includes(roles[c]) && !(waits && c === target));
   const asked = select([["", target && !waits ? `${target}, the target` : "Nothing in particular"], ...all.filter((c) => c !== target).map((c) => [c, c])], wanted ?? "", (c) => app.go("explore", { table: name, ...(c && { understand: c }) }));
   const params = { table: name, ...(wanted && { understand: wanted }) };
   const say_ = (r) => tell(r.findings.length ? `Overview ready, ${plural(r.findings.length, "finding")}.` : r.nothing);
-  const order = {};
-  find.dataset.of = key;
+  const columns = columnsPart(app, name, find);
+  /** Everything but the columns is drawn anew, around them. */
+  const around = (above, below = []) => {
+    for (const old of [...holder.children]) if (old !== columns.node) old.remove();
+    if (columns.node.parentElement !== holder) holder.append(columns.node);
+    columns.node.before(...above.filter(Boolean));
+    columns.node.after(...below.filter(Boolean));
+  };
   const show = (r, ...above) => {
-    const at = document.activeElement, card_ = at?.closest?.(".finding"), place = card_ ? [...card_.querySelectorAll("a, button")].indexOf(at) : -1, inFind = at === find;
-    holder.replaceChildren(...[...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show), columnsPart(app, name, r, find, order), linksPart(app, name, r)].filter(Boolean));
+    const at = document.activeElement, card_ = at?.closest?.(".finding"), place = card_ ? [...card_.querySelectorAll("a, button")].indexOf(at) : -1;
+    columns.update(r);
+    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show)], [linksPart(app, name, r)]);
     // The keyboard stays where it was when the exact numbers replace the first ones.
-    if (inFind) find.focus();
-    else if (card_) holder.querySelector(`[data-id="${card_.dataset.id}"]`)?.querySelectorAll("a, button")[place]?.focus();
+    if (card_) holder.querySelector(`[data-id="${card_.dataset.id}"]`)?.querySelectorAll("a, button")[place]?.focus();
   };
   async function load() {
     try {
@@ -193,8 +211,10 @@ export function overviewPart(app, name, dates) {
     }
   }
   async function make(again = false) {
-    if (!again) holder.replaceChildren(section("Worth a look", null, stage, h("p", null, `Looking at ${plural(rows, "row")} and ${plural(Object.keys(types).length + derived.length, "column")}. You can ask a question in the meantime.`)), columnsPart(app, name, null, find));
-    else holder.prepend(stage);
+    if (!again) {
+      columns.update(null);
+      around([section("Worth a look", null, stage, h("p", null, `Looking at ${plural(rows, "row")} and ${plural(Object.keys(types).length + derived.length, "column")}. You can ask a question in the meantime.`))]);
+    } else holder.prepend(stage);
     let work = going.get(id);
     if (!work) {
       work = { said: ["Waiting"], show: () => {} };
