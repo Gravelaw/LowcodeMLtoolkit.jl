@@ -24,7 +24,7 @@ FORMS = ("parquet", "duckdb")
 
 @pytest.fixture
 def store(tmp_path):
-    return Store.create(tmp_path / "project")
+    return Store.create(tmp_path / "work [1] it's" / "project")  # brackets are a pattern for some readers
 
 
 def stored(store: Store, form: str, rows: pl.DataFrame | pl.LazyFrame, name: str = "source") -> Path:

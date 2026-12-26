@@ -93,7 +93,7 @@ def read(path: Path, columns: list[str] | None = None) -> pl.DataFrame:
 def schema(path: Path) -> pl.Schema:
     """Names and types of the columns."""
     if not _is_duckdb(path):
-        return pl.Schema(pl.read_parquet_schema(path))
+        return pl.scan_parquet(path, glob=False).collect_schema()  # brackets in a name are no pattern
     return pl.Schema(_about(*_state(path))[0])
 
 
@@ -268,7 +268,7 @@ def _name_it(file: Path, place: Path, kind: str) -> Path:
 def _to_duckdb(file: Path, work: Path) -> Path | None:
     """The rows of a Parquet file as a DuckDB file. None when DuckDB cannot hold them just as they are, such as whole
     numbers of 128 bits."""
-    types, height = pl.Schema(pl.read_parquet_schema(file)), count(file)
+    types, height = schema(file), count(file)
     if not types:
         return None
     for threads in (min(4, os.cpu_count() or 1), 1):  # one thread needs the least memory
