@@ -216,7 +216,9 @@ def test_scores_come_both_ways(survey):
     assert run["summary"]["log_loss"]["mean"] == pytest.approx(np.average(loss, weights=weight), abs=0.01)
     assert about["effective"] == pytest.approx(weight.sum() ** 2 / (weight**2).sum(), abs=1)
     shares = run["curves"]["confusion_by_weight"]
-    assert sum(shares.values()) == pytest.approx(1) and shares["true_positive"] + shares["false_negative"] < 0.05
+    assert (
+        sum(shares.values()) == pytest.approx(1) and shares["true_positive"] + shares["false_negative"] < 0.05
+    )
     note = next(n for n in run["notes"] if "if every row counts the same" in n)
     assert "with the weights in 'w'" in note and "about as precise as" in note
 
