@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__, data, patterns, registry, report, scores, training, tuning
+from . import portable as core
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
@@ -527,6 +528,9 @@ def _settings(run: dict) -> dict:
     """What can differ between two runs on the same rows."""
     spec = run["spec"]
     names = ("features", "params", "prep", "threshold", "handle", "log_target", "calibrate", "seed")
+    prep = spec.get("prep")
+    if prep and "scale" in prep:  # true and false are from before there was a choice
+        spec = {**spec, "prep": {**prep, "scale": core.scale_of(prep)}}
     return {**{k: spec.get(k) for k in names}, "learn_weight": spec.get("learn_weight", True)}
 
 

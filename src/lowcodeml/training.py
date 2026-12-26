@@ -2123,13 +2123,19 @@ def explain(
             for j, name in enumerate(names)
         ]
         out["coefficients"] = sorted(found, key=lambda r: -abs(r["coefficient"]))[:200]
-        out["scaled"] = spec["prep"]["scale"]
+        out["scaled"] = _scaled(spec)
     else:
         pairs = sorted(zip(names, model["coef"], strict=True), key=lambda i: -abs(i[1]))
         out["coefficients"] = [{"term": n, "coefficient": c} for n, c in pairs[:200]]
         out["intercept"] = model["intercept"]
-        out["scaled"] = spec["prep"]["scale"]
+        out["scaled"] = _scaled(spec)
     return out
+
+
+def _scaled(spec: dict) -> str | None:
+    """How the numbers behind the coefficients were scaled, or nothing."""
+    how = core.scale_of({**core.DEFAULT_PREP, **spec["prep"]})
+    return None if how == "off" else how
 
 
 # ---- reading runs

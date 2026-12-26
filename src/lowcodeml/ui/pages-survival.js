@@ -130,7 +130,7 @@ export function hazardPart(run, keep) {
   const all = run.explanation.coefficients;
   if (run.model !== "cox" || !all?.length) return null;
   const top = all.slice(0, 15).map((c) => ({ ...c, ratio: Math.exp(c.coefficient) })), scaled = run.explanation.scaled, title = "What makes it happen sooner";
-  const note = `Right of 0 it happens sooner${scaled ? ", per usual step (one standard deviation) of a number" : ""}. The labels give how many times as often. Large weights are held back by the penalty, so for ranges and p-values use Explore.`;
+  const note = `Right of 0 it happens sooner${scaled ? ", per ${{ robust: "distance between the quartiles", minmax: "way from the lowest to the highest value" }[scaled] ?? "usual step (one standard deviation)"} of a number" : ""}. The labels give how many times as often. Large weights are held back by the penalty, so for ranges and p-values use Explore.`;
   return [title, { keep: keep(title, note), svg: bars(title, top.map((c) => ({ label: c.term, value: c.coefficient, tip: `${ratio(c.ratio)} times as often` })), { format: (v) => `× ${ratio(Math.exp(v))}` }), note,
     data: { columns: [{ key: "term", label: "Term" }, { key: "ratio", label: "Times as often", num: true, render: (c) => ratio(c.ratio) }, { key: "coefficient", label: "Logarithm", num: true, sort: true }], rows: all.map((c) => ({ ...c, ratio: Math.exp(c.coefficient) })) } }];
 }

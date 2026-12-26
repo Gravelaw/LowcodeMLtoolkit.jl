@@ -865,7 +865,9 @@ DEFAULT_PREP = {
     "numeric_missing": "median",
     "label_missing": "own",  # own: a blank is an answer of its own | common: the most common label
     "missing_flag": True,  # add a 0/1 column where training values were missing
-    "scale": True,  # standardize numbers; trees ignore this, SVMs and neural networks need it
+    # standard | robust (middle and quartiles) | minmax (lowest to highest) | off. Trees ignore this, SVMs and neural
+    # networks need it. True and False, from before there was a choice, mean standard and off.
+    "scale": "standard",
     "max_categories": 50,  # rarer labels are grouped as "(other)"
     "outliers": "keep",  # keep | iqr | far | percentile: pull extreme numbers in to a limit
     "transform": "none",  # none | auto (skewed columns only) | power; trees ignore this
@@ -894,11 +896,22 @@ PREP_CHOICES = {
     "label_missing": ("own", "common"),
     "outliers": ("keep", "iqr", "far", "percentile"),
     "transform": ("none", "auto", "power"),
+    "scale": ("standard", "robust", "minmax", "off"),
     "categories": ("labels", "target", "auto"),
     "text": ("auto", "words", "labels"),
 }
 PREP_LIMITS = {"max_categories": (1, 10_000), "max_words": (1, 5000), "interactions": (0, 50)}
-COLUMN_PREP = ("numeric_missing", "label_missing", "outliers", "transform", "bins", "categories", "text")
+COLUMN_PREP = (
+    "numeric_missing",
+    "label_missing",
+    "outliers",
+    "transform",
+    "scale",
+    "bins",
+    "categories",
+    "text",
+)
+FAR_OUT = 10  # a highest value this many quartile distances above the others decides the whole scale
 OTHER, MISSING = "(other)", "(missing)"
 NETWORKS = {"neural_network", "custom_network"}  # where trees keep a blank, these get its place in a column
 TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes and need no scaling
@@ -914,7 +927,9 @@ FILL_GAIN = 0.1  # an estimate must miss by this much less than the average, or 
 def check_prep(prep: dict, features: list[str] | None = None) -> dict:
     """All preparation settings, with defaults filled in. Refuses unknown names and values."""
 
-    def check(settings: dict, allowed: Any, where: str = "") -> None:
+    def check(settings: dict, allowed: Any, where: str = "") -> dict:
+        if "scale" in settings:
+            settings = {**settings, "scale": scale_of(settings)}
         unknown = set(settings) - set(allowed)
         if unknown:
             raise PipelineError(
@@ -945,8 +960,9 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 right, words = isinstance(value, bool), "true or false"
             if not right:
                 raise PipelineError(f"Preparation setting {name}{where} must be {words}. Got: {value!r}.")
+        return settings
 
-    check(prep, DEFAULT_PREP)
+    prep, single = check(prep, DEFAULT_PREP), {}
     for column, own in prep.get("columns", {}).items():
         if features is not None and column not in features:
             raise PipelineError(
@@ -954,8 +970,30 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
             )
         if not isinstance(own, dict):
             raise PipelineError(f"Preparation settings for '{column}' must be names with values.")
-        check(own, COLUMN_PREP, f" for '{column}'")
-    return {**DEFAULT_PREP, **prep}
+        single[column] = check(own, COLUMN_PREP, f" for '{column}'")
+    return {**DEFAULT_PREP, **prep, "columns": single}
+
+
+def scale_of(prep: dict) -> str:
+    """How numbers are scaled. Runs from before there was a choice hold true or false."""
+    how = prep["scale"]
+    return how if not isinstance(how, bool) else "standard" if how else "off"
+
+
+def _unit(values: np.ndarray, how: str) -> tuple[Any, Any]:
+    """The center and the size of one step, per column: (value - center) / size is what a model sees."""
+    low = values.min(axis=0) if how == "minmax" else 0
+    if how == "off":
+        center, size = np.zeros(values.shape[1:]), np.ones(values.shape[1:])
+    elif how == "minmax":
+        center, size = low, values.max(axis=0) - low
+    elif how == "robust":
+        lower, center, upper = np.quantile(values, [0.25, 0.5, 0.75], axis=0)
+        size = np.where(upper > lower, upper - lower, values.std(axis=0))
+    else:
+        center, size = values.mean(axis=0), values.std(axis=0)
+    size = np.where(size > 0, size, 1.0)
+    return (center, size) if values.ndim > 1 else (float(center), float(size))
 
 
 def _as_float(column: pl.Series) -> np.ndarray:
@@ -1365,9 +1403,8 @@ def fit_prep(
                 target = need_target("Replacing labels by the average target")
                 levels = counts.filter(pl.col("__rows") > 1)[name].head(10_000).to_list()
                 average = _averages(_label_codes(column, levels), target, len(levels), classes, weight)
-                scale = bool(own["scale"]) and not tree
                 seen = average[_label_codes(column, levels)]
-                spread = seen.std(axis=0) if scale else np.ones(classes)
+                center, spread = _unit(seen, "off" if tree else scale_of(own))
                 state.append(
                     {
                         "name": name,
@@ -1377,8 +1414,8 @@ def fit_prep(
                         "values": average.tolist(),
                         "outcomes": outcomes if classes > 1 else None,
                         "other": counts.height > len(levels),
-                        "center": (seen.mean(axis=0) if scale else np.zeros(classes)).tolist(),
-                        "spread": np.where(spread > 0, spread, 1.0).tolist(),
+                        "center": center.tolist(),
+                        "spread": spread.tolist(),
                     }
                 )
                 continue
@@ -1435,7 +1472,7 @@ def fit_prep(
         numbers = [s for s in state if s["kind"] == "number"]
         if prep["interactions"] and numbers:
             target = need_target("Choosing products")
-            scale = bool(prep["scale"]) and not tree
+            scale = "off" if tree else scale_of(prep)
             extra += _fit_products(sample, numbers, target, classes, int(prep["interactions"]), scale)
         if choose == "auto":  # a column that matters only together with another one must survive this
             compete({name for s in extra for name in s["of"]})
@@ -1502,11 +1539,10 @@ def _fit_whole_rows(sample: pl.DataFrame, state: list[dict], prep: dict, model: 
     if prep["unusual"]:
         found = _fit_pattern("distance", {}, x, seed, 1)
         score = predict_patterns(found, x)
-        scale = bool(prep["scale"]) and model not in TREES
-        spread = float(score.std()) if scale else 1.0
+        center, spread = _unit(score, "off" if model in TREES else scale_of(prep))
         out.append(
             {"name": "(unusual)", "kind": "unusual", **base, "model": found}
-            | {"center": float(score.mean()) if scale else 0.0, "spread": spread if spread > 0 else 1.0}
+            | {"center": center, "spread": spread}
             | {"parts": _parts(alive.astype(float), places), "most": float(score.max())}
         )
     return out
@@ -1565,11 +1601,10 @@ def _fit_number(
         full[len(values) :] = _estimate(estimate, read, np.flatnonzero(blank))
     if power:
         full = _bend(full, power)
-    scale = bool(own["scale"]) and not tree
+    scale = "off" if tree else scale_of(own)
     if model in PATTERNS and column.dtype == pl.Boolean:  # stays 0/1 like labels, or it would outweigh them
-        scale = False
-    spread = float(np.std(full)) if scale else 1.0
-    center = float(np.mean(full)) if scale else 0.0
+        scale = "off"
+    center, spread = _unit(full, scale)
     if tree and _blurred(full):  # XGBoost and large tables use 32 bits, which are finest near 0
         center = float(np.median(full[np.isfinite(full)]))
     return {
@@ -1582,9 +1617,18 @@ def _fit_number(
         "power": power,
         "flag": bool(own["missing_flag"]) and had_missing and how != "keep",
         "center": center,
-        "spread": spread if spread > 0 else 1.0,
+        "spread": spread,
         "plain": plain,
+        **({"scale": scale} if scale in ("robust", "minmax") else {}),
+        **({"alone": True} if scale == "minmax" and plain and _stands_alone(full) else {}),
     }
+
+
+def _stands_alone(values: np.ndarray) -> bool:
+    """Whether the lowest or the highest value is so far out that it decides the scale of all others."""
+    lower, upper = np.quantile(values, [0.25, 0.75])
+    reach = FAR_OUT * (upper - lower)
+    return bool(reach > 0 and (values.max() > upper + reach or values.min() < lower - reach))
 
 
 def _most_common(values: np.ndarray) -> float:
@@ -1726,7 +1770,7 @@ def _standard(sample: pl.DataFrame, items: list[dict]) -> tuple[np.ndarray, list
 
 
 def _fit_products(
-    sample: pl.DataFrame, numbers: list[dict], y: np.ndarray, classes: int, limit: int, scale: bool
+    sample: pl.DataFrame, numbers: list[dict], y: np.ndarray, classes: int, limit: int, scale: str
 ) -> list[dict]:
     """The products and squares that go best with what straight lines through the numbers leave unexplained."""
     z, center, spread = _standard(sample, numbers)
@@ -1758,7 +1802,7 @@ def _fit_products(
         a, b = pairs[i]
         names = [numbers[a]["name"], numbers[b]["name"]]
         product = z[:, a] * z[:, b]
-        size = float(product.std()) if scale else 1.0
+        middle, size = _unit(product, scale)
         out.append(
             {
                 "name": f"{names[0]} squared" if a == b else f"{names[0]} × {names[1]}",
@@ -1767,8 +1811,8 @@ def _fit_products(
                 "centers": [center[a], center[b]],
                 "spreads": [spread[a], spread[b]],
                 "strength": float(strength[i]),
-                "center": float(product.mean()) if scale else 0.0,
-                "spread": size if size > 0 else 1.0,
+                "center": middle,
+                "spread": size,
             }
         )
     return out
@@ -4101,9 +4145,14 @@ def _fit_part(
         model["seen"] = seen.astype(int).tolist()
     if (
         spec["model"] in ("svm", "neural_network", "custom_network")
-        and not {**DEFAULT_PREP, **spec["prep"]}["scale"]
+        and scale_of({**DEFAULT_PREP, **spec["prep"]}) == "off"
     ):
         model["notes"].append("The numbers were not scaled. This kind of model usually needs scaling.")
+    if alone := [s["name"] for s in state if s.get("alone")]:
+        model.setdefault("notes", []).append(
+            f"One value decides the scale of {', '.join(alone[:5])}. Scale by the middle and the quartiles (robust), or "
+            "set limits for extreme numbers."
+        )
     return {"prep": state, "model": model}
 
 
@@ -5146,6 +5195,18 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
         # A number without end is no answer. It stays blank, and whoever writes the table says so.
         columns.append(pl.Series(target, np.where(np.isfinite(values), values, np.nan)).fill_nan(None))
     return pl.DataFrame(columns), unseen
+
+
+def beyond_the_scale(fitted: dict, df: pl.DataFrame) -> dict[str, int]:
+    """How many values lie outside of the lowest and highest in training, for columns scaled from 0 to 1."""
+    found: dict[str, int] = {}
+    for part in members_of(fitted) if fitted["model"].get("kind") == "stack" else [fitted]:
+        for s in part.get("prep") or []:
+            if s["kind"] == "number" and s.get("scale") == "minmax" and s["name"] not in found:
+                seen = _numbers(df[s["name"]].drop_nulls(), {**s, "estimate": None})
+                place = (seen - s["center"]) / s["spread"]
+                found[s["name"]] = int(((place < -1e-9) | (place > 1 + 1e-9)).sum())
+    return {name: count for name, count in found.items() if count}
 
 
 def answers_out_of_reach(fitted: dict, table: pl.DataFrame) -> tuple[int, int]:

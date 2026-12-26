@@ -235,6 +235,10 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
                 f"{weights['effective']:,.0f} equal ones"
                 + ("" if weights["learned"] else ". Only the scores use it; the model learned without")
             )
+        how = core.scale_of({**core.DEFAULT_PREP, **(run["spec"].get("prep") or {})})
+        if how in ("robust", "minmax") and run["model"] not in core.TREES:
+            named = {"robust": "middle and quartiles", "minmax": "lowest to highest value"}[how]
+            facts.append(f"- Numbers are scaled by {named}")
         if top:
             facts.append(f"- Relies most on: {top}")
         if linked:

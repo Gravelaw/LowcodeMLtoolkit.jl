@@ -123,7 +123,11 @@ class Scorer:
 
     def _beyond(self, frame: pl.DataFrame) -> list[str]:
         """Notes on values that no range of a network has seen, see `networks.ranges_read`."""
-        notes = []
+        notes = [
+            f"{name}: {count:,} value(s) lie outside of the lowest to highest in training, so they are scaled below 0 or "
+            "above 1."
+            for name, count in core.beyond_the_scale(self.fitted, frame).items()
+        ]
         for name, edges in (self.fitted["model"].get("ranges") or {}).items():
             values = frame[name].cast(pl.Float64).fill_nan(None)
             if count := int(((values < edges[0]) | (values > edges[-1])).sum()):

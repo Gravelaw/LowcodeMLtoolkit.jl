@@ -448,6 +448,8 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
     page.get_by_text("Preparation", exact=True).click()
     page.get_by_role("button", name="Automatic", exact=True).click()
     expect(field("Pull in long tails").first).to_have_value("auto")
+    expect(field("Scale numbers by").first).to_have_value("standard")
+    field("Scale numbers by").first.select_option("robust")
     page.get_by_text("Other settings for one column").click()
     field("Which column").select_option("luck")
     page.get_by_role("group", name="luck").get_by_label("Put numbers in groups").select_option("4")
@@ -469,6 +471,8 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
     expect(page.get_by_role("figure", name="Products that were added")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Report").click()
     expect(page.get_by_role("heading", name="income before")).to_be_visible()
+    run = json.loads((p.store.path / "runs" / "0001" / "run.json").read_text())
+    assert run["spec"]["prep"]["scale"] == "robust"
     assert not problems
 
 

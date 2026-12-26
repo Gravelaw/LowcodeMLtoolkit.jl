@@ -39,6 +39,13 @@ SETUPS = {
     "preparation by itself, log target": ("numbers", {"prep": "auto", "log_target": True}, "random"),
     "blanks estimated, components": ("two", {"prep": {"numeric_missing": "estimate", "pca": 3}}, "random"),
     "numbers in groups": ("two", {"prep": {"bins": 5}}, "random"),
+    "scaled by quartiles": (
+        "two",
+        {"prep": {"scale": "robust", "categories": "target", "interactions": 2}},
+        "random",
+    ),
+    "scaled from 0 to 1": ("numbers", {"prep": {"scale": "minmax", "unusual": True}}, "random"),
+    "not scaled": ("three", {"prep": {"scale": "off"}}, "random"),
     "rare outcomes count more": ("two", {"params": {"class_weight": "balanced"}}, "random"),
     "as many as can be handled": ("two", {"handle": "300/1000"}, "random"),
     "weights of the rows": ("two", {"params": {"class_weight": "balanced"}}, "weight"),

@@ -305,6 +305,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | Setting | Values | What it does |
 | --- | --- | --- |
 | `outliers` | `keep`, `iqr`, `far`, `percentile` | pulls extreme numbers in to a limit: 1.5 or 3 times the middle range, or the outer 1%. The limit also holds for new rows |
+| `scale` | `standard`, `robust`, `minmax`, `off` | what models other than trees see: distance from the average in standard deviations, from the middle in quartile distances (for a few extreme values that are real), or 0 for the lowest and 1 for the highest value |
 | `transform` | `none`, `auto`, `power` | pulls in a long tail (Yeo-Johnson); `auto` only for skewed columns; trees ignore it |
 | `bins` | 0, or 2 to 20 | puts a number in groups of about equal size |
 | `categories` | `labels`, `target`, `auto` | one column per label, or the average target per label; `auto` averages above 20 labels |
@@ -316,9 +317,9 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `pca` | a share or a number | mixes the numbers into fewer components |
 | `numeric_missing` | `median`, `mean`, `common`, `zero`, `estimate`, `auto`, `keep` | fills blank numbers. `estimate` works out a likely value from up to 10 other columns. `auto` decides per column, see below. `keep` leaves them, for tree models only |
 | `label_missing` | `own`, `common` | a blank label counts as an answer of its own, or as the most common label |
-| `missing_flag`, `scale`, `max_categories`, `max_words` | | marking blanks, scaling, and how many labels and words to keep |
+| `missing_flag`, `max_categories`, `max_words` | | marking blanks, and how many labels and words to keep |
 
-`outliers`, `transform`, `bins`, `categories`, `text`, `numeric_missing` and `label_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+`outliers`, `transform`, `scale`, `bins`, `categories`, `text`, `numeric_missing` and `label_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
 
 **Keep the preparation with the table.** `p.prep("passengers", "auto")` stores the settings, and every new run that brings none of its own uses them. In the browser: Data page, "4 Prepare for models". `p.prep("passengers", None)` goes back to the standard ones, and `prep={}` uses the standard ones for one run.
 

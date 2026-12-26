@@ -744,10 +744,10 @@ def _prep_advice(found: dict, prep: dict, log_target: bool) -> list[dict]:
         old = prep["columns"]
         return {"columns": {**old, **{c: {**old.get(c, {}), **settings} for c in columns}}}
 
-    if not prep["scale"]:
+    if core.scale_of(prep) == "off":
         say(
             "The numbers are not scaled. A network learns badly when one column is much larger than another.",
-            {"scale": True},
+            {"scale": "standard"},
             "Scale the numbers",
         )
     if names := found["bent"]:
