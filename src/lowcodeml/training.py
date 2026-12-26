@@ -505,6 +505,7 @@ def train(
     search: dict | bool | None = None,
     at: float | None = None,
     within: str | list[str] | None = None,
+    beside: list[str | int] | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Cross-validate one setting, every combination in `grid`, or the trials of a `search`, then refit the best on
@@ -529,8 +530,13 @@ def train(
     365 days?". Left out, it is the time by which half of the events had happened. `within` names a column, or several: the
     concordance is then also worked out within each of its groups and averaged, and that is the score to choose by
     unless `metric` says otherwise.
+
+    `beside` names what this run is to be compared with on the same rows: "tree" for a boosted tree with its usual
+    settings, the number of a run, or for drawn networks another one, such as "churn@1". What is missing is trained
+    first. `beside.show` tells how they compare.
     """
-    from . import insight  # it reads runs, so it imports this module
+    from . import beside as others
+    from . import insight  # both read runs, so they import this module
 
     started, clock = now(), time.perf_counter()
     split = get_split(store, split_id)
@@ -565,7 +571,9 @@ def train(
             search = {**search, **({"space": tried} if space else {})}
             if len(graphs) == 1:
                 seen = networks.look(store, features, prep, log_target, split["id"])
-                usual = networks.ranges(*graphs.values(), seen["inputs"], seen["outputs"])
+                usual = networks.ranges(
+                    *graphs.values(), seen["inputs"], seen["outputs"], params.get("optimizer", "adamw")
+                )
     if search not in (None, False) or model == "auto":
         if grid:
             raise PipelineError(
@@ -574,6 +582,9 @@ def train(
         plan = tuning.plan(model, task, params, search, split["rows"]["dev"], usual)
         params = plan.fixed
     kinds = plan.models if plan else [model]
+    wanted_beside = others.check(beside, model)
+    if wanted_beside and split["settings"]["strategy"] == "horizon":
+        raise PipelineError("Forecasts are compared in the list of runs. Leave `beside` out.", "usage")
     grid, prep_grid = split_grid(grid)
     trials_params = _combinations({**(params or {})}, grid)
     if model == "stack" and "models" in (grid or {}):
@@ -643,6 +654,12 @@ def train(
         raise PipelineError(
             f"The grid has {len(preps) * len(trials_params)} combinations; the limit is {MAX_TRIALS}."
         )
+    linked = []
+    if wanted_beside:
+        same = {"prep": preps[0], "features": chosen, "metric": metric, "log_target": log_target}
+        same |= {"threshold": threshold, "seed": seed, "threads": asked_threads, "at": at, "within": within}
+        linked = others.train(store, wanted_beside, split, trials_params[0], same, progress)
+        started, clock = now(), time.perf_counter()  # their time is not that of this run
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")
     event = split.get("event")
@@ -829,6 +846,7 @@ def train(
                 "baseline": baseline,
                 "trials": trials,
                 "best_trial": best["number"],
+                "beside": linked,
                 "tuning": against(
                     hunt.search, best["number"], hunt.tests, spec, split["settings"]["strategy"]
                 )
@@ -839,6 +857,9 @@ def train(
                 "explanation": explanation,
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
+                "training_advice": networks.training_advice(best["spec"], fitted["model"])
+                if graphs
+                else None,
                 "network": _network_of(fitted) if graphs else None,
                 "preparation": preparation,
                 "suspects": []
@@ -1084,6 +1105,9 @@ class _Hunt:
 
     def spec_of(self, trial: tuning.Trial) -> dict:
         params = trial.params if trial.model == "stack" else self.standards[trial.model] | trial.params
+        for name, follows in core.MODELS[trial.model].get("usual", {}).items():
+            if name not in {**self.plan.fixed, **trial.params} and set(follows) & set(trial.params):
+                params = {k: v for k, v in params.items() if k != name}  # the usual value for what is tried
         return {
             **self.spec,
             "model": trial.model,
@@ -1834,6 +1858,7 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
     """Compare runs fold by fold. Runs on different splits are refused a ranking.
 
     The interval uses the Nadeau-Bengio correction, because folds share training rows and are not independent.
+    A run that won a search was chosen for its scores on these very folds, so its lead is never called clear.
     """
     runs = [get_model_run(store, r) for r in run_ids]
     if len(runs) < 2:
@@ -1873,6 +1898,9 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
         }
         if run is not first and same and metric in run["summary"] and metric in first["summary"]:
             row |= _apart(run["folds"], first["folds"], metric, first["spec"], split["settings"]["strategy"])
+            ahead = (row["difference"] > 0) == core.higher_is_better(metric, first["spec"])
+            if row.get("clear") and len((run if ahead else first)["trials"]) > 1:
+                row |= {"clear": False, "chosen_here": True}
         rows.append(row)
     message = None if comparable else "Not comparable: these runs were validated on different rows."
     return {

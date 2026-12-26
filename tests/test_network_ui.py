@@ -1,12 +1,17 @@
 """The network builder in a real browser: with the mouse, with the keyboard only, and on to a trained model."""
 
 import re
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
 from test_ui import page, take, workbench  # noqa: F401  (the fixtures of the other walk)
 
 import lowcodeml as lc
+from lowcodeml import portable_network as pn
+
+FIELDS = (Path(lc.__file__).parent / "ui" / "pages-network.js").read_text(encoding="utf-8")
+FIELDS = FIELDS[FIELDS.index("const FIELDS = {") : FIELDS.index("const FIELD_HINTS")]
 
 
 @pytest.fixture
@@ -94,7 +99,7 @@ def test_a_network_is_drawn_with_the_mouse_and_trained(builder, page, torch):  #
     assert abs(aside()) < 2
 
     block(page, "Dense 1").click()
-    units = page.locator(".net-side").get_by_label("Units")
+    units = page.locator(".net-side").get_by_label(re.compile("^Units"))
     units.fill("16")
     units.press("Tab")
     expect(block(page, "Dense 1")).to_contain_text("16 units")
@@ -111,12 +116,12 @@ def test_a_network_is_drawn_with_the_mouse_and_trained(builder, page, torch):  #
     page.get_by_text("Settings of the training", exact=True).click()
     page.get_by_label(re.compile("^Rounds, at most")).fill("8")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001, Network churn, version 1")).to_be_visible(
+    expect(page.get_by_role("heading", name="Run 0002, Network churn, version 1")).to_be_visible(
         timeout=90_000
     )
     expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
     expect(page.locator("[data-run] .net-picture")).to_contain_text("Join 1")
-    run = builder.runs()[0]
+    run = builder.runs()[1]  # the boosted tree beside it came first
     assert run["spec"]["params"]["network"] == "churn@1" and run["spec"]["params"]["max_epochs"] == 8
     graph = builder.network("churn")
     assert ["input_1", "join_1"] in graph["edges"] and all("x" not in n for n in graph["nodes"])
@@ -147,7 +152,7 @@ def test_the_builder_works_with_the_keyboard_only(builder, page):  # noqa: F811
 
     # Enter goes to the settings, and what is typed there does not lose its place.
     page.keyboard.press("Enter")
-    units = page.locator(".net-side").get_by_label("Units")
+    units = page.locator(".net-side").get_by_label(re.compile("^Units"))
     expect(units).to_be_focused()
     page.keyboard.press("Control+a")
     page.keyboard.type("5000")
@@ -204,6 +209,53 @@ def test_a_block_of_ones_own_is_made_used_again_and_opened(builder, page):  # no
     expect(page.get_by_role("button", name="Delete the block Calm layer")).to_be_visible()
 
 
+def test_every_setting_can_be_changed_in_the_pane(builder, page):  # noqa: F811
+    page.get_by_role("link", name="Deep with shortcuts", exact=True).click()
+    side = page.locator(".net-side")
+    for kind, part in pn.BLOCKS.items():  # nothing that a block can do is missing, or has a raw name
+        for key in part["settings"]:
+            assert re.search(rf"[ {{]{key}: \"", FIELDS), (kind, key)
+    block(page, "Dense 1").click()
+    expect(side.get_by_label(re.compile("^Slope below zero"))).to_be_hidden()
+    side.get_by_label(re.compile("^Activation")).select_option("leaky_relu")
+    side.get_by_label(re.compile("^Slope below zero")).fill("0.2")
+    more = side.locator("summary", has_text="More settings")
+    expect(side.get_by_label(re.compile("^Add a constant"))).to_be_hidden()
+    more.click()
+    side.get_by_label(re.compile("^Add a constant")).select_option("no")
+    side.get_by_label(re.compile("^Penalty for large weights")).fill("2.5")
+    page.keyboard.press("Tab")
+    expect(block(page, "Dense 1")).to_contain_text(re.compile("2 changed.*Leaky ReLU"))
+    expect(side).to_contain_text("2.5 × 0.01 = 0.025")
+    expect(side).to_contain_text("Changed. Usual: 1")
+
+    # Back to the usual value, and from the pane to the drawing, by keyboard.
+    side.get_by_role("button", name="Use the usual value of Penalty for large weights").press("Enter")
+    expect(side.get_by_label(re.compile("^Penalty for large weights"))).to_be_focused()
+    expect(side.get_by_label(re.compile("^Penalty for large weights"))).to_have_value("1")
+    expect(block(page, "Dense 1")).to_contain_text(re.compile("1 changed.*Leaky ReLU"))
+    page.keyboard.press("Escape")
+    expect(block(page, "Dense 1")).to_be_focused()
+
+    # The same inside a block of several, for this place only. What was folded open stays so at the next block.
+    block(page, "Residual block").first.click()
+    side.locator("summary", has_text="Settings inside").click()
+    inner = side.locator(".form", has=page.get_by_role("heading", name="Dense 2", exact=True)).last
+    inner.get_by_label(re.compile("^Weights begin")).select_option("glorot")
+    block(page, "Dense 1").click()
+    expect(side.get_by_label(re.compile("^Add a constant"))).to_have_value("no")
+    expect(page.locator(".net-state")).to_contain_text("Ready to train.")
+    page.keyboard.press("Control+s")
+    page.locator("dialog").get_by_label("Name", exact=True).fill("tuned")
+    page.locator("dialog").get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("tuned")
+    nodes = {n["id"]: n for n in builder.network("tuned")["nodes"]}
+    assert nodes["dense_1"]["settings"] | {"units": 64} == {
+        "units": 64, "activation": "leaky_relu", "slope": 0.2, "bias": "no", "penalty": 1,
+    }  # fmt: skip
+    assert [n["set"] for n in nodes.values() if n["kind"] == "custom"] == [{"dense_2.start": "glorot"}]
+
+
 def test_advice_is_followed_with_one_click(builder, page):  # noqa: F811
     page.get_by_role("link", name="Simple", exact=True).click()
     expect(page.locator(".net-state")).to_contain_text("Ready to train.")
@@ -223,13 +275,76 @@ def test_the_settings_of_blocks_are_searched_from_the_model_page(builder, page, 
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     take(page, "Model", "Network of your own")
     expect(page.get_by_text(re.compile("weights learn from"))).to_be_visible()
+    page.get_by_text("Settings of its blocks", exact=True).click()
+    for name in ("units", "activation"):  # all of them can be set by hand too
+        expect(page.get_by_label(re.compile(f"^Dense 1: {name}"))).to_be_visible()
+    expect(page.get_by_label(re.compile("^Dense 1: slope"))).to_have_count(0)
     page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
     page.get_by_label("Trials, at most").fill("2")
     page.get_by_text("Where to look", exact=True).click()
     page.get_by_label("Dense 1: units: from").fill("4")
     page.get_by_label("Dense 1: units: to").fill("8")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=120_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=120_000)
     expect(page.get_by_role("heading", name="What the search found in 2 trials")).to_be_visible()
-    run = builder.runs()[0]
+    run = builder.runs()[1]  # the boosted tree beside it came first
     assert run["tuning"]["space"]["custom_network"]["dense_1.units"] == {"from": 4, "to": 8}
+
+
+def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # noqa: F811
+    builder.save_network("small", builder.network("simple"))
+    params = {"network": "small", "max_epochs": 6, "optimizer": "sgd", "learning_rate": 5.0}
+    advice = builder.train("custom_network", params=params)["training_advice"]
+    assert advice["change"] == {"learning_rate": 0.05}
+    page.reload()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="0001", exact=True).click()
+    net = page.locator("[data-run]")
+    expect(net.get_by_text("the steps are too large")).to_be_visible()
+    page.get_by_text("Step size and gradient", exact=True).click()
+    expect(page.get_by_role("figure", name="Length of the gradient")).to_be_visible()
+    expect(net.get_by_text("were shortened")).to_be_visible()
+
+    page.get_by_role("button", name="Try size of a step 0.05 instead of 5").click()
+    form = page.locator(".panel")
+    step = form.get_by_label(re.compile("^Size of a step"))
+    expect(step).to_have_value("0.05")
+    page.get_by_role("button", name="Put the old value back").click()
+    expect(step).to_have_value("5")
+
+    # The usual size follows the way of learning, a chosen one stays.
+    way = form.get_by_label(re.compile("^Way of learning"))
+    form.get_by_text("Settings of the training", exact=True).click()
+    way.select_option("adamw")
+    expect(step).to_have_value("5")
+    expect(form.get_by_label(re.compile("^Share of the last step"))).to_be_hidden()
+    step.fill("0.001")
+    way.select_option("sgd")
+    expect(step).to_have_value("0.05")
+    expect(form.get_by_label(re.compile("^Share of the last step"))).to_have_value("0.9")
+
+
+def test_a_network_is_compared_with_a_tree_and_the_version_before(builder, page):  # noqa: F811
+    graph = builder.network("simple")
+    builder.save_network("small", graph)
+    next(n for n in graph["nodes"] if n["id"] == "dense_1")["settings"]["units"] = 8
+    builder.save_network("small", graph)
+    page.reload()
+    page.get_by_role("link", name="Train it").click()
+    form = page.locator(".panel")
+    beside = form.get_by_role("group", name="Compare with")
+    expect(beside.get_by_label("A boosted tree with its usual settings")).to_be_checked()
+    expect(beside.get_by_label("Version 1, the one before, as it was drawn")).to_be_checked()
+    form.get_by_text("Settings of the training", exact=True).click()
+    form.get_by_label(re.compile("^Rounds, at most")).fill("4")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0003, Network small, version 2")).to_be_visible(
+        timeout=90_000
+    )
+    found = page.get_by_role("region", name="Compared with the runs beside it")
+    expect(found.get_by_role("row")).to_have_count(3)
+    expect(found).to_contain_text("another kind of model")
+    expect(found).to_contain_text("Dense 1: units 8 instead of 64")
+    # The next change is compared with this run.
+    expect(beside.get_by_label("Run 0003, which these settings come from")).to_be_checked()
+    expect(beside.get_by_label("Version 1, the one before, as it was drawn")).not_to_be_checked()

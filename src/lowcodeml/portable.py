@@ -1982,6 +1982,7 @@ def training_matrix(
 
 # What a model tries to get right while it learns. The settings under "also" exist for one task only.
 _GOAL = {"objective": "squared", "quantile": 0.5}
+STEP_SIZES = {"adamw": 0.001, "sgd": 0.05}  # the usual learning_rate of each optimizer
 OBJECTIVES = ["squared", "absolute", "percentage", "quantile", "poisson", "tweedie"]
 LOG_OBJECTIVES = ("poisson", "tweedie")  # the model adds up on a logarithm, so its answers are above 0
 TWEEDIE_POWER = 1.5  # between counts (1) and amounts without zeros (2)
@@ -2055,17 +2056,21 @@ MODELS: dict[str, dict] = {
             "max_epochs": 200,
             "patience": 15,
             "optimizer": "adamw",
+            "momentum": 0.9,  # of SGD alone
+            "gradient_limit": 1.0,  # 0: none
             "schedule": "careful",
             "refit": "auto",
             "device": "cpu",
         },
-        "also": {"regression": _GOAL, "classification": _FAIR},
+        "also": {"regression": {**_GOAL, "extreme_from": 1.0}, "classification": _FAIR},
+        # Usual values that follow another setting.
+        "usual": {"learning_rate": {"optimizer": STEP_SIZES}},
         "choices": {
             "optimizer": ["adamw", "sgd"],
             "schedule": ["careful", "steady", "falling"],
             "refit": ["auto", "yes", "no"],
             "device": ["cpu", "auto", "cuda"],
-            "objective": ["squared", "absolute", "quantile"],
+            "objective": ["squared", "huber", "absolute", "quantile"],
             "class_weight": CLASS_WEIGHTS,
         },
     },
@@ -2136,7 +2141,7 @@ _TREE_LIMITS = {
 }
 _WHOLE = {  # settings that count something
     *("n_estimators", "max_iter", "num_leaves", "max_depth", "min_child_samples", "layers", "units"),
-    *("max_epochs", "patience", "batch_size", "heads", "repeat", "size"),
+    *("max_epochs", "patience", "batch_size", "heads", "repeat", "size", "waves"),
 }
 _LIMITS = {  # lowest and highest value for each setting
     "ridge": {"alpha": (0, 1e12)},
@@ -2172,6 +2177,9 @@ _LIMITS = {  # lowest and highest value for each setting
         "batch_size": (0, 1_000_000),
         "max_epochs": (1, 10_000),
         "patience": (1, 10_000),
+        "momentum": (0, 0.99),
+        "gradient_limit": (0, 100),
+        "extreme_from": (0.1, 10),
         "quantile": (0.001, 0.999),
     },
 }
@@ -2209,7 +2217,11 @@ def check_model(name: str, task: str, params: dict) -> dict:
         raise PipelineError(
             f"{entry['label']} has no setting {', '.join(sorted(unknown))}. Settings: {allowed}."
         )
+    follow = [k for k in entry.get("usual", {}) if k not in params]
     params = {**standard, **params}
+    for key in follow:  # an unknown choice is refused below
+        for other, values in entry["usual"][key].items():
+            params[key] = values.get(params[other], params[key])
     for key, allowed in entry.get("choices", {}).items():
         if key in params and params[key] not in allowed:
             raise PipelineError(f"{key} must be one of: {', '.join(allowed)}.")
