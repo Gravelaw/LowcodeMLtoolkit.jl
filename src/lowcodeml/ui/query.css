@@ -8,7 +8,7 @@
   overflow: auto;
   background: var(--bg);
   border: 1px solid var(--control);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
 }
 .pad-text:focus-within {
   outline: 2px solid var(--accent);
@@ -21,11 +21,11 @@
   min-width: 0;
   min-height: 9.5em;
   margin: 0;
-  padding: 10px 12px;
+  padding: var(--space-10) var(--space-12);
   background: none;
   border: 0;
   border-radius: 0;
-  font: 14px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font: var(--text-table) / 1.55 var(--mono);
   font-variant-ligatures: none;
   letter-spacing: 0;
   tab-size: 2;
@@ -64,16 +64,6 @@
   text-decoration: underline wavy var(--bad);
   text-underline-offset: 4px;
 }
-:root {
-  --sql-function: #7a3fb0;
-  --sql-text: #2c6e2f;
-  --sql-number: #9a4600;
-}
-[data-theme="dark"] {
-  --sql-function: #c9a6f5;
-  --sql-text: #9fd6a0;
-  --sql-number: #f2b27c;
-}
 /* The colours of a contrast theme win: then the field shows its own text. */
 @media (forced-colors: active) {
   .pad-text > pre {
@@ -89,22 +79,22 @@
   min-width: 240px;
   max-width: min(460px, 100%);
   max-height: 264px;
-  padding: 4px;
+  padding: var(--space-4);
   overflow: auto;
   background: var(--bg);
   border: 1px solid var(--control);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  border-radius: var(--radius-8);
+  box-shadow: var(--shadow-low);
   list-style: none;
 }
 .suggestions li {
   display: flex;
-  gap: 6px 14px;
+  gap: var(--space-6) var(--space-14);
   align-items: baseline;
   justify-content: space-between;
   max-width: none;
-  padding: 5px 9px;
-  border-radius: 6px;
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-6);
   cursor: pointer;
 }
 .suggestions li > span {
@@ -120,16 +110,16 @@
 .query-choices {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: var(--space-14);
 }
 .query-choices > .part {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: var(--space-10);
   align-content: start;
 }
 .query-choices > .part:not([hidden]) ~ .part {
-  padding-top: 16px;
+  padding-top: var(--space-16);
   border-top: 1px solid var(--line);
 }
 .query-choices > .part:has(> .step > .folder:not([aria-expanded="true"])) > :not(.step) {
@@ -141,16 +131,16 @@
 .query-line {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 24px;
-  gap: 6px;
+  gap: var(--space-6);
   align-items: start;
-  padding: 8px 6px 8px 10px;
+  padding: var(--space-8) var(--space-6) var(--space-8) var(--space-10);
   background: var(--panel);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
 }
 .query-line > div {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
+  gap: var(--space-6);
 }
 .query-line > button.text {
   min-height: 38px;
@@ -159,25 +149,25 @@
 .query-table {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  padding: 10px 12px;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
   background: var(--panel);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
 }
 .query-table > .row {
   justify-content: space-between;
 }
 .switch {
   display: flex;
-  gap: 4px;
-  padding: 4px;
+  gap: var(--space-4);
+  padding: var(--space-4);
   background: var(--panel);
-  border-radius: 10px;
+  border-radius: var(--radius-12);
 }
 .switch button {
   flex: 1 1 auto;
   min-height: 34px;
-  padding: 4px 12px;
+  padding: var(--space-4) var(--space-12);
   background: none;
   border: 0;
 }
@@ -190,7 +180,7 @@
 }
 .query-saved li {
   display: flex;
-  gap: 10px;
+  gap: var(--space-10);
   align-items: center;
 }
 .query-saved li > :first-child {
@@ -208,7 +198,7 @@
 .query-answer {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
+  gap: var(--space-20);
 }
 .query-answer.stale > *,
 .query-answer.waits > * {

@@ -101,7 +101,7 @@ h3{font-size:16px}
 p{max-width:68ch;overflow-wrap:anywhere}
 header{padding:44px 0 40px;background:var(--side);color:#fff}
 header>div,.body{width:min(1080px,100% - 40px);margin:0 auto}
-.by{display:flex;gap:10px;align-items:center;margin-bottom:28px;color:#c3d5d9;font-size:14px}
+.by{display:flex;gap:10px;align-items:center;margin-bottom:28px;color:#c6d9dc;font-size:14px}
 .mark{display:flex;gap:3px;align-items:flex-end;height:18px}
 .mark i{width:5px;height:18px;background:var(--gold);border-radius:1px}
 .mark i:first-child{height:9px}
