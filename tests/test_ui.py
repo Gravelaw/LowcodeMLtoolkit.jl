@@ -2766,6 +2766,20 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     add("Report (2)")
 
     page.goto(f"{home}/report")
+    # The title is saved on the way to the summary. That save is slow, and must not undo the next one.
+    page.evaluate(
+        """() => {
+            const send = fetch;
+            let slow = true;
+            window.fetch = async (to, how) => {
+                if (slow && how?.method === "PUT" && String(to).endsWith("/report")) {
+                    slow = false;
+                    await new Promise((done) => setTimeout(done, 400));
+                }
+                return send(to, how);
+            };
+        }"""
+    )
     page.get_by_label("Title").fill("Arms compared")
     page.get_by_label("Summary").fill("No arm stands out")
     comment = page.get_by_label("Your comment").first
