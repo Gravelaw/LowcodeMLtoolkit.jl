@@ -302,10 +302,10 @@ export function thresholdPart(run, keep) {
   const own = run.spec.metrics?.[t.metric], name = metricName(t.metric), title = `${name} by where yes begins`, up = higher(t.metric, own), known = t.score.map((v, i) => ({ x: t.threshold[i], y: v })).filter((p) => p.y != null);
   if (!known.length) return null;
   const best = known.reduce((a, b) => (lossOf(t.metric, b.y, own) < lossOf(t.metric, a.y, own) ? b : a));
-  const points = known.map((p) => ({ ...p, tip: `yes from ${pct(p.x, 0)}\n${name} ${num(p.y)}` })), used = run.spec.threshold;
+  const points = known, used = run.spec.threshold;
   const chosen = run.threshold_rule === "best" ? `This run says yes from ${pct(used)}, chosen for this score.` : `This run says yes from ${pct(used)}. From ${pct(best.x, 0)} the score would be ${num(best.y)}. To use that, train again with "Say yes" under More set to where the chosen score is best.`;
   const text = `${up ? "Higher" : "Lower"} is better. ${chosen}`;
-  return [title, { keep: keep(title, text), svg: lines(title, [{ name, tone: "--c1", points }], { x: "Say yes from this chance", y: name }, { x: used, text: `in use: ${pct(used)}` }), data: { columns: [{ key: "threshold", label: "Yes from", num: true }, { key: "score", label: name, num: true }], rows: known.map((p) => ({ threshold: p.x, score: p.y })) }, note: `${text} Measured on all validation rows together.` }];
+  return [title, { keep: keep(title, text), svg: lines(title, [{ name, tone: "--c1", points }], { x: "Say yes from this chance", y: name, head: (v) => `Yes from ${pct(v, 0)}` }, { x: used, text: `in use: ${pct(used)}` }), data: { columns: [{ key: "threshold", label: "Yes from", num: true }, { key: "score", label: name, num: true }], rows: known.map((p) => ({ threshold: p.x, score: p.y })) }, note: `${text} Measured on all validation rows together.` }];
 }
 
 /** For a model that aims for a level: how many real values stayed below its answers. */
@@ -313,9 +313,9 @@ export function levelPart(run, keep) {
   const l = run.curves.level;
   if (!l?.predicted) return null;
   const title = "Does it keep its level?", at = l.predicted.map((_, i) => i + 1);
-  const series = [{ name: "Real values below the prediction", tone: "--c1", points: at.map((x, i) => ({ x, y: 100 * l.below[i], tip: `predictions around ${num(l.predicted[i])}\n${pct(l.below[i])} of ${num(l.rows[i])} real values below` })) }, { name: `Aim: ${pct(l.aim, 0)}`, tone: "--c-rest", points: at.map((x) => ({ x, y: 100 * l.aim, tip: `aim ${pct(l.aim, 0)}` })) }];
+  const series = [{ name: "Real values below the prediction", tone: "--c1", points: at.map((x, i) => ({ x, y: 100 * l.below[i], said: `${pct(l.below[i])} of ${num(l.rows[i])}` })) }, { name: `Aim: ${pct(l.aim, 0)}`, tone: "--c-rest", points: at.map((x) => ({ x, y: 100 * l.aim, said: "" })) }];
   const text = `This model aims for the value that ${pct(l.aim, 0)} of the real ones stay below. In validation it was ${pct(l.share)}.`;
-  return [title, { keep: keep(title, text), svg: lines(title, series, { x: "Predictions in ten groups, from low to high", y: "Real values below, in %" }), legend: legendOf(series.map((s) => [s.name, s.tone])), data: { columns: [{ key: "predicted", label: "Average prediction", num: true }, { key: "below", label: "Real values below", num: true, render: (r) => pct(r.below) }, { key: "rows", label: "Rows", num: true }], rows: at.map((_, i) => ({ predicted: l.predicted[i], below: l.below[i], rows: l.rows[i] })) }, note: `${text} Where the lines lie apart, the level is too low or too high for that group.` }];
+  return [title, { keep: keep(title, text), svg: lines(title, series, { x: "Predictions in ten groups, from low to high", y: "Real values below, in %", head: (i) => `Predictions around ${num(l.predicted[i - 1])}` }), legend: legendOf(series.map((s) => [s.name, s.tone])), data: { columns: [{ key: "predicted", label: "Average prediction", num: true }, { key: "below", label: "Real values below", num: true, render: (r) => pct(r.below) }, { key: "rows", label: "Rows", num: true }], rows: at.map((_, i) => ({ predicted: l.predicted[i], below: l.below[i], rows: l.rows[i] })) }, note: `${text} Where the lines lie apart, the level is too low or too high for that group.` }];
 }
 
 /** Every score of a run in plain words, next to the simplest answer. */

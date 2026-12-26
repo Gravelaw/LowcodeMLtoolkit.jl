@@ -335,6 +335,7 @@ REPORTED = {
     "query": "query",
     "summarize": "summarize",
     "explain_change": "explain_change",
+    "describe_groups": "describe_groups",
     "compare_groups": "compare_groups",
     "relate_columns": "relate_columns",
     "regression": "regression",
@@ -411,6 +412,8 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
         "rows_total": result.get("groups") if tool == "summarize" else None,
         "request": request,
     }
+    if tool == "describe_groups":
+        out |= {"columns": result["columns"], "rows": result["rows"]}
     if tool in ("query", "summarize"):
         out |= _numbers(result["columns"], result["rows"])
     return {k: v for k, v in out.items() if v not in (None, [])}
@@ -526,10 +529,13 @@ def _importance(store: Store, run_id: str | int) -> dict:
 
 
 def _groups(store: Store, run_id: str | int) -> dict:
+    from .patterns import called, returns
+
     run = training.get_run(store, run_id)
     if run["task"] != "clustering":
         raise PipelineError(f"Run {run['id']} did not look for groups.")
     groups = run["result"]["groups"]
+    told = any("comes_back" in g for g in groups)  # older runs do not know it
     return {
         "table": run["table"],
         "run": run["id"],
@@ -541,10 +547,12 @@ def _groups(store: Store, run_id: str | int) -> dict:
             {"key": "group", "label": "Group", "num": False},
             {"key": "rows", "label": "Rows", "num": True},
             {"key": "share", "label": "Share of rows (%)", "num": True},
+            *([{"key": "back", "label": "Comes back", "num": False}] if told else []),
             {"key": "traits", "label": "What stands out", "num": False},
         ],
         "rows": [
-            {"group": f"Group {g['group']}", "rows": g["rows"], "share": round(100 * g["share"], 1)}
+            {"group": called(g), "rows": g["rows"], "share": round(100 * g["share"], 1)}
+            | ({"back": returns(g) if "comes_back" in g else ""} if told else {})
             | {"traits": "; ".join(g["traits"]) or "Close to the average row"}
             for g in groups
         ],

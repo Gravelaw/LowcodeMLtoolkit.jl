@@ -879,11 +879,19 @@ details[open] > summary::before {
   color: var(--side-ink);
   font-weight: 600;
 }
-.project > .side > span,
-.tables a > span {
+.project > .side > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Copies differ at the end of their names, so a long name gets a second line. */
+.tables .name {
+  display: -webkit-box;
+  overflow: hidden;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .tables {
   display: grid;
@@ -909,9 +917,15 @@ details[open] > summary::before {
   min-height: 34px;
   font-size: var(--text-table);
 }
-.tables a {
-  justify-content: space-between;
+.tables li > .side {
+  position: relative;
   gap: var(--space-8);
+}
+.tables li > .side .icon {
+  flex: none;
+}
+.tables li > .side small {
+  margin-left: auto;
 }
 .tables small {
   flex: none;
@@ -922,12 +936,13 @@ details[open] > summary::before {
 .tables li {
   position: relative;
 }
-.tables li > button {
+.tables li > .bin {
   position: absolute;
-  inset: 2px 6px 2px auto;
+  inset: 2px 6px auto auto;
   display: grid;
   place-items: center;
   width: 30px;
+  height: 30px;
   min-height: 0;
   padding: 0;
   background: none;
@@ -936,28 +951,73 @@ details[open] > summary::before {
   color: var(--side-text);
   opacity: 0;
 }
-.tables li > button:hover {
+.tables li > .bin:hover {
   background: var(--side-hover);
   color: var(--side-ink);
 }
-.tables li:hover > button,
-.tables li > button:focus-visible {
+.tables li:hover > .bin,
+.tables li > .bin:focus-visible {
   opacity: 1;
 }
-.tables li:hover small,
-.tables li:has(> button:focus-visible) small {
+.tables li:has(> .bin):hover small,
+.tables li:has(> .bin:focus-visible) small {
   visibility: hidden;
+}
+/* What uses a table, below its name. The words open a menu that says more. */
+.tables .uses {
+  display: block;
+  width: 100%;
+  min-height: 24px;
+  padding: 0 var(--space-12) var(--space-4) 36px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-8);
+  color: var(--side-soft);
+  font-size: var(--text-tiny);
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+}
+.tables .uses:hover,
+.tables .uses[aria-expanded="true"] {
+  background: var(--side-hover);
+  color: var(--side-ink);
+}
+/* A table made from the one above it. A copy of a copy stands no deeper, so its name keeps its room. */
+.tables .inside {
+  margin-left: var(--space-14);
+}
+/* A table that is being worked on: a word in place of its count, and how far it is. */
+.tables .busy small {
+  color: var(--side-accent);
+  font-weight: 600;
+}
+.done-share {
+  display: none;
+}
+.tables .busy .done-share {
+  position: absolute;
+  bottom: 1px;
+  left: 12px;
+  display: block;
+  max-width: calc(100% - 24px);
+  height: 2px;
+  background: var(--side-accent);
+}
+.menu p {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
 }
 /* Without a pointer that hovers, only the open table has the button, beside its count. */
 @media (hover: none) {
-  .tables li > button {
+  .tables li > .bin {
     display: none;
   }
-  .tables [aria-current] + button {
+  .tables [aria-current] + .bin {
     display: grid;
     opacity: 1;
   }
-  .tables li:hover small {
+  .tables li:has(> .bin):hover small {
     visibility: visible;
   }
   .tables a[aria-current] {
@@ -1048,18 +1108,47 @@ details[open] > summary::before {
   inset: auto auto 16px calc(var(--menu) + 10px);
   padding: var(--space-14);
 }
-.menu > a {
+.menu > a,
+.menu > [data-tables] > a {
   display: block;
   padding: var(--space-8) var(--space-10);
   border-radius: var(--radius-6);
   color: var(--ink);
   text-decoration: none;
 }
-.menu > a:hover {
+.menu > a:hover,
+.menu > [data-tables] > a:hover {
   background: var(--tint);
 }
-.menu > a[aria-current] {
+.menu > a[aria-current],
+.menu > [data-tables] > a[aria-current] {
   font-weight: 600;
+}
+/* The tables of the folded menu. */
+#tables {
+  max-width: 340px;
+}
+#tables .inside {
+  margin-left: var(--space-14);
+}
+.of-use {
+  display: block;
+  color: var(--soft);
+  font-size: var(--text-small);
+  font-weight: 400;
+}
+.rail > button {
+  position: relative;
+}
+.rail > .busy::after {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  background: var(--side-accent);
+  border-radius: var(--radius-round);
+  content: "";
 }
 
 .menu.of-actions {
@@ -1114,8 +1203,70 @@ details[open] > summary::before {
   cursor: col-resize;
   user-select: none;
 }
+[data-sizing="height"] {
+  cursor: row-resize;
+}
 [data-sizing] #main {
   pointer-events: none; /* no chart answers to the pointer on the way */
+}
+/* The lower edge of a diagram, chart or table. A short bar always shows that there is something to hold. */
+.lower-edge {
+  height: 14px;
+  cursor: row-resize;
+}
+.lower-edge[hidden] {
+  display: none;
+}
+.lower-edge::before {
+  width: 44px;
+  height: 4px;
+  background: var(--control);
+}
+.scroll > .lower-edge {
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  width: 100%;
+}
+.sideways-board > .lower-edge {
+  flex: none;
+  margin-top: auto;
+}
+/* A part of a page on the full screen. */
+:is(section, [data-whole]) > header > .tools:has(+ .whole) {
+  margin-left: auto;
+}
+button.whole {
+  display: none;
+}
+#main section:not(section section, .panel section):has(.scroll.large:not(.chart-box .scroll)) > header > .whole,
+#main [data-whole] > section:has(.scroll.large) > header > .whole,
+:fullscreen > header > .whole,
+:fullscreen > section > header > .whole,
+.net-tools .whole {
+  display: inline-flex;
+}
+#main section:has(> header > .folder:not([aria-expanded="true"])) > header > .whole {
+  display: none;
+}
+#main :is(section, [data-whole]:not(.net-builder)):fullscreen {
+  align-content: start;
+  padding: var(--space-24);
+  overflow: auto;
+  background: var(--bg);
+  border: 0;
+  border-radius: 0;
+}
+:fullscreen > section {
+  border: 0;
+  padding: 0;
+}
+:fullscreen .scroll {
+  max-height: calc(100vh - 130px);
+}
+:fullscreen :is(.folder, .lower-edge) {
+  display: none;
 }
 
 /* ---- the row strip */
@@ -1626,6 +1777,48 @@ form > [role="alert"]:empty,
 .says > :empty:not([role]) {
   display: none;
 }
+/* A dashboard: two charts beside each other where there is room, and what filters all of them above. */
+.tabs.of-page {
+  justify-self: start;
+  width: fit-content;
+}
+.dashboard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-20);
+}
+.dashboard > .part {
+  display: grid;
+  min-width: 0;
+}
+.dashboard > .part.full,
+.dashboard > .empty {
+  grid-column: 1 / -1;
+}
+/* The number of a tile is its largest word, so the sentence below it is plain text. */
+.dashboard .big {
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+/* The other tools of a chart are there in full screen, and its keys work in the tile too. */
+.dashboard .chart-box:not(:fullscreen) .chart-tools > :not(.larger) {
+  display: none;
+}
+.dashboard.aged {
+  opacity: 0.55;
+}
+.filter-sheet {
+  width: 280px;
+  max-height: min(420px, 70vh);
+  overflow: auto;
+}
+.filters,
+.filters > .row {
+  align-items: center;
+}
+.filters select {
+  width: auto;
+}
 /* The answer below belongs to earlier choices. */
 .stale > :not(.older) {
   opacity: 0.5;
@@ -1807,7 +2000,7 @@ html:has(.savebar) {
 .scroll {
   position: relative; /* words for screen readers in its cells stay inside, and do not make the page wider */
   max-width: 100%;
-  max-height: 76vh;
+  max-height: var(--pane-height, 76vh);
   overflow: auto;
 }
 table {
@@ -2448,6 +2641,9 @@ dialog.large {
 }
 /* The menu becomes a bar at the top. Its tables show on the Data page only, as one line that moves sideways. */
 @media (width < 1000px) {
+  .dashboard {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .jumps {
     position: static;
   }
@@ -2480,9 +2676,11 @@ dialog.large {
   }
   .tail {
     display: flex;
+    max-width: 100%;
     margin-left: auto;
   }
   .tail .side {
+    flex: none;
     width: 40px;
     padding: 0;
     justify-content: center;
@@ -2498,6 +2696,7 @@ dialog.large {
   }
   #jobs:has(.going) {
     display: flex;
+    min-width: 0;
     max-width: 220px;
     margin: 0;
     padding: var(--space-4) var(--space-10);
@@ -2537,9 +2736,20 @@ dialog.large {
     flex: none;
     margin: 0;
   }
-  .tables .side {
+  .tables li {
     flex: none;
+  }
+  .tables .inside {
+    margin-left: 0;
+  }
+  .tables .side {
     width: auto;
+    white-space: nowrap;
+  }
+  .tables .uses {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
   .menu {
@@ -2553,7 +2763,7 @@ dialog.large {
   }
   .rail,
   #fold-menu,
-  .edge,
+  .edge:not(.lower-edge),
   .pane-head,
   .split.shut > .pane-open {
     display: none;
@@ -2678,6 +2888,8 @@ dialog.large {
   }
   .mark i,
   .waits,
+  .done-share,
+  .rail > .busy::after,
   .edge::before,
   .arrow,
   .choice::after,

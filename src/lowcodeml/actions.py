@@ -20,7 +20,9 @@ from . import (
     clean,
     cluster,
     combine,
+    dashboards,
     data,
+    describe,
     explore,
     export,
     features,
@@ -69,7 +71,7 @@ def set_task(store: Store, task: str) -> dict:
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
             for entry in manifest["tables"].values():
-                data.check_steps(entry["steps"], entry["roles"], task)
+                data.check_steps(entry["steps"], entry["roles"], task, kept=entry["steps"])
             manifest["task"] = task
             active = manifest.pop("active_split", None)
             if active:  # another question, but the rows stay locked
@@ -265,6 +267,8 @@ IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
+    "name_groups": patterns.name_groups,
+    "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
     "steps": set_steps,
     "prep": set_prep,
@@ -293,6 +297,15 @@ IMMEDIATE: dict[str, Callable] = {
     "boxes": charts.boxes,
     "averages": charts.averages,
     "chart": chartmaker.chart,
+    "dashboards": dashboards.dashboards,
+    "dashboard": dashboards.dashboard,
+    "saved_dashboard": dashboards.saved_dashboard,
+    "save_dashboard": dashboards.save_dashboard,
+    "add_to_dashboard": dashboards.add_to_dashboard,
+    "rename_dashboard": dashboards.rename_dashboard,
+    "copy_dashboard": dashboards.copy_dashboard,
+    "filter_values": dashboards.filter_values,
+    "delete_dashboard": dashboards.delete_dashboard,
     "find_kind": lambda store, text: chartmaker.find_kind(text),
     "saved_charts": chartmaker.saved_charts,
     "save_chart": chartmaker.save_chart,
@@ -303,6 +316,7 @@ IMMEDIATE: dict[str, Callable] = {
     "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
     "explain_change": explore.explain_change,
+    "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
@@ -356,6 +370,7 @@ IMMEDIATE: dict[str, Callable] = {
 # other, so two threads that load it for the first time together can lock each other out.
 _FIRST_USE = threading.Lock()
 _STATISTICS = {
+    "describe_groups",
     "compare_groups",
     "relate_categories",
     "relate_numbers",

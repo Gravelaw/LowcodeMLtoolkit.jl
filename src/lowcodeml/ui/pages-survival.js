@@ -113,7 +113,7 @@ export function survivalParts(run, keep) {
   const brier = over.filter((o) => o.brier != null && o.simple != null);
   if (run.model !== "baseline" && brier.length > 1) {
     const about = "How far are the chances off, over time?", note = "Average squared error of the chances (Brier score). Lower is better. Where the lines meet, the model adds nothing to one curve for all.";
-    const line = (name, tone, key) => ({ name, tone, points: brier.map((o) => ({ x: o.time, y: o[key], tip: `at ${num(o.time)}: ${num(o[key], 3)}` })) }), both = [line("This model", "--c1", "brier"), line("The same curve for every row", "--c2", "simple")];
+    const line = (name, tone, key) => ({ name, tone, points: brier.map((o) => ({ x: o.time, y: o[key] })) }), both = [line("This model", "--c1", "brier"), line("The same curve for every row", "--c2", "simple")];
     parts.push([about, { keep: keep(about, note), svg: lines(about, both, { x: unit, y: "Squared error" }), legend: legendOf(both.map((b) => [b.name, b.tone])), note, data: { columns, rows: over } }]);
   }
   return parts;

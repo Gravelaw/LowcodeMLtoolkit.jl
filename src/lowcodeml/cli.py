@@ -194,6 +194,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--open", metavar="NAME", help="draw a saved chart from the table as it is now")
     p.add_argument("--list", action="store_true", help="list the saved charts")
 
+    p = command("dashboard", "Several charts with shared filters, in words; without a name, the list of them")
+    p.add_argument("name", nargs="?", help="name of the dashboard")
+    p.add_argument("--add", metavar="CHART", help="put a saved chart on it; a new name makes a new dashboard")
+    p.add_argument(
+        "--filter",
+        action="append",
+        metavar="COLUMN=CHOICE",
+        help="for this once: city=Rome,Oslo or age=18..65 (either end may be left out)",
+    )
+
     p = command("combine", "Put tables together: add columns from another table, or stack rows")
     p.add_argument("tables", nargs="+", metavar="table", help="the table to start from, then what to add")
     p.add_argument("--stack", action="store_true", help="put the tables under each other instead")
@@ -310,6 +320,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--where", help="only rows where this formula holds")
 
+    p = command("describe", "Describe columns side by side for each group: the first table of a study")
+    p.add_argument("table")
+    p.add_argument("columns", nargs="*", help="default: the first 15 that do not only name rows")
+    p.add_argument("--by", metavar="COLUMN", help="one figure for each group of this column, at most 6")
+    p.add_argument("--figures", choices=("median", "mean", "both"), default="median", help="for numbers")
+    p.add_argument("--no-difference", action="store_true", help="leave out the standardized difference")
+    p.add_argument("--p-values", action="store_true", help="test each column; the tests are logged")
+    p.add_argument(
+        "--one-row", choices=("first", "last", "all"), help="which row counts for a person with several"
+    )
+    p.add_argument("--visit", type=_pair, metavar="COLUMN=VALUE", help="or the row of this visit")
+    p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
+
     p = command("survival", "How long until something happens: curves by group, or hazard ratios of factors")
     p.add_argument("table")
     p.add_argument("time", help="column with how long each row was watched")
@@ -332,6 +355,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--positive",
         help="with two classes: the one to predict the probability of; survival: the value that means it happened",
+    )
+    p.add_argument(
+        "--move-fills",
+        action="store_true",
+        help="undo blanks filled from all rows and let the preparation fill them from training rows",
     )
     group = p.add_argument_group("forecasting projects")
     group.add_argument("--horizon", type=int, help="how many periods to forecast")
@@ -425,7 +453,19 @@ def build_parser() -> argparse.ArgumentParser:
                 help="which score chooses how many",
             )
         else:
-            p.add_argument("--share", type=float, default=0.01, help="share of rows to flag (default: 0.01)")
+            many = p.add_mutually_exclusive_group()
+            many.add_argument(
+                "--handle", metavar="ROWS/OF", help="how many rows you can check (default: 10/1000)"
+            )
+            many.add_argument("--share", type=float, help="the same as a share, such as 0.01")
+            p.add_argument(
+                "--known",
+                metavar="COLUMN=VALUE",
+                help="known cases, to see how many are found, such as fraud=1",
+            )
+            p.add_argument(
+                "--rest-checked", action="store_true", help="all other rows were checked too, and are fine"
+            )
             p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
         p.add_argument("--prep", action="append", default=[], type=_pair, metavar="name=value")
         p.add_argument("--feature", action="append", default=None, dest="features")
@@ -433,6 +473,16 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--threads", type=int)
         p.add_argument("--label", default="")
         p.add_argument("--save", metavar="NAME", help="also keep the rows with their answer as a table")
+
+    p = command("unusual-side-by-side", "What two or three searches for unusual rows agree on")
+    p.add_argument("runs", nargs="+")
+    p = command("name-groups", "Give groups a name. It goes along into answers, versions and exports")
+    p.add_argument("run")
+    p.add_argument("names", nargs="*", type=_pair, metavar="NUMBER=NAME", help='such as 2="big spenders"')
+    p.add_argument("--note", action="append", default=[], type=_pair, metavar="NUMBER=TEXT")
+    p.add_argument(
+        "--offered", action="store_true", help="take the names of the earlier groups they resemble"
+    )
 
     metric = sub.add_parser("metric", help="List scores, and make your own: costs, a formula or Python")
     actions = metric.add_subparsers(dest="action", required=True, metavar="action")
@@ -801,6 +851,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return sql.query(store, text, args.limit), 0
     if name == "chart":
         return _run_chart(store, args), 0
+    if name == "dashboard":
+        return _run_dashboard(store, args), 0
     if name == "combine":
         from . import combine
 
@@ -909,6 +961,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.profile(args.table, scoring_table=args.scoring_table), 0
     if name == "split":
         names = ("folds", "test_size", "seed", "positive", "horizon", "every", "combine", "gaps", "season")
+        names += ("move_fills",)
         options = {k: getattr(args, k) for k in names}
         return project.split(args.table, args.strategy, **options), 0
     if name == "prepare":
@@ -946,10 +999,15 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             result = project.find_groups(args.table, args.groups, metric=args.metric, **options)
         else:
             params = {k: _value(v) for k, v in args.param}
+            options |= {k: getattr(args, k) for k in ("handle", "known", "rest_checked")}
             result = project.find_unusual(args.table, args.share, params=params, **options)
         if args.save:
             result["saved"] = project.save_result(result, args.save)
         return result, 0
+    if name == "unusual-side-by-side":
+        return project.compare_unusual(*args.runs), 0
+    if name == "name-groups":
+        return project.name_groups(args.run, dict(args.names), dict(args.note), offered=args.offered), 0
     if name == "code":
         from .own_code import show_file, visible
 
@@ -988,6 +1046,20 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "clustermap":
         options = {"by": args.by, "method": args.method, "where": args.where}
         return project.clustermap(args.table, args.columns or None, **options), 0
+    if name == "describe":
+        if args.visit and args.one_row:
+            raise PipelineError("Choose either --one-row or --visit.", "usage")
+        options = {
+            "figures": args.figures,
+            "p_values": args.p_values,
+            "one_row": args.one_row,
+            "where": args.where,
+        }
+        if args.no_difference:
+            options["difference"] = False
+        if args.visit:
+            options |= dict(zip(("visit_column", "visit"), args.visit, strict=True), one_row="visit")
+        return project.describe_groups(args.table, args.columns or None, args.by, **options), 0
     if name == "survival":
         shared = {k: getattr(args, k) for k in ("happened", "within", "where")}
         asked = (args.table, args.time, args.event)
@@ -1380,6 +1452,35 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
     return drawn
 
 
+def _run_dashboard(store: Store, args: argparse.Namespace) -> Any:
+    from . import chartmaker, dashboards
+
+    if not args.name:
+        return dashboards.dashboards(store)
+    if args.add:
+        found = chartmaker.open_chart(store, args.add)
+        dashboards.add_to_dashboard(store, args.name, found["table"], found["settings"])
+    filters = []
+    for text in args.filter or []:
+        column, equals, choice = text.partition("=")
+        if not equals:
+            raise PipelineError(f"Write a filter as column=choice, not '{text}'.", "usage")
+        low, dots, high = choice.partition("..")
+        ends = {"from": low or None, "to": high or None}
+        filters.append({"column": column, **(ends if dots else {"values": choice.split(",")})})
+    return dashboards.in_words(dashboards.dashboard(store, args.name, filters or None))
+
+
+def show_dashboard(shown: dict) -> str:
+    lines = [shown["name"], *shown["rows"]]
+    for f in shown["filters"]:
+        ends = f"{f.get('from', '')}..{f.get('to', '')}" if "from" in f or "to" in f else "all"
+        lines.append(f"filter: {f['column']} = {', '.join(f['values']) if f.get('values') else ends}")
+    for c in shown["charts"]:
+        lines += ["", c["sentence"], *(f"  note: {n}" for n in c["notes"])]
+    return "\n".join(lines)
+
+
 def show_chart(drawn: dict) -> str:
     """A chart in words: its kind, its sentence and its first lines. A browser draws the picture."""
     r = drawn["result"]
@@ -1409,6 +1510,8 @@ def show(result: Any) -> str:
         return show_line(result)
     if "made_from" in result and "suggested" in result:
         return show_chart(result)
+    if "charts" in result and "filters" in result:
+        return show_dashboard(result)
     if "own" in result and "metrics" in result:
         return show_metrics(result)
     if "about" in result and "summary" not in result:
@@ -1531,6 +1634,8 @@ def show(result: Any) -> str:
             f"  {p['contribution']:+10.4g}  {p['feature']} = {p['value']}" for p in result["contributions"]
         ]
         return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
+    if "choose_one_row" in result and "parts" in result:
+        return show_groups(result)
     if "column_tree" in result:
         return show_clustermap(result)
     if "start_prediction" in result and "features" in result:
@@ -1623,15 +1728,25 @@ def short(value: Any) -> str:
 
 def show_pattern(run: dict) -> str:
     """Groups with what sets them apart, or the most unusual rows with their reasons."""
+    from .patterns import called, changed, known_words, returns
+
     found = run["result"]
     scores = ", ".join(f"{k} {v['mean']:.2f}" for k, v in run["summary"].items())
     lines = [f"Run {run['id']} · {run['label']} · {run['rows']:,} rows · {scores}"]
     if run["task"] == "clustering":
         lines += [
-            f"  Group {g['group']}: {g['rows']:,} row{'s' if g['rows'] != 1 else ''} ({g['share']:.0%}). {'; '.join(g['traits']) or 'Close to the average row'}"
+            f"  {called(g)}: {g['rows']:,} row{'s' if g['rows'] != 1 else ''} ({g['share']:.0%}), comes back {returns(g)}. {'; '.join(g['traits']) or 'Close to the average row'}"
             for g in found["groups"]
         ]
+        lines += filter(None, [changed(found)])
+        if offers := [g for g in found["groups"] if g.get("offered")]:
+            said = ", ".join(f"group {g['group']} = {g['offered']['name']}" for g in offers)
+            lines.append(
+                f"These look like groups named before: {said}. To take the names: ithax-ml name-groups {int(run['id'])} --offered"
+            )
     else:
+        if run.get("known"):
+            lines.append(known_words(run["known"]))
         lines.append(f"{found['flagged']:,} rows flagged. The most unusual ones:")
         for r in found["top"][:10]:
             why = "; ".join(
@@ -1642,6 +1757,21 @@ def show_pattern(run: dict) -> str:
     if "saved" in run:
         lines.append(f"Kept as table '{run['saved']['table']}'.")
     return "\n".join([*lines, *(f"note: {n}" for n in run["notes"])])
+
+
+def show_groups(result: dict) -> str:
+    """The table of groups in columns of even width, with the numbers to the right."""
+    heads = result["columns"]
+    lines = [[h["label"] for h in heads], *([row[h["key"]] for h in heads] for row in result["rows"])]
+    wide = [max(len(line[i]) for line in lines) for i in range(len(heads))]
+    text = [
+        "  ".join(
+            v.rjust(w) if i else v.ljust(w) for i, (v, w) in enumerate(zip(line, wide, strict=True))
+        ).rstrip()
+        for line in lines
+    ]
+    checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
+    return "\n".join([result["sentence"], "", *text, "", result["method"], *checks, result["scope"]["note"]])
 
 
 def show_clustermap(result: dict) -> str:

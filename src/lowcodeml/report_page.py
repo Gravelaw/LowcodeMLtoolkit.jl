@@ -389,11 +389,17 @@ def usual_title(store: Store) -> str:
     return f"{store.path.name}: findings"
 
 
-def write_page(store: Store) -> str:
-    """The whole report as HTML, from the kept results and the saved words."""
-    words, findings = report.words(store), report.shown(store)
-    title, summary = words.get("title") or usual_title(store), (words.get("summary") or "").strip()
-    marked = words.get("by_assistant", [])
+def write_page(store: Store, of: tuple[str, str, list[dict]] | None = None) -> str:
+    """The whole report as HTML, from the kept results and the saved words, or `of` another title, summary and
+    results."""
+    marked = []
+    if of:
+        title, summary, findings = of
+    else:
+        words, findings = report.words(store), report.shown(store)
+        title, summary = words.get("title") or usual_title(store), words.get("summary") or ""
+        marked = words.get("by_assistant", [])
+    summary = summary.strip()
     if summary and "summary" in marked:
         summary += " (Summary by an assistant.)"
     today, long = datetime.now().astimezone(), len(findings) > 2

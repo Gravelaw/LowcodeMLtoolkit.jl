@@ -3,7 +3,7 @@ import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, fac
 import { brief, columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
-import { inputsOf, leakQuestions, vouched } from "./pages-target.js";
+import { fillsNote, inputsOf, leakQuestions, vouched } from "./pages-target.js";
 import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
 import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
@@ -42,17 +42,24 @@ export async function modelPage(app) {
   const { view } = app, { runs } = view, now = view.split, page = { title: "Model" };
   if (app.query.view === "network") return networkPage(app);
   if (view.task === "analysis") {
-    const tables = Object.keys(view.tables), start = (task) => async () => {
-      await app.act("task", { task });
-      tables.length === 1 ? app.go("data", { table: tables[0], choose: "target" }) : app.reload();
+    const tables = Object.keys(view.tables), said = h("div", { role: "alert" }), start = (task) => async () => {
+      said.replaceChildren();
+      try {
+        await app.act("task", { task });
+      } catch (error) {
+        return said.replaceChildren(problem(error)); // beside the buttons: a message in the corner is easily missed
+      }
+      if (tables.length === 1) return app.go("data", { table: tables[0], choose: "target" });
+      await app.go("model", {}, tables.length ? "Saved. Now choose the table that holds the answer." : "Saved. Now add a table.");
+      return document.querySelector("#main .empty a")?.focus();
     };
     return { ...page, body: empty("What do you want to predict?", h("p", null, "So far this project answers questions about data. Choose what a model should tell you, then the column that holds it. Your tables and results stay as they are."),
-      h("div", { class: "acts" }, button("An outcome or a category", start("classification")), button("A number", start("regression")), button("The next days, weeks or months", start("forecasting")), button("How long until something happens", start("survival")))) };
+      h("div", { class: "acts" }, button("An outcome or a category", start("classification")), button("A number", start("regression")), button("The next days, weeks or months", start("forecasting")), button("How long until something happens", start("survival"))), said) };
   }
   const names = Object.keys(view.tables), target = (t) => Object.keys(view.tables[t].roles).find((c) => view.tables[t].roles[c] === "target");
   const name = (now && view.tables[now.table] ? now.table : null) ?? names.find(target);
   const chosen = app.query.run && runs.some((r) => r.id === app.query.run) ? await get(`${app.home()}/runs/${app.query.run}`) : null;
-  if (!name) return { ...page, body: [names.length ? empty("What do you want to predict?", h("p", null, names.length > 1 ? "Choose the table that holds the answer. Then you pick the column to predict, the columns to learn from and the test rows." : "Pick the column to predict, the columns to learn from and the test rows."), h("div", { class: "acts" }, names.map((n) => h("a", { href: app.address("data", { table: n, choose: "target" }) }, names.length > 1 ? n : "Choose what to predict…")))) : empty("Add a table first", h("p", null, "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), ".")), ...(runs.length ? await ranking(app, runs, now, chosen) : [])] };
+  if (!name) return { ...page, body: [names.length ? empty(names.length > 1 ? "Which table holds the answer?" : "What do you want to predict?", h("p", null, names.length > 1 ? "Then you pick the column to predict, the columns to learn from and the test rows." : "Pick the column to predict, the columns to learn from and the test rows."), h("div", { class: "acts" }, names.map((n) => h("a", { href: app.address("data", { table: n, choose: "target" }) }, names.length > 1 ? n : "Choose what to predict…"))), names.length > 1 && filledTables(view.tables)) : empty("Add a table first", h("p", null, "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), ".")), ...(runs.length ? await ranking(app, runs, now, chosen) : [])] };
   const left = !now || now.stale || !view.tables[now.table]
     ? [h("h2", null, now ? "Make a new split" : "Set test rows aside"), now && h("p", null, "The table changed after the split was made. Runs below stay valid for the rows they used."), splitForm(app, name, view.tables[name], async () => { await app.reload(); tell("The test rows are set aside."); })]
     : [settingsForm(app, now, !app.query.reuse ? null : app.query.job ? bestBefore(await get(`${app.home()}/jobs/${url(app.query.job)}`), view.tables[now.table]) : chosen)];
@@ -69,6 +76,12 @@ function bestBefore({ id, kept: found, params: asked }, info) {
   const { best, metric } = found, number = typeof asked.threshold === "number";
   return { id, stopped: true, metric, threshold_rule: number ? null : asked.threshold ?? null, suspects: [], trials: [],
     spec: { model: best.model, params: best.params, prep: { ...asked.prep, ...best.prep }, features: asked.features ?? inputsOf(info), seed: asked.seed ?? 42, log_target: Boolean(asked.log_target), threshold: number ? asked.threshold : 0.5, times: [asked.at ?? ""], within: asked.within } };
+}
+
+/** Which tables hold values worked out from all rows, for somebody who chooses among a table and its copies. */
+function filledTables(tables) {
+  const filled = Object.keys(tables).filter((n) => Object.keys(tables[n].guessed).length);
+  return filled.length > 0 && h("p", null, h("small", null, `${filled.join(", ")}: blanks were filled from all rows, also the test rows, so scores can look too good. Better choose the table before that fill.`));
 }
 
 /** The settings of a new run stay as they were left while somebody looks at other runs or pages. `old`: a run to copy them from. */
@@ -111,9 +124,9 @@ export function splitForm(app, name, info, done) {
     eventValues(app, name, event, positive, now?.column === event ? now.value : null).catch((error) => which.replaceWith(problem(error)));
   }
   return form("Set aside", async (say) => {
-    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: positive.value || null }, "Set test rows aside", { say });
+    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: positive.value || null, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
     if (made) done();
-  }, field("Test rows (%)", test), field("Method", strategy), which,
+  }, fillsNote(name, info), field("Test rows (%)", test), field("Method", strategy), which,
   fold("More", h("div", { class: "two" }, field("Folds", folds, "Parts that take turns as the check while a model is chosen."), field("Seed", seed, "The same seed gives the same rows."))),
   app.view.split && h("small", null, "Runs on different splits cannot be ranked against each other."));
 }
@@ -706,8 +719,8 @@ const plain = (v) => (typeof v === "number" ? v.toLocaleString("en-US", { maximu
 function howItLearned(app, run, keep) {
   const { learning, training_advice: advice } = run, tried = Object.entries(advice?.change ?? {}).map(([p, v]) => `Try ${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advice.now[p])}`).join(", "), [title, what] = learningPart(learning, (name, text, ...more) => keep(name, [advice?.said, tried && `${tried}.`, text].filter(Boolean).join(" "), ...more)), change = Object.entries(advice?.change ?? {});
   const detail = (name, key, y, about) => {
-    const points = learning[key].map((v, i) => ({ x: i + 1, y: v, tip: `round ${i + 1}: ${num(v, 3)}` }));
-    return chart({ title: name, keep: keep(name, about), svg: lines(name, [{ name, tone: "--c1", points }], { x: "Rounds through the training rows", y }), data: { columns: [{ key: "round", label: "Round", num: true }, { key: "value", label: y, num: true }], rows: points.map((p) => ({ round: p.x, value: p.y })) }, note: about });
+    const points = learning[key].map((v, i) => ({ x: i + 1, y: v }));
+    return chart({ title: name, keep: keep(name, about), svg: lines(name, [{ name, tone: "--c1", points }], { x: "Rounds through the training rows", y, head: (i) => `Round ${i}` }), data: { columns: [{ key: "round", label: "Round", num: true }, { key: "value", label: y, num: true }], rows: points.map((p) => ({ round: p.x, value: p.y })) }, note: about });
   };
   return h("div", { class: "form" }, h("h3", null, title),
     advice && h("p", null, advice.said),
@@ -724,10 +737,10 @@ function howItLearned(app, run, keep) {
 /** The error of a neural network, round by round. */
 function learningPart({ training, validation, best, error, refitted }, keep) {
   const title = "How the network learned", y = { log_loss: "Log loss", focal_loss: "Focal loss", percentage_error: "Error in percent", poisson_error: "Poisson loss", tweedie_error: "Tweedie loss", absolute_error: "Absolute error (scaled target)", huber_error: "Error, extreme ones count less (scaled target)", quantile_error: "Error of the level (scaled target)" }[error] ?? "Squared error (scaled target)";
-  const line = (name, tone, values) => ({ name, tone, points: values.map((v, i) => ({ x: i + 1, y: v, tip: `round ${i + 1}: ${num(v, 3)}` })) });
+  const line = (name, tone, values) => ({ name, tone, points: values.map((v, i) => ({ x: i + 1, y: v })) });
   const series = [line("Rows it learned from", "--c1", training), line("Rows left out", "--c2", validation)];
   const text = `${best < training.length ? `The network stops learning after round ${best}, where the error on left-out rows is lowest. After that it only learns its own rows by heart.` : "The error on left-out rows is lowest in the last round."} A wide gap between the lines means too few rows, or too large a network.${refitted ? " At the end it learned once more from all rows, for as many rounds." : ""}`;
-  return [title, { keep: keep(title, text, "Part of the training rows was left out to watch the error"), svg: lines(title, series, { x: "Rounds through the training rows", y }, { x: best, text: `stopped at ${best}` }), legend: legendOf(series.map((one) => [one.name, one.tone])),
+  return [title, { keep: keep(title, text, "Part of the training rows was left out to watch the error"), svg: lines(title, series, { x: "Rounds through the training rows", y, head: (i) => `Round ${i}` }, { x: best, text: `stopped at ${best}` }), legend: legendOf(series.map((one) => [one.name, one.tone])),
     data: { columns: [{ key: "round", label: "Round", num: true }, { key: "training", label: "Rows it learned from", num: true }, { key: "validation", label: "Rows left out", num: true }], rows: training.map((v, i) => ({ round: i + 1, training: v, validation: validation[i] })) }, note: text }];
 }
 

@@ -62,6 +62,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
 | `chartmaker.py` | the chart builder: which kind fits which columns, and saved charts |
+| `dashboards.py` | dashboards: their choices, shared filters, drawing all their charts, one number |
 | `chartkinds.py` | the kinds of chart, what each needs, their names in other programs, and what replaces a missing one |
 | `ranks.py` | the numbers of the rank tests: p-values and ranges from one source, shuffling, typical difference |
 | `survival.py` | time until something happens without a model: curves, tests, hazard ratios. The models are in `portable.py` |
@@ -79,6 +80,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `answers.py` | what a model says when a few columns change, for importance |
 | `forecasting.py` | forecasting runs, their charts, trend and season, the accuracy check |
 | `patterns.py` | groups of similar rows and unusual rows, without a target |
+| `describe.py` | the first table of a study: one row per column, one figure per group |
 | `cluster.py` | clustermaps, and which columns say much the same |
 | `insight.py` | why a model gives its answers: SHAP values, importance, partial dependence |
 | `features.py` | what the preparation did, as numbers for charts, and its preview |
@@ -91,6 +93,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/pages-charts.js` | one function per kind of chart, from its numbers to the page |
 | `ui/pages-maker.js` | the chart builder on Explore: its form and the saved charts |
+| `ui/pages-boards.js` | dashboards on Explore: filters, the charts and their menus |
 | `ui/pages-survival.js` | time until something happens, on Explore and on Model |
 | `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
 | `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |

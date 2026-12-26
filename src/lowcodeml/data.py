@@ -195,7 +195,9 @@ def add_table(
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"], meta["first_rows"]
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
-        made_from = [meta["source"][k] for k in ("inputs", "origins", "rows_sha256") if k in meta["source"]]
+        made_from = [
+            meta["source"][k] for k in ("inputs", "origins", "copied", "rows_sha256") if k in meta["source"]
+        ]
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
         meta["id"], meta["file"] = snapshot, source.name
         write_json(work / "meta.json", meta)
@@ -1854,7 +1856,8 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         current.update(roles)
         for column in [c for c, r in current.items() if not r]:
             del current[column]
-        check_steps(manifest["tables"][table]["steps"], current, manifest["task"])
+        steps = manifest["tables"][table]["steps"]
+        check_steps(steps, current, manifest["task"], kept=steps)
 
     store.update(change, revision)
     if unsure:
@@ -1865,7 +1868,7 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     """Replace the table steps after proving that they run. Returns row counts before and after each."""
     entry = store.table_entry(table)
     steps = [{k: v for k, v in step.items() if v is not None} for step in steps]  # TOML has no empty value
-    check_steps(steps, entry["roles"], store.manifest()["task"])
+    check_steps(steps, entry["roles"], store.manifest()["task"], kept=entry["steps"])
     path, before = _view(store, table, steps), step_log(store, table)
     store.update(lambda m: m["tables"][table].update(steps=steps), revision)
     log = read_json(path.with_suffix(".json"))
@@ -1940,6 +1943,8 @@ def save_copy(
         meta = new_meta(f"copy of {table}", core.sha256_file(file), file.stat().st_size, {}, [])
         meta["source"]["copied"] = {"table": table, "steps": entry["steps"]}
         meta["source"]["origins"] = origins(table_meta(store, table))
+        if made_up := {c: how for c, how in guessed(store, table, steps=True).items() if c in columns}:
+            meta["source"]["guessed"] = made_up
         if "without" in source:
             meta["source"]["without"] = source["without"]
         if found := {c: made for c, made in source.get("found", {}).items() if c in columns}:
@@ -1998,8 +2003,59 @@ def save_file(store: Store, table: str, name: str, progress: Progress = silent) 
     return {"file": name, "path": str(out), "rows": rows, "bytes": out.stat().st_size}
 
 
-def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
-    """A forecast is made from a history that holds the target, so there steps may use it."""
+def fills_ahead(steps: list[dict], task: str) -> list[dict]:
+    """The steps that fill blanks with what a model may not know: a value worked out from all rows, also the test rows,
+    or for a forecast from later rows. An analysis may do both."""
+    if task == "analysis":
+        return []
+    allowed = {"forward"} if task == "forecasting" else core.NEIGHBOURS
+    return [s for s in steps if s.get("op") == "fill" and s.get("how") and s["how"] not in allowed]
+
+
+def guessed(store: Store, table: str, *, steps: bool = False) -> dict[str, str]:
+    """Columns whose blanks were filled from all rows before this table was made, and with what. No step can undo that
+    here. With `steps`, also those that its own steps fill, for a table that is made from this one."""
+
+    def filled(some: list[dict]) -> dict[str, str]:
+        return {c: s["how"] for s in fills_ahead(some, "regression") for c in s["columns"]}
+
+    entry, source = store.table_entry(table), table_meta(store, table)["source"]
+    if "guessed" in source:
+        found = source["guessed"]
+    elif "copied" in source:  # a copy from before this was written down
+        known, copied = store.manifest()["tables"], source["copied"]
+        found = guessed(store, copied["table"]) if copied["table"] in known else {}
+        found = {**found, **filled(copied["steps"])}
+    else:
+        found = {}
+    return {**found, **filled(entry["steps"])} if steps else found
+
+
+def move_fills(store: Store, table: str) -> list[dict]:
+    """Undo the fills that a model may not know, and let the preparation fill the same columns with the same kind of
+    value, learned from training rows. A setting that somebody chose for a column stays. Returns what was undone."""
+    entry, task = store.table_entry(table), store.manifest()["task"]
+    undone = fills_ahead(entry["steps"], task)
+    if not undone:
+        return []
+    types = pl.scan_parquet(view_path(store, table), glob=False).collect_schema()
+    answers = {c for c, r in entry["roles"].items() if r in ("target", "event")}
+    own = {c: dict(s) for c, s in entry.get("prep", {}).get("columns", {}).items()}
+    for step in undone:
+        for column in (c for c in step["columns"] if c not in answers):
+            label = types[column] == pl.String
+            own.setdefault(column, {}).setdefault(
+                "label_missing" if label else "numeric_missing", step["how"]
+            )
+    set_steps(store, table, [s for s in entry["steps"] if s not in undone])
+    if task != "forecasting":  # its methods have no such preparation
+        set_prep(store, table, {**entry.get("prep", {}), "columns": own})
+    return undone
+
+
+def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[dict] | None = None) -> None:
+    """A forecast is made from a history that holds the target, so there steps may use it. Fills that are in the table
+    already (`kept`) stay when the purpose of the project changes; `make_split` asks to move them."""
     targets = [c for c, r in roles.items() if r == "target" or (r == "event" and task == "survival")]
     for number, step in enumerate(steps, 1):
         required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("values",)}
@@ -2011,7 +2067,7 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
         if absent:
             raise PipelineError(f"Step {number} needs: {', '.join(absent)}.")
         if step.get("op") == "fill":
-            _check_fill(number, step, task)
+            _check_fill(number, step, "analysis" if step in (kept or ()) else task)
         if step.get("op") == "blank" and not (step.get("values") or {"below", "above"} & set(step)):
             raise PipelineError(f"Step {number} needs values, below or above: what to turn into blanks.")
         listed = step.get("columns", [])
@@ -2023,6 +2079,8 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
         changes = step.get("name") or step.get("column")
         if task == "forecasting" or step.get("op") not in {"derive", "replace", *core.VALUE_STEPS}:
             continue
+        if step in (kept or ()) and fills_ahead([step], "regression"):
+            continue  # it goes before a model is made, so the filled column can still be chosen as the target
         for target in (c for c in targets if c in (reads or ()) or changes == c):
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
@@ -2042,16 +2100,17 @@ def _check_fill(number: int, step: dict, task: str) -> None:
         raise PipelineError(f"Step {number}: within must be a list of column names.")
     if both := sorted({*within, step.get("order")} & set(step["columns"])):
         raise PipelineError(f"Step {number}: {', '.join(both)} cannot be filled by itself.")
-    if task != "analysis" and how not in core.NEIGHBOURS:
+    if not fills_ahead([step], task):
+        return
+    if how not in core.NEIGHBOURS:
         raise PipelineError(
             f"Step {number} fills blanks with a value worked out from all rows, also the test rows, which makes a "
             "model look better than it is. Undo it and choose this in the preparation, which learns from training rows "
             'only. In Python: p.prep(table, {"numeric_missing": "auto"}).'
         )
-    if task == "forecasting" and how != "forward":
-        raise PipelineError(
-            f"Step {number} fills blanks from later rows. A forecast cannot know them. Use how='forward'."
-        )
+    raise PipelineError(
+        f"Step {number} fills blanks from later rows. A forecast cannot know them. Use how='forward'."
+    )
 
 
 def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -> dict:

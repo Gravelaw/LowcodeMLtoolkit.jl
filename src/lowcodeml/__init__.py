@@ -277,6 +277,49 @@ class Project:
 
         return delete_chart(self.store, name)
 
+    def dashboards(self) -> list[dict]:
+        from .dashboards import dashboards
+
+        return dashboards(self.store)
+
+    def dashboard(self, name: str, filters: list[dict] | None = None) -> dict:
+        """All charts of a dashboard, from the tables as they are now. `filters`, such as {"column": "city",
+        "values": ["Rome"]} or {"column": "age", "from": 18, "to": 65}, replace the saved ones for this once."""
+        from .dashboards import dashboard
+
+        return dashboard(self.store, name, filters)
+
+    def save_dashboard(
+        self, name: str, charts: list[dict] | None = None, filters: list[dict] | None = None
+    ) -> dict:
+        """Make a dashboard, or change it. `charts` are what `chart()` or `one_number()` returned, in their order; add
+        "width": "full" for a wide one. What is left out stays as it is."""
+        from .dashboards import save_dashboard
+
+        keys = ("id", "table", "settings", "width")
+        chosen = None if charts is None else [{k: c[k] for k in keys if k in c} for c in charts]
+        return save_dashboard(self.store, name, chosen, filters)
+
+    def add_to_dashboard(self, name: str, chart: dict, *, width: str = "half") -> dict:
+        """Put a chart at the end of a dashboard. A name that is new makes a new dashboard."""
+        from .dashboards import add_to_dashboard
+
+        return add_to_dashboard(self.store, name, chart["table"], chart["settings"], width=width)
+
+    def one_number(
+        self, table: str, up: str | None = None, summary: str | None = None, **options: Any
+    ) -> dict:
+        """One figure for a dashboard. With `across="ordered:month"` the last complete month beside the one before.
+        Without `up` rows are counted. Options: across, where."""
+        from .dashboards import one_number
+
+        return one_number(self.store, table, up, summary, **options)
+
+    def delete_dashboard(self, name: str) -> dict:
+        from .dashboards import delete_dashboard
+
+        return delete_dashboard(self.store, name)
+
     def explain_change(
         self, table: str, value: str, before: str, after: str, segments: list[str], **options
     ) -> dict:
@@ -295,6 +338,15 @@ class Project:
         from .explore import last_periods
 
         return last_periods(self.store, table, date_column)
+
+    def describe_groups(
+        self, table: str, columns: list[str] | None = None, group: str | None = None, **options: Any
+    ) -> dict:
+        """The first table of a study: one row per column, one figure per group. Options: figures ("median", "mean"
+        or "both"), difference, p_values, one_row, visit_column, visit, where, family."""
+        from .describe import describe_groups
+
+        return describe_groups(self.store, table, columns, group, **options)
 
     def compare_groups(self, table: str, value: str, group: str, **options: Any) -> dict:
         from .stats import compare_groups
@@ -341,11 +393,27 @@ class Project:
 
         return find_groups(self.store, table, groups, **options)
 
-    def find_unusual(self, table: str, share: float = 0.01, **options: Any) -> dict:
-        """Flag the most unusual `share` of rows, with reasons. Options: method, params, features, prep, seed."""
+    def name_groups(
+        self, run: Any, names: dict | None = None, notes: dict | None = None, **options: Any
+    ) -> dict:
+        """Name the groups of a run, such as {2: "big spenders"}. An empty name takes it away. `offered=True` takes the
+        names of the groups found before that these resemble."""
+        from .patterns import name_groups
+
+        return name_groups(self.store, _run_id(run), names, notes, **options)
+
+    def find_unusual(self, table: str, share: float | None = None, **options: Any) -> dict:
+        """Flag the most unusual rows, with reasons. `handle="20/1000"` says how many you can check, `known="fraud=1"`
+        checks the result against known cases. Options: rest_checked, method, params, features, prep, seed."""
         from .patterns import find_unusual
 
         return find_unusual(self.store, table, share, **options)
+
+    def compare_unusual(self, *runs: Any) -> dict:
+        """Two or three searches for unusual rows side by side: what they agree on, and each row's place in all."""
+        from .patterns import compare_unusual
+
+        return compare_unusual(self.store, [_run_id(r) for r in runs])
 
     def save_result(self, run: dict | str | int, name: str) -> dict:
         """Keep the rows with their group or score as a new table."""

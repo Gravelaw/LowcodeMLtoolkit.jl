@@ -1,6 +1,6 @@
 // Cleaning one table on a page of its own. Left: the ticked columns and what to do with them. Right: every column with
 // its quality, where columns are ticked, and what a fix would change. The fixes themselves are in pages-clean.js.
-import { button, checkbox, field, form, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
+import { button, checkbox, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
 import { blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
@@ -50,7 +50,7 @@ function cleaning(app, name, mine) {
   const info = app.view.tables[name], models = !["analysis", "forecasting"].includes(app.view.task), large = info.rows > QUICK;
   const state = h("div", { class: "part clean-state" }), body = h("div", { class: "part" }), evidence = h("div", { class: "evidence" }), pane = h("div", { class: "form" });
   const tabs = h("div", { class: "switch", role: "group", "aria-label": "Show" }), { node: stage, say } = progress(), measuring = h("div", { class: "measuring" }, stage);
-  const node = split([state, body], [evidence, h("section", null, h("header", null, tabs, measuring), pane)]);
+  const node = split([state, body], [evidence, h("section", null, h("header", null, tabs, measuring, fullScreen()), pane)]);
   const { ticked } = mine;
   let context, profile, facts = new Map(), stop = null, words = mine.said, fix = null, suggested = "", hits = null, called = "", followers = [], blanksDrawn = null, trouble = null, looking = false, again = false;
   mine.said = "";
