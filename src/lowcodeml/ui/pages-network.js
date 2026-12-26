@@ -111,8 +111,8 @@ export async function networkPage(app) {
   return { title: `Network ${draft.state.name ?? "without a name yet"}`, heading: draft.heading, about: "Blocks and arrows, from the columns at the top to the answer at the bottom.", actions: draft.actions, body: draft.node };
 }
 
-function startPage(app, { networks, templates, blocks, parts, pytorch }) {
-  const card = (title, about, to, graph, more) => h("li", null, h("h2", null, h("a", { href: to }, title)), graph && picture(graph, parts, { height: 170 }), h("p", null, about), more);
+function startPage(app, { networks, templates, recommended, blocks, parts, pytorch }) {
+  const card = (title, about, to, graph, why) => h("li", null, h("h2", null, h("a", { href: to }, title)), why && h("p", null, h("span", { class: "tag" }, "Recommended here"), ` ${why}`), graph && picture(graph, parts, { height: 170 }), h("p", null, about));
   const mine = networks.map((n) => {
     const spot = h("div");
     if (n.damaged) return h("li", null, h("h2", null, n.name), h("p", null, "The file of this network is damaged."));
@@ -144,7 +144,7 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
     body: [
       pytorch && notice("warn", pytorch.replace("Training a network of your own needs PyTorch, which is not installed.", "You can draw and check networks now. Training them needs PyTorch, which is not installed.")),
       networks.length > 0 && section("Your networks", null, h("ul", { class: "cards" }, mine)),
-      section(networks.length ? "Begin a new one" : "Begin with one of these", null, h("p", null, "Each can be trained as it is, and changed as you like."), h("ul", { class: "cards" }, templates.map((t) => card(t.label, t.about, app.address("model", { view: "network", from: t.name }), t.graph)),
+      section(networks.length ? "Begin a new one" : "Begin with one of these", null, h("p", null, "Each can be trained as it is, and changed as you like."), h("ul", { class: "cards" }, [...templates].sort((a, b) => (b.name === recommended.name) - (a.name === recommended.name)).map((t) => card(t.label, t.about, app.address("model", { view: "network", from: t.name }), t.graph, t.name === recommended.name && recommended.why)),
         card("Empty sheet", "Only the columns and the answer. Everything between them is yours.", app.address("model", { view: "network", from: "empty" }), null))),
       section("Blocks to use again", null, h("p", null, "Several blocks that you choose on the drawing can be saved as one. It then stands in the list of blocks, in every project on this computer."),
         h("ul", { class: "cards" }, blocks.map((b) => h("li", null, h("h2", null, b.name), picture(b, parts, { height: 170 }), h("p", null, b.about), h("div", { class: "row above" }, h("small", null, b.built_in ? "Comes with the app" : `Your own, version ${b.version}`), !b.built_in && button("Delete…", () => forget(b), "text", { "aria-label": `Delete the block ${b.name}` })))))),

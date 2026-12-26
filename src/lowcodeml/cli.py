@@ -647,6 +647,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="stop weak trials after the first fold; a search does so by itself from 10,000 rows",
     )
     p.add_argument(
+        "--advice-from",
+        metavar="RUN",
+        help="the run whose advice on training this one follows; its reason is kept with the new run",
+    )
+    p.add_argument(
         "--beside",
         action="append",
         default=[],
@@ -987,8 +992,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run")
     p.add_argument("column")
     p.add_argument("--class", dest="outcome", help="class to follow, with three or more classes")
-    p = command("export", "Write a run as a standalone Python project")
+    p = command("export", "Write a run as a standalone Python project, or a drawn network for other programs")
     p.add_argument("run")
+    p.add_argument(
+        "--as",
+        dest="format",
+        choices=["project", "pytorch", "onnx"],
+        default="project",
+        help="a drawn network also as PyTorch code with its weights, or as an ONNX file",
+    )
     p.add_argument("--out")
     p.add_argument("--score-table")
     under_way_options(p)
@@ -1510,6 +1522,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             at=args.at,
             within=args.within,
             beside=args.beside,
+            advice_from=args.advice_from,
             progress=lambda stage, share=None: print(stage, file=sys.stderr),
         )
         if result.get("beside"):
@@ -1668,6 +1681,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.export(
             args.run,
             args.out,
+            format=args.format,
             score_table=args.score_table,
             output=args.output,
             contract=args.contract,
@@ -1881,6 +1895,7 @@ def _run_network(store: Store, args: argparse.Namespace) -> Any:
         return {
             "networks": found["networks"],
             "ready-made": {t["name"]: f"{t['label']}. {t['about']}" for t in found["templates"]},
+            "recommended": f"{found['recommended']['name']}. {found['recommended']['why']}",
             "blocks": {b["name"]: b["about"] for b in found["blocks"]},
             "settings": networks.settings_in_words(),
             "pytorch": found["pytorch"] or "installed",
@@ -2401,7 +2416,11 @@ def show(result: Any) -> str:
                 f"difference {other['difference']:+.4g}{margin}, {verdict}, {other['their_seconds']} s"
             )
         if (advice := result.get("training_advice")) and advice["case"]:
-            tries = [f" Try {k}={v:g} instead of {advice['now'][k]:g}." for k, v in advice["change"].items()]
+            plain = lambda v: v if isinstance(v, str) else f"{v:g}"  # noqa: E731
+            tries = [
+                f" Try {k}={plain(v)} instead of {plain(advice['now'][k])}."
+                for k, v in advice["change"].items()
+            ]
             notes.append(f"training: {advice['said']}{''.join(tries)}")
         return "\n".join([f"Run {result['id']} · {result['label']} · {result['seconds']} s", scores, *notes])
     if "result" in result and "summary" in result:

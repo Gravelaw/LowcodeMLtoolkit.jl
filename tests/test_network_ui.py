@@ -11,6 +11,7 @@ from test_ui import page, take, workbench  # noqa: F401  (the fixtures of the ot
 
 import lowcodeml as lc
 from lowcodeml import portable_network as pn
+from lowcodeml.training import get_run
 
 FIELDS = (Path(lc.__file__).parent / "ui" / "pages-network.js").read_text(encoding="utf-8")
 FIELDS = FIELDS[FIELDS.index("const FIELDS = {") : FIELDS.index("const FIELD_HINTS")]
@@ -333,6 +334,15 @@ def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # n
     form = page.locator(".panel")
     step = form.get_by_label(re.compile("^Size of a step"))
     expect(step).to_have_value("0.05")
+    # Training like this keeps the reason with the new run.
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_text("This run follows what run 0001 said: “The error jumps")).to_be_visible()
+    expect(page.get_by_text("It used size of a step 0.05 instead of 5.")).to_be_visible()
+    [last] = [r["id"] for r in builder.runs() if r["model"] == "custom_network" and r["id"] != "0001"]
+    assert get_run(builder.store, last)["because"]["run"] == "0001"
+    page.go_back()
+    page.go_back()
+    page.get_by_role("button", name="Try size of a step 0.05 instead of 5").click()
     page.get_by_role("button", name="Put the old value back").click()
     expect(step).to_have_value("5")
 
@@ -554,3 +564,29 @@ def test_readings_over_time_are_set_in_words(page, workbench, tmp_path):  # noqa
     expect(memory).to_contain_text("LSTM, 64 units")
     expect(page.get_by_text("Changed. Usual: GRU, the usual one")).to_be_visible()
     assert not problems
+
+
+def test_a_network_is_exported_for_other_programs(builder, page, tmp_path):  # noqa: F811
+    # Only the ready-made one that suits this table is marked, and it stands first.
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.goto(page.url.split("?")[0] + "?view=network")
+    cards = page.locator(".cards > li", has_text="Recommended here")
+    expect(cards).to_have_count(1)
+    expect(cards.get_by_role("link", name="Eight at once")).to_be_visible()
+
+    builder.save_network("small", builder.network("simple"))
+    builder.train("custom_network", params={"network": "small", "max_epochs": 2})
+    page.reload()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="0001", exact=True).click()
+    expect(page.get_by_role("heading", name="Model", level=1)).to_be_focused()
+    page.get_by_role("button", name="More", exact=True).first.click()
+    page.get_by_role("button", name="Export…").click()
+    window = page.get_by_role("dialog")
+    expect(window.get_by_label("It reproduces")).to_be_visible()
+    for way, name in (("pytorch", "network.py"), ("onnx", "network.onnx")):
+        window.get_by_label(re.compile("^As")).select_option(way)
+        expect(window.get_by_label("It reproduces")).to_be_hidden()
+        window.get_by_role("button", name="Export", exact=True).click()
+        expect(window.get_by_text(f"run-0001-{way}")).to_be_visible()
+        assert (builder.store.path / "exports" / f"run-0001-{way}" / name).is_file()

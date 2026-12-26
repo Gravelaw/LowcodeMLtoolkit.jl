@@ -478,3 +478,37 @@ def test_every_place_to_look_is_one_the_network_can_take(torch, tmp_path, name):
         "custom_network", "regression", {"network": "mine"}, {"trials": 9, "space": more}, 160, ranges
     )
     assert set(plan.space["custom_network"]) == set(more)
+
+
+def test_one_ready_made_network_is_recommended(torch, tmp_path):
+    p = lc.create(tmp_path / "demo", task="regression")
+    assert networks.recommended(p.store)["name"] == "eight"  # also before there is a table
+    spread_out(200).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=3)
+    found = p.networks()
+    assert found["recommended"]["name"] == "eight" and found["recommended"]["why"]
+    assert found["recommended"]["name"] in {t["name"] for t in found["templates"]}
+    ahead = lc.create(tmp_path / "ahead", task="forecasting")
+    assert networks.recommended(ahead.store)["name"] == "whole_past"
+
+
+def test_the_reason_stays_with_the_run_that_follows_it(torch, tmp_path):
+    spread_out(300).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "demo", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=3)
+    p.save_network("small", networks.template("simple"))
+    params = {"network": "small", "max_epochs": 6, "optimizer": "sgd", "learning_rate": 5.0}
+    first = p.train("custom_network", params=params)
+    advice = first["training_advice"]
+    after = p.train("custom_network", params=params | advice["change"], advice_from=first["id"])
+    assert after["because"] == {"run": first["id"], **{k: advice[k] for k in ("said", "change", "now")}}
+    # A run that does something else does not say that it followed the advice.
+    other = p.train("custom_network", params=params | {"learning_rate": 0.2}, advice_from=first["id"])
+    assert "because" not in other
+    with pytest.raises(PipelineError, match="not say what to try"):
+        plain = p.train("ridge")
+        p.train("custom_network", params=params, advice_from=plain["id"])

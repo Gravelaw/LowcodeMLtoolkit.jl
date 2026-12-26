@@ -1,7 +1,7 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { aged, button, closer, copyText, del, dialog, get, post, put, size, toast, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { countFits, exportRun, howItLearned, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
+import { countFits, exportRun, howItLearned, insteadOf, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { columnPicker } from "./columns.js";
 import { TRAINING_CHOICE, networkPart, networkSection } from "./pages-network.js";
 import { fillsNote } from "./pages-target.js";
@@ -88,7 +88,9 @@ function pretrainedPart() {
   return part;
 }
 
-export function forecastTrainForm(app, now, old) {
+/** `advised`: what the training of `old` speaks for. The form then begins with that change. */
+export function forecastTrainForm(app, now, run, advised) {
+  const old = advised ? { ...run, spec: { ...run.spec, params: { ...run.spec.params, ...advised.change } } } : run;
   const all = app.info.forecasters, spec = old?.spec, holder = h("div", { class: "form" });
   let boxes = {};
   const metric = chooseBy(app, app.info.metrics.forecasting, app.query.choose ?? old?.metric ?? "mae", { model: () => ({
@@ -233,10 +235,10 @@ export function forecastTrainForm(app, now, old) {
   };
   const first = app.query.network ? "custom_network" : all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show);
   show(first);
-  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, tried from ${settings.folds} starts.`)),
+  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}${advised ? `, with ${insteadOf(app, advised, old.network.graph)}` : ""}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, tried from ${settings.folds} starts.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
-      const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
+      const run = await app.run("train", { model: model.value, ...read(), ...(advised && model.value === old.model ? { advice_from: old.id } : {}), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
       if (run) app.go("model", { run: run.id, reuse: 1 }, trained(run));
     }, model.node, leaves, fetched, holder, metric.node, zeros, tick("Work with the logarithm (when swings grow with the level)", log), h("small", null, "Forecasts then stand for the middle, so sums over many periods come out a little low."), fold("More", field("Name of this run", name), field("Seed", seed)))];
   recount = countFits(parts.at(-1), settings.folds, () => read().grid ?? {}, () => read().search?.trials);

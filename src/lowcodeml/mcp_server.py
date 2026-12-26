@@ -212,6 +212,7 @@ _RUN_PARTS = [
     "test_exposed",
     "device",
     "training_advice",
+    "because",
     "beside",
     "seconds",
     "notes",
@@ -2535,6 +2536,13 @@ def _models(app: Server) -> None:
                 '"churn@1"'
             ),
         ] = None,
+        advice_from: Annotated[
+            RunId | None,
+            Field(
+                description="The run whose training_advice this one follows, with that change in params. The reason is "
+                "kept with the new run"
+            ),
+        ] = None,
         seed: int | None = None,
         label: str | None = None,
     ) -> dict:
@@ -2555,6 +2563,7 @@ def _models(app: Server) -> None:
         }
         more["label"] = label
         more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within, "beside": beside}
+        more["advice_from"] = advice_from
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
     @app.tool("Show a run", reads=True)
@@ -2817,11 +2826,17 @@ def _operations(app: Server) -> None:
             str | None, Field(description="With score_table, as in the tool that scores a table")
         ] = None,
         ahead: Annotated[float | None, Field(description="As in the tool that scores a table")] = None,
+        format: Annotated[
+            Literal["project", "pytorch", "onnx"],
+            Field(
+                description="For a drawn network also pytorch, its code with its weights and a short script that goes on "
+                "learning, or onnx, a file for programs in other languages. Both without a score_table"
+            ),
+        ] = "project",
     ) -> dict:
         """Write a run as a small Python project that repeats its scores without Ithax-ML."""
-        return await app.job(
-            ctx, project, "export", run_id=run, score_table=score_table, since=since, ahead=ahead
-        )
+        options = {"score_table": score_table, "since": since, "ahead": ahead, "format": format}
+        return await app.job(ctx, project, "export", run_id=run, **options)
 
     @app.tool("Register a model version")
     async def register_model(

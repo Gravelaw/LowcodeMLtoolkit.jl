@@ -262,6 +262,7 @@ def test_from_a_log_to_answers_for_new_rows(torch, tmp_path):
     assert p.query("SELECT max(heat_back_1) FROM t").item() < 30
     p.roles("t", fault="target", check="id", machine="ignore", at="ignore")
     p.split("t", folds=3)
+    assert networks.recommended(p.store)["name"] == "over_time"
     p.save_network("order", p.network("over_time"))
     said = p.check_network("order")
     assert (

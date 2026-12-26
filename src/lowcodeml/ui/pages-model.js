@@ -92,7 +92,7 @@ function filledTables(tables) {
 function settingsForm(app, now, old) {
   const calmer = old && app.query.calmer ? old.calmer : null, advised = old && app.query.advised && Object.keys(old.training_advice?.change ?? {}).length ? old.training_advice : null;
   const wanted = old ? `${old.id}${calmer ? ", calmer" : advised ? ", advised" : ""}${app.query.handle ? `, handle ${app.query.handle}` : ""}${app.query.limits ? ", limits" : ""}` : null;
-  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, network: app.query.network, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, { calmer, advised }, (run) => (part.of = run.id))) });
+  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, network: app.query.network, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old, advised) : trainForm(app, now, info, old, { calmer, advised }, (run) => (part.of = run.id))) });
   const key = ["train", app.id, now.id, app.view.task, info];
   let part = kept(key, make);
   if (old && part.of !== wanted) {
@@ -440,7 +440,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
     const invented = setter?.class_weight?.value === SMOTE, beside = [...(asked.beside ?? []), ...(invented && besides.checked && !besides.parentElement.hidden ? ["weights"] : [])];
     const run = await app.run("train", {
-      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(!average.hidden && Number(averaged.value) !== 1 ? { seeds: Number(averaged.value) } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(advised && model.value === old.model ? { advice_from: old.id } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(!average.hidden && Number(averaged.value) !== 1 ? { seeds: Number(averaged.value) } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen, ...(now.weight ? { learn_weight: learnWeight.checked } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
       ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : model.value === "baseline" ? {} : scaled.read()),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
@@ -467,7 +467,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   })).catch(() => {}); // only a hint: training says what is wrong with the table
   for (const part of [features, prep.node, ...(scaled ? [scaled.node] : [])]) part.addEventListener("change", later);
   recount = countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : { ...tries.grid(prep.read()), ...scaled?.grid() }) }), () => read().search?.trials);
-  const change = advised && Object.entries(advised.change).map(([p, v]) => `${(SETTINGS[p]?.split(",")[0] ?? networkSetting(app, old.network.graph, p)).toLowerCase()} ${networkValue(v)} instead of ${networkValue(advised.now[p])}`).join(", ");
+  const change = advised && insteadOf(app, advised, old.network.graph);
   if (change) return [h("h2", null, "New run"), h("small", { class: "advised" }, `Settings copied from run ${old.id}, with ${change}. `, button("Put the old value back", () => app.go("model", { ...app.query, advised: null }), "text")), asForm];
   return [h("h2", null, "New run"), old && h("small", null, `${old.stopped ? "The best settings from before the tuning was stopped" : `Settings copied from run ${old.id}`}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`), asForm];
 }
@@ -804,6 +804,8 @@ function stackParts(run, keep) {
   ];
 }
 
+/** What an advice changes, such as "size of a step 0.0003 instead of 0.001". */
+export const insteadOf = (app, { change, now }, graph) => Object.entries(change).map(([p, v]) => `${(SETTINGS[p]?.split(",")[0] ?? networkSetting(app, graph, p)).toLowerCase()} ${networkValue(v)} instead of ${networkValue(now[p])}`).join(", ");
 const networkValue = (v) => (typeof v === "string" ? bendName(v) : plain(v));
 const plain = (v) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumSignificantDigits: 6 }) : String(v));
 
@@ -815,6 +817,7 @@ export function howItLearned(app, run, keep) {
     return chart({ title: name, keep: keep(name, about), svg: lines(name, [{ name, tone: "--c1", points }], { x: "Rounds through the training rows", y, head: (i) => `Round ${i}` }), data: { columns: [{ key: "round", label: "Round", num: true }, { key: "value", label: y, num: true }], rows: points.map((p) => ({ round: p.x, value: p.y })) }, note: about });
   };
   return h("div", { class: "form" }, h("h3", null, title),
+    run.because && h("p", null, "This run follows what ", h("a", { href: app.address("model", { run: run.because.run }) }, `run ${run.because.run}`), ` said: “${run.because.said}” It used ${insteadOf(app, run.because, run.network.graph)}.`),
     advice && h("p", null, advice.said),
     change.length > 0 && h("p", null, button(tried, () => {
       app.go("model", { run: run.id, reuse: 1, advised: 1 });
@@ -1070,9 +1073,20 @@ export function register(app, run) {
 
 export function exportRun(app, run) {
   const others = Object.keys(app.view.tables).filter((t) => t !== run.table || run.task === "forecasting"), made = h("div");
-  const scored = select([["", "Only the validation scores"], ...others.map((t) => [t, `Also predictions for "${t}"`])], "");
-  dialog(`Export run ${run.id} as Python`, [form("Export", async (say) => {
-    const result = await app.run("export", { run_id: run.id, score_table: scored.value || null }, `Export run ${run.id}`, { say, always: true });
-    if (result) made.replaceChildren(h("p", null, "Written to ", h("code", null, result.path), ". In that folder, run ", h("code", null, "uv run run.py"), "."));
-  }, h("p", null, "A small project that repeats this run without Ithax-ML and checks that the results match."), field("It reproduces", scored)), made]);
+  const scored = select([["", "Only the validation scores"], ...others.map((t) => [t, `Also predictions for "${t}"`])], ""), repeats = field("It reproduces", scored);
+  const ways = {
+    project: ["A Python project", "A small project that repeats this run without Ithax-ML and checks that the results match.", "uv run run.py"],
+    pytorch: ["PyTorch code with its weights", `The network to read, use and train further in PyTorch. ${run.task === "forecasting" ? "The columns have to be prepared first." : "It comes with a script that answers for new rows like the app, and a short one that goes on learning."}`, "python check.py"],
+    onnx: ["An ONNX file", "The network alone, for programs in other languages. The columns have to be prepared first, as the file beside it says."],
+  };
+  const about = h("p", null), way = select(Object.entries(ways).map(([k, [label]]) => [k, label]), "project", () => {
+    about.textContent = ways[way.value][1];
+    repeats.hidden = way.value !== "project";
+    made.replaceChildren();
+  });
+  about.textContent = ways.project[1];
+  dialog(run.network ? `Export run ${run.id}` : `Export run ${run.id} as Python`, [form("Export", async (say) => {
+    const format = way.value, result = await app.run("export", { run_id: run.id, score_table: (format === "project" && scored.value) || null, ...(format === "project" ? {} : { format }) }, `Export run ${run.id}`, { say, always: true });
+    if (result) made.replaceChildren(h("p", null, "Written to ", h("code", null, result.path), ".", ways[format][2] && [" In that folder, run ", h("code", null, ways[format][2]), "."]));
+  }, run.network && field("As", way), about, repeats), made]);
 }

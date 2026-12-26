@@ -672,6 +672,7 @@ def train(
     progress,
     plan: tuning.Plan | None = None,
     graphs: dict[str, dict] | None = None,
+    advised: dict | None = None,
 ) -> dict:
     """Test one setting, each in `trials` or those of a search on every window, then learn from all development
     periods."""
@@ -983,6 +984,7 @@ def train(
                     if graphs
                     else {}
                 ),
+                **networks.because(advised, spec["params"]),
                 "device": fitted["model"].get(
                     "device", {"requested": "cpu", "actual": "cpu", "reason": None}
                 ),

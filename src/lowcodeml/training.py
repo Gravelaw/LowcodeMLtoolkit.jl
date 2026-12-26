@@ -922,6 +922,7 @@ def train(
     at: float | None = None,
     within: str | list[str] | None = None,
     beside: list[str | int] | None = None,
+    advice_from: str | int | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Cross-validate one setting, every combination in `grid`, or the trials of a `search`, then refit the best on
@@ -972,11 +973,15 @@ def train(
     `beside` names what this run is to be compared with on the same rows: "tree" for a boosted tree with its usual
     settings, the number of a run, or for drawn networks another one, such as "churn@1". What is missing is trained
     first. `beside.show` tells how they compare.
+
+    `advice_from` is the run whose `training_advice` this run follows. Its sentence is then kept as `because`, if the
+    settings of the best trial do what it said.
     """
     from . import beside as others
     from . import insight  # both read runs, so they import this module
 
     started, clock = now(), time.perf_counter()
+    advised = networks.advice_of(get_run(store, advice_from)) if advice_from is not None else None
     if handle is not None:
         if threshold not in (None, "handle"):
             raise PipelineError("Give either a threshold or the rows you can handle, not both.")
@@ -1062,7 +1067,7 @@ def train(
                 "Forecasts test every setting on every window. Stopping early does not apply."
             )
         options = {"metric": metric, "log_target": log_target, "seed": seed, "threads": threads}
-        options |= {"plan": plan, "label": label, "graphs": graphs}
+        options |= {"plan": plan, "label": label, "graphs": graphs, "advised": advised}
         options["progress"] = _Rounds(progress)
         for one in _with_ends(plan, trials_params) if graphs else ():
             networks.check_trial({k: v for k, v in one.items() if k != "lags"}, graphs, "regression")
@@ -1465,6 +1470,7 @@ def train(
                 "training_advice": networks.training_advice(best["spec"], fitted["model"])
                 if graphs
                 else None,
+                **networks.because(advised, best["spec"]["params"]),
                 "network": network_of(fitted) if graphs else None,
                 "preparation": preparation,
                 "suspects": []
