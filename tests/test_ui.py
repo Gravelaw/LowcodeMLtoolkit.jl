@@ -3245,3 +3245,37 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible(timeout=30_000)
     assert not problems, problems
+
+
+def test_compare_several_groups_by_rank(page, workbench, tmp_path):
+    rng = np.random.default_rng(3)
+    arm = np.repeat(["low", "high", "placebo"], 9)
+    score = (rng.lognormal(3, 0.5, 27) + 25 * (arm == "high")).round(1)
+    pl.DataFrame({"arm": arm, "score": score}).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "ranks").add(tmp_path / "t.parquet")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/ranks/explore?table=t&q=groups&a=score&b=arm")
+    panel, button = page.locator(".panel").first, page.get_by_role("button", name="Test", exact=True)
+    panel.get_by_text("Options", exact=True).click()
+
+    def choice(name):
+        named = page.locator("span", has_text=re.compile(f"^{name}$"))
+        return panel.locator("label").filter(has=named).locator("select")
+
+    shuffle = panel.get_by_label("p-value from")
+    expect(shuffle).to_be_hidden()
+    choice("Compare").select_option("rank")
+    expect(shuffle).to_be_visible()
+    expect(panel.get_by_label("Smallest difference that matters")).to_be_hidden()
+    button.click()
+    expect(page.locator(".lead").first).to_contain_text(
+        "The clearest difference: a value from 'high' is larger"
+    )
+    expect(page.get_by_role("heading", name="score by arm")).to_be_visible()
+    expect(page.get_by_role("heading", name="Which groups differ")).to_be_visible()
+    expect(page.locator(".notice")).to_contain_text("Shuffled groups give a fairer p-value")
+    shuffle.select_option("yes")
+    button.click()
+    expect(page.locator(".notice", has_text="Shuffled groups give a fairer")).to_have_count(0)
+    choice("Measured on").select_option("arm")
+    expect(shuffle).to_be_hidden()

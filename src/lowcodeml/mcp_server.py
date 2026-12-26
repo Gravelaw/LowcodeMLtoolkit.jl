@@ -239,7 +239,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
     "boxes": lambda r: prune(r, "groups.*.points"),
     "grouped_bars": lambda r: prune(r, "rows", "columns"),
-    "compare_groups": lambda r: prune(r, "quantile_plot"),
+    "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
     "survival_curves": lambda r: prune(
         r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
@@ -994,6 +994,13 @@ def _questions(app: Server) -> None:
             str | None, Field(description="Column that links two measurements of one case")
         ] = None,
         method: Annotated[Literal["mean", "rank"], Field(description="rank suits skewed numbers")] = "mean",
+        permutation: Annotated[
+            bool, Field(description="With rank: shuffle the groups, fairer below 10 rows per group")
+        ] = False,
+        one_row: Annotated[
+            Literal["first", "last", "average"] | None,
+            Field(description="With rank: what stands for a person with several rows, if asked for"),
+        ] = None,
         smallest_effect: Annotated[
             float | None, Field(description="Smallest difference that would matter, in units of value")
         ] = None,
@@ -1001,7 +1008,14 @@ def _questions(app: Server) -> None:
         family: Family = "",
     ) -> dict:
         """Test if a number differs between groups, with effect size, interval and checks. It is logged."""
-        options = {"groups": groups, "pair": pair, "method": method, "smallest_effect": smallest_effect}
+        options = {
+            "groups": groups,
+            "pair": pair,
+            "method": method,
+            "permutation": permutation,
+            "one_row": one_row,
+            "smallest_effect": smallest_effect,
+        }
         return app.act(
             project,
             "compare_groups",

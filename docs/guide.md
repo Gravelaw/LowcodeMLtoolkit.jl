@@ -254,7 +254,8 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Do two groups differ? | `p.compare_groups("passengers", "Fare", "Survived")` | Welch's t-test |
 | Do more than two groups differ? | `p.compare_groups("passengers", "Fare", "Pclass")` | Welch's ANOVA, Games-Howell pairs |
 | Same people measured twice? | add `pair="person"` | paired t-test, or Wilcoxon with `method="rank"` |
-| Skewed values, two groups? | add `method="rank"` | Brunner-Munzel |
+| Skewed values, or a few very large ones? | add `method="rank"`, for 2 to 20 groups | Brunner-Munzel for two groups; Kruskal-Wallis and Brunner-Munzel pairs (Bonferroni) for more |
+| Fewer than 10 rows in a group? | add `method="rank", permutation=True` | the same, with up to 9,999 shuffles instead of the t distribution |
 | Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared, or Fisher for small 2 by 2 tables |
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
@@ -265,6 +266,8 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.
 - **Repeated ids are refused**, because the rows are not independent. When the number is the same in all rows that share a value, such as one discount for all lines of an order, the checks say so.
+- **Ranks answer in chances.** "A value from trt2 is larger than one from trt1 84% of the time." The range and the p-value come from the same calculation, so they cannot disagree. For the same people measured twice you get the typical difference and its range.
+- **Several rows of one person.** Give the column that names the person the use Group. The comparison by rank then shows no p-value until you say which row stands for each person: `one_row="first"`, `"last"` or `"average"`.
 - **Every test is logged.** `p.test_log()` shows all of them with Holm-adjusted p-values. Use `family="fares"` to group the tests that belong together.
 
 ## Data scientist

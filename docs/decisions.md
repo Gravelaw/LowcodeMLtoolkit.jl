@@ -246,6 +246,11 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 272 | Box plots lie on their side and are ordered by the middle value; numbers keep their own order | Names of groups are read without turning them, as in the other bars | Upright boxes | Same work |
 | 273 | A box plot draws every row of groups up to 200 rows (fewer with many groups), and no box below 5 rows | A box hides two tops, and a quarter of 4 rows says nothing | Dots only below 50 rows; a box for everything | Same work |
 | 274 | Only numbers of rows and totals can be stacked | Averages do not add up to anything | Stacking them with a warning | Same work |
+| 275 | Pairs of groups by rank use Bonferroni for the p-value and for the range | Holm would adjust only the p-value, and the two could then contradict each other | Holm; no range | Same work |
+| 276 | Shuffled groups are offered, never chosen by the app. The range takes its reach from the same shuffles as the p-value. Tables with more than 5,000 rows over all pairs are refused | With 5 rows per group the t distribution gives about 8 false alarms in 100 instead of 5 | Switching below 10 rows without a word | About 6 seconds at the limit |
+| 277 | Groups that do not overlap get no p-value and no range from the t distribution, and are named first | Their ranks have no spread, so there is no error to work with | p = 0 | Same work |
+| 278 | The Wilcoxon test leaves out pairs without a difference and gives the typical difference (Hodges-Lehmann) with a range up to 5,000 pairs. With equal differences or more than 50 pairs it uses the normal curve with a correction, as R does | The middle difference had no range | The middle difference alone | 0.4 seconds at 5,000 pairs |
+| 279 | A comparison by rank with several rows per person shows no p-value until the user chooses the first, the last or the average | Repeated rows are not separate answers, and only the user knows which visit counts | A warning beside a p-value that is too small | Same work |
 
 ## Dropped from the old project
 

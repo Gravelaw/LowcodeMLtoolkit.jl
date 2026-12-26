@@ -252,6 +252,44 @@ def boxes(store: Store, table: str, column: str, by: str | None = None, *, where
         raise PipelineError("Choose another column for the groups than the one with the values.")
     label = pl.col(_label(schema, by)) if by else pl.lit("All rows")
     rows = lf.filter(_finite(schema, column)).select(value=pl.col(column).cast(pl.Float64), label=label)
+    out, used, others, room = _boxes(rows)
+    if not out:
+        raise PipelineError(f"{column} has no values in these rows.", "empty")
+    notes = [
+        "The box holds the middle half of the rows and the line in it is the middle value. The thin lines reach to "
+        "the last value within 1.5 times the length of the box. Rings are values beyond that."
+    ]
+    if any(g["all_points"] for g in out):
+        notes.append(f"In groups of up to {room} rows each dot is a row.")
+    if any(g["few"] for g in out):
+        notes.append(f"Groups with fewer than {SMALL} rows have no box, only their rows.")
+    if any(g["beyond"] > room for g in out):
+        notes.append(f"At most {room} of the unusual values are drawn per group.")
+    result = {
+        "column": column,
+        "by": by,
+        "groups": out,
+        "used": used,
+        "blank": scope["total"] - used,
+        "sentence": _box_sentence(column, by, out),
+        "notes": notes,
+        "scope": scope,
+        "doubt": doubts(lf, [column, *([by] if by else [])]),
+    }
+    return result | _left_out(_names(others["label"]), int(others["n"].sum()))
+
+
+def boxes_of(groups: dict[str, np.ndarray]) -> list[dict]:
+    """The boxes of values that have been read already, such as those of a test."""
+    parts = [
+        pl.DataFrame({"value": v.astype(float)}).with_columns(label=pl.lit(g)) for g, v in groups.items()
+    ]
+    return _boxes(pl.concat(parts).lazy())[0]
+
+
+def _boxes(rows: pl.LazyFrame) -> tuple[list[dict], int, pl.DataFrame, int]:
+    """One box for each `label` of the `value`s, the number of rows, the groups left out, and how many dots a group
+    may have."""
     value = pl.col("value")
     groups = (
         rows.group_by("label")
@@ -266,14 +304,12 @@ def boxes(store: Store, table: str, column: str, by: str | None = None, *, where
         )
         .collect(engine="streaming")
     )
-    if not groups.height:
-        raise PipelineError(f"{column} has no values in these rows.", "empty")
     ranked = groups.sort(["n", "label"], descending=[True, False], nulls_last=True)
     shown, others = ranked.head(MOST_GROUPS), ranked[MOST_GROUPS:]
     number = shown.schema["label"].is_numeric() or shown.schema["label"] == pl.Boolean
     shown = shown.sort("label" if number else "median", descending=not number, nulls_last=True)
     reach = 1.5 * (pl.col("q3") - pl.col("q1"))
-    room = max(50, min(DOTS, ALL_DOTS // shown.height))
+    room = max(50, min(DOTS, ALL_DOTS // max(shown.height, 1)))
     shown = shown.with_columns(
         place=pl.int_range(pl.len()),
         low=pl.col("q1") - reach,
@@ -318,29 +354,7 @@ def boxes(store: Store, table: str, column: str, by: str | None = None, *, where
                 "points": points.get(i, []),
             }
         )
-    used = int(groups["n"].sum())
-    notes = [
-        "The box holds the middle half of the rows and the line in it is the middle value. The thin lines reach to "
-        "the last value within 1.5 times the length of the box. Rings are values beyond that."
-    ]
-    if any(g["all_points"] for g in out):
-        notes.append(f"In groups of up to {room} rows each dot is a row.")
-    if any(g["few"] for g in out):
-        notes.append(f"Groups with fewer than {SMALL} rows have no box, only their rows.")
-    if any(g["beyond"] > room for g in out):
-        notes.append(f"At most {room} of the unusual values are drawn per group.")
-    result = {
-        "column": column,
-        "by": by,
-        "groups": out,
-        "used": used,
-        "blank": scope["total"] - used,
-        "sentence": _box_sentence(column, by, out),
-        "notes": notes,
-        "scope": scope,
-        "doubt": doubts(lf, [column, *([by] if by else [])]),
-    }
-    return result | _left_out(_names(others["label"]), int(others["n"].sum()))
+    return out, int(groups["n"].sum()), others, room
 
 
 def _box_sentence(column: str, by: str | None, groups: list[dict]) -> str:
