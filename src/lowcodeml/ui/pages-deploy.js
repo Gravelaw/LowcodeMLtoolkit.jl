@@ -2,6 +2,7 @@
 import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
 import { brief } from "./columns.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
+import { correctionsSection } from "./pages-corrections.js";
 import { liveSection } from "./pages-live.js";
 import { tryParts } from "./pages-try.js";
 import { metricName, person, remember } from "./pages-model.js";
@@ -14,10 +15,10 @@ export async function deployPage(app) {
   if (!options.length) return { ...page, body: empty("No model to use yet", h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), ", or find groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ", first. Then it can answer for new rows here, on a schedule, as a service or in a stream.")) };
   const model = options.some(([k]) => k === app.query.model) ? app.query.model : options[0][0];
   const ahead = taskOf(app, model) === "forecasting";
-  const result = h("div", { class: "says" });
-  return { ...page, body: split(useForm(app, options, model, result, ahead), [
+  const result = h("div", { class: "says" }), byHand = ahead && correctionsSection(app, model.startsWith("run:") ? { run: model.slice(4) } : { model });
+  return { ...page, body: split(useForm(app, options, model, result, ahead, byHand), [
     models.length ? models.map((m) => versionTable(app, m)) : section("Registered models", null, h("p", null, "No registered model yet. A registered version never changes, can be promoted to production, and can be rolled back. Register one from a run on the ", h("a", { href: app.address("model") }, "Model page"), ", or from groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ".")),
-    result, !model.startsWith("run:") && liveSection(app, model), elsewhere(app, model, ahead),
+    result, byHand && byHand.node, !model.startsWith("run:") && liveSection(app, model), elsewhere(app, model, ahead),
   ]) };
 }
 
@@ -25,7 +26,7 @@ export async function deployPage(app) {
 
 const BY_HAND = "by/hand"; // no table can have this name
 
-function useForm(app, options, model, result, ahead) {
+function useForm(app, options, model, result, ahead, kept) {
   const { tables } = app.view, names = Object.keys(tables), isRun = model.startsWith("run:"), { run, inputs } = sourceOf(app, model), learned = run?.table ?? app.view.split?.table;
   // A model keeps the names it learned. Those of the file count, and all that the table gave its columns since.
   const named = (n) => new Set([...Object.keys(tables[n].original.types), ...Object.keys(tables[n].types), ...tables[n].steps.flatMap((s) => (s.op === "rename" ? Object.values(s.names) : []))]);
@@ -58,7 +59,7 @@ function useForm(app, options, model, result, ahead) {
   const jobs = { predict: predictForm, drift: driftForm };
   const holder = h("div"), typing = h("div");
   const show = (job) => {
-    holder.replaceChildren(jobs[job](app, model, rows, result, ahead));
+    holder.replaceChildren(jobs[job](app, model, rows, result, ahead, kept));
     fit();
   };
   // A row that is typed has no file, so what is asked for a table goes out of sight.
@@ -128,7 +129,7 @@ function versionOf(app, model) {
   return versions.find((v) => v.version === Number(version ?? production));
 }
 
-function predictForm(app, model, rows, result, ahead) {
+function predictForm(app, model, rows, result, ahead, kept) {
   const names = Object.keys(app.view.tables), contract = select([["", "Standard columns"], ...names.map((n) => [n, `Same as "${n}"`])], ""), file = input("", { required: true });
   // The name says what is in the file, so that the next one does not take its place. It follows the choice of rows until somebody types one.
   let typed = false;
@@ -155,7 +156,7 @@ function predictForm(app, model, rows, result, ahead) {
     const name = r.path.split(/[\\/]/).at(-1), chart = ahead ? await futureChart(app, source, rows.value) : null;
     result.replaceChildren(section(ahead ? `${num(r.rows)} forecast values from ${rows.value}` : `${num(r.rows)} predictions for ${rows.value}`, button("Download", async () => save(await blob(`${app.home()}/exports/${url(name)}`), name), "main"),
       !chart && r.notes.length > 0 && notice("warn", "Read before you use them:", list(r.notes)),
-      h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name."), chart,
+      h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name."), chart, kept && h("p", null, button("Correct by hand", () => kept.keep(rows.value)), " ", h("small", null, "Put your own numbers beside it, and see later which were closer.")),
       !chart && r.first && r.rows > r.first.length && h("p", null, `The ${r.under_way ? "highest" : "first"} ${r.first.length} of ${num(r.rows)} rows. All of them are in the file${r.under_way ? ", in the original order" : ""}.`),
       !chart && r.first && table(r.columns.map((key) => ({ key, num: typeof r.first[0]?.[key] === "number", sort: r.rows === r.first.length, ...(r.first.every((x) => Number.isInteger(x[key])) ? { render: (x) => String(x[key]) } : {}) })), r.first, { label: r.rows > r.first.length ? `The first ${r.first.length} of ${num(r.rows)} rows` : "All rows" })));
   }, under, written, task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));

@@ -2593,6 +2593,58 @@ def _models(app: Server) -> None:
         score_table for all of them. Columns known in advance need rows for these periods with a blank target."""
         return app.act(project, "forecast_view", source=table, run=run, model=model, series=series, plan=plan)
 
+    @app.tool("Keep a forecast to correct it")
+    def keep_forecast(
+        project: Project,
+        table: Annotated[str, Field(description="Table with the history")],
+        run: Annotated[str | None, Field(description="Forecasting run, such as 0002")] = None,
+        model: Annotated[str | None, Field(description="Or a registered model, such as demand@1")] = None,
+    ) -> dict:
+        """Make a forecast and keep it as it is. The user can then put own numbers beside it (correct_forecast), and
+        compare both with what happened later (compare_forecast)."""
+        app.store(project).table_entry(table)  # a table of the project, never a path
+        return app.act(project, "keep_forecast", source=table, run=run, model=model)
+
+    @app.tool("Show kept forecasts", reads=True)
+    def kept_forecasts(
+        project: Project,
+        forecast: Annotated[
+            str | None, Field(description="One of them, such as 0001. Left out: a list")
+        ] = None,
+        series: str | None = None,
+    ) -> dict:
+        """Kept forecasts with the corrections made by hand, and whether those lowered the error."""
+        if forecast is None:
+            return app.act(project, "kept_forecasts")
+        return app.act(project, "kept_forecast", forecast=forecast, series=series)
+
+    @app.tool("Correct a forecast by hand")
+    def correct_forecast(
+        project: Project,
+        forecast: Annotated[str, Field(description="Kept forecast, such as 0001")],
+        changes: Annotated[
+            list[dict[str, str | float | None]],
+            Field(
+                description="Numbers that the user gave: [{'time': '2024-05-01', 'series': 'Oslo', 'value': 120, 'reason': "
+                "'a fair'}]. A value of null takes one back"
+            ),
+        ],
+        by: Annotated[str, Field(description="Who decided the numbers: the name of the user")],
+    ) -> dict:
+        """Put the user's numbers beside a kept forecast, which itself never changes. Only numbers and reasons that the
+        user gave, never your own. Models do not learn from them."""
+        return app.act(project, "correct_forecast", forecast=forecast, changes=changes, by=by)
+
+    @app.tool("Compare a kept forecast with what happened")
+    def compare_forecast(
+        project: Project,
+        forecast: Annotated[str, Field(description="Kept forecast, such as 0001")],
+        table: Annotated[str, Field(description="Table with the history again, now with the new periods")],
+    ) -> dict:
+        """The error of the forecast and of the corrections, over the corrected periods that are known by now."""
+        app.store(project).table_entry(table)
+        return app.act(project, "compare_forecast", forecast=forecast, source=table)
+
     def may_evaluate(project: str, run: str, ctx: Context) -> Approval | Elicit[Approval]:
         store = app.store(project)
         found = training.get_model_run(store, run)

@@ -849,6 +849,44 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name")
     p.add_argument("--yes", action="store_true", help="do not ask")
 
+    plan = sub.add_parser(
+        "corrections", help="Correct a forecast by hand, and see later if that made it better"
+    )
+    actions = plan.add_subparsers(dest="action", required=True, metavar="action")
+    p = command("list", "List the kept forecasts, and how their corrections did", actions)
+    p = command("keep", "Make a forecast and keep it, so that it can be corrected", actions)
+    p.add_argument("source", help="table or file with the history")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--run")
+    which.add_argument("--model", help="name@version or name@production")
+    file_options(p)
+    p = command("show", "Show a kept forecast with your numbers", actions)
+    p.add_argument("forecast")
+    p.add_argument("--series")
+    p = command("set", "Put your number in the place of one forecast value", actions)
+    p.add_argument("forecast")
+    p.add_argument("time", help="the period, such as 2024-05-01")
+    p.add_argument("value", help='your number, or "none" to take a correction back')
+    p.add_argument("--series")
+    p.add_argument("--reason", default="")
+    p.add_argument("--by", required=True, help="your name")
+    p = command("write", "Write it as a CSV file with a column your_number, to fill in with Excel", actions)
+    p.add_argument("forecast")
+    p.add_argument("--out", type=Path)
+    p = command("read", "Take over the numbers of the filled-in file", actions)
+    p.add_argument("forecast")
+    p.add_argument("source")
+    p.add_argument("--reason", default="", help="for rows that give none")
+    p.add_argument("--by", required=True, help="your name")
+    file_options(p)
+    p = command("compare", "Compare it with what happened: the history again, with the new periods", actions)
+    p.add_argument("forecast")
+    p.add_argument("source")
+    file_options(p)
+    p = command("delete", "Delete a kept forecast and its corrections", actions)
+    p.add_argument("forecast")
+    p.add_argument("--yes", action="store_true", help="do not ask")
+
     p = command("code", "Show or allow the project's own Python: steps.py and metrics.py")
     p.add_argument("action", choices=["show", "allow"])
     p.add_argument("file", nargs="?", default="steps.py", help="steps.py, metrics.py or the copy of a run")
@@ -1436,6 +1474,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return _run_metric(project, args), 0
     if name == "network":
         return _run_network(project.store, args), 0
+    if name == "corrections":
+        return _run_corrections(project.store, args), 0
     if name == "runs":
         _tell_unfinished(args.project)
         asked = {"tag": args.tag, "favourites": args.stars}
@@ -1691,6 +1731,67 @@ def _run_network(store: Store, args: argparse.Namespace) -> Any:
     if not args.yes:
         raise PipelineError("This deletes all versions of the network. Add --yes to go on.", "confirm")
     return networks.delete_network(store, args.name)
+
+
+def _run_corrections(store: Store, args: argparse.Namespace) -> Any:
+    from . import corrections
+
+    if args.action == "list":
+        found = corrections.kept(store)
+        lines = [
+            f"{f['forecast']}  {f['target']}, {f['from'][:10]} to {f['to'][:10]}, by {f['model'] or 'run ' + f['run']}: "
+            + (f["result"].get("words") or f"{f['result']['corrections']:,} corrections")
+            for f in found["forecasts"]
+        ]
+        lines += [f"Together: {found['together']['words']}"] if found["together"] else []
+        return "\n".join(lines) or "No forecast was kept yet."
+    if args.action == "keep":
+        given = {"run": args.run, "model": args.model, "options": _file_options(args) or None}
+        return _show_kept(corrections.keep(store, args.source, **given))
+    if args.action == "show":
+        return _show_kept(corrections.view(store, args.forecast, args.series))
+    if args.action == "set":
+        try:
+            value = None if args.value.lower() == "none" else float(args.value)
+        except ValueError:
+            raise PipelineError(f"'{args.value}' is not a number.", "usage") from None
+        change = {"time": args.time, "value": value, "series": args.series}
+        made = corrections.correct(store, args.forecast, [change], args.by, args.reason)
+        return f"{_count(made['changed'], 'correction')} saved, {made['taken_back']} taken back."
+    if args.action == "write":
+        made = corrections.write(store, args.forecast, args.out)
+        return f"Wrote {made['path']}. Fill in your_number and reason, then: corrections read {args.forecast} FILE --by NAME"
+    if args.action == "read":
+        options = _file_options(args) or None
+        made = corrections.read(store, args.forecast, args.source, args.by, args.reason, options)
+        return f"{_count(made['changed'], 'correction')} saved."
+    if args.action == "compare":
+        return _show_kept(corrections.compare(store, args.forecast, args.source, _file_options(args) or None))
+    if not args.yes:
+        raise PipelineError(
+            "This deletes the kept forecast and its corrections. Add --yes to go on.", "confirm"
+        )
+    return corrections.delete(store, args.forecast)
+
+
+def _count(n: int, what: str) -> str:
+    return f"{n:,} {what}{'' if n == 1 else 's'}"
+
+
+def _show_kept(result: dict) -> str:
+    """A kept forecast as lines of text: one series, and how the corrections did."""
+    head = f"Forecast {result['forecast']} of {result['target']}" + (
+        f", {result['series']} (one of {len(result['names'])} series)" if result["names"] else ""
+    )
+    lines = [head, f"  {'':20} {'forecast':>12} {'yours':>12} {'happened':>12}"]
+    short = lambda v: "" if v is None else f"{v:,.6g}"  # noqa: E731
+    for r in result["rows"]:
+        why = f"  {r['reason']} ({r['by']})" if r["yours"] is not None else ""
+        lines.append(
+            f"  {r['time']!s:20} {short(r['forecast']):>12} {short(r['yours']):>12} {short(r['happened']):>12}{why}"
+        )
+    lines += [result["result"]["words"]] if "words" in result["result"] else []
+    return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
 
 
 def _metric_lines(store: Store) -> dict:

@@ -801,6 +801,55 @@ class Project:
             self.predict(run, source, out, plan=plan)
             return pl.read_parquet(out)
 
+    def keep_forecast(self, run: dict | str | int, source: str | Path) -> dict:
+        """Make a forecast and keep it, so that it can be corrected by hand and later compared with what happened. `run` is
+        a run, or a registered model such as "demand@1"."""
+        from . import corrections
+
+        model = run if isinstance(run, str) and not run.isdigit() else None
+        return corrections.keep(self.store, str(source), run=None if model else _run_id(run), model=model)
+
+    def kept_forecasts(self, run: str | None = None, model: str | None = None) -> dict:
+        """The kept forecasts, and how their corrections did."""
+        from . import corrections
+
+        return corrections.kept(self.store, run, model)
+
+    def kept_forecast(self, forecast: dict | str | int, series: str | None = None) -> dict:
+        """One kept forecast: the periods of a series with your numbers, and both errors where it is known what happened."""
+        from . import corrections
+
+        return corrections.view(self.store, _kept_id(forecast), series)
+
+    def correct_forecast(
+        self, forecast: dict | str | int, changes: list[dict] | str | Path, by: str, reason: str = ""
+    ) -> dict:
+        """Put your numbers beside a kept forecast, which itself never changes: [{"time": "2024-05-01", "series": "Oslo",
+        "value": 120, "reason": "a fair"}]. None takes one back. Or name the file of `write_forecast`, filled in."""
+        from . import corrections
+
+        if isinstance(changes, str | Path):
+            return corrections.read(self.store, _kept_id(forecast), str(changes), by, reason)
+        return corrections.correct(self.store, _kept_id(forecast), changes, by, reason)
+
+    def write_forecast(self, forecast: dict | str | int, out: str | Path | None = None) -> dict:
+        """Write a kept forecast as a CSV file with a column for your numbers."""
+        from . import corrections
+
+        return corrections.write(self.store, _kept_id(forecast), out)
+
+    def compare_forecast(self, forecast: dict | str | int, source: str | Path) -> dict:
+        """Compare a kept forecast and its corrections with a table or file that holds what happened."""
+        from . import corrections
+
+        return corrections.compare(self.store, _kept_id(forecast), str(source))
+
+    def delete_forecast(self, forecast: dict | str | int) -> dict:
+        """Delete a kept forecast and its corrections."""
+        from . import corrections
+
+        return corrections.delete(self.store, _kept_id(forecast))
+
     def explain_rows(self, run: dict | str | int, **options: Any) -> dict:
         """SHAP values of many rows, summarized. Options: table, outcome, rows."""
         from .insight import explain_rows
@@ -977,6 +1026,10 @@ class Project:
         from .watch import collect
 
         return collect(self.store, model, folder)
+
+
+def _kept_id(forecast: dict | str | int) -> str | int:
+    return forecast["forecast"] if isinstance(forecast, dict) else forecast
 
 
 def _run_id(run: dict | str | int) -> str | int:

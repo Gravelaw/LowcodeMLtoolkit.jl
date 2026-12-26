@@ -1047,6 +1047,18 @@ To change it, open the network builder and begin with "Whole past", "Straight li
 - A column with no use, or with the use `feature`, is left out, and the run names it.
 - Table steps also apply to a new history, so a formula may use the target here.
 
+**Corrections by hand.** You may know what the model cannot: a trade fair, a strike, a large order. On Deploy, make the forecast and choose "Correct by hand" below it. The forecast is kept as it is, and your numbers stand beside it, each with a reason and a name. Once the periods are over, "Compare with what happened" reads the new table and says, for example: "Your 14 corrections lowered the error from 12% to 9%. 10 came closer to what happened, and 4 ended further away." It also says when this can still be chance: that is a sign test, how often a coin would be as uneven. With several people or reasons, it shows each of them. The error is the total error as a share of the total (`wape`) over the corrected periods. Models never learn from corrections, and locked test rows stay out until the final evaluation.
+
+```python
+kept = p.keep_forecast(run, "sales")
+p.correct_forecast(kept, [{"time": "2024-05-01", "series": "Oslo", "value": 120, "reason": "a fair"}], by="Ann")
+p.write_forecast(kept, "plan.csv")  # or fill in your_number and reason with Excel,
+p.correct_forecast(kept, "plan.csv", by="Ann")  # and take it over
+p.compare_forecast(kept, "sales_until_june")["result"]["words"]
+```
+
+On the command line: `ithax-ml corrections keep sales --run 3`, then `set`, `write`, `read`, `compare` and `list`.
+
 **In use.** Give the model a history and it forecasts what follows: `ithax-ml score --model demand@production --in sales.csv --out next.csv`. Over HTTP, the rows you send are that history. `ithax-ml drift` works differently for a forecaster: it forecasts the last periods of the new rows from the rows before them, and compares the error with validation. Streams, reasons per row and output contracts do not apply.
 
 On the command line: `ithax-ml pattern sales units day --group shop`, `ithax-ml split sales --horizon 8 --every week --combine sum`, `ithax-ml train ets` and `ithax-ml backtest 1 --series Rome`.

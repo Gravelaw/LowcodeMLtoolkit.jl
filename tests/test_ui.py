@@ -5387,3 +5387,47 @@ def test_a_network_over_the_whole_past_is_trained_and_drawn(page, workbench, tmp
     expect(boxes.filter(has=page.get_by_text("4 for each period", exact=True))).to_be_visible()
     expect(page.get_by_text("Ready to train.")).to_be_visible()
     assert not problems, problems
+
+
+def test_a_forecast_is_corrected_by_hand_and_judged_later(page, workbench, tmp_path):
+    """From the forecast to own numbers with a reason, through a file, and to both errors once it is known."""
+    from test_corrections import day, history
+
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    history(70).write_csv(tmp_path / "sales.csv")
+    history(77, change={("s1", 70): 160.0}).write_csv(tmp_path / "later.csv")
+    p = lc.create(tmp_path / "projects" / "p", task="forecasting")
+    p.add(tmp_path / "sales.csv")
+    p.roles("sales", sales="target", day="time", shop="group")
+    p.split("sales", horizon=7, folds=3)
+    p.train("baseline")
+    p.add(tmp_path / "later.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Deploy").click()
+    expect(page.get_by_text("Nothing kept yet.")).to_be_visible()
+    page.get_by_role("button", name="Forecast", exact=True).click()
+    page.get_by_role("button", name="Correct by hand").click()
+    kept = page.locator("section").filter(has=page.get_by_role("heading", name="Corrected by hand"))
+    page.get_by_label(f"Your number for {day(70)}").fill("150")
+    page.get_by_role("textbox", name="Your name").first.fill("Ann")
+    page.get_by_role("button", name="Save corrections").click()
+    expect(page.get_by_text(f"Give a reason for {day(70)}")).to_be_visible()
+    page.get_by_label(f"Reason for {day(70)}").fill("a fair")
+    page.get_by_role("button", name="Save corrections").click()
+    expect(page.get_by_text("1 change saved.")).to_be_visible()
+    expect(page.get_by_role("figure", name="Forecast 0001 of sales, s1, corrected by hand")).to_be_visible()
+
+    kept.get_by_label("Series").select_option("s2")
+    expect(page.get_by_label(f"Your number for {day(70)}")).to_have_value("")
+    expect(page.get_by_text("Correct it in Excel")).to_be_visible()
+    page.get_by_text("Compare with what happened").click()
+    page.get_by_label("Table with the new periods").select_option("later")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    expect(page.get_by_text(re.compile("Your 1 correction lowered the error from"))).to_be_visible()
+    page.get_by_role("button", name="All kept forecasts").click()
+    expect(page.get_by_role("region", name="Kept forecasts")).to_contain_text(f"0001, {day(70)} to {day(76)}")
+    assert not problems, problems

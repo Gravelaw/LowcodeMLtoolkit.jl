@@ -207,9 +207,9 @@ export function forecastTrainForm(app, now, old) {
 
 // ---- one run
 
-const T = (key, label, more = {}) => ({ key, label, num: true, ...more });
+export const T = (key, label, more = {}) => ({ key, label, num: true, ...more });
 /** Places on one time axis for rows that have a `time`. */
-function axis(...parts) {
+export function axis(...parts) {
   const all = parts.flat(), counted = all.every((p) => typeof p.time === "number"), times = [...new Set(all.map((p) => String(p.time)))].sort((a, b) => (counted ? a - b : a < b ? -1 : 1));
   const place = new Map(times.map((t, i) => [t, i]));
   const days = times.map((t) => t.replace(/[ T]00:00:00.*$/, "").replace(/(:\d\d):00(\.0+)?$/, "$1")), months = days.every((t) => /^\d{4}-\d\d-01$/.test(t));
@@ -232,7 +232,7 @@ const seriesList = (r, change, first = []) => {
       }
     } }), said, h("small", null, `The list has the ${num(parts)} largest of ${num(r.series_total)}.`)]].filter(Boolean);
 };
-const picker = (r, change) => r.names.length > 1 && h("div", { class: "row" }, h("span", null, "Series"), seriesList(r, change));
+export const picker = (r, change) => r.names.length > 1 && h("div", { class: "row" }, h("span", null, "Series"), seriesList(r, change));
 
 export function forecastDetail(app, run, metric) {
   const { split_info: rows, explanation: why, curves } = run, { settings } = rows, mine = rows.evaluations.find((e) => e.run === run.id && e.scores), unit = periodWords(settings.every);
