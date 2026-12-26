@@ -20,6 +20,7 @@ from . import portable_forecast as pf
 from .portable import PipelineError
 
 MAX_TRIALS = 200
+FEW_WAYS = 10_000  # so many combinations can be gone through one by one
 USUAL_TRIALS = 40  # for one kind of model
 USUAL_TRIALS_AUTO = 60  # for several kinds
 # Trials that are chosen together. If it depended on the computer, another one would find other settings.
@@ -205,7 +206,7 @@ def plan(
             fitting = [m for m in allowed if m not in core.ALONE]
             raise PipelineError(f"Cannot try '{name}'. Choose from: {', '.join(fitting)}.", "usage")
         _checked(name, task, {})
-    aims, set_, limits = _by_kind(params, own, names)
+    aims, set_, limits = _by_kind(params, own, names, task)
     if aims and search.get("stack"):
         raise PipelineError(
             f"A stack cannot aim for {' and '.join(f'{k} {v}' for k, v in aims.items())}, because its models are put "
@@ -255,7 +256,7 @@ def _settings(model: str, task: str) -> dict:
     return _checked(model, task, {})["params"]
 
 
-def _by_kind(params: dict, space: dict, names: list[str]) -> tuple[dict, dict, dict]:
+def _by_kind(params: dict, space: dict, names: list[str], task: str) -> tuple[dict, dict, dict]:
     """The settings for all kinds, and those that stay and those to try for each kind, written as `kind.setting`."""
     aims: dict = {}
     parts: tuple[dict, dict] = ({}, {})
@@ -266,8 +267,14 @@ def _by_kind(params: dict, space: dict, names: list[str]) -> tuple[dict, dict, d
                 if out is parts[0] and name in AIMS:
                     aims[name] = value
                     continue
+                able = [n for n in names if name in _settings(n, task)]
+                if not able:
+                    raise PipelineError(
+                        f"None of the kinds of models to try has a setting {name}: {', '.join(names)}.",
+                        "usage",
+                    )
                 raise PipelineError(
-                    f"With several kinds of models, say whose setting it is, such as {names[-1]}.{name}. Only what they "
+                    f"With several kinds of models, say whose setting it is, such as {able[0]}.{name}. Only what they "
                     f"aim for is set for all: {', '.join(AIMS)}.",
                     "usage",
                 )
@@ -371,7 +378,7 @@ class Search:
         import optuna
 
         optuna.logging.set_verbosity(optuna.logging.WARNING)
-        self.plan, self.standards, self.prep = plan, standards, prep
+        self.plan, self.standards, self.prep, self.seed = plan, standards, prep, seed
         self.began, self.count, self.ended = time.monotonic(), 0, "trials"
         self.unfinished = 0  # trials that were running when the time was up
         self.before = 0.0  # seconds that an earlier search took, when this one goes on from it
@@ -501,15 +508,49 @@ class Search:
 
         for _ in range(50):
             asked = kind.study.ask(kind.places)
-            values = {name: _tidy(name, asked.params[name], kind.space[name]) for name in kind.space}
-            key = self._key(kind, values)
-            if key not in kind.seen:
-                kind.seen.add(key)
-                own = {k: v for k, v in values.items() if not k.startswith("prep.")}
-                prep = {k.removeprefix("prep."): v for k, v in values.items() if k.startswith("prep.")}
-                return self._add(kind, Trial(self.count, kind.model, own, prep, asked=asked))
+            if (trial := self._take(kind, asked)) is not None:
+                return trial
             kind.study.tell(asked, state=optuna.trial.TrialState.FAIL)  # these were tried before
-        kind.empty = True
+        if (left := self._untried(kind)) is None:
+            kind.empty = True
+            return None
+        kind.study.enqueue_trial(left)
+        return self._take(kind, kind.study.ask(kind.places))
+
+    def _take(self, kind: _Kind, asked: Any) -> Trial | None:
+        """The trial for what the sampler named, or None when it was tried before."""
+        values = {name: _tidy(name, asked.params[name], kind.space[name]) for name in kind.space}
+        key = self._key(kind, values)
+        if key in kind.seen:
+            return None
+        kind.seen.add(key)
+        own = {k: v for k, v in values.items() if not k.startswith("prep.")}
+        prep = {k.removeprefix("prep."): v for k, v in values.items() if k.startswith("prep.")}
+        return self._add(kind, Trial(self.count, kind.model, own, prep, asked=asked))
+
+    def _untried(self, kind: _Kind) -> dict | None:
+        """Values that were not tried yet, drawn at random, as Optuna counts them. The sampler likes a few places so much
+        that it names them again and again, long before everything was tried. None when everything was."""
+        rng = np.random.default_rng([self.seed, self.plan.models.index(kind.model), len(kind.seen)])
+        places = kind.places
+
+        def new(at: dict) -> bool:
+            return self._key(kind, {k: _tidy(k, v, kind.space[k]) for k, v in at.items()}) not in kind.seen
+
+        sizes = [_count(place) for place in places.values()]
+        if (many := math.prod(sizes)) <= FEW_WAYS:
+            for place in rng.permutation(int(many)):
+                at, rest = {}, int(place)
+                for (name, one), size in zip(places.items(), sizes, strict=True):
+                    rest, step = divmod(rest, int(size))
+                    at[name] = step if isinstance(kind.space[name], list) else one.low + step
+                if new(at):
+                    return at
+            return None
+        for _ in range(1000):
+            at = {name: _drawn(one, rng) for name, one in places.items()}
+            if new(at):
+                return at
         return None
 
     def _key(self, kind: _Kind, values: dict) -> str:
@@ -811,6 +852,27 @@ def _distribution(name: str, place: Any) -> Any:
     if _whole(name):
         return IntDistribution(int(low), int(high), log=steps == "log")
     return FloatDistribution(float(low), float(high), log=steps == "log")
+
+
+def _count(place: Any) -> float:
+    """How many values Optuna can name there."""
+    from optuna.distributions import CategoricalDistribution, IntDistribution
+
+    if isinstance(place, CategoricalDistribution):
+        return len(place.choices)
+    return place.high - place.low + 1 if isinstance(place, IntDistribution) else math.inf
+
+
+def _drawn(place: Any, rng: np.random.Generator) -> Any:
+    """A value at random, spread as the sampler spreads its first ones."""
+    from optuna.distributions import CategoricalDistribution, IntDistribution
+
+    if isinstance(place, CategoricalDistribution):
+        return int(rng.integers(len(place.choices)))
+    low, high = (math.log(place.low), math.log(place.high)) if place.log else (place.low, place.high)
+    value = rng.uniform(low, high)
+    value = min(max(math.exp(value) if place.log else value, place.low), place.high)
+    return round(value) if isinstance(place, IntDistribution) else float(value)
 
 
 def _tidy(name: str, value: Any, place: Any) -> Any:

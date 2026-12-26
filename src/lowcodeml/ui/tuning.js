@@ -12,9 +12,9 @@ export const withAuto = (options) => [AUTO, ...options];
  * settings of one model by name, hidden while a search looks after them. `space`: its ranges, when they are not the usual ones. `more`: the search goes on
  * from an earlier one, so the limits are about what comes on top. `read()` gives what the engine wants.
  */
-export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, more = false, changed = () => {} }) {
+export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, more = false, rest = false, changed = () => {} }) {
   const info = app.info.search, auto = model === "auto", spaces = info.spaces[task];
-  const trials = input(more ? info.trials.more : auto ? info.trials.auto : info.trials.one, { type: "number", min: more ? 1 : 2, max: info.trials.most }), minutes = input(more ? "" : 10, { type: "number", min: 0.1, step: "any" });
+  const trials = input(rest ? "" : more ? info.trials.more : auto ? info.trials.auto : info.trials.one, { type: "number", min: more ? 1 : 2, max: info.trials.most, ...(rest ? { placeholder: "what was left" } : {}) }), minutes = input(more ? "" : 10, { type: "number", min: 0.1, step: "any" });
   const forecast = task === "forecasting", each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" });
   const limits = [h("div", { class: "two" }, field(more ? "More trials" : "Trials, at most", trials), field(more ? "More minutes, at most" : "Minutes, at most", minutes)),
     h("small", null, forecast ? "It ends at whichever comes first. Leave the minutes empty for no time limit. No new trial starts after that time, and the one that runs is finished."
@@ -25,7 +25,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     if (box.value.trim() === "" || Number.isNaN(value)) throw Object.assign(new Error(`${words}: "${box.value}" is not a number.`), { control: box });
     return value;
   };
-  const limit = () => ({ trials: number(trials, "Trials"), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}) });
+  const limit = () => ({ ...(rest && !trials.value.trim() ? {} : { trials: number(trials, "Trials") }), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}) });
   if (auto && more) return { node: h("div", { class: "form" }, limits), read: limit };
   if (auto) {
     const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network"].includes(key)), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity) && (key !== "xgboost" || info.xgboost));
@@ -156,8 +156,8 @@ export function trialChoice(app, run) {
 }
 
 /** A dialog that lets a search go on. `source`: a run, or a job that was stopped. `names`: settings in plain words. */
-export function goOn(app, source, { title, task, model, space, names }, open) {
-  const part = searchForm(app, { task, model, space, names, more: true }), before = space && JSON.stringify(part.read().space);
+export function goOn(app, source, { title, task, model, space, names, stopped = false }, open) {
+  const part = searchForm(app, { task, model, space, names, more: true, rest: stopped }), before = space && JSON.stringify(part.read().space);
   const { close } = dialog(title, form("Continue", async (say) => {
     const { space: now, ...limits } = part.read();
     const made = await app.run("train", { continue_from: source, search: { ...limits, ...(now && JSON.stringify(now) !== before ? { space: now } : {}) } }, title, { say, at: (one) => app.address("model", { run: one.id }) });

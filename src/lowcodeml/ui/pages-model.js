@@ -766,7 +766,7 @@ export function searchFound(app, run, keep) {
 }
 
 /** For a search that was stopped or cut off: go on where it was. `job` is null when it is about a run. */
-export const goesOn = (app, old) => old?.goes_on && [" ", button("Continue this search…", () => goOn(app, old.id, { title: "Continue the search that was stopped", task: app.view.task, model: "auto" }, (made) => app.go("model", { run: made.id })), "text")];
+export const goesOn = (app, old) => old?.goes_on && [" ", button("Continue this search…", () => goOn(app, old.id, { title: "Continue the search that was stopped", task: app.view.task, model: "auto", stopped: true }, (made) => app.go("model", { run: made.id })), "text")];
 
 /** Settings of a trial by name. The ones of the preparation have "prep." in front, as on the command line. */
 const settingsOf = (t) => ({ ...t.params, ...Object.fromEntries(Object.entries(t.prep ?? {}).map(([k, v]) => [k === "target.scale" ? k : `prep.${k}`, v])) });

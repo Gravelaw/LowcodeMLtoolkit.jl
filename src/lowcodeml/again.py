@@ -40,6 +40,7 @@ class Picked:
     trial: dict
     of: int  # how many trials it was picked from
     drawings: dict | None = None
+    seeds: int = 1  # how many models the run put together for its best trial
 
     def record(self) -> dict:
         return {"run": self.run, "trial": self.trial["trial"], "of": self.of}
@@ -51,6 +52,14 @@ class Picked:
             "score is slightly optimistic."
         )
         now = core.summarize(found)[metric]["mean"]
+        if self.seeds > 1 and self.trial.get("model") not in (None, *core.AVERAGED):
+            words += " Only boosted trees are averaged over seeds, so this is one model."
+        elif self.seeds > 1:
+            return [
+                words,
+                f"An average of {self.seeds} models, as the run asked for. With one seed the trial scored "
+                f"{self.trial['mean']:.6g}, the average scores {now:.6g}.",
+            ]
         if _same(self.trial, found, metric):
             return [words]
         return [
@@ -77,7 +86,8 @@ class Earlier:
     more: int = MORE
     drawings: dict | None = None  # of the networks, which may have been deleted since
     answers: Path | None = None  # what the trials said about the validation rows
-    file: Path | None = None  # of a search that was cut off, to be removed once this one is finished
+    # Of searches that were cut off, one after the other. They go once this one is finished.
+    files: list[Path] = field(default_factory=list)
     left_out: int = 0
     notes: list[str] = field(default_factory=list)
 
@@ -225,6 +235,9 @@ def one_trial(store: Store, which: Any, label: str = "") -> dict:
         )
     if prep or "prep" in out:
         out["prep"] = {**(out.get("prep") or {}), **prep}
+    seeds = asked.get("seeds") or 1
+    if seeds > 1 and model in core.AVERAGED:
+        out["seeds"] = seeds
     words = core.MODELS.get(model, {}).get("label") or model
     if run["task"] == "forecasting":
         from .portable_forecast import FORECASTERS
@@ -234,7 +247,7 @@ def one_trial(store: Store, which: Any, label: str = "") -> dict:
         "model": model,
         "params": trial["params"],
         "label": label or f"{words}, trial {number} of {name}",
-        "link": Picked(run["id"], trial, len(trials), run.get("drawings")),
+        "link": Picked(run["id"], trial, len(trials), run.get("drawings"), seeds),
     }
 
 
@@ -259,13 +272,18 @@ def go_on(
         raise PipelineError(
             f"No trial of {earlier.name} was finished, so there is nothing to go on from.", "usage"
         )
-    if done >= tuning.MAX_TRIALS:
+    if done >= tuning.MAX_TRIALS and ("run" in earlier.source or trials):
         raise PipelineError(
             f"{earlier.name[0].upper()}{earlier.name[1:]} has {done} trials already, and the limit is {tuning.MAX_TRIALS}.",
             "usage",
         )
-    rest = limits["trials"] - done if not limits.get("minutes") else 0
-    earlier.more = trials or min(rest if rest > 0 else MORE, tuning.MAX_TRIALS - done)
+    rest = max(limits["trials"] - done, 0)
+    as_meant = "run" not in earlier.source and trials is None and minutes is None  # end it as it was to end
+    if as_meant:
+        earlier.more = rest
+    else:
+        rest = 0 if limits.get("minutes") else rest
+        earlier.more = trials or min(rest or MORE, tuning.MAX_TRIALS - done)
     if done + earlier.more > tuning.MAX_TRIALS:
         raise PipelineError(
             f"A search has at most {tuning.MAX_TRIALS} trials. {done} are done, so it can try {tuning.MAX_TRIALS - done} more.",
@@ -277,7 +295,8 @@ def go_on(
         raise PipelineError("minutes must be a number above 0.", "usage")
     before = asked.get("search")
     search = dict(before) if isinstance(before, dict) else {}
-    search |= {"trials": done + earlier.more, "minutes": minutes and minutes + earlier.seconds / 60}
+    in_all = limits.get("minutes") if as_meant else minutes and minutes + earlier.seconds / 60
+    search |= {"trials": done + earlier.more, "minutes": in_all}
     if space is not None:
         earlier.changed = space != search.get("space")
         search["space"] = space
@@ -339,7 +358,10 @@ def _left(store: Store, source: str) -> tuple[Earlier, dict, dict, str]:
         head["checksum"],
         answers=kept.answers_of(path) if kept.answers_of(path).is_dir() else None,
         drawings=head.get("drawings"),
-        file=file,
+        files=[
+            *(store.path / kept.FOLDER / Path(n).name for n in head.get("before", [])),
+            *([file] if file else []),
+        ],
     )
     return earlier, dict(head["asked"]), head["limits"], head["label"]
 
@@ -466,7 +488,13 @@ def write_down(keep: kept.Kept, earlier: Earlier, search: tuning.Search) -> None
 
 
 def head(
-    asked: dict, plan: tuning.Plan | None, split: dict, metrics: dict | None, label: str, drawings: dict
+    asked: dict,
+    plan: tuning.Plan | None,
+    split: dict,
+    metrics: dict | None,
+    label: str,
+    drawings: dict,
+    link: Picked | Earlier | None = None,
 ) -> dict | None:
     """What the file of trials says first, so that a search that was cut off can go on. A grid has no order to go on in."""
     if plan is None:
@@ -480,6 +508,8 @@ def head(
         "limits": {"trials": plan.trials, "minutes": plan.minutes},
     }
     out |= {"checksum": split["checksum"], "metrics": metrics or {}, "environment": environment()}
+    if isinstance(link, Earlier) and link.files:
+        out["before"] = [file.name for file in link.files]
     return out | ({"drawings": drawings} if drawings else {})
 
 
@@ -491,9 +521,10 @@ def linked(link: Picked | Earlier | None, trials: int) -> dict:
 
 
 def finished(link: Picked | Earlier | None) -> None:
-    """The run holds all trials now, so the file of the search that was cut off can go."""
-    if isinstance(link, Earlier) and link.file:
-        kept.remove(link.file)
+    """The run holds all trials now, so the files of the searches that were cut off can go."""
+    if isinstance(link, Earlier):
+        for file in link.files:
+            kept.remove(file)
 
 
 def options_of(

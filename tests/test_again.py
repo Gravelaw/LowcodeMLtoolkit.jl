@@ -293,3 +293,48 @@ def test_the_scale_of_the_target_comes_along(tmp_path, model):
     for number in range(1, 5):
         one = shop.train(from_trial=(run["id"], number))
         assert one["trials"][0]["folds"] == pytest.approx(run["trials"][number - 1]["folds"], abs=1e-9)
+
+
+def test_nothing_is_left_behind_after_two_stops(split, monkeypatch):
+    add = cut_after(monkeypatch, 3)
+    with pytest.raises(Cut):
+        split.tune("logistic", trials=10)
+    first = unfinished(split)
+    monkeypatch.setattr(kept.Kept, "add", add)
+    cut_after(monkeypatch, 5)  # three of them are the old ones
+    with pytest.raises(Cut):
+        split.train(continue_from=first)
+    monkeypatch.setattr(kept.Kept, "add", add)
+    (second,) = {one["file"] for one in kept.unfinished(split.store)} - {first}
+    run = split.train(continue_from=second)
+    assert len(run["trials"]) == 10
+    assert not list((split.store.path / kept.FOLDER).iterdir())
+
+
+@pytest.mark.parametrize("limit", [{}, {"minutes": 30}])
+def test_a_search_that_was_cut_off_at_the_very_end_only_trains_the_best(split, monkeypatch, limit):
+    limit = {"trials": 5, **limit}
+    whole = split.tune("logistic", **limit)
+    add = cut_after(monkeypatch, 5)
+    with pytest.raises(Cut):
+        split.tune("logistic", **limit)
+    monkeypatch.setattr(kept.Kept, "add", add)
+    run = split.train(continue_from=unfinished(split))
+    assert tried(run) == tried(whole) and run["best_trial"] == whole["best_trial"]
+    assert run["tuning"]["asked"]["minutes"] == whole["tuning"]["asked"]["minutes"]
+
+
+def test_a_search_goes_on_until_everything_was_tried(split):
+    space = {"num_leaves": [3, 5, 7], "learning_rate": [0.05, 0.1, 0.2], "min_child_samples": [5, 10]}
+    run = split.tune("lightgbm", trials=12, space=space)
+    assert len(run["trials"]) == 12
+    more = split.train(continue_from=run["id"], search={"trials": 20})
+    ways = {tuple(t["params"][k] for k in space) for t in more["trials"][1:]}
+    assert len(ways) == 18 and any("nothing new was left" in n for n in more["notes"])
+
+
+def test_a_trial_keeps_the_average_that_its_run_asked_for(split):
+    run = split.train("lightgbm", grid={"num_leaves": [3, 7]}, seeds=3)
+    one = split.train(from_trial=(run["id"], run["best_trial"]))
+    assert one["averaged"] == run["averaged"] and one["summary"] == run["summary"]
+    assert any("An average of 3 models" in n for n in one["notes"])

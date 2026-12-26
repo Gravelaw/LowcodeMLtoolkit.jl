@@ -1,6 +1,7 @@
 """How good the winner of several trials really is. The best of many scores is partly luck, because the luckiest trial
 wins. Here the choice is repeated many times on rows drawn with replacement, and each time the trial that wins there is
-scored on the rows that were not drawn, which had no say in it (Tsamardinos, Greasidou and Borboudakis, "Bootstrapping
+scored on the rows that were not drawn, which had no say in it. As in the search itself, a score is the average over
+the folds, or part of the luck would stay in it: the luckiest trial is the luckiest one within the folds (Tsamardinos, Greasidou and Borboudakis, "Bootstrapping
 the out-of-sample predictions for efficient and accurate cross-validation", 2018).
 
 Nothing is trained for this: what each trial said about the validation rows is kept."""
@@ -236,6 +237,34 @@ class _Scores:
         return slow, False
 
 
+class _OverFolds:
+    """Averages the scores of the folds. A fold that a draw gives no score, such as one without any yes, is passed
+    over, as long as another has one."""
+
+    def __init__(self, *asked: Any):
+        *asked, real, weight, unit, fold = asked
+        fold = np.zeros(len(real)) if fold is None else fold
+        self.parts = []
+        for one in np.unique(fold):
+            rows = np.flatnonzero(fold == one)
+            mine, inside = np.unique(unit[rows], return_inverse=True)
+            much = None if weight is None else weight[rows]
+            self.parts.append((rows, mine, _Scores(*asked, real[rows], much, inside)))
+
+    def of(self, said: np.ndarray, at: float | None) -> tuple[Callable[[np.ndarray], np.ndarray], bool]:
+        made = [(mine, *scores.of(said[rows], at)) for rows, mine, scores in self.parts]
+
+        def average(draws: np.ndarray) -> np.ndarray:
+            found = np.stack([score(draws[:, mine]) for mine, score, _ in made])
+            there = np.isfinite(found)
+            total = np.where(there, found, 0.0).sum(axis=0)
+            return np.divide(
+                total, there.sum(axis=0), out=np.full(len(draws), np.nan), where=there.any(axis=0)
+            )
+
+        return average, all(quick for *_, quick in made)
+
+
 # ---------------------------------------------------------------- the check
 
 
@@ -258,6 +287,7 @@ def check(
     best: int,
     other: int | list[int] | None,
     weight: np.ndarray | None = None,
+    fold: np.ndarray | None = None,
     grouped: bool = False,
     seconds: float = SECONDS,
     seed: int = 0,
@@ -275,7 +305,7 @@ def check(
     if many and units > UNITS:
         unit = (rng.permutation(units) % UNITS)[unit]
         units = UNITS
-    scores = _Scores(metric, spec, own, real, weight, unit)
+    scores = _OverFolds(metric, spec, own, real, weight, unit, fold)
     kind = "groups" if grouped else "blocks" if many and units == UNITS else "rows"
     made = {}
 
@@ -321,8 +351,9 @@ def check(
         return None
     out: dict[str, Any] = {"units": kind, "draws": int(np.isfinite(won).sum()), "seed": seed, "gain": None}
     if not many:
-        whole = float((sign * of(best)(np.ones((1, units))))[0])
-        out["luck"] = max(float(np.nanmean(won)) - whole, 0.0)
+        # The best trial on the same few rows: some scores, such as R², are lower with fewer rows, and that is no luck.
+        luck = won - outside(np.where(usable, 0, -1))
+        out["luck"] = max(float(np.nanmean(luck)), 0.0)
     if other is not None:
         if isinstance(other, list):  # the stack against the best single model of each draw
             singles = [numbers.index(t) for t in other]

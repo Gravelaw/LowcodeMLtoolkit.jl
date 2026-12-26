@@ -195,3 +195,26 @@ def test_time_has_its_old_sentence(tmp_path):
     p = project(tmp_path, df, "regression", how="time", uses={"day": "time"})
     run = p.tune("lightgbm", trials=6)
     assert "honest" not in run and any("slightly optimistic" in n for n in run["notes"])
+
+
+def test_a_rank_score_keeps_no_luck():
+    """The best of many trials that know nothing has an area of 0.5 on new rows, whatever it scored in the folds."""
+    ours, plain, fold = [], [], np.arange(200) % 5
+    spec = {"task": "classification", "metric": "roc_auc", "classes": ["no", "yes"]}
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        real = (rng.random(200) < 0.5) * 1.0
+        said = {t: rng.random(200) for t in range(1, 21)}
+
+        def area(one, real=real):
+            each = [
+                core.score_metrics(real[fold == f], one[fold == f], "classification", only="roc_auc")
+                for f in range(5)
+            ]
+            return np.mean([e["roc_auc"] for e in each])
+
+        best = max(said, key=lambda t: area(said[t]))
+        found = honest.check(said, {}, real, spec, {}, np.arange(200), best, None, fold=fold)
+        plain.append(area(said[best]))
+        ours.append(plain[-1] - found["luck"])
+    assert abs(np.mean(ours) - 0.5) < 0.012 < np.mean(plain) - 0.5

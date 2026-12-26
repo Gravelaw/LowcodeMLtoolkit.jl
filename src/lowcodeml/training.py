@@ -932,6 +932,12 @@ def train(
     unsaid = threshold is None  # 50%, or where the weights of the outcomes put it
     threshold = 0.5 if unsaid else threshold
     split = get_split(store, split_id)
+    if split["stale"] and link:
+        raise PipelineError(
+            "The table changed after these trials, so they cannot be trained again. Split the table again and start a new "
+            "search.",
+            "stale_split",
+        )
     if split["stale"]:
         raise PipelineError(
             "The table changed after this split was made (data, types or steps). Create a new split.",
@@ -1182,7 +1188,7 @@ def train(
                 raise PipelineError(why)
     k, keep = split["settings"]["folds"], None
     if plan or total > 1:
-        about = again.head(request, plan, split, mine, label, graphs)
+        about = again.head(request, plan, split, mine, label, graphs, link)
         keep = kept.Kept(store, getattr(progress, "trials", None), metric, score_words(metric, spec), about)
         if honest.fits(spec, split["settings"]["strategy"]):
             keep.answers = honest.Answers(kept.answers_of(keep.path))
@@ -1476,6 +1482,7 @@ def _luck(
         best["number"],
         other if other != best["number"] else None,
         None if weight is None else weight[used],
+        df[core.FOLD].to_numpy()[used],
         grouped=group is not None,
     )
     if found and "luck" in found:
