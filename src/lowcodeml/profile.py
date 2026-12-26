@@ -13,6 +13,7 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from .data import MAX_CLASSES
+from .folds import at_once, free_memory
 from .portable import ROW, PipelineError
 from .project import Progress, Store, digest, read_json, silent, write_json
 
@@ -110,13 +111,18 @@ def _maybe_codes(facts: list[dict], roles: dict) -> list[str]:
     ]
 
 
+def known_facts(rows: Path) -> dict[str, dict]:
+    """What was measured before in this file with rows. Nothing if it was damaged or another version wrote it."""
+    kept = rows.with_suffix(".facts")
+    with contextlib.suppress(OSError, ValueError, AttributeError, KeyError):
+        stored = read_json(kept) if kept.is_file() else {}
+        return dict(stored["columns"]) if stored.get("version") == _VERSION else {}
+    return {}
+
+
 def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress) -> dict[str, dict]:
     """The facts of these columns. Files with rows never change, so facts that were found once stay true."""
-    kept = rows.with_suffix(".facts")
-    known = {}
-    with contextlib.suppress(OSError, ValueError, AttributeError, KeyError):  # damaged: measure again
-        stored = read_json(kept) if kept.is_file() else {}
-        known = dict(stored["columns"]) if stored.get("version") == _VERSION else {}
+    known = known_facts(rows)
     missing = [n for n in names if n not in known]
     if not missing:
         return known
@@ -124,8 +130,9 @@ def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress)
     def look(name: str) -> dict:
         return describe(lf.select(name).collect().to_series())
 
-    # Two at a time: more would hold more whole columns in memory for little extra speed.
-    with ThreadPoolExecutor(2) as pool:
+    # Sorting a column takes one core and up to 80 bytes per row. Beside a training, one at a time.
+    fit = int(free_memory() / (lf.select(pl.len()).collect().item() * 80 + 1))
+    with ThreadPoolExecutor(max(1, min(at_once(), fit))) as pool:
         found = [pool.submit(look, n) for n in missing]
         try:
             for done, (name, one) in enumerate(zip(missing, found, strict=True)):
@@ -134,7 +141,7 @@ def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress)
         finally:
             pool.shutdown(cancel_futures=True)
     with contextlib.suppress(OSError):  # only a shortcut: without it the next call measures again
-        write_json(kept, {"version": _VERSION, "columns": known})
+        write_json(rows.with_suffix(".facts"), {"version": _VERSION, "columns": known})
     return known
 
 
@@ -186,6 +193,16 @@ def _bar_edges(order: np.ndarray, unique: int) -> np.ndarray:
     return low - 0.5 + each * np.arange(int(np.ceil((high - low + 1) / each)) + 1)
 
 
+def _in_sorted(order: np.ndarray, shares: tuple[float, ...]) -> np.ndarray:
+    """np.quantile without its search, which is not needed in sorted values."""
+    if np.isnan(order[-1]):
+        return np.full(len(shares), np.nan)
+    places = np.array(shares) * (len(order) - 1)
+    below = np.floor(places).astype(int)
+    low, high = order[below], order[np.minimum(below + 1, len(order) - 1)]
+    return np.where(low == high, low, low + (high - low) * (places - below))
+
+
 def _describe_numbers(present: pl.Series) -> dict:
     """Sorts once, and reads the quantiles, the bars and the number of different values from that."""
     values = present.cast(pl.Float64).to_numpy()
@@ -210,8 +227,7 @@ def _describe_numbers(present: pl.Series) -> dict:
         "skew": skew,
         "zeros": int(np.count_nonzero(values == 0)),
         "quantiles": {
-            f"{int(q * 100)}%": float(v)
-            for q, v in zip(QUANTILES, np.quantile(order, QUANTILES), strict=True)
+            f"{int(q * 100)}%": float(v) for q, v in zip(QUANTILES, _in_sorted(order, QUANTILES), strict=True)
         },
         "histogram": {"edges": edges.tolist(), "counts": np.diff(below).tolist()},
     }

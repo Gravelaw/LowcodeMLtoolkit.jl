@@ -6,7 +6,7 @@ import { short } from "./chart-plot.js";
 import { kindOf } from "./pages-data.js";
 import { openClean } from "./pages-quality.js";
 
-const AT_FIRST = 5, COLUMNS = 40;
+const AT_FIRST = 5, COLUMNS = 40, FIRST = 20000, PICKED = 200000;
 /** The overview that is being made for a table, so that coming back to the page does not start another one. */
 const going = new Map();
 
@@ -83,11 +83,18 @@ function card(app, name, r, f, facts, redraw) {
     redraw();
   };
   const sure = f.word ? [`${f.word[0].toUpperCase()}${f.word.slice(1)}. `, h("small", null, `${plural(f.rows, "row")}.`), f.sample && [" ", h("span", { class: "tag" }, "from a sample")]] : f.why ? h("small", null, f.why) : f.class !== 4 && h("small", null, `Counted in ${r.scope.note}.`);
-  return h("li", { class: "finding" }, h("h3", null, first ? lead(first, sentence) : sentence), sure && h("p", null, sure),
+  return h("li", { class: "finding", "data-id": f.id }, h("h3", null, first ? lead(first, sentence) : sentence), sure && h("p", null, sure),
     h("div", { class: "row" }, first && lead(first), button("Add to report", keep, "text", { "aria-label": `Add to report: ${sentence}` }), more(...steps.slice(1).map((one) => lead(one)), button("Set aside", aside, "text"))), pictureOf(f, facts));
 }
 
-function findingsPart(app, name, r, redraw) {
+/** The exact findings in the places of the first ones, so that nothing moves away under somebody who reads. What is not
+ * true for all rows leaves. Another order, and what is new, wait for a click. */
+function inPlace(first, exact) {
+  const of = new Map(exact.findings.map((f) => [f.id, f])), kept = first.findings.map((f) => of.get(f.id)).filter(Boolean);
+  return kept.every((f, i) => f === exact.findings[i]) ? exact : { ...exact, findings: kept, exact };
+}
+
+function findingsPart(app, name, r, redraw, show) {
   const facts = new Map(r.columns.map((c) => [c.name, c])), all = r.findings, holder = h("ul", { class: "findings" });
   const { pairs, with_compared: withGoal } = r.looked, compared = r.understand && withGoal ? `${plural(withGoal, "column")} compared with ${r.understand}` : pairs ? `${plural(pairs, "pair")} of columns compared` : "";
   const rest = button(`Show ${all.length - AT_FIRST} more`, () => {
@@ -97,12 +104,13 @@ function findingsPart(app, name, r, redraw) {
   });
   holder.append(...all.slice(0, AT_FIRST).map((f) => card(app, name, r, f, facts, redraw)));
   const notes = [compared && `${compared[0].toUpperCase()}${compared.slice(1)}.`, ...r.notes, "What goes together is not always a cause."].filter(Boolean).join(" ");
-  return section("Worth a look", null, all.length ? holder : h("p", { class: "lead" }, r.nothing), all.length > AT_FIRST && rest,
+  const waiting = r.exact && r.exact.findings.length - all.length;
+  return section("Worth a look", null, r.exact && h("div", { class: "row" }, h("span", null, waiting ? `Now from all rows, with ${plural(waiting, "more finding")}.` : "Now from all rows."), button("Show the final order", () => show(r.exact), "text")), all.length ? holder : h("p", { class: "lead" }, r.nothing), all.length > AT_FIRST && rest,
     r.asleep && h("p", null, h("a", { href: app.address("model") }, "Set test rows aside"), `, then see what goes with ${r.target}.`), h("p", null, h("small", null, notes)));
 }
 
 /** The columns of the table. Before the overview is there, `r` is null: names and types stand, and the rest follows. */
-function columnsPart(app, name, r, find) {
+function columnsPart(app, name, r, find, order = {}) {
   const { types, roles, derived } = app.view.tables[name], holder = h("div", { class: "wide quality" }), said = h("small", { role: "status" }), narrow = innerWidth < 640;
   const all = r?.columns ?? [...Object.keys(types), ...derived].map((c) => ({ name: c })), link = new Map((r?.with ?? []).map((k) => [k.columns.find((c) => c !== r.understand) ?? r.understand, k]));
   const known = (render) => (f) => (r ? render(f) : h("i", null, "…")), goes = (f) => (link.has(f.name) ? `${link.get(f.name).word}, ${Math.abs(link.get(f.name).strength).toFixed(2)}` : "–");
@@ -116,11 +124,11 @@ function columnsPart(app, name, r, find) {
       !narrow && { key: "missing_pct", label: "Blank", num: true, sort: true, render: known((f) => blankBar(f.missing_pct, f.missing ? `${f.missing_pct.toFixed(1)}%` : "0")) },
       !narrow && { key: "unique", label: "Different", num: true, sort: true, render: known((f) => num(f.unique)) },
       !narrow && r?.understand && { key: "link", label: `Goes with ${r.understand}`, sort: (f) => link.get(f.name)?.low ?? null, render: goes },
-    ], left.slice(0, COLUMNS), { label: `Columns of ${name}` }), left.length > COLUMNS ? h("p", null, h("small", null, `The first ${COLUMNS} of ${num(left.length)}. Use Find column for the others.`)) : "");
+    ], left.slice(0, COLUMNS), { label: `Columns of ${name}`, order }), left.length > COLUMNS ? h("p", null, h("small", null, `The first ${COLUMNS} of ${num(left.length)}. Use Find column for the others.`)) : "");
   };
   find.oninput = draw;
   draw();
-  return section("Columns", null, h("div", { class: "row" }, find, said), holder);
+  return section("Columns", null, all.length >= 12 && h("div", { class: "row" }, find, said), r?.first && h("p", null, h("small", null, `From ${num(r.first)} of ${num(r.scope.total)} rows. The exact numbers follow.`)), holder);
 }
 
 function linksPart(app, name, r) {
@@ -146,7 +154,14 @@ export function overviewPart(app, name, dates) {
   const asked = select([["", target && !waits ? `${target}, the target` : "Nothing in particular"], ...all.filter((c) => c !== target).map((c) => [c, c])], wanted ?? "", (c) => app.go("explore", { table: name, ...(c && { understand: c }) }));
   const params = { table: name, ...(wanted && { understand: wanted }) };
   const say_ = (r) => tell(r.findings.length ? `Overview ready, ${plural(r.findings.length, "finding")}.` : r.nothing);
-  const show = (r) => holder.replaceChildren(...[r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), findingsPart(app, name, r, load), columnsPart(app, name, r, find), linksPart(app, name, r)].filter(Boolean));
+  const order = {};
+  const show = (r, ...above) => {
+    const at = document.activeElement, card_ = at?.closest?.(".finding"), place = card_ ? [...card_.querySelectorAll("a, button")].indexOf(at) : -1, inFind = at === find;
+    holder.replaceChildren(...[...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), findingsPart(app, name, r, load, show), columnsPart(app, name, r, find, order), linksPart(app, name, r)].filter(Boolean));
+    // The keyboard stays where it was when the exact numbers replace the first ones.
+    if (inFind) find.focus();
+    else if (card_) holder.querySelector(`[data-id="${card_.dataset.id}"]`)?.querySelectorAll("a, button")[place]?.focus();
+  };
   async function load() {
     try {
       const r = await app.act("kept_overview", { ...params, old: true });
@@ -166,15 +181,28 @@ export function overviewPart(app, name, dates) {
     }
     work.show = (stage_, cancel, share) => say(stage_, cancel, share);
     work.show(...work.said);
+    // Of a large table 20,000 rows are looked at first, which takes a few seconds.
+    let first = null, done = false;
+    const look = () => app.act("first_look", params).then((r) => {
+      if (done || !holder.isConnected) return;
+      if (!r) return void (rows > PICKED && setTimeout(look, 2000)); // some rows are still being picked
+      first = r;
+      show(r, stage);
+      tell(`First look at ${num(r.first)} rows, ${plural(r.findings.length, "finding")}. The exact numbers follow.`);
+    }).catch(() => {}); // the overview itself says what is wrong
+    if (!again && rows > FIRST) look();
+    const stopped = (why, words) => (first ? show(first, notice("warn", `${words} This is from ${num(first.first)} rows only.`, button("Try again", () => make()))) : holder.replaceChildren(...why));
     try {
       const r = await work.done;
+      done = true;
       say("");
-      if (!r) return holder.replaceChildren(empty("No overview yet", h("p", null, "The work was cancelled, or made way for something else."), button("Try again", () => make(), "main")));
-      show(r);
+      if (!r) return stopped([empty("No overview yet", h("p", null, "The work was cancelled, or made way for something else."), button("Try again", () => make(), "main"))], "The work was cancelled, or made way for something else.");
+      show(first ? inPlace(first, r) : r);
       say_(r);
     } catch (error) {
+      done = true;
       say("");
-      holder.replaceChildren(problem(error), button("Try again", () => make()));
+      stopped([problem(error), button("Try again", () => make())], error.message);
     }
   }
   load();

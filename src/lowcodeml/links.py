@@ -8,14 +8,18 @@ matrices, and calculates again exactly what might be listed.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
 import polars as pl
 import scipy
+import scipy.special
+import scipy.stats
 
 from . import portable as core
+from .folds import at_once
 from .stats import words
 
 LIMIT = 0.1  # the smallest strength that is worth a word
@@ -81,6 +85,41 @@ def values_of(column: pl.Series) -> tuple[np.ndarray, bool]:
         return core._as_float(column), True
     codes = words(column).rank("dense").cast(pl.Int64) - 1
     return codes.fill_null(-1).to_numpy(), False
+
+
+def _each(look: Callable, places: Iterable[int]) -> list:
+    """Several columns at a time: sorting leaves Python free for the next one. Each keeps to one core, or the threads
+    of the matrix products would wait for each other."""
+    from threadpoolctl import threadpool_limits
+
+    with threadpool_limits(1), ThreadPoolExecutor(at_once()) as pool:
+        return list(pool.map(look, places))
+
+
+# The chances beyond a value, straight from the functions that scipy.stats ends up at. For thousands of single numbers
+# its checks take most of the time.
+def _f_beyond(value, first, second):
+    return scipy.special.fdtrc(first, second, value)
+
+
+def _t_beyond(value, free):
+    return scipy.special.stdtr(free, -value)
+
+
+def _chi2_beyond(value, free):
+    return scipy.special.chdtrc(free, value)
+
+
+def _by_chance(both: float, one: float, other: float, total: float) -> float:
+    """Fisher's exact test, two-sided: the chance of a table of two by two that is as rare as this one, or rarer.
+    `both` rows have both, `one` and `other` rows have each."""
+    k = np.arange(max(0, one + other - total), min(one, other) + 1)
+    if len(k) < 2:
+        return 1.0
+    log = scipy.special.gammaln
+    chance = -(log(k + 1) + log(one - k + 1) + log(other - k + 1) + log(total - one - other + k + 1))
+    chance = np.exp(chance - scipy.special.logsumexp(chance))
+    return float(min(1.0, chance[chance <= chance[int(both - k[0])] * (1 + 1e-7)].sum()))
 
 
 def ranks(values: np.ndarray) -> np.ndarray:
@@ -249,7 +288,7 @@ def _bend(values: np.ndarray, z: np.ndarray, counts: float, people: np.ndarray |
     line = float((step @ z / n) ** 2 / (step @ step / n))
     limit = counts if people is None else min(counts, people.max() + 1)
     f = max(share - line, 0) / (k - 2) / max((1 - share) / max(counts - k, 1), 1e-300)
-    return float(_less_chance(share, counts, k - 1)), float(scipy.stats.f.sf(f, k - 2, max(limit - k, 1)))
+    return float(_less_chance(share, counts, k - 1)), float(_f_beyond(f, k - 2, max(limit - k, 1)))
 
 
 def _numbers(a: np.ndarray, b: np.ndarray, people: np.ndarray | None, in_order: bool) -> Link:
@@ -261,7 +300,7 @@ def _numbers(a: np.ndarray, b: np.ndarray, people: np.ndarray | None, in_order: 
         return NOTHING
     r = float(np.clip(za @ zb / n, -1, 1))
     free = counts if people is None else min(counts, people.max() + 1)
-    straight = 2 * scipy.stats.t.sf(abs(r) * np.sqrt((counts - 2) / max(1 - r * r, 1e-12)), free - 2)
+    straight = 2 * _t_beyond(abs(r) * np.sqrt((counts - 2) / max(1 - r * r, 1e-12)), free - 2)
     if n > BENDS:
         some = np.sort(np.random.default_rng(0).choice(n, BENDS, replace=False))
         a, b, za, zb = a[some], b[some], ranks(a[some]), ranks(b[some])
@@ -289,7 +328,7 @@ def _number_label(values: np.ndarray, codes: np.ndarray, people: np.ndarray | No
     k, share = len(size), float((np.bincount(codes, z) ** 2 / size).sum() / n)
     free = counts if people is None else min(counts, people.max() + 1)
     f = share / (k - 1) / max((1 - share) / (counts - k), 1e-300)
-    p = float(scipy.stats.f.sf(f, k - 1, max(free - k, 1)))
+    p = float(_f_beyond(f, k - 1, max(free - k, 1)))
     return Link(float(_less_chance(share, counts, k - 1)), p, counts, "groups", n)
 
 
@@ -316,8 +355,8 @@ def _cell_p(cells: np.ndarray, counts: float, people: int | None) -> float:
     free = (cells.shape[0] - 1) * (cells.shape[1] - 1)
     x = float(((cells - usual) ** 2 / usual).sum()) * counts / cells.sum()
     if people is None:
-        return float(scipy.stats.chi2.sf(x, free))
-    return float(scipy.stats.f.sf(x / free, free, max(min(counts, people) - 1 - free, 1)))
+        return float(_chi2_beyond(x, free))
+    return float(_f_beyond(x / free, free, max(min(counts, people) - 1 - free, 1)))
 
 
 def _fit(first: list, second: list, counts: float) -> tuple[int, int] | None:
@@ -383,6 +422,10 @@ def measure(table: Table, i: int, j: int) -> Link:
     return _two_labels(a, b, people, table.in_order)
 
 
+def measure_all(table: Table, pairs: list[tuple[int, int]]) -> list[Link]:
+    return _each(lambda n: measure(table, *pairs[n]), range(len(pairs)))
+
+
 # ---- all pairs of columns at once
 
 
@@ -441,8 +484,7 @@ class _Ready:
                 follows[i] = _follows(whole, present)
             return kept, present
 
-        with ThreadPoolExecutor(4) as pool:  # sorting leaves Python free for the next column
-            ready = list(pool.map(prepare, range(len(table.columns))))
+        ready = _each(prepare, range(len(table.columns)))
         for i, found in enumerate(ready):
             if found and table.numbers[i]:
                 self.numbers.append(i)
@@ -524,7 +566,7 @@ def _among_numbers(r: _Ready) -> tuple[list, int]:
     free = np.minimum(counts, r.most) - 2
     with np.errstate(invalid="ignore"):
         t = np.abs(line) * np.sqrt(np.maximum(counts - 2, 0) / np.maximum(1 - line**2, 1e-12))
-        straight = 2 * scipy.stats.t.sf(t, np.maximum(free, 1))
+        straight = 2 * _t_beyond(t, np.maximum(free, 1))
     some = None
     if r.rows > BENDS:
         some = np.sort(np.random.default_rng(0).choice(r.rows, BENDS, replace=False))
@@ -532,12 +574,13 @@ def _among_numbers(r: _Ready) -> tuple[list, int]:
     sample = None if some is None else _Some(r, some)
     wanted = np.clip(less // 20, 3, PARTS).astype(int)
     bent, bent_p = np.zeros((p, p)), np.ones((p, p))
-    for c in range(p):
+
+    def bend(c: int) -> None:
         z = r.z[:, c] if some is None else r.z[some, c]
         inside = (r.has[:, c] if some is None else r.has[some, c]) > 0
         own = None if r.people is None else _codes((r.people if some is None else r.people[some])[inside])
         if inside.sum() < FEWEST:
-            continue
+            return
         for k in np.unique(wanted[c][counts[c] >= FEWEST]):
             part = np.full(len(z), -1)
             part[inside] = _parts(z[inside], int(k), own)
@@ -549,8 +592,10 @@ def _among_numbers(r: _Ready) -> tuple[list, int]:
             f /= np.maximum((1 - share) / np.maximum(less[c] - groups, 1), 1e-300)
             limit = np.maximum(np.minimum(less[c], r.most) - groups, 1)
             here = wanted[c] == k
-            bent_p[c, here] = scipy.stats.f.sf(f, groups - 2, limit)[here]
+            bent_p[c, here] = _f_beyond(f, groups - 2, limit)[here]
             bent[c, here] = _less_chance(share, less[c], groups - 1)[here]
+
+    _each(bend, range(p))
     a, b = np.triu_indices(p, 1)
     ok = counts[a, b] >= FEWEST
     a, b = a[ok], b[ok]
@@ -584,7 +629,7 @@ def _labels_and_numbers(r: _Ready) -> tuple[list, int]:
             here = np.flatnonzero(use == v)
             share, k, rows = share[here], len(versions[v][1]), counts[here]
             f = share / (k - 1) / np.maximum((1 - share) / (rows - k), 1e-300)
-            chance = scipy.stats.f.sf(f, k - 1, np.maximum(np.minimum(rows, r.most) - k, 1))
+            chance = _f_beyond(f, k - 1, np.maximum(np.minimum(rows, r.most) - k, 1))
             strength = _less_chance(share, rows, k - 1)
             out.append(
                 (np.full(len(here), i), names[here], strength, chance, rows, np.full(len(here), "groups"))
@@ -628,7 +673,7 @@ def _among_labels(r: _Ready) -> tuple[list, int]:
 def with_outcomes(table: Table, outcome: np.ndarray) -> list[Link]:
     """The link of every column with labels to predict, such as yes and no. Every outcome weighs the same in the
     strength, or a rare yes would look weak; the p-value uses plain counts. `outcome` holds codes, -1 for blanks."""
-    return [_per_column(table, i, outcome, outcome >= 0, _outcome) for i in range(len(table.columns))]
+    return _each(lambda i: _per_column(table, i, outcome, outcome >= 0, _outcome), range(len(table.columns)))
 
 
 def with_target(table: Table, target: pl.Series) -> list[Link]:
@@ -636,7 +681,7 @@ def with_target(table: Table, target: pl.Series) -> list[Link]:
     values, number = values_of(target)
     if number and (target.dtype.is_float() or target.n_unique() > OUTCOMES):
         whole = Table([*table.columns, values], [*table.numbers, True], table.people, table.in_order)
-        return [measure(whole, i, len(table.columns)) for i in range(len(table.columns))]
+        return _each(lambda i: measure(whole, i, len(table.columns)), range(len(table.columns)))
     if number:
         values = words(target).rank("dense").cast(pl.Int64).fill_null(0).to_numpy() - 1
     if values.max(initial=-1) >= LABELS:
@@ -649,7 +694,7 @@ def with_event(table: Table, time: np.ndarray, happened: np.ndarray) -> list[Lin
     ended before. The time alone would make the date of entry look linked."""
     known = np.isfinite(time) & np.isfinite(happened)
     both = np.column_stack([time, happened])
-    return [_per_column(table, i, both, known, _event) for i in range(len(table.columns))]
+    return _each(lambda i: _per_column(table, i, both, known, _event), range(len(table.columns)))
 
 
 def _per_column(table: Table, i: int, target: np.ndarray, known: np.ndarray, how) -> Link:
@@ -692,7 +737,7 @@ def _outcome(column, number: bool, outcome, people, in_order: bool) -> Link:
         counts, rows_that_count = even * ratio, n * ratio
         free = rows_that_count if people is None else min(rows_that_count, people.max() + 1)
         f = plain / (k - 1) / max((1 - plain) / max(rows_that_count - k, 1), 1e-300)
-        p = float(scipy.stats.f.sf(f, k - 1, max(free - k, 1)))
+        p = float(_f_beyond(f, k - 1, max(free - k, 1)))
         strength = float(_less_chance(share, counts, k - 1)) if k > 2 else float(np.sqrt(share))
         if k == 2:  # which of the two outcomes has the higher values
             strength *= float(np.sign(ranked[outcome == 1].mean() - ranked[outcome == 0].mean()) or 1)
@@ -714,12 +759,7 @@ def _outcome(column, number: bool, outcome, people, in_order: bool) -> Link:
     less = np.floor(cells * ratio)
     all_of, side = less.sum(), less.sum(0)
     each = [
-        scipy.stats.fisher_exact(
-            [
-                [less[a, b], less[a].sum() - less[a, b]],
-                [side[b] - less[a, b], all_of - less[a].sum() - side[b] + less[a, b]],
-            ]
-        )[1]
+        _by_chance(less[a, b], less[a].sum(), side[b], all_of)
         for a in range(len(less))
         for b in range(k if k > 2 else 1)
     ]
@@ -752,7 +792,7 @@ def _event(column, number: bool, target, people, in_order: bool) -> Link:
         z = ranks(column)
         share = ratio(z[:, None])
         u = float(z @ signal / events)
-        p = float(2 * scipy.stats.t.sf(abs(u) * np.sqrt(events * share), most - 1))
+        p = float(2 * _t_beyond(abs(u) * np.sqrt(events * share), most - 1))
         strength, form = u / np.sqrt(u * u + 4), "line"
     else:
         if in_order:
@@ -768,9 +808,9 @@ def _event(column, number: bool, target, people, in_order: bool) -> Link:
         gone, expected = np.bincount(fits, gone), np.bincount(fits, expected)
         x, k = float(((gone - expected) ** 2 / expected).sum()), len(gone)
         if people is None:
-            p = float(scipy.stats.chi2.sf(x * share, k - 1))
+            p = float(_chi2_beyond(x * share, k - 1))
         else:
-            p = float(scipy.stats.f.sf(x * share / (k - 1), k - 1, max(most - k, 1)))
+            p = float(_f_beyond(x * share / (k - 1), k - 1, max(most - k, 1)))
         u2 = max(0.0, x / events - (k - 1) / events / share)
         strength, form = float(np.sqrt(u2 / (u2 + 4))), "groups"
     counts = min(4 * events, n) * share

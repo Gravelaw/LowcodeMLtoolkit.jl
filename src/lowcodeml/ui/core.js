@@ -488,7 +488,7 @@ let choices = 0;
  * others stand in here (docs/design-system). Use buttons and links as for `section`.
  */
 export function more(...items) {
-  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, "More", h("span", { class: "arrow", "aria-hidden": "true" }));
+  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, h("span", { class: "word" }, "More"), h("span", { class: "arrow", "aria-hidden": "true" }));
   const menu = h("div", { id, popover: "auto", class: "menu of-actions" }, items);
   const place = () => beneath(menu, opener);
   menu.addEventListener("toggle", (e) => {
@@ -966,6 +966,6 @@ export async function upload(project, file, say) {
 }
 export async function start(project, kind, params, title, say) { // the job keeps its title, for when the page is loaded again
   // Measuring and looking for problems only fill in what can be read, so they make way for work the person asked for.
-  if (!QUIET.has(kind)) for (const j of jobs.going.values()) if (j.quiet) j.cancel().catch(() => {});
+  if (!QUIET.has(kind)) for (const j of jobs.going.values()) if (j.quiet && j.kind !== "overview") j.cancel().catch(() => {});
   return asking(project, async () => follow(project, await post(`projects/${url(project)}/jobs`, { kind, params, title }), title, say));
 }

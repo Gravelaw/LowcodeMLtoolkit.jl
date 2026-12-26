@@ -62,6 +62,40 @@ def test_cancel_running_and_waiting_jobs(split):
     assert get_job(split.store, second["id"])["state"] == "cancelled"
 
 
+def test_an_overview_runs_beside_a_training(split):
+    """It does not wait, and it can be cancelled by itself."""
+    runner = JobRunner()
+    long = {"model": "lightgbm", "grid": {"n_estimators": [2000 + i for i in range(100)]}}
+    training = runner.submit(split.store, "train", long)
+    wait(split.store, training, {"running"})
+    table = next(iter(split.store.manifest()["tables"]))
+    done = wait(split.store, runner.submit(split.store, "overview", {"table": table}))
+    assert done["state"] == "succeeded" and done["result"]["findings"]
+    assert get_job(split.store, training["id"])["state"] == "running"
+    runner.cancel(split.store, training["id"])
+
+
+def test_an_overview_makes_way_when_memory_is_short(split, monkeypatch):
+    """It starts again after the training, which is never the one to stop."""
+    monkeypatch.setattr(jobs, "BESIDE_MEMORY", 1)
+    runner = JobRunner()
+    long = {"model": "lightgbm", "grid": {"n_estimators": [2000 + i for i in range(100)]}}
+    training = runner.submit(split.store, "train", long)
+    wait(split.store, training, {"running"})
+    table = next(iter(split.store.manifest()["tables"]))
+    small = runner.submit(split.store, "overview", {"table": table})
+    deadline = time.monotonic() + 30
+    while "memory" not in get_job(split.store, small["id"])["stage"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    second = runner.submit(split.store, "overview", {"table": table})
+    assert runner.cancel(split.store, second["id"])["state"] == "cancelled"
+    assert get_job(split.store, small["id"])["state"] == "queued"
+    assert get_job(split.store, training["id"])["state"] == "running"
+    runner.cancel(split.store, training["id"])
+    assert wait(split.store, small)["state"] == "succeeded"
+
+
 def test_memory_limit(split):
     runner = JobRunner(memory_limit_mb=40)
     grid = {"n_estimators": [2000 + i for i in range(100)]}

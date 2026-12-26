@@ -2,6 +2,7 @@
 
 import re
 
+import polars as pl
 import pytest
 from test_overview import customers
 
@@ -66,9 +67,7 @@ def test_set_aside_add_to_the_report_and_update(page, workbench, tmp_path):  # n
     page.get_by_role("button", name="Undo").click()
     expect(blanks).to_be_visible()
 
-    find = page.get_by_label("Find column")
-    find.fill("co")
-    expect(page.get_by_text("2 columns left")).to_be_visible()
+    expect(page.get_by_label("Find column")).to_have_count(0)  # nine columns are read at a glance
 
     # After a change the old overview stays until somebody wants a new one.
     p.steps("customers", [{"op": "filter", "formula": "fee < 1000"}])
@@ -77,6 +76,18 @@ def test_set_aside_add_to_the_report_and_update(page, workbench, tmp_path):  # n
     page.get_by_role("button", name="Update", exact=True).click()
     expect(page.get_by_text("changed after this overview was made")).to_have_count(0, timeout=60_000)
     expect(page.get_by_role("region", name="Columns of customers")).to_be_visible()
+
+
+def test_many_columns_can_be_searched(page, workbench, tmp_path):  # noqa: F811
+    p = lc.create(tmp_path / "projects" / "shop", task="analysis")
+    more = [pl.col("code").alias(f"copy{i}") for i in range(4)]
+    customers().with_columns(more).write_parquet(tmp_path / "customers.parquet")
+    p.add(tmp_path / "customers.parquet")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    page.get_by_label("Find column").fill("copy")
+    expect(page.get_by_text("4 columns left")).to_be_visible(timeout=60_000)
 
 
 def test_before_test_rows_are_set_aside(page, workbench, tmp_path):  # noqa: F811
@@ -95,3 +106,39 @@ def test_on_a_phone(page, workbench, tmp_path):  # noqa: F811
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.get_by_text("Ask a question").click()
     expect(page.get_by_role("link", name="Is a difference real?")).to_be_visible()
+
+
+def test_a_large_table_answers_from_some_rows_first(page, workbench, tmp_path):  # noqa: F811
+    """The first findings come from 20,000 rows. The exact ones take their places, and what is new waits for a click."""
+    p = lc.create(tmp_path / "projects" / "large", task="analysis")
+    pl.concat([customers()] * 10).with_columns(
+        customer_id=pl.int_range(0, 40_000), fee=pl.col("fee") + pl.int_range(0, 40_000) / 1e6
+    ).write_parquet(tmp_path / "customers.parquet")
+    p.add(tmp_path / "customers.parquet")
+    release = []
+    # The job is held back until the first look has been read.
+    page.route(
+        "**/jobs",
+        lambda route: release.append(route) if route.request.method == "POST" else route.continue_(),
+    )
+    page.goto(workbench)
+    page.get_by_role("link", name="large").first.click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    page.get_by_label("What do you want to understand?").select_option("churned")
+    first = page.locator(".finding")
+    expect(first.first).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("From 20,000 of 40,000 rows. The exact numbers follow.")).to_be_visible()
+    expect(first.first).to_contain_text("from a sample")
+    order = first.locator("h3").all_inner_texts()
+    first.first.get_by_role("link").first.focus()
+    for route in release:
+        route.continue_()
+    page.unroute("**/jobs")
+    final = page.get_by_role("button", name="Show the final order")
+    expect(final).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("Now from all rows, with")).to_be_visible()
+    assert len(first.all()) <= len(order)
+    assert page.evaluate("document.activeElement.closest('.finding') !== null")  # the keyboard stays
+    final.click()
+    expect(page.locator(".finding").filter(has_text="blank in")).to_be_visible()
+    expect(final).to_have_count(0)

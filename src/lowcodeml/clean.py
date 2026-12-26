@@ -15,7 +15,7 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
-from .profile import describe
+from .profile import describe, known_facts
 from .project import Store
 
 # Words and numbers that people type when they do not know a value. The import already blanks "NA" and "null".
@@ -55,6 +55,7 @@ CLOCK = r"^\s*\d{1,2}:\d{2}(:\d{2})?(\s*[AaPp][Mm])?\s*$"
 UNIX_NAMES = re.compile(
     r"(^|[^a-z])(at|on|ts|time|date|stamp|timestamp|epoch|unix|created|updated)([^a-z]|$)"
 )
+TELL_APART = 8  # columns that are tried first when looking for copies of rows
 SLICES = 100  # how many pieces the picture of the blanks cuts the rows into
 MOST_LINES = 12  # and how many groups of columns it shows
 
@@ -84,8 +85,8 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
 
     progress("Looking for repeated rows", 0.0)
     # A checksum per row keeps memory low, because the whole table is never held at once.
-    checksums = lf.select(pl.struct(names).hash().alias("h")).collect(engine="streaming")["h"]
-    if repeated := total - checksums.n_unique():
+    facts = known_facts(tables.scoped_file(store, table)[0])
+    if repeated := _copies(lf, names, facts, total):
         found.append(
             {
                 "kind": "repeated rows",
@@ -96,9 +97,20 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
                 "steps": [{"op": "dedupe"}],
             }
         )
-    del checksums
     for number, name in enumerate(names):
         progress(f"Looking at {name}", (number + 1) / (len(names) + 1))
+        if (fact := facts.get(name)) and not fact["missing"] and fact["count"]:
+            # The facts of the column are known, and most columns hold nothing odd: no need to read it again.
+            if fact["unique"] == 1 and task != "analysis" and not roles.get(name):
+                useless["constant"].append(name)
+                continue
+            if name in fixed or not _worth_reading(name, fact):
+                continue
+            if schema[name] == pl.String and fact["unique"] == len(fact["top"]):
+                counts = [(t["value"], t["count"]) for t in fact["top"]]
+                known = pl.DataFrame(counts, {"value": pl.String, "rows": pl.UInt32}, orient="row")
+                found += _in_labels(name, known, imported.get(name))
+                continue
         column = lf.select(name, ROW).collect()
         missing = column[name].is_null()
         count = int(missing.sum())
@@ -147,6 +159,29 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         "found": found,
         "limits": LIMITS,
     }
+
+
+def _copies(lf: pl.LazyFrame, names: list[str], facts: dict[str, dict], total: int) -> int:
+    """Rows that are exact copies of another one. In a wide table the columns with the most different values nearly
+    always show that there are none, and then the others are not read."""
+
+    def repeated(columns: list[str]) -> int:
+        sums = lf.select(pl.struct(columns).hash().alias("h")).collect(engine="streaming")["h"]
+        return total - sums.n_unique()
+
+    if len(names) > 2 * TELL_APART and all(n in facts for n in names):
+        most = sorted(names, key=lambda n: -facts[n]["unique"])[:TELL_APART]
+        if not repeated(most):
+            return 0
+    return repeated(names)
+
+
+def _worth_reading(name: str, fact: dict) -> bool:
+    """Whether a column without blanks can hold something odd, seen from its lowest and highest value."""
+    if fact["kind"] == "number":
+        ends = {fact["min"], fact["max"]}
+        return bool(ends & set(UNKNOWN_NUMBERS)) or (bool(_family(name)) and fact["min"] in SCALE_CODES)
+    return fact["kind"] == "category" and fact["unique"] <= MANY_VALUES
 
 
 def _kind(dtype: pl.DataType) -> str:
@@ -429,8 +464,11 @@ def blank_map(store: Store, table: str, groups: list[list[str]]) -> dict:
 def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
     each = values.alias("value").to_frame().lazy().group_by("value").agg(pl.len().alias("rows"))
     counts = each.collect(engine="streaming")
-    if counts.height > MANY_VALUES:
-        return []
+    return _in_labels(name, counts, kind) if counts.height <= MANY_VALUES else []
+
+
+def _in_labels(name: str, counts: pl.DataFrame, kind: str | None) -> list[dict]:
+    """The same from the different values and how many rows have each."""
     counts = counts.sort(["rows", "value"], descending=[True, False]).with_columns(
         pl.col("value").str.strip_chars().str.replace_all(r"\s+", " ").str.to_lowercase().alias("same")
     )

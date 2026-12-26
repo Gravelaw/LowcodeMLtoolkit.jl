@@ -424,6 +424,7 @@ function cleaning(app, name, mine) {
         mine.together = e.target.checked;
         drawList();
       } })), counted].filter(Boolean);
+    find.hidden = columns.length < 12 && !mine.find; // a short list is read at a glance
     if (find.parentElement !== top) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove();
     top.append(...rest);

@@ -16,12 +16,12 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import clean, explore, links
+from . import clean, explore, links, samples
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
-from .profile import profile
-from .project import Progress, Store, now, read_json, silent, write_atomic, write_json
+from .profile import describe, profile
+from .project import Progress, Store, now, read_json, silent, write_json
 from .stats import show
 
 RULES = 3  # goes up when the same table would get other findings
@@ -117,16 +117,6 @@ def _comparable(
     return names, why
 
 
-def _some_rows(lf: pl.LazyFrame, columns: list[str], total: int, most: int) -> pl.DataFrame:
-    """At most so many rows, picked at random and the same ones each time, in the order of the table."""
-    if total > most:
-        places = np.sort(np.random.default_rng(0).choice(total, most, replace=False))
-        lf = lf.with_row_index("__at").filter(
-            pl.col("__at").is_in(pl.Series(places, dtype=pl.UInt32).implode())
-        )
-    return lf.select(columns).collect(engine="streaming")
-
-
 def strongest(
     store: Store, table: str, facts: list[dict], understand: str | None = None, most: int = FINAL
 ) -> dict:
@@ -171,36 +161,24 @@ def strongest(
     else:
         among = set(names)
     read = list(dict.fromkeys([*names, *goal, *([person] if person else []), *([moment] if moment else [])]))
-    df = _some_rows(lf, read, scope["total"], most)
-    if moment:
-        df = df.sort(moment)
-        out["in_order"] = moment
-    people = None
-    if person:
-        out["person"] = person
-        df = df.filter(pl.col(person).is_not_null())
-        people = df[person].rank("dense").cast(pl.Int64).to_numpy() - 1
-        rows, per = links.rows_per_person(people)
-        if rows is None:
-            out["notes"].append(f"Too few different values of {person} to look for links.")
-            return out
-        out["most_rows"] = per
-        if per:
-            df = df[rows]
-            people = np.unique(people[rows], return_inverse=True)[1]
-            out["notes"].append(f"At most {per:,} rows per {person} were used.")
-    out["used"] = df.height
+    out |= {"person": person, "in_order": moment}
+    some = samples.some_rows(store, table, read, most)
+    whole, df, per = _side_by_side(some, names, person, moment)
+    if whole is None:
+        out["notes"].append(f"Too few different values of {person} to look for links.")
+        return out
+    out |= {"used": df.height, "most_rows": per}
+    if per:
+        out["notes"].append(f"At most {per:,} rows per {person} were used.")
     if df.height < scope["total"] and scope["total"] > most:
         out["notes"].append(f"From {df.height:,} of {scope['total']:,} rows, picked at random.")
-    ready = [links.values_of(df[c]) for c in names]
-    whole = links.Table([v for v, _ in ready], [n for _, n in ready], people, moment is not None, names)
     known = _sources(store, table)
 
     pick = [i for i, c in enumerate(names) if c in among]
     part = links.Table(
         [whole.columns[i] for i in pick],
         [whole.numbers[i] for i in pick],
-        people,
+        whole.people,
         whole.in_order,
         [names[i] for i in pick],
     )
@@ -218,8 +196,14 @@ def strongest(
     # What may be shown is calculated again from the rows that have both values.
     again = [i for i in np.argsort(-shown.low) if shown.kept[i]][: 4 * KEPT_LINKS]
     form = found.form[own].astype(object)
-    for i in again:
-        exact = links.measure(part, int(first[i]), int(second[i]))
+    blank = [
+        bool(np.isnan(v).any() if n else (v < 0).any())
+        for v, n in zip(part.columns, part.numbers, strict=True)
+    ]
+    if df.height <= links.BENDS:  # without blanks the first measure is already exact
+        again = [i for i in again if blank[first[i]] or blank[second[i]]]
+    measured = links.measure_all(part, [(int(first[i]), int(second[i])) for i in again])
+    for i, exact in zip(again, measured, strict=True):
         strength[i], p[i], counts[i], form[i] = exact.strength, exact.p, exact.counts, exact.form
     fine = ~np.isnan(p)
     strength, p, counts, form, first, second = (a[fine] for a in (strength, p, counts, form, first, second))
@@ -234,8 +218,50 @@ def strongest(
     out["families"] = _families(part, strength, first, second, shown.kept)
 
     if goal and not (asleep and understand == target):
+        # Of a rare yes a sample holds few rows. More of them are read here, and only here.
+        labels = (
+            len(goal) == 1 and next(f for f in facts if f["name"] == understand)["unique"] <= links.OUTCOMES
+        )
+        more = {}
+        if labels and scope["total"] > most > FIRST and not moment:
+            rare, more = samples.rare_rows(store, table, understand, some, person)
+            if rare is not None:
+                whole, df, _ = _side_by_side(pl.concat([some, rare]).sort(ROW), names, person, moment)
         out |= _with_goal(df, whole, names, goal, understand, known)
+        for value, n in more.items():
+            out["notes"].append(
+                f"For the links with {understand}, {n:,} more rows with {_text_of(value)} were read."
+            )
     return out
+
+
+def _text_of(value: str) -> str:
+    return {"true": "yes", "false": "no"}.get(value, value)
+
+
+def _side_by_side(
+    df: pl.DataFrame, names: list[str], person: str | None, moment: str | None
+) -> tuple[links.Table | None, pl.DataFrame, int | None]:
+    """The columns ready to be compared, the rows they hold, and how many rows of one person were used at most.
+    None instead of the columns when there are too few people."""
+    if moment:
+        df = df.sort(moment)
+    people = per = None
+    if person:
+        df = df.filter(pl.col(person).is_not_null())
+        people = df[person].rank("dense").cast(pl.Int64).to_numpy() - 1
+        rows, per = links.rows_per_person(people)
+        if rows is None:
+            return None, df, None
+        if per:
+            df = df[rows]
+            people = np.unique(people[rows], return_inverse=True)[1]
+    ready = [links.values_of(df[c]) for c in names]
+    return (
+        links.Table([v for v, _ in ready], [n for _, n in ready], people, moment is not None, names),
+        df,
+        per,
+    )
 
 
 def schema_order(facts: list[dict]) -> list[str]:
@@ -316,9 +342,13 @@ def _families(part: links.Table, strength, first, second, kept) -> list[list[str
 # ---- amounts, because a strength says nothing to most people
 
 
-def _of_hundred(share: float) -> str:
-    n = round(100 * share)
-    return f"{n} of 100" if n or not share else "fewer than 1 of 100"
+def _out_of(*shares: float) -> list[str]:
+    """Shares as "7 of 100", or of 1,000 or 10,000 rows when all of them are small."""
+    base = next((b for b in (100, 1_000) if max(shares) * b >= 5), 10_000)
+    return [
+        f"{round(base * s):,} of {base:,}" if round(base * s) or not s else f"fewer than 1 of {base:,}"
+        for s in shares
+    ]
 
 
 def _spread(lf: pl.LazyFrame, column: str) -> tuple[list[float], bool]:
@@ -424,15 +454,16 @@ def in_words(amount: dict, link: dict, schema: pl.Schema) -> str:
         return f"{a} and {b} go together."
     if amount["counted"] is not None:
         first, last = sides
+        small, large = _out_of(first["value"], last["value"])
         head = f"{b} is {_text(amount['counted'])} in"
         if first["name"] == "label":
             return (
-                f"{head} {_of_hundred(first['value'])} rows with {a} {_text(first['label'])}, "
-                f"in {_of_hundred(last['value'])} with {_text(last['label'])}."
+                f"{head} {small} rows with {a} {_text(first['label'])}, "
+                f"in {large} with {_text(last['label'])}."
             )
         return (
-            f"{head} {_of_hundred(last['value'])} rows with {a} {_text(last['end'])} or more, "
-            f"in {_of_hundred(first['value'])} with {_text(first['end'])} or less."
+            f"{head} {large} rows with {a} {_text(last['end'])} or more, "
+            f"in {small} with {_text(first['end'])} or less."
         )
 
     def said(v: float) -> str:
@@ -766,21 +797,13 @@ def _key(store: Store, table: str, understand: str | None) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def _folder(store: Store):
-    folder = store.path / "overviews"
-    if not folder.is_dir():
-        folder.mkdir()
-        write_atomic(folder / ".gitignore", "*\n")  # can be made again at any time
-    return folder
-
-
 def _split(store: Store, table: str) -> str | None:
     active = store.manifest().get("active_split")
     return active["id"] if active and active["table"] == table else None
 
 
 def _place(store: Store, table: str, understand: str | None):
-    return _folder(store) / f"{table}-{_key(store, table, understand)}.json"
+    return samples.folder(store) / f"{table}-{_key(store, table, understand)}.json"
 
 
 def _asked(store: Store, table: str, understand: str | None) -> str | None:
@@ -800,37 +823,26 @@ def overview(
     table: str,
     understand: str | None = None,
     *,
-    first: bool = False,
     progress: Progress = silent,
 ) -> dict:
     """What is in a table: at most eight findings, each with how sure it is and where it leads, and the facts of every
     column. `understand` is the column whose links come first; a project that predicts takes its target once test rows
-    are set aside. With `first`, links come from 20,000 rows, for a quick look at a large table."""
+    are set aside."""
     understand = _asked(store, table, understand)
     target, _ = _target(store, table)
     place = _place(store, table, understand)
     if place.is_file():
         return _shown(store, read_json(place))
+    progress("Picking some rows for a quick look")
+    samples.prepare(store, table)
     facts = profile(store, table, progress=progress)
     lf, scope = tables.scoped_scan(store, table)
     schema, by_name = lf.collect_schema(), {f["name"]: f for f in facts["columns"]}
     progress("Looking for links between columns")
-    found = strongest(store, table, facts["columns"], understand, FIRST if first else FINAL)
-    close = [frozenset(names) for names in found.get("families", [])]
-    findings = _about_target(store, table, by_name, understand or target)
-    findings += [_link_finding(lf, schema, k, found, 2) for k in found.get("with", [])[:4]]
-    apart = [k for k in found["links"] if not any(set(k["columns"]) <= f for f in close)]
-    findings += [_link_finding(lf, schema, k, found, 3) for k in apart[:4]]
-    for names in found.get("families", []):
-        text = f"The columns {_several(names)} say nearly the same."
-        findings.append(
-            _finding("family", 3, names, text, ALIKE, next=[{"do": "together", "text": "See them together"}])
-        )
-    if first:
-        suggested = {"found": []}
-    else:
-        progress("Looking for faults")
-        suggested = clean.suggest(store, table)
+    found = strongest(store, table, facts["columns"], understand)
+    findings = _about_target(store, table, by_name, understand or target) + _together(lf, schema, found)
+    progress("Looking for faults")
+    suggested = clean.suggest(store, table)
     findings += _wrong(suggested, facts["columns"], scope["total"])
     findings += _over_time(store, table, understand, schema)
     findings += _blank(suggested)
@@ -838,12 +850,55 @@ def overview(
     findings += _shape(lf, facts["columns"], usable)
     findings = _in_turn(findings)
     _hand_over(store, table, findings, target)
+    questions = [w for w in facts["warnings"] if w["kind"] in ("answer", "repeated id")]
+    more = {"columns": facts["columns"], "maybe_codes": facts["maybe_codes"], "questions": questions}
+    result = _put_together(store, table, understand, scope, found, findings) | _plain(more)
+    write_json(place, result)
+    return _shown(store, result)
+
+
+def first_look(store: Store, table: str, understand: str | None = None) -> dict | None:
+    """An answer within a few seconds for a large table: the columns and their links in 20,000 rows. Without what needs
+    every row, such as odd values and counts. None when the table is so small that the overview is as quick, or when no
+    rows of it were set apart yet. Nothing of it is kept."""
+    understand = _asked(store, table, understand)
+    lf, scope = tables.scoped_scan(store, table)
+    if scope["total"] <= FIRST or not samples.ready(store, table):
+        return None
+    schema, types = lf.collect_schema(), tables.table_types(store, table)
+    names = [c for c in schema if c != ROW]
+    some = samples.some_rows(store, table, names, FIRST)
+    facts = [{"name": c, "type": types.get(c, "derived"), **describe(some[c])} for c in names]
+    found = strongest(store, table, facts, understand, FIRST)
+    findings = _in_turn(_together(some.lazy(), schema, found))
+    _hand_over(store, table, findings, _target(store, table)[0])
+    more = {"columns": facts, "maybe_codes": [], "questions": [], "first": some.height}
+    return _shown(store, _put_together(store, table, understand, scope, found, findings) | _plain(more))
+
+
+def _together(lf: pl.LazyFrame, schema: pl.Schema, found: dict) -> list[dict]:
+    """The findings about links: with the column to understand, between others, and families that say the same."""
+    families = found.get("families", [])
+    apart = [k for k in found["links"] if not any(set(k["columns"]) <= set(f) for f in families)]
+    out = [_link_finding(lf, schema, k, found, 2) for k in found.get("with", [])[:4]]
+    out += [_link_finding(lf, schema, k, found, 3) for k in apart[:4]]
+    for names in families:
+        text = f"The columns {_several(names)} say nearly the same."
+        out.append(
+            _finding("family", 3, names, text, ALIKE, next=[{"do": "together", "text": "See them together"}])
+        )
+    return out
+
+
+def _put_together(
+    store: Store, table: str, understand: str | None, scope: dict, found: dict, findings: list[dict]
+) -> dict:
+    target, _ = _target(store, table)
     result = {
         "table": table,
         "made": now(),
         "split": _split(store, table),
         "made_of": tables.fingerprint(store, table),
-        "first": first,
         "understand": understand,
         "target": target,
         "asleep": bool(target) and _asleep(store, table),
@@ -873,14 +928,8 @@ def overview(
             )
         },
         "notes": found["notes"] + found.get("with_notes", []),
-        "columns": facts["columns"],
-        "maybe_codes": facts["maybe_codes"],
-        "questions": [w for w in facts["warnings"] if w["kind"] in ("answer", "repeated id")],
     }
-    result = _plain(result)
-    if not first or scope["total"] <= FIRST:
-        write_json(place, result)
-    return _shown(store, result)
+    return _plain(result)
 
 
 def kept_overview(store: Store, table: str, understand: str | None = None, old: bool = False) -> dict | None:
@@ -890,7 +939,7 @@ def kept_overview(store: Store, table: str, understand: str | None = None, old: 
     place = _place(store, table, understand)
     if place.is_file():
         return _shown(store, read_json(place))
-    earlier = [read_json(p) for p in _folder(store).glob(f"{table}-*.json")] if old else []
+    earlier = [read_json(p) for p in samples.folder(store).glob(f"{table}-*.json")] if old else []
     same = [
         e
         for e in earlier

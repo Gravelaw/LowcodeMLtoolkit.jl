@@ -1883,6 +1883,11 @@ form > [role="alert"]:empty,
     grid-column: 1;
     max-width: 176px;
   }
+  /* The button keeps its name "More" for a screen reader, and all three stay on one line. */
+  .finding button .word {
+    position: absolute;
+    clip-path: inset(50%);
+  }
 }
 
 .tabs.of-page {
@@ -3026,6 +3031,9 @@ dialog.large {
   .quality .kind,
   .quality .blank > span {
     display: none;
+  }
+  .overview .quality .kind {
+    display: grid; /* two columns leave room for it */
   }
 }
 

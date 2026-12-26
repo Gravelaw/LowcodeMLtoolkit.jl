@@ -268,3 +268,17 @@ def test_words_say_how_sure_a_link_is():
     ]
     nothing = links.listed(np.zeros(0), np.zeros(0), np.zeros(0))
     assert not nothing.kept.any() and nothing.smallest is None
+
+
+def test_the_quick_chances_are_those_of_scipy():
+    import scipy.stats
+
+    rng = np.random.default_rng(5)
+    for _ in range(300):
+        (a, b), (c, d) = table = rng.integers(0, rng.choice([5, 60, 3000]), (2, 2))
+        ours = links._by_chance(a, a + b, a + c, a + b + c + d)
+        assert ours == pytest.approx(scipy.stats.fisher_exact(table)[1], rel=1e-6, abs=1e-12)
+    for value, first, second in ((0.3, 2, 40.5), (9.0, 7, 1e5), (400.0, 3, 500.0)):
+        assert links._f_beyond(value, first, second) == pytest.approx(scipy.stats.f.sf(value, first, second))
+        assert links._chi2_beyond(value, first) == pytest.approx(scipy.stats.chi2.sf(value, first))
+        assert links._t_beyond(value, second) == pytest.approx(scipy.stats.t.sf(value, second))

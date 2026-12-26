@@ -27,6 +27,11 @@ CLOSED = {"message": "The app closed while this was running."}
 TOLD_TO_STOP = {-1, -2, -15, 0xC000013A, 0xC000013A - 2**32}
 ENOUGH = "enough"  # a file in the folder of a tuning that should end now and keep its best trial
 CANCELLED = "cancelled"  # a file in the folder of a job that somebody stopped
+BESIDE = {"overview"}  # kinds of jobs that do not wait for a training, but run small beside it
+BESIDE_MEMORY = 2 * 2**30
+ONE_THREAD = dict.fromkeys(
+    ("POLARS_MAX_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"), "1"
+)
 
 
 def job_folder(store: Store, job_id: str) -> Path:
@@ -65,16 +70,25 @@ def busy_elsewhere(store: Store) -> dict | None:
 
 
 class JobRunner:
-    """Runs jobs one after another, because two trainings at once would only slow each other down."""
+    """Runs jobs one after another, because two trainings at once would only slow each other down.
+
+    An overview of a table has a lane of its own, so it does not wait for a training of an hour. Beside another job it
+    gets one thread and little memory. When memory is short it makes way and starts again afterwards, never the other."""
 
     def __init__(self, memory_limit_mb: int | None = None):
         # Leave a quarter of the machine free, so the system never has to kill anything itself.
         self.limit = (memory_limit_mb or int(psutil.virtual_memory().total * 0.75 / 2**20)) * 2**20
         self._queue: queue.Queue = queue.Queue()
+        self._beside: queue.Queue = queue.Queue()
+        self._busy = threading.Event()  # the first lane has work
+        self._made_way: set[str] = set()
         self._closing = False
         self._cancelled: set[str] = set()
         self._running: dict[str, subprocess.Popen] = {}
-        threading.Thread(target=self._loop, daemon=True).start()
+        self._small: subprocess.Popen | None = None  # what runs in the second lane
+        self._small_job = ""
+        threading.Thread(target=self._loop, args=(self._queue,), daemon=True).start()
+        threading.Thread(target=self._loop, args=(self._beside,), daemon=True).start()
 
     def submit(self, store: Store, kind: str, params: dict, title: str | None = None) -> dict:
         job_id = uuid.uuid4().hex[:12]
@@ -87,7 +101,7 @@ class JobRunner:
         # The workbench and an assistant can work on one project at once. Each must know whose job is waiting.
         owner = {"owner": os.getpid(), "owner_started": psutil.Process().create_time()}
         write_json(folder / "status.json", {"state": "queued", "stage": "Waiting", "share": None, **owner})
-        self._queue.put((store, job_id))
+        (self._beside if kind in BESIDE else self._queue).put((store, job_id))
         return get_job(store, job_id)
 
     def cancel(self, store: Store, job_id: str) -> dict:
@@ -129,20 +143,41 @@ class JobRunner:
         """The app is stopping: start nothing more. What waits is marked at the next start."""
         self._closing = True
 
-    def _loop(self) -> None:
+    def _loop(self, waiting: queue.Queue) -> None:
+        small = waiting is self._beside
         while True:
-            store, job_id = self._queue.get()
+            store, job_id = waiting.get()
             if self._closing:
                 return
             try:
+                if not small:
+                    self._busy.set()
                 # Another app may have cancelled it in the project folder.
-                if job_id not in self._cancelled and get_job(store, job_id)["state"] not in FINISHED:
-                    self._run(store, job_id)
+                while job_id not in self._cancelled and get_job(store, job_id)["state"] not in FINISHED:
+                    self._run(store, job_id, small)
+                    if job_id not in self._made_way or get_job(store, job_id)["state"] in FINISHED:
+                        break
+                    self._wait_for_the_other(store, job_id)
             except Exception as error:  # the queue must keep going whatever one job does
                 with contextlib.suppress(Exception):
                     _finish(store, job_id, "failed", {"message": f"The job could not be started: {error}"})
+            finally:
+                if not small and waiting.empty():
+                    self._busy.clear()
 
-    def _run(self, store: Store, job_id: str) -> None:
+    def _wait_for_the_other(self, store: Store, job_id: str) -> None:
+        """A small job that needed too much memory beside the other one waits until that one is done."""
+        path = job_folder(store, job_id) / "status.json"
+        kept = {k: v for k, v in read_json(path).items() if k.startswith("owner")}
+        stage = "Waiting for memory, until the other job is done"
+        write_json(path, {**kept, "state": "queued", "stage": stage, "share": None})
+        while self._busy.is_set() and not self._closing and job_id not in self._cancelled:
+            if (path.parent / CANCELLED).exists():
+                break
+            time.sleep(0.2)
+        self._made_way.discard(job_id)
+
+    def _run(self, store: Store, job_id: str, small: bool = False) -> None:
         folder = store.path / "jobs" / job_id
         with open(folder / "log.txt", "wb") as log:
             process = subprocess.Popen(
@@ -150,17 +185,27 @@ class JobRunner:
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
-                env={**os.environ, MEMORY_LIMIT: str(self.limit)},
+                env={
+                    **os.environ,
+                    MEMORY_LIMIT: str(self.limit),
+                    **(ONE_THREAD if small and self._busy.is_set() else {}),
+                },
             )
         self._running[job_id] = process
+        if small:
+            self._small, self._small_job = process, job_id
         try:
             if job_id in self._cancelled:
                 kill_tree(process.pid)
-            too_much = self._watch(process)
+            too_much = self._watch(process, small)
         finally:
             self._running.pop(job_id, None)
+            if small:
+                self._small = None
         if job_id in self._cancelled or (folder / CANCELLED).exists():
             _finish(store, job_id, "cancelled")
+        elif job_id in self._made_way and get_job(store, job_id)["state"] not in FINISHED:
+            return  # it starts again when the other job is done
         elif too_much:
             limit = f"{self.limit / 2**30:.1f} GB"
             message = f"Stopped: it needed more than the {limit} memory limit. Use fewer columns or rows."
@@ -174,16 +219,30 @@ class JobRunner:
             message = f"The process ended unexpectedly (exit code {process.returncode}). See the job log."
             _finish(store, job_id, "failed", {"message": message, "code": "crash"})
 
-    def _watch(self, process: subprocess.Popen) -> bool:
+    def _make_way(self) -> None:
+        if (small := self._small) and small.poll() is None:
+            self._made_way.add(self._small_job)
+            kill_tree(small.pid)
+
+    def _watch(self, process: subprocess.Popen, small: bool = False) -> bool:
+        """Wait for the end of a job. True when it was stopped because it needed too much memory."""
         while True:
             try:
                 process.wait(0.2)
                 return False
             except subprocess.TimeoutExpired:
-                if _memory(process.pid) > self.limit:
+                used = _memory(process.pid)
+                if used > self.limit:
                     kill_tree(process.pid)
                     process.wait()
                     return True
+                if small:
+                    short = self._busy.is_set() and used > BESIDE_MEMORY
+                else:
+                    other = self._small
+                    short = other is not None and used + _memory(other.pid) > self.limit
+                if short:
+                    self._make_way()
 
 
 def _precise_now() -> str:
