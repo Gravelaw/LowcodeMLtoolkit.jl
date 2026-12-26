@@ -499,6 +499,27 @@ def options(store: Store) -> dict:
     }
 
 
+def settings_in_words() -> dict[str, dict[str, str]]:
+    """Every setting of every kind of block: what it can be, and the usual value."""
+
+    def words(rule: dict) -> str:
+        if rule.get("columns"):
+            can = "all, numbers, labels or a list of columns"
+        elif "choices" in rule:
+            can = ", ".join(rule["choices"])
+        else:
+            can = f"{rule['low']:g} to {rule['high']:g}"
+        only = " and ".join(f"{k} {' or '.join(v)}" for k, v in rule.get("when", {}).items())
+        usual = rule["standard"] if isinstance(rule["standard"], str) else f"{rule['standard']:g}"
+        return f"{can}; usually {usual}" + (f"; only with {only}" if only else "")
+
+    return {
+        kind: {k: words(rule) for k, rule in part["settings"].items()}
+        for kind, part in pn.BLOCKS.items()
+        if part["settings"]
+    }
+
+
 def template(name: str) -> dict:
     if name not in TEMPLATES:
         raise PipelineError(f"There is no template '{name}'. Use one of: {', '.join(TEMPLATES)}.", "usage")
@@ -868,6 +889,38 @@ _TORCH = {
 }
 
 
+_STARTS = {
+    "he": "nn.init.kaiming_normal_({})",
+    "glorot": "nn.init.xavier_normal_({})",
+    "lecun": 'nn.init.kaiming_normal_({}, nonlinearity="linear")',
+    "orthogonal": "nn.init.orthogonal_({})",
+    "zeros": "nn.init.zeros_({})",
+}
+
+
+def _bend_code(settings: dict, key: str) -> str | None:
+    if settings.get(key) == "leaky_relu":
+        return f"nn.LeakyReLU({settings['slope']})"
+    return _TORCH.get(settings.get(key, "none"))
+
+
+def _more_code(me: str, step: dict) -> list[str]:
+    """How the weights of a block start, and what the optimizer has to be told about them."""
+    s, out = step["settings"], []
+    if way := _STARTS.get(s.get("start", "auto")):
+        names = ["in_proj_weight", "out_proj.weight"] if step["kind"] == "attention" else ["weight"]
+        out += [way.format(f"self.{me}.{name}") for name in names]
+    usual = {k: rule["standard"] for k, rule in pn.BLOCKS[step["kind"]]["settings"].items()}
+    told = [
+        f"{words} times {s[key]:g}"
+        for key, words in (("speed", "learning rate"), ("penalty", "weight decay"))
+        if key in s and s[key] != usual[key]
+    ]
+    return out + (
+        [f"# In the optimizer, a group of its own for self.{me}: {', '.join(told)}"] if told else []
+    )
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> str:
     """The network as a PyTorch module that can be read, changed and used without Ithax-ML."""
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
@@ -911,39 +964,43 @@ def code_of(steps: list[dict], inputs: list[dict]) -> str:
                     make.append("])")
                 spots = [one["at"] for one in labels]
                 looked = f"[table(x[:, at].long()) for table, at in zip(self.{me}, {spots})]"
+                make += _more_code(me, step)
                 if kind == "embedding":
                     run.append(f"{me} = torch.cat({looked}, dim=1)")
                     continue
                 parts = []
                 if numbers:
-                    m, d = step["weights"]["shift"]
-                    make.append(f"self.{me}_shift = nn.Parameter(torch.zeros({m}, {d}))")
+                    (m, d), count = step["weights"]["shift"], s["waves"]
+                    shift = f" + self.{me}_shift" if s["bias"] == "yes" else ""
+                    if shift:
+                        make.append(f"self.{me}_shift = nn.Parameter(torch.zeros({m}, {d}))")
                     if s["numbers"] == "waves":
-                        make.append(f"self.{me}_waves = nn.Parameter(torch.randn({m}, {pn.WAVES}) / 2)")
                         make.append(
-                            f"self.{me}_weights = nn.Parameter(torch.randn({m}, {2 * pn.WAVES}, {d}) / {d}**0.5)"
+                            f"self.{me}_waves = nn.Parameter(torch.randn({m}, {count}) * {s['frequency']})"
+                        )
+                        make.append(
+                            f"self.{me}_weights = nn.Parameter(torch.randn({m}, {2 * count}, {d}) / {d}**0.5)"
                         )
                         run.append(f"turns = 2 * torch.pi * x[:, {numbers}, None] * self.{me}_waves")
                         run.append("waves = torch.cat([turns.sin(), turns.cos()], dim=2)")
-                        parts.append(
-                            f'torch.einsum("rcw,cwd->rcd", waves, self.{me}_weights) + self.{me}_shift'
-                        )
+                        parts.append(f'torch.einsum("rcw,cwd->rcd", waves, self.{me}_weights){shift}')
                     else:
                         make.append(f"self.{me}_weights = nn.Parameter(torch.randn({m}, {d}) / {d}**0.5)")
-                        parts.append(f"x[:, {numbers}, None] * self.{me}_weights + self.{me}_shift")
+                        parts.append(f"x[:, {numbers}, None] * self.{me}_weights{shift}")
                 if labels:
                     parts.append(f"torch.stack({looked}, dim=1)")
             run.append(
                 f"{me} = " + (parts[0] if len(parts) == 1 else f"torch.cat([{', '.join(parts)}], dim=1)")
             )
         elif kind in ("dense", "output"):
-            make.append(f"self.{me} = nn.Linear({size}, {step['out'][-1]})")
-            bend = _TORCH.get(s.get("activation", "none"))
+            bias = "" if s["bias"] == "yes" else ", bias=False"
+            make.append(f"self.{me} = nn.Linear({size}, {step['out'][-1]}{bias})")
+            bend = _bend_code(s, "activation")
             if bend:
                 make.append(f"self.{me}_bend = {bend}")
             run.append(f"{me} = " + (f"self.{me}_bend(self.{me}({come}))" if bend else f"self.{me}({come})"))
         elif kind == "activation":
-            make.append(f"self.{me} = {_TORCH[s['kind']]}")
+            make.append(f"self.{me} = {_bend_code(s, 'kind')}")
             run.append(f"{me} = self.{me}({come})")
         elif kind == "dropout":
             make.append(f"self.{me} = nn.Dropout({s['rate']})")
@@ -956,10 +1013,17 @@ def code_of(steps: list[dict], inputs: list[dict]) -> str:
                 if len(step["out"]) == 2
                 else "BatchNorm1d"
             )
-            make.append(f"self.{me} = {'' if what == 'BatchLines' else 'nn.'}{what}({size})")
+            asked = [str(size)] + ([f"eps={s['epsilon']}"] if s["epsilon"] != 1e-5 else [])
+            if s["over"] == "batch" and s["momentum"] != 0.1:
+                asked.append(f"momentum={s['momentum']}")
+            if s["learned"] == "no":
+                asked.append("affine=False" if s["over"] == "batch" else "elementwise_affine=False")
+            make.append(f"self.{me} = {'' if what == 'BatchLines' else 'nn.'}{what}({', '.join(asked)})")
             run.append(f"{me} = self.{me}({come})")
         elif kind == "attention":
-            make.append(f"self.{me} = nn.MultiheadAttention({size}, {s['heads']}, batch_first=True)")
+            asked = [str(size), str(s["heads"])] + ([f"dropout={s['dropout']}"] if s["dropout"] else [])
+            asked += ([] if s["bias"] == "yes" else ["bias=False"]) + ["batch_first=True"]
+            make.append(f"self.{me} = nn.MultiheadAttention({', '.join(asked)})")
             run.append(f"{me} = self.{me}({come}, {come}, {come}, need_weights=False)[0]")
         elif kind == "join":
             sign = {"add": " + ", "multiply": " * "}.get(s["how"])
@@ -967,6 +1031,8 @@ def code_of(steps: list[dict], inputs: list[dict]) -> str:
         elif kind == "pool":
             way = {"average": ".mean(dim=1)", "largest": ".amax(dim=1)", "all": ".flatten(1)"}[s["how"]]
             run.append(f"{me} = {come}{way}")
+        if step["in"]:
+            make += _more_code(me, step)
     columns = [
         f"    # {i['at']}: {i['name']!r}{' (the number of the label)' if i['label'] else ''}" for i in inputs
     ]

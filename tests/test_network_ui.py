@@ -1,12 +1,17 @@
 """The network builder in a real browser: with the mouse, with the keyboard only, and on to a trained model."""
 
 import re
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
 from test_ui import page, take, workbench  # noqa: F401  (the fixtures of the other walk)
 
 import lowcodeml as lc
+from lowcodeml import portable_network as pn
+
+FIELDS = (Path(lc.__file__).parent / "ui" / "pages-network.js").read_text(encoding="utf-8")
+FIELDS = FIELDS[FIELDS.index("const FIELDS = {") : FIELDS.index("const FIELD_HINTS")]
 
 
 @pytest.fixture
@@ -204,6 +209,43 @@ def test_a_block_of_ones_own_is_made_used_again_and_opened(builder, page):  # no
     expect(page.get_by_role("button", name="Delete the block Calm layer")).to_be_visible()
 
 
+def test_every_setting_can_be_changed_in_the_pane(builder, page):  # noqa: F811
+    page.get_by_role("link", name="Deep with shortcuts", exact=True).click()
+    side = page.locator(".net-side")
+    for kind, part in pn.BLOCKS.items():  # nothing that a block can do is missing, or has a raw name
+        for key in part["settings"]:
+            assert re.search(rf"[ {{]{key}: \"", FIELDS), (kind, key)
+    block(page, "Dense 1").click()
+    expect(side.get_by_label(re.compile("^Slope below zero"))).to_be_hidden()
+    side.get_by_label(re.compile("^Activation")).select_option("leaky_relu")
+    side.get_by_label(re.compile("^Slope below zero")).fill("0.2")
+    more = side.locator("summary", has_text="More settings")
+    expect(side.get_by_label(re.compile("^Add a constant"))).to_be_hidden()
+    more.click()
+    side.get_by_label(re.compile("^Add a constant")).select_option("no")
+    side.get_by_label(re.compile("^Penalty for large weights")).fill("2.5")
+    page.keyboard.press("Tab")
+    expect(block(page, "Dense 1")).to_contain_text("Leaky ReLU +2")
+
+    # The same inside a block of several, for this place only. What was folded open stays so at the next block.
+    block(page, "Residual block").first.click()
+    side.locator("summary", has_text="Settings inside").click()
+    inner = side.locator(".form", has=page.get_by_role("heading", name="Dense 2", exact=True)).last
+    inner.get_by_label(re.compile("^Weights begin")).select_option("zeros")
+    block(page, "Dense 1").click()
+    expect(side.get_by_label(re.compile("^Add a constant"))).to_have_value("no")
+    expect(page.locator(".net-state")).to_contain_text("Ready to train.")
+    page.keyboard.press("Control+s")
+    page.locator("dialog").get_by_label("Name", exact=True).fill("tuned")
+    page.locator("dialog").get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("tuned")
+    nodes = {n["id"]: n for n in builder.network("tuned")["nodes"]}
+    assert nodes["dense_1"]["settings"] | {"units": 64} == {
+        "units": 64, "activation": "leaky_relu", "slope": 0.2, "bias": "no", "penalty": 2.5,
+    }  # fmt: skip
+    assert [n["set"] for n in nodes.values() if n["kind"] == "custom"] == [{"dense_2.start": "zeros"}]
+
+
 def test_advice_is_followed_with_one_click(builder, page):  # noqa: F811
     page.get_by_role("link", name="Simple", exact=True).click()
     expect(page.locator(".net-state")).to_contain_text("Ready to train.")
@@ -223,6 +265,10 @@ def test_the_settings_of_blocks_are_searched_from_the_model_page(builder, page, 
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     take(page, "Model", "Network of your own")
     expect(page.get_by_text(re.compile("weights learn from"))).to_be_visible()
+    page.get_by_text("Settings of its blocks", exact=True).click()
+    for name in ("units", "activation"):  # all of them can be set by hand too
+        expect(page.get_by_label(re.compile(f"^Dense 1: {name}"))).to_be_visible()
+    expect(page.get_by_label(re.compile("^Dense 1: slope"))).to_have_count(0)
     page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
     page.get_by_label("Trials, at most").fill("2")
     page.get_by_text("Where to look", exact=True).click()

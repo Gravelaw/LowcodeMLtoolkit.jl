@@ -409,6 +409,8 @@ On tables, boosted trees are often as good as a neural network or better, and qu
 
 Everything works without a mouse too: the list "Keys" at the right names the keys.
 
+**Set every block.** Click a block, and its settings are in the panel at the right: the main ones first, the others under "More settings". There you can leave out the constant (bias), choose how the weights begin, give the block a stronger or weaker penalty for large weights than the rest, or let it learn faster, slower or not at all (0). Normalize has its momentum and epsilon there, Attention its dropout, Leaky ReLU its slope. The usual values are good ones. On the drawing, "+2" says that two of the settings under "More settings" were changed. A block of your own shows the settings of the blocks inside it. For one run only, change them on the Model page under "Settings of its blocks", also as a list of values to compare. `ithax-ml network list` names all settings.
+
 **Make a block of your own.** Choose several blocks with Shift, then "Make one block…". It takes their place, can be repeated up to 20 times, and stands in the list of blocks in every project on this computer. A network holds a copy, so a later change to the block changes no network until you say so there.
 
 **Prepare the table.** Networks mind extreme values, very different scales and rare labels, and trees do not. The page looks at your table and says what to change, with a button that does it. The steps are learned from the training rows, as always.
@@ -421,7 +423,7 @@ A run keeps the drawing it learned with, also when you change or delete the netw
 p.networks()  # yours, the ready-made ones, and the blocks
 p.save_network("churn", p.network("careful"))
 p.check_network("churn")  # sizes, problems and what to change
-run = p.train("custom_network", params={"network": "churn", "dense_1.units": 32})
+run = p.train("custom_network", params={"network": "churn", "dense_1.units": 32, "dense_1.bias": "no"})
 p.tune("custom_network", trials=20, params={"network": "churn"})
 p.train("custom_network", grid={"network": ["churn@1", "churn@2"]})  # which drawing is better?
 print(p.network_code("churn"))  # the same network as PyTorch code

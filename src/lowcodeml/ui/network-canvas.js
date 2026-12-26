@@ -19,7 +19,11 @@ export function nameOf(node, graph, parts) {
   return `${parts[node.kind].label}${/^\d+$/.test(number) ? ` ${number}` : ""}`;
 }
 /** The settings of a block in a few words. */
-export function brief(node, graph, parts) {
+export function brief(node, graph, parts, short = false) {
+  const rare = Object.entries(parts[node.kind].settings).filter(([k, rule]) => rule.more && (node.settings?.[k] ?? rule.standard) !== rule.standard).length;
+  return `${main(node, graph, parts)}${rare ? (short ? ` +${rare}` : `, ${rare} more set`) : ""}`;
+}
+function main(node, graph, parts) {
   const all = Object.fromEntries(Object.entries(parts[node.kind].settings).map(([k, rule]) => [k, node.settings?.[k] ?? rule.standard]));
   const columns = Array.isArray(all.columns) ? (all.columns.length === 1 ? all.columns[0] : `${all.columns.length} columns`) : OF[all.columns];
   const units = all.units === 0 ? "same size" : `${num(all.units)} units`;
@@ -135,7 +139,7 @@ function extent(spots) {
   const [x, y] = ["x", "y"].map((k) => Math.min(...all.map((p) => p[k])));
   return { x, y, width: Math.max(...all.map((p) => p.x)) + WIDTH - x, height: Math.max(...all.map((p) => p.y)) + HEIGHT - y };
 }
-const words = (node, graph, parts) => [h("b", null, nameOf(node, graph, parts)), h("small", null, brief(node, graph, parts))];
+const words = (node, graph, parts) => [h("b", null, nameOf(node, graph, parts)), h("small", null, brief(node, graph, parts, true))];
 
 /** A picture of a network that cannot be changed, small enough for `height`. */
 export function picture(graph, parts, { height = 220, label = "", sizes = {} } = {}) {

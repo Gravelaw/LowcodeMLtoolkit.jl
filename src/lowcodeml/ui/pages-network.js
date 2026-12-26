@@ -17,13 +17,20 @@ const HINTS = {
 const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
   columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
+  slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
+  momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift",
 };
 const FIELD_HINTS = {
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
+  slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others. Known as attention dropout.", waves: "More waves can follow finer patterns.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
+  bias: "One learned number per unit that is added. Known as bias. A Normalize right behind makes it needless.", start: "The random values before learning, or none at all. Known as initialization.",
+  penalty: "Multiplies the penalty of the training for this block. 0: none. Known as weight decay.", speed: "Multiplies the size of a step for this block. 0: it stays as it begins.",
+  momentum: "The share that each step adds to the averages that predictions use. Known as momentum.", epsilon: "Keeps columns that hardly vary from being blown up. Known as epsilon.", learned: "Lets the network undo the common scale where that helps.",
 };
 const VALUES = {
   relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
   batch: "over the rows of a step (batch)", layer: "within each row (layer)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", average: "Their average", largest: "The largest", all: "All of them, side by side",
+  yes: "Yes", no: "No", auto: "To suit the activation", he: "He, for ReLU", glorot: "Glorot (Xavier), for tanh and sigmoid", lecun: "LeCun, for SELU", orthogonal: "Orthogonal", zeros: "All at zero",
   straight: "one weight each", waves: "waves, for patterns that repeat or jump",
 };
 /** The settings of the training, in the words of the Model page. */
@@ -35,6 +42,8 @@ export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with m
 const said = (text) => `${text[0].toUpperCase()}${text.slice(1)}`;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const copy = (value) => JSON.parse(JSON.stringify(value));
+/** Whether a setting has any effect, given the others of its block. */
+const counts = (rule, all) => Object.entries(rule.when ?? {}).every(([key, values]) => values.includes(all[key]));
 /** What a block gives on, short enough to stand beside its arrow. */
 const sizesOf = (found) => Object.fromEntries((found?.layers ?? []).map((l) => [l.node, l.out]));
 
@@ -361,7 +370,7 @@ function builder(app, state) {
       else if (was && first && !found.ready && found.problems[0]) tell(found.problems[0].text);
       findings();
       paint();
-      if (!side.contains(document.activeElement) && !same(was?.columns, found.columns)) inspect();
+      if (!side.matches(":focus-within, :active") && !same(was?.columns, found.columns)) inspect();
       weights();
     }, found ? 200 : 0);
   }
@@ -437,7 +446,7 @@ function builder(app, state) {
       const it = g.nodes.find((n) => n.id === one.id);
       title.value.trim() ? (it.label = title.value.trim()) : delete it.label;
     }));
-    const fields = Object.entries(kind.settings).map(([key, rule]) => setting(key, rule, one.settings?.[key] ?? rule.standard, (value) => set(one.id, key, value), one.kind));
+    const fields = settingsOf(one.kind, (key, rule) => one.settings?.[key] ?? rule.standard, (key, value) => set(one.id, key, value));
     const size = (found?.layers ?? []).filter((l) => l.node === one.id), marks = (found?.problems ?? []).filter((p) => p.node === one.id);
     return [
       h("h2", null, name(one.id)),
@@ -449,19 +458,33 @@ function builder(app, state) {
       h("div", { class: "row" }, one.kind !== "output" && button("Copy", duplicate), button("Remove", remove), one.kind !== "output" && kind.group !== "start" && button("Keep as a block…", makeBlock, "text")),
     ];
   }
+  /** The settings of a block: the main ones in sight, the others folded. One that depends on another comes and goes with it. */
+  function settingsOf(kind, valueOf, use) {
+    const rules = Object.entries(parts[kind].settings).filter(([key, rule]) => valueOf(key, rule) !== undefined), now = Object.fromEntries(rules.map(([key, rule]) => [key, valueOf(key, rule)]));
+    const rows = rules.map(([key, rule]) => ({ rule, changed: !same(now[key], rule.standard), node: setting(key, rule, now[key], (value) => {
+      now[key] = value;
+      show();
+      use(key, value);
+    }, kind) }));
+    const show = () => rows.forEach(({ rule, node: row }) => (row.hidden = !counts(rule, now)));
+    show();
+    const more = rows.filter((r) => r.rule.more), folded = more.length > 0 && fold("More settings", more.map((r) => r.node));
+    if (folded) folded.open = more.some((r) => r.changed);
+    return [rows.filter((r) => !r.rule.more).map((r) => r.node), folded];
+  }
   /** One setting as a field. What is typed counts when the field is left, or at once for a choice. */
   function setting(key, rule, value, use, kind) {
     const label = kind === "activation" && key === "kind" ? "Activation" : FIELDS[key] ?? key;
     if (rule.columns) return columnsField(value, use);
-    if (rule.choices) return field(label, select(rule.choices.map((c) => [c, VALUES[c] ?? c]), value, use));
-    const box = input(value, { type: "number", min: rule.low, max: rule.high, step: rule.whole ? 1 : 0.05 }), wrong_ = h("small", { class: "bad", role: "alert" });
+    if (rule.choices) return field(label, select(rule.choices.map((c) => [c, VALUES[c] ?? c]), value, use), FIELD_HINTS[key]);
+    const box = input(value, { type: "number", min: rule.low, max: rule.high, step: rule.whole ? 1 : rule.high > 1 || rule.standard % 0.05 ? "any" : 0.05 }), wrong_ = h("small", { class: "bad", role: "alert" });
     box.addEventListener("change", () => {
       const v = Number(box.value), bad = box.value.trim() === "" || Number.isNaN(v) || v < rule.low || v > rule.high || (rule.whole && !Number.isInteger(v));
       wrong_.textContent = bad ? `Use a ${rule.whole ? "whole " : ""}number from ${num(rule.low)} to ${num(rule.high)}.` : "";
       box.setAttribute("aria-invalid", String(bad));
       if (!bad) use(v);
     });
-    const hint = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : FIELD_HINTS[key];
+    const hint = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : FIELD_HINTS[key];
     return h("div", null, field(label, box, hint), wrong_);
   }
   function columnsField(value, use) {
@@ -495,7 +518,7 @@ function builder(app, state) {
       const it = g.nodes.find((n) => n.id === one.id);
       it.set = { ...it.set, [at]: value };
     }, `set ${one.id}.${at}`);
-    const inside = mine.nodes.filter((n) => Object.keys(parts[n.kind].settings).length).map((n) => h("div", { class: "form" }, h("h4", null, nameOf(n, state.graph, parts)), Object.entries(parts[n.kind].settings).filter(([, rule]) => !rule.columns).map(([key, rule]) => setting(key, rule, one.set?.[`${n.id}.${key}`] ?? n.settings?.[key] ?? rule.standard, (v) => change(`${n.id}.${key}`, v), n.kind))));
+    const inside = mine.nodes.filter((n) => Object.keys(parts[n.kind].settings).length).map((n) => h("div", { class: "form" }, h("h4", null, nameOf(n, state.graph, parts)), settingsOf(n.kind, (key, rule) => (rule.columns ? undefined : one.set?.[`${n.id}.${key}`] ?? n.settings?.[key] ?? rule.standard), (key, v) => change(`${n.id}.${key}`, v))));
     return [
       picture({ ...mine, blocks: state.graph.blocks }, parts, { height: 260, label: mine.name }),
       fold("Settings inside", h("p", null, "They count for this place only."), inside, Object.keys(one.set ?? {}).length > 0 && button("As it was saved", () => edit("The settings inside are as they were saved", (g) => {
@@ -553,7 +576,8 @@ function builder(app, state) {
     picked = new Set([...picked].filter((id) => node(id)));
     if (edge && !state.graph.edges.some((e) => same(e, edge))) edge = null;
     paint();
-    if (!side.contains(document.activeElement) || !document.activeElement.isConnected) inspect();
+    // A press in the pane first ends what was typed there. Drawn anew at that moment, the pane would miss the click.
+    if (!side.matches(":focus-within, :active")) inspect();
     else if (picked.size === 1) side.querySelector("h2").textContent = name([...picked][0]);
     check();
   }
@@ -741,7 +765,8 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
     };
     function fill(answer, graph) {
       const word = (key) => networkSetting(app, graph, key), begun = ref() === params.network ? params : {};
-      const boxes = Object.entries(answer.settings).map(([key, rule]) => {
+      const beside = (key) => Object.fromEntries(Object.entries(answer.settings).filter(([k]) => k.slice(0, k.lastIndexOf(".")) === key.slice(0, key.lastIndexOf("."))).map(([k, r]) => [r.setting, begun[k] ?? r.value]));
+      const boxes = Object.entries(answer.settings).filter(([key, rule]) => key in begun || !rule.when || counts(rule, beside(key))).map(([key, rule]) => {
         const box = rule.choices ? select(rule.choices.map((c) => [c, VALUES[c] ?? c]), begun[key] ?? rule.value) : input(begun[key] ?? rule.value, { "aria-label": word(key) });
         return { key, rule, box, node: field(word(key), box), standard: String(rule.value) };
       });
@@ -781,11 +806,13 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
         for (const k of Object.keys(all)) delete asked.params[k];
         return { params: asked.params, grid: null, search: { ...search, space: all } };
       };
-      for (const one of Object.values(own.fields)) one.hidden = false;
+      for (const one of [...Object.values(own.fields), ...boxes.map((b) => b.node)]) one.hidden = false; // the search hid those it would try
       tip.hidden = false;
       const changedOnes = boxes.some((b) => b.box.value !== b.standard);
-      const inner = fold("Settings of its blocks", h("small", null, "They change the network for this run only. The drawing stays as it is."), boxes.map((b) => b.node));
+      const rare = boxes.filter((b) => b.rule.more), others = rare.length > 0 && fold("More settings", rare.map((b) => b.node));
+      const inner = fold("Settings of its blocks", h("small", null, "They change the network for this run only. The drawing stays as it is."), boxes.filter((b) => !b.rule.more).map((b) => b.node), others);
       inner.open = changedOnes;
+      if (others) others.open = rare.some((b) => b.box.value !== b.standard);
       settings.replaceChildren(own.goals, field("Settings", way), searching, fold("Settings of the training", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip), boxes.length ? inner : "");
     }
     spot.replaceChildren(...[

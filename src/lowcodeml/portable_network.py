@@ -36,11 +36,23 @@ MAX_DEPTH = 5  # a block in a block in a block …
 REFIT_ROWS = 50_000  # with fewer rows, the left-out ones are worth learning from as well
 CARD_WORK = 50_000_000  # weights times rows in one step, from which a graphics card is worth its overhead
 MANY_LINES = 100
-WAVES = 8  # sine waves per number, for `numbers: waves`
 
 _COLUMNS = {"standard": "all", "columns": True}
 _SIZE = {"standard": 64, "low": 0, "high": 4096, "whole": True}
 ACTIVATIONS = ["relu", "gelu", "silu", "selu", "leaky_relu", "tanh", "sigmoid", "none"]
+# `more`: for people who know what they want, so the page folds it away. `when`: it only counts when another setting of
+# the block has one of these values. The standard is always what a network did before the setting existed, because a
+# stored network does not name settings that are newer than itself.
+_YES = {"standard": "yes", "choices": ["yes", "no"], "more": True}
+_START = {
+    "standard": "auto",
+    "choices": ["auto", "he", "glorot", "lecun", "orthogonal", "zeros"],
+    "more": True,
+}
+_TIMES = {"standard": 1.0, "low": 0.0, "high": 100.0, "more": True}
+_SLOPE = {"standard": 0.01, "low": 0.0, "high": 1.0}
+# penalty and speed multiply weight_decay and learning_rate of the training, for the weights of this block alone.
+_LEARNS = {"start": _START, "penalty": _TIMES, "speed": _TIMES}
 # takes: the fewest and the most arrows into a block. None: any number.
 BLOCKS: dict[str, dict] = {
     "input": {
@@ -59,6 +71,8 @@ BLOCKS: dict[str, dict] = {
         "settings": {
             "columns": {"standard": "labels", "columns": True},
             "size": {"standard": 0, "low": 0, "high": 512, "whole": True},  # 0: from the number of labels
+            "penalty": {**_TIMES, "standard": 0.0},
+            "speed": _TIMES,
         },
     },
     "tokens": {
@@ -70,6 +84,17 @@ BLOCKS: dict[str, dict] = {
             "columns": _COLUMNS,
             "size": {"standard": 32, "low": 1, "high": 512, "whole": True},
             "numbers": {"standard": "straight", "choices": ["straight", "waves"]},
+            "waves": {"standard": 8, "low": 1, "high": 64, "whole": True, "when": {"numbers": ["waves"]}},
+            "frequency": {  # cycles per spread of the column
+                "standard": 0.5,
+                "low": 0.01,
+                "high": 10.0,
+                "more": True,
+                "when": {"numbers": ["waves"]},
+            },
+            "bias": _YES,
+            "penalty": _TIMES,
+            "speed": _TIMES,
         },
     },
     "dense": {
@@ -80,6 +105,9 @@ BLOCKS: dict[str, dict] = {
         "settings": {
             "units": _SIZE,  # 0: as many as come in
             "activation": {"standard": "relu", "choices": ACTIVATIONS},
+            "slope": {**_SLOPE, "when": {"activation": ["leaky_relu"]}},
+            "bias": _YES,
+            **_LEARNS,
         },
     },
     "attention": {
@@ -88,21 +116,41 @@ BLOCKS: dict[str, dict] = {
         "takes": (1, 1),
         "about": "Each line looks at all the others and takes what it needs from them. Needs lines, such as those "
         "from One line per column.",
-        "settings": {"heads": {"standard": 4, "low": 1, "high": 32, "whole": True}},
+        "settings": {
+            "heads": {"standard": 4, "low": 1, "high": 32, "whole": True},
+            "dropout": {"standard": 0.0, "low": 0.0, "high": 0.9},
+            "bias": _YES,
+            **_LEARNS,
+        },
     },
     "activation": {
         "label": "Activation",
         "group": "shape",
         "takes": (1, 1),
         "about": "Bends the numbers, so that the network can learn curves. Dense brings one of its own.",
-        "settings": {"kind": {"standard": "relu", "choices": ACTIVATIONS[:-1]}},
+        "settings": {
+            "kind": {"standard": "relu", "choices": ACTIVATIONS[:-1]},
+            "slope": {**_SLOPE, "when": {"kind": ["leaky_relu"]}},
+        },
     },
     "normalize": {
         "label": "Normalize",
         "group": "shape",
         "takes": (1, 1),
         "about": "Keeps the numbers on one scale, which makes deep networks learn faster.",
-        "settings": {"over": {"standard": "batch", "choices": ["batch", "layer"]}},
+        "settings": {
+            "over": {"standard": "batch", "choices": ["batch", "layer"]},
+            "momentum": {
+                "standard": 0.1,
+                "low": 0.001,
+                "high": 1.0,
+                "more": True,
+                "when": {"over": ["batch"]},
+            },
+            "epsilon": {"standard": 1e-5, "low": 1e-10, "high": 1.0, "more": True},
+            "learned": _YES,
+            "speed": _TIMES,
+        },
     },
     "dropout": {
         "label": "Dropout",
@@ -130,7 +178,7 @@ BLOCKS: dict[str, dict] = {
         "group": "end",
         "takes": (1, 1),
         "about": "The prediction. Its size follows from the target.",
-        "settings": {},
+        "settings": {"bias": _YES, **_LEARNS},
     },
     "custom": {
         "label": "Your block",
@@ -371,7 +419,8 @@ def with_settings(graph: dict, changes: dict[str, Any]) -> dict:
     known = set(tunable(graph))
     for name, value in changes.items():
         if name not in known:
-            some = ", ".join(sorted(known)[:12])
+            block = [k for k in sorted(known) if k.startswith(f"{name.partition('.')[0]}.")]
+            some = ", ".join((block or sorted(known))[:12])
             raise PipelineError(f"This network has no setting '{name}'. Settings: {some}.")
         key, _, rest = name.partition(".")
         nodes[key]["set" if "." in rest else "settings"][rest] = value
@@ -483,6 +532,17 @@ def usual_size(levels: int) -> int:
     return max(1, min(50, round(1.6 * levels**0.56)))
 
 
+def fixed(step: dict) -> set[str]:
+    """The weights of a step that are not learned: measured ones, and those that the user does without. Those stay at
+    zero, or one for a scale, so the answers need not know about them."""
+    s, out = step["settings"], {"mean", "spread"}
+    if s.get("bias") == "no":
+        out |= {"shift", "ask_shift"}
+    if s.get("learned") == "no":
+        out |= {"scale", "shift"}
+    return out
+
+
 def shape_words(shape: tuple[int, ...]) -> str:
     return f"{shape[0]:,}" if len(shape) == 1 else f"{shape[0]:,} lines of {shape[1]:,}"
 
@@ -523,7 +583,7 @@ def measure(
                     weights |= (
                         {"weights": (m, d)}
                         if s["numbers"] == "straight"
-                        else {"waves": (m, WAVES), "weights": (m, 2 * WAVES, d)}
+                        else {"waves": (m, s["waves"]), "weights": (m, 2 * s["waves"], d)}
                     )
                 weights |= {f"table{i}": (one["levels"], d) for i, one in enumerate(labels)}
                 shape = (m + len(labels), d)
@@ -594,7 +654,7 @@ def measure(
         else:  # activation, dropout
             shape = first
         shapes[step["id"]] = shape
-        count = sum(math.prod(w) for name, w in weights.items() if name not in ("mean", "spread"))
+        count = sum(math.prod(w) for name, w in weights.items() if name not in fixed(step))
         total += count
         if total > MAX_WEIGHTS:
             raise _Bad(node, f"The network has more than {MAX_WEIGHTS:,} weights. Make its layers smaller.")
@@ -686,6 +746,16 @@ def _advice(graph: dict, steps: list[dict], total: int, rows: int | None) -> lis
                 step["node"],
                 "Two straight layers in a row can do no more than one. Give the first an activation.",
             )
+        if step["kind"] == "dense" and step["settings"]["start"] == "zeros":
+            behind = [b for b in steps if step["id"] in b["from"] and b["settings"].get("start") == "zeros"]
+            if behind or step["settings"]["activation"] in ("relu", "leaky_relu"):
+                usual = {"do": "set", "node": step["node"], "step": step["id"], "setting": "start"}
+                say(
+                    step["node"],
+                    "This layer starts at zero and hardly learns from there: "
+                    + ("the next one does too." if behind else "its activation passes nothing on at first."),
+                    {**usual, "value": "auto", "words": "Use the usual start"},
+                )
         if step["kind"] == "attention" and before and before[0]["out"][0] > MANY_LINES:
             wide = before[0]["out"][0]
             if not any("compares" in p["text"] for p in found):
@@ -838,19 +908,24 @@ def _start_weights(torch: Any, steps: list[dict], seed: int) -> list[dict]:
     gains = {"relu": 2.0, "gelu": 2.0, "silu": 2.0, "leaky_relu": 2.0}
     out = []
     for step in steps:
-        own = {}
+        own, still, start = {}, fixed(step), step["settings"].get("start", "auto")
         for name, shape in step["weights"].items():
             if name in ("scale", "spread"):
                 value = torch.ones(shape)
-            elif name in ("shift", "ask_shift", "mean") and step["kind"] != "tokens":
+            elif start == "zeros" or name in still or (name.endswith("shift") and step["kind"] != "tokens"):
                 value = torch.zeros(shape)
+            elif start == "orthogonal":
+                value = torch.nn.init.orthogonal_(torch.empty(shape), generator=dice)
+            elif start != "auto":
+                spread = {"he": 2 / shape[0], "glorot": 2 / sum(shape), "lecun": 1 / shape[0]}[start]
+                value = torch.randn(shape, generator=dice) * math.sqrt(spread)
             else:
                 gain = gains.get(step["settings"].get("activation"), 1.0)
                 small = 0.1 if step["kind"] == "output" else 1.0
                 wide = shape[0] if step["kind"] in ("dense", "output", "attention") else shape[-1]
                 spread = small * math.sqrt(gain / wide)
                 if name == "waves":
-                    spread = 0.5  # cycles per spread of the column
+                    spread = step["settings"]["frequency"]
                 value = torch.randn(shape, generator=dice) * spread
                 if name.startswith("table"):  # a label that was never there stays at zero
                     label = step["reads"]["labels"][int(name[5:])]
@@ -861,14 +936,14 @@ def _start_weights(torch: Any, steps: list[dict], seed: int) -> list[dict]:
     return out
 
 
-def _bend(torch: Any, x: Any, kind: str) -> Any:
+def _bend(torch: Any, x: Any, kind: str, slope: float = 0.01) -> Any:
     f = torch.nn.functional
     ways = {
         "relu": f.relu,
         "gelu": lambda v: f.gelu(v, approximate="tanh"),
         "silu": f.silu,
         "selu": f.selu,
-        "leaky_relu": f.leaky_relu,
+        "leaky_relu": lambda v: f.leaky_relu(v, slope),
         "tanh": torch.tanh,
         "sigmoid": torch.sigmoid,
         "none": lambda v: v,
@@ -907,9 +982,9 @@ def _forward(
                 lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]
                 v = torch.cat(lines, dim=1)
         elif kind in ("dense", "output"):
-            v = _bend(torch, v @ w["weights"] + w["shift"], s.get("activation", "none"))
+            v = _bend(torch, v @ w["weights"] + w["shift"], s.get("activation", "none"), s.get("slope"))
         elif kind == "activation":
-            v = _bend(torch, v, s["kind"])
+            v = _bend(torch, v, s["kind"], s["slope"])
         elif kind == "dropout":
             if learning and s["rate"]:
                 keep = torch.rand(v.shape, generator=dice, device=v.device) >= s["rate"]
@@ -921,11 +996,11 @@ def _forward(
                 over = tuple(range(v.dim() - 1))
                 mean, spread = v.mean(over), v.var(over, unbiased=False)
                 with torch.no_grad():
-                    w["mean"].lerp_(mean, 0.1)
-                    w["spread"].lerp_(spread, 0.1)
+                    w["mean"].lerp_(mean, s["momentum"])
+                    w["spread"].lerp_(spread, s["momentum"])
             else:
                 mean, spread = w["mean"], w["spread"]
-            v = (v - mean) / torch.sqrt(spread + 1e-5) * w["scale"] + w["shift"]
+            v = (v - mean) / torch.sqrt(spread + s["epsilon"]) * w["scale"] + w["shift"]
         elif kind == "attention":
             n, t, d = v.shape
             asked = (
@@ -933,7 +1008,12 @@ def _forward(
                 .reshape(n, t, 3, s["heads"], d // s["heads"])
                 .permute(2, 0, 3, 1, 4)
             )
-            seen = f.scaled_dot_product_attention(asked[0], asked[1], asked[2])
+            if learning and s["dropout"]:  # by hand, because PyTorch's own takes no dice
+                near = torch.softmax(asked[0] @ asked[1].transpose(-1, -2) / math.sqrt(d // s["heads"]), -1)
+                keep = torch.rand(near.shape, generator=dice, device=v.device) >= s["dropout"]
+                seen = (near * keep / (1 - s["dropout"])) @ asked[2]
+            else:
+                seen = f.scaled_dot_product_attention(asked[0], asked[1], asked[2])
             v = seen.transpose(1, 2).reshape(n, t, d) @ w["weights"] + w["shift"]
         elif kind == "join":
             if s["how"] == "beside":
@@ -976,20 +1056,24 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
 
     def begin() -> tuple[list[dict], Any, Any, Any]:
         weights = [{k: v.to(device) for k, v in own.items()} for own in _start_weights(torch, steps, seed)]
-        fixed = ("mean", "spread")
-        shrink = [v for own in weights for k, v in own.items() if k in ("weights", "ask")]
-        others = [v for own in weights for k, v in own.items() if k not in ("weights", "ask", *fixed)]
-        for value in shrink + others:
-            value.requires_grad_(True)
+        parts: dict[tuple[float, float], list] = {}  # by penalty and speed
+        for step, own in zip(steps, weights, strict=True):
+            s = step["settings"]
+            for name, value in own.items():
+                if name in fixed(step):
+                    continue
+                large = name in ("weights", "ask") or step["kind"] == "embedding"
+                key = (s["penalty"] if large else 0.0, s["speed"])
+                parts.setdefault(key, []).append(value.requires_grad_(True))
         groups = [
-            {"params": shrink, "weight_decay": float(params["weight_decay"])},
-            {"params": others, "weight_decay": 0.0},
+            {"params": own, "weight_decay": float(params["weight_decay"]) * penalty, "speed": speed}
+            for (penalty, speed), own in sorted(parts.items(), key=lambda p: p[0], reverse=True)
         ]
         rate = float(params["learning_rate"])
         if params["optimizer"] == "sgd":
-            mover = torch.optim.SGD([g for g in groups if g["params"]], lr=rate, momentum=0.9, nesterov=True)
+            mover = torch.optim.SGD(groups, lr=rate, momentum=0.9, nesterov=True)
         else:
-            mover = torch.optim.AdamW([g for g in groups if g["params"]], lr=rate)
+            mover = torch.optim.AdamW(groups, lr=rate)
         order = torch.Generator().manual_seed((seed + 1) % 2**63)
         dice = torch.Generator(device=device).manual_seed((seed + 2) % 2**63)
         return weights, mover, order, dice
@@ -997,7 +1081,7 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
     def one_round(run: tuple, places: Any, share: float) -> None:
         weights, mover, order, dice = run
         for group in mover.param_groups:
-            group["lr"] = float(params["learning_rate"]) * share
+            group["lr"] = float(params["learning_rate"]) * share * group["speed"]
         mixed = places[torch.randperm(len(places), generator=order).to(device)]
         ends = list(range(0, len(mixed), batch))
         if len(ends) > 1 and len(mixed) - ends[-1] < max(2, batch // 4):
@@ -1094,6 +1178,11 @@ def _unpack(packed: dict) -> np.ndarray:
 _READ: dict[tuple, list[dict]] = {}
 
 
+def _filled(steps: list[dict]) -> list[dict]:
+    """The steps of a stored network with the settings that are newer than it."""
+    return [{**s, "settings": settings_of({**s, "settings": s["settings"]})} for s in steps]
+
+
 def _weights(model: dict) -> list[dict]:
     """The weights of each step, read once and then kept."""
     key = tuple(p["data"] for s in model["steps"] for p in s["weights"].values())
@@ -1124,10 +1213,10 @@ def check(model: dict, width: int | None, outputs: int) -> None:
             raise ValueError(f"step {step['id']} reads a column that is not there")
         inputs = [{"name": "", "of": [""], "label": False, "at": p} for p in reads["numbers"]]
         inputs += [{**one, "of": [""], "label": True} for one in reads["labels"]]
-        sizes = {} if step["from"] else {"settings": {**step["settings"], "columns": "all"}}
         try:
-            settings_of({"id": "x", "kind": step["kind"], "settings": step["settings"]})
-            [again] = measure([{**step, **sizes}], inputs, outputs, known)
+            settings = settings_of({"id": "x", "kind": step["kind"], "settings": step["settings"]})
+            settings |= {} if step["from"] else {"columns": "all"}
+            [again] = measure([{**step, "settings": settings}], inputs, outputs, known)
         except _Bad as bad:
             raise ValueError(str(bad)) from None
         if {k: tuple(v.shape) for k, v in own.items()} != again["weights"] or list(again["out"]) != step[
@@ -1141,7 +1230,7 @@ def check(model: dict, width: int | None, outputs: int) -> None:
         raise ValueError("the network has no answer")
 
 
-def _bent(x: np.ndarray, kind: str) -> np.ndarray:
+def _bent(x: np.ndarray, kind: str, slope: float = 0.01) -> np.ndarray:
     with np.errstate(over="ignore"):
         if kind == "relu":
             return np.maximum(x, 0.0)
@@ -1152,7 +1241,7 @@ def _bent(x: np.ndarray, kind: str) -> np.ndarray:
         if kind == "selu":
             return 1.0507009873554805 * np.where(x > 0, x, 1.6732632423543772 * np.expm1(np.minimum(x, 0)))
         if kind == "leaky_relu":
-            return np.where(x > 0, x, 0.01 * x)
+            return np.where(x > 0, x, slope * x)
         if kind == "tanh":
             return np.tanh(x)
         return 1 / (1 + np.exp(-x)) if kind == "sigmoid" else x
@@ -1190,15 +1279,17 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
                 lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]
                 v = np.concatenate(lines, axis=1)
         elif kind in ("dense", "output"):
-            v = _bent(_times(v, w["weights"], quick) + w["shift"], s.get("activation", "none"))
+            v = _bent(
+                _times(v, w["weights"], quick) + w["shift"], s.get("activation", "none"), s.get("slope")
+            )
         elif kind == "activation":
-            v = _bent(v, s["kind"])
+            v = _bent(v, s["kind"], s["slope"])
         elif kind == "normalize":
             if s["over"] == "layer":
                 mean, spread = v.mean(-1, keepdims=True), v.var(-1, keepdims=True)
             else:
                 mean, spread = w["mean"], w["spread"]
-            v = (v - mean) / np.sqrt(spread + 1e-5) * w["scale"] + w["shift"]
+            v = (v - mean) / np.sqrt(spread + s["epsilon"]) * w["scale"] + w["shift"]
         elif kind == "attention":
             n, t, d = v.shape
             size = d // s["heads"]
@@ -1235,7 +1326,7 @@ def predict(model: dict, x: np.ndarray, quick: bool = False) -> np.ndarray:
     """One number per row, or one chance per class. With `quick` the last digits can depend on the other rows."""
     from threadpoolctl import threadpool_limits
 
-    steps, weights = model["steps"], _weights(model)
+    steps, weights = _filled(model["steps"]), _weights(model)
     x = np.ascontiguousarray(x, dtype=np.float64)
     widest = max(math.prod(s["out"]) for s in steps)
     size = max(1, min(4096, 4_000_000 // widest))

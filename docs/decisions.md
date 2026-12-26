@@ -197,6 +197,9 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 191 | Networks get one column per value of a label, or learned numbers, and the advice about extreme values, scale and rare values has a button | Trees do not mind extreme values, networks do | Changing the preparation without a word | Akshay's request, 2026-12-26 |
 | 192 | Drawn networks are not in a stack and not in "Find the best model" | Somebody who draws a network wants to know how that one does. Both would multiply long trainings | Adding them everywhere | Akshay's request, 2026-12-26 |
 | 193 | Left out for now: images, texts and series as input, forecasting, blocks written in Python, Apple graphics cards | The app is for tables. Code inside a block would need the same permission as `metrics.py`, and answers without PyTorch would no longer be possible | A field for Python code in a block | Akshay's request, 2026-12-26 |
+| 194 | Every setting of a block is in the panel at the right, the rarely used ones under "More settings". The drawing shows the main ones and how many others were changed | People who know networks need them all, and people who do not should not have to read them | All in one list; fields inside the boxes of the drawing, which would make them large and hard to reach by keyboard | Akshay's request, 2026-12-26 |
+| 195 | Penalty and speed of a block multiply those of the training | One change of the training still counts for all blocks, and 0 means none, or that a block does not learn | Values of their own for each block | Akshay's request, 2026-12-26 |
+| 196 | The usual value of a new setting is always what networks did before it existed | Saved networks and runs name only the settings that they knew, and must give the same answers | A new version of the format with each setting | Akshay's request, 2026-12-26 |
 
 ## Dropped from the old project
 

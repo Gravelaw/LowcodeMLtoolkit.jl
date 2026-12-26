@@ -19,7 +19,7 @@ from lowcodeml.portable import PipelineError
 ROWS = 600
 
 
-def node(key, kind, **settings):
+def node(key, kind, /, **settings):
     return {"id": key, "kind": kind, "settings": settings}
 
 
@@ -108,7 +108,10 @@ def test_what_cannot_work_is_said_with_a_way_out():
     assert "nothing to read" in problem(chain(node("embedding_1", "embedding"), end))["text"]
 
 
-@pytest.mark.parametrize("setting", [{"units": -1}, {"units": 1.5}, {"units": "many"}, {"speed": 3}])
+@pytest.mark.parametrize(
+    "setting",
+    [{"units": -1}, {"units": 1.5}, {"units": "many"}, {"colour": 3}, {"slope": "steep"}, {"bias": True}],
+)
 def test_settings_that_make_no_sense_are_refused(setting):
     graph = chain(node("input_1", "input"), node("dense_1", "dense", **setting), node("output", "output"))
     assert problem(graph)["node"] == "dense_1"
@@ -219,6 +222,7 @@ def test_the_command_line_goes_from_a_ready_made_network_to_code(drawn, tmp_path
     (tmp_path / "deep.json").write_text(json.dumps(shown))
     assert "deep@2" in run("save", "deep", str(tmp_path / "deep.json"), "--note", "smaller").out
     assert "ready: True" in run("check", "deep").out
+    assert "0 to 1; usually 0.01; only with activation leaky_relu" in run("list").out
     assert "class Network(nn.Module)" in run("code", "deep").out
     assert "--yes" in run("delete", "deep", code=3).err
     run("delete", "deep", "--yes")
@@ -279,6 +283,152 @@ def test_it_answers_like_pytorch_without_pytorch(torch, name, kind):
         assert right[~learned].mean() > actual.value_counts()["count"].max() / ROWS
 
 
+def every_setting():
+    """Two paths in which every setting of every kind of block differs from the usual one."""
+    learns = {"penalty": 3.0, "speed": 0.5}
+    return {
+        "nodes": [
+            node("tokens_1", "tokens", size=8, numbers="waves", waves=3, frequency=1.5, bias="no", **learns),
+            node("normalize_1", "normalize", over="layer", epsilon=0.01, learned="no", speed=2.0),
+            node("attention_1", "attention", heads=2, dropout=0.3, bias="no", start="glorot", **learns),
+            node("pool_1", "pool", how="largest"),
+            node("embedding_1", "embedding", size=3, **learns),
+            node("dense_1", "dense", units=9, activation="leaky_relu", slope=0.3, start="he", **learns),
+            node("dense_2", "dense", units=8, activation="none", bias="no", start="orthogonal", **learns),
+            node("normalize_2", "normalize", over="batch", momentum=0.5, epsilon=0.1, speed=0.5),
+            node("activation_1", "activation", kind="leaky_relu", slope=0.2),
+            node("dropout_1", "dropout", rate=0.1),
+            node("join_1", "join", how="multiply"),
+            node("output", "output", bias="no", start="lecun", **learns),
+        ],
+        "edges": [
+            *itertools.pairwise(["tokens_1", "normalize_1", "attention_1", "pool_1", "join_1", "output"]),
+            *itertools.pairwise(["embedding_1", "dense_1", "dense_2", "normalize_2", "activation_1"]),
+            *itertools.pairwise(["activation_1", "dropout_1", "join_1"]),
+        ],
+    }
+
+
+def trained(graph, kind="two", seed=1, **params):
+    df, spec = prepared(kind)
+    params = {"network": "n@1", "max_epochs": 6, "batch_size": 64, **params}
+    spec |= {
+        "labels": None, "features": ["a", "b", "team", "colour"], "prep": {}, "model": "custom_network",
+        "params": core.check_model("custom_network", spec["task"], params), "networks": {"n@1": graph},
+        "threshold": 0.5, "log_target": False, "seed": seed, "threads": 1,
+    }  # fmt: skip
+    return df, json.loads(json.dumps(core.fit_pipeline(df, spec, np.arange(ROWS) % 5 != 0)))
+
+
+def test_the_example_leaves_no_setting_out():
+    seen = {(n["kind"], k) for n in every_setting()["nodes"] for k in n["settings"]}
+    every = {
+        (kind, k)
+        for kind, part in pn.BLOCKS.items()
+        if part["group"] not in ("own", "inside")
+        for k in part["settings"]
+        if k != "columns"
+    }
+    assert seen == every
+
+
+@pytest.mark.parametrize("kind", ["numbers", "two", "three"])
+def test_every_setting_counts_in_training_answers_and_code(torch, kind):
+    graph = every_setting()
+    df, fitted = trained(graph, kind)
+    model, x = fitted["model"], core.apply_prep(df, fitted["prep"])[0]
+    weights = [{k: torch.tensor(v) for k, v in one.items()} for one in pn._weights(model)]
+    said = pn._say(model["steps"], pn._weights(model), x, False)
+    theirs = pn._forward(torch, model["steps"], weights, torch.tensor(x), False)
+    np.testing.assert_allclose(said, theirs.numpy(), atol=1e-9)
+
+    # The PyTorch code, given the same weights, says the same. It has no place for what is not learned.
+    inputs = pn.matrix_inputs(fitted["prep"])
+    steps = pn.measure(pn.take_apart(graph), inputs, 3 if kind == "three" else 1)
+    made: dict = {}
+    exec(networks.code_of(steps, inputs), made)
+    net = made["Network"]().double().eval()
+    assert sum(p.numel() for p in net.parameters()) == model["count"] == sum(s["count"] for s in steps)
+    middle = 0
+    with torch.no_grad():
+        for step, own in zip(steps, weights, strict=True):
+            key, at = step["id"], step["kind"]
+            part = getattr(net, key, None)
+            if at in ("tokens", "embedding"):
+                for i, table in enumerate(part):
+                    table.weight.copy_(own[f"table{i}"])
+            if at == "tokens":
+                net.tokens_1_waves.copy_(own["waves"])
+                net.tokens_1_weights.copy_(own["weights"])
+            elif at in ("dense", "output"):
+                part.weight.copy_(own["weights"].T)
+                if part.bias is not None:
+                    part.bias.copy_(own["shift"])
+                elif at == "output":
+                    middle = own["shift"]  # where the target lies, which is no weight of the network
+            elif at == "attention":
+                part.in_proj_weight.copy_(own["ask"].T)
+                part.out_proj.weight.copy_(own["weights"].T)
+            elif key == "normalize_2":
+                part.weight.copy_(own["scale"])
+                part.bias.copy_(own["shift"])
+                part.running_mean.copy_(own["mean"])
+                part.running_var.copy_(own["spread"])
+        np.testing.assert_allclose((net(torch.tensor(x)) + middle).numpy(), said, atol=1e-5)
+    assert net.attention_1.dropout == 0.3 and net.normalize_2.momentum == 0.5
+
+
+def test_what_is_not_learned_stays(torch):
+    ends = node("input_1", "input"), node("output", "output")
+    still = node("dense_1", "dense", units=6, bias="no", speed=0)
+    calm = node("normalize_1", "normalize", learned="no")
+    models = [
+        trained(chain(ends[0], still, calm, ends[1]), max_epochs=n, refit="no")[1]["model"] for n in (1, 5)
+    ]
+    first, second = (dict(zip(["in", "dense", "calm", "out"], pn._weights(m), strict=True)) for m in models)
+    np.testing.assert_array_equal(first["dense"]["weights"], second["dense"]["weights"])
+    assert not np.array_equal(first["out"]["weights"], second["out"]["weights"])
+    assert not second["dense"]["shift"].any() and not second["calm"]["shift"].any()
+    assert (second["calm"]["scale"] == 1).all()
+
+
+def test_a_penalty_makes_the_weights_of_one_block_smaller(torch):
+    def size(penalty):
+        graph = networks.template("simple")
+        graph["nodes"][1]["settings"]["penalty"] = penalty
+        _, fitted = trained(graph, max_epochs=15, weight_decay=1.0, learning_rate=0.01, refit="no")
+        return np.square(pn._weights(fitted["model"])[1]["weights"]).mean()
+
+    assert size(50) < 0.7 * size(0)
+
+
+def test_networks_from_before_a_setting_existed_still_answer(torch):
+    """A stored network names only the settings that its version knew."""
+    before = {
+        "tokens": ["columns", "size", "numbers"], "attention": ["heads"], "normalize": ["over"],
+        "dense": ["units", "activation"], "activation": ["kind"], "embedding": ["columns", "size"], "output": [],
+    }  # fmt: skip
+    for name in networks.TEMPLATES:
+        df, fitted = trained(networks.template(name), max_epochs=2)
+        said = core.predict_pipeline(fitted, df)[0]
+        for step in fitted["model"]["steps"]:
+            old = before.get(step["kind"], list(step["settings"]))
+            step["settings"] = {k: step["settings"][k] for k in old}
+        pn.check(fitted["model"], None, 1)
+        np.testing.assert_array_equal(core.predict_pipeline(fitted, df)[0], said)
+
+
+def test_a_start_at_zero_that_never_learns_is_pointed_out():
+    def said(*layers):
+        found = pn.inspect(chain(node("input_1", "input"), *layers, node("output", "output")), INPUTS)
+        assert found["ready"]
+        return [p["fix"] for p in found["problems"] if "starts at zero" in p["text"]]
+
+    stuck = said(node("dense_1", "dense", start="zeros"))
+    assert (stuck[0]["setting"], stuck[0]["value"]) == ("start", "auto")
+    assert not said(node("dense_1", "dense", start="zeros", activation="none"))
+
+
 @pytest.mark.parametrize("name", list(networks.TEMPLATES))
 def test_the_code_builds_the_same_network(torch, drawn, name):
     said, code = drawn.check_network(name_graph := drawn.network(name)), drawn.network_code(name_graph)
@@ -330,6 +480,13 @@ def test_networks_and_settings_of_blocks_are_tried(torch, drawn):
     assert len(grid["spec"]["networks"]) == 1
     found = drawn.tune("custom_network", trials=3, params={"network": "first", **few})
     assert set(found["tuning"]["space"]["custom_network"]) >= {"learning_rate", "dense_1.units"}
+    named = {"dense_1.start": ["he", "glorot"], "dense_1.penalty": {"from": 0, "to": 5}}
+    rare = drawn.tune(
+        "custom_network", space=named, trials=2, params={"network": "first", "dense_1.bias": "no", **few}
+    )
+    assert rare["spec"]["params"]["dense_1.bias"] == "no"
+    assert next(la for la in rare["network"]["layers"] if la["node"] == "dense_1")["weights"] % 64 == 0
+    assert all({"dense_1.start", "dense_1.penalty"} <= set(t["params"]) for t in rare["trials"])
     ranges = drawn.check_network("first")["ranges"]
     assert ranges["dense_1.units"] == {"from": 16, "to": 256}
 

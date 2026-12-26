@@ -902,6 +902,7 @@ def _run_network(store: Store, args: argparse.Namespace) -> Any:
             "networks": found["networks"],
             "ready-made": {t["name"]: f"{t['label']}. {t['about']}" for t in found["templates"]},
             "blocks": {b["name"]: b["about"] for b in found["blocks"]},
+            "settings": networks.settings_in_words(),
             "pytorch": found["pytorch"] or "installed",
         }
     if args.action == "start":
