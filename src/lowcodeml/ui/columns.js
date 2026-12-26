@@ -33,14 +33,14 @@ let pickers = 0; // round buttons of one picker belong together, so each picker 
  * above the list. Returns a fieldset that sends "change" when the choice changes, with
  *   chosen: the names in the order of `options`;
  *   blanks(shares): write the share of blanks, {column: 0 to 1}, beside each column;
- *   leaveOut(name): take one column out of the list, and bring back the one that was left out before.
+ *   leaveOut(...names): take columns out of the list, and bring back those that were left out before.
  * options: names. start: the names chosen at first. More:
  *   hint: a line under the title; notes: {column: a few words shown beside it};
  *   one: exactly one column can be chosen; blanksOnly: list only columns with blanks once blanks() told which.
  */
 export function columnPicker(legend, options, start = [], { hint, notes = {}, one = false, blanksOnly = false } = {}) {
   const chosen = new Set(options.filter((c) => start.includes(c)).slice(0, one ? 1 : undefined)), long = options.length > 12, name = `column-${++pickers}`;
-  let shares = {}, out = null;
+  let shares = {}, out = [];
   const search = input("", { type: "search", placeholder: "Search columns", "aria-label": `Search in ${legend}` }), wanted = () => search.value.trim().toLowerCase();
   const said = h("b", { role: "status" }), chips = h("div", { class: "chips" }), none = h("p", { hidden: true }, "No column matches.");
   const only = checkbox(false, { onchange: (e) => {
@@ -48,7 +48,7 @@ export function columnPicker(legend, options, start = [], { hint, notes = {}, on
     draw();
   } }), onlyLine = tick("Only columns with blanks", only);
   onlyLine.hidden = true;
-  const listed = (c) => c !== out && (chosen.has(c) || !only.checked || shares[c] > 0) && c.toLowerCase().includes(wanted());
+  const listed = (c) => !out.includes(c) && (chosen.has(c) || !only.checked || shares[c] > 0) && c.toLowerCase().includes(wanted());
   const beside = (c) => [notes[c], shares[c] > 0 && `${pct(shares[c])} blank`].filter(Boolean).join(", ");
 
   function choose(names, on) {
@@ -86,7 +86,7 @@ export function columnPicker(legend, options, start = [], { hint, notes = {}, on
         p.words.textContent = beside(p.c);
       }
       if (!line.family) continue;
-      const here = line.parts.map((p) => p.c).filter((c) => c !== out), on = here.filter((c) => chosen.has(c)).length;
+      const here = line.parts.map((p) => p.c).filter((c) => !out.includes(c)), on = here.filter((c) => chosen.has(c)).length;
       // A search for one of its columns opens the family; a search for its name shows it as a whole.
       const open = line.open || (wanted() !== "" && !line.family.toLowerCase().includes(wanted()));
       const blank = here.map((c) => shares[c] ?? 0), low = pct(Math.min(...blank)), high = pct(Math.max(...blank));
@@ -100,7 +100,7 @@ export function columnPicker(legend, options, start = [], { hint, notes = {}, on
     }
     none.hidden = lines.some((l) => !l.node.hidden);
     const here = options.filter((c) => chosen.has(c)), parts = families(here), most = 24; // more chips than this would hide the list
-    said.textContent = one ? (here[0] ?? "None chosen") : `${here.length.toLocaleString("en-US")} of ${plural(options.length - (out === null ? 0 : 1), "column")} chosen`;
+    said.textContent = one ? (here[0] ?? "None chosen") : `${here.length.toLocaleString("en-US")} of ${plural(options.length - options.filter((c) => out.includes(c)).length, "column")} chosen`;
     chips.hidden = one || !long || !here.length;
     chips.replaceChildren(...(chips.hidden ? [] : parts.slice(0, most).map(([family, all]) => {
       const words = family ? `${family} (${all.length})` : all[0];
@@ -129,9 +129,9 @@ export function columnPicker(legend, options, start = [], { hint, notes = {}, on
       }
       draw();
     },
-    leaveOut(column) {
-      out = column;
-      chosen.delete(column);
+    leaveOut(...columns) {
+      out = columns;
+      for (const column of columns) chosen.delete(column);
       draw();
     },
   });

@@ -21,6 +21,7 @@ from test_multiclass import medals, start
 from test_patterns import shoppers
 from test_prep import shop
 from test_scores import amounts
+from test_survival import patients
 from test_whole_rows import islands
 
 import lowcodeml as lc
@@ -3096,4 +3097,72 @@ def test_a_forecast_finds_its_model(page, workbench, tmp_path):
     page.get_by_label("Trials, at most").fill("4")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    assert not problems, problems
+
+
+def test_how_long_until_something_happens(page, workbench, tmp_path):
+    """Curves without a model, then the two columns, a model within studies, its charts, one row and new rows."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = lc.create(tmp_path / "projects" / "trial", task="survival")
+    for name, rows in {"patients": patients(), "new": patients(40, 5).drop("days", "progressed")}.items():
+        rows.write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="trial", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="patients").click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    take(page, "Question", "How long until it happens?")
+    page.get_by_label("How long each row was watched").select_option("days")
+    page.get_by_label("Column that says if it had happened").select_option("progressed")
+    page.get_by_label("Compare groups of").select_option("arm")
+    page.get_by_role("button", name="Show curves").click()
+    expect(page.locator("#main").get_by_text("times as often for standard as for new drug")).to_be_visible()
+    expect(page.get_by_role("figure", name="How long until progressed is yes")).to_be_visible()
+    expect(page.get_by_role("heading", name="Rows still watched")).to_be_visible()
+
+    page.get_by_role("link", name="Choose what to predict").first.click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("radio", name="days").check()
+    # The event is guessed from its name and its two values, and can be changed.
+    expect(box.get_by_label("Column that says if it had happened")).to_have_value("progressed")
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_text("progressed (says if it happened)")).to_be_visible()
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_label("Value of progressed that means it happened")).to_have_value("true")
+    box.get_by_role("button", name="Set aside").click()
+    expect(page.get_by_text("test rows, locked").first).to_be_visible()
+
+    # The cleaning page marks both columns; no fix is offered for them.
+    page.evaluate("location.hash = '#/trial/data?table=patients&view=clean'")
+    for column, word in (("days", "target"), ("progressed", "event")):
+        expect(page.locator("tr", has_text=column).get_by_text(word, exact=True)).to_be_visible()
+
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_text("Cox regression").first).to_be_visible()
+    page.get_by_label("Give chances for this time (days)").fill("300")
+    page.locator('label.field:has(> span:text-is("Compare")) select').select_option("study")
+    expect(page.get_by_label("Choose by")).to_have_value("concordance_within")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(
+        page.locator("#main").get_by_text("Of two rows, the model names the one where it happens first")
+    ).to_be_visible()
+    for title in (
+        "Does it tell high from low risk?",
+        "Can the chances by 300 be trusted?",
+        "What makes it happen sooner",
+    ):
+        expect(page.get_by_role("figure", name=title)).to_be_visible()
+    page.get_by_role("button", name="Show the largest errors").click()
+    page.get_by_role("button", name=re.compile(r"^\d+$")).first.click()
+    expect(page.get_by_role("figure", name="When it may happen for")).to_be_visible()
+    expect(page.get_by_text("times the usual risk").first).to_be_visible()
+
+    page.get_by_role("link", name="Predict new rows").click()
+    page.get_by_label("Write").select_option("both")
+    page.get_by_role("button", name="Predict", exact=True).click()
+    expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible(timeout=30_000)
     assert not problems, problems

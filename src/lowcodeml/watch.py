@@ -77,6 +77,16 @@ def _digests(keys: pl.Series) -> list[str]:
     return [hashlib.sha256(k.encode()).hexdigest()[:16] for k in keys.cast(pl.String).to_list()]
 
 
+# Kinds of models whose answers cannot be compared with what really happened, row by row, and why.
+_NO_TARGET = "Groups and unusual rows have no real outcome to compare with."
+NO_OUTCOMES = {
+    **dict.fromkeys(core.PATTERN_TASKS, _NO_TARGET),
+    "survival": "How long it really took is only known once it has happened, and the rows where it happens first are "
+    "not like the others. So answers of a survival model are not scored one by one. Import the later rows as a "
+    "table and train again to see how the scores hold up.",
+}
+
+
 class Recorder:
     """Keeps the record while a model is in use. `add` only sets rows aside; a thread of its own counts and
     writes them, so answers do not wait. A crash loses the last seconds of the record."""
@@ -97,7 +107,7 @@ class Recorder:
     @property
     def needs_keys(self) -> bool:
         """Without an id column, each answer needs a key of its own to find its outcome later."""
-        return self.id is None and self.scorer.spec["task"] not in {*core.PATTERN_TASKS, "forecasting"}
+        return self.id is None and self.scorer.spec["task"] not in {*NO_OUTCOMES, "forecasting"}
 
     def add(self, rows: pl.DataFrame, result: pl.DataFrame, keys: list[str] | None = None) -> None:
         """`rows` as they came, and the predictions with `output="both"`."""
@@ -183,6 +193,8 @@ class Recorder:
             return result[target].cast(pl.String).alias("a")
         if spec["task"] == "anomaly":
             return result[:, -1].cast(pl.Float64).alias("a")
+        if core.is_survival(spec):
+            return result[core.survival_columns(spec)["risk"]].log().alias("a")
         if spec["task"] == "classification":
             if core.is_multiclass(spec):
                 return result[target].cast(pl.String).alias("a")
@@ -191,7 +203,7 @@ class Recorder:
 
     def _answers(self, day: str, stamp: float, result: pl.DataFrame, keys: list[str] | None):
         spec = self.scorer.spec
-        if spec["task"] in core.PATTERN_TASKS:  # there is no outcome to wait for
+        if spec["task"] in NO_OUTCOMES:  # there is no outcome to wait for
             return None
         at = pl.Series("at", [day] * result.height, dtype=pl.String)
         if self.scorer.forecasts:
@@ -318,8 +330,8 @@ def add_outcomes(
     and the target of the training table. For a forecaster, send the history with the new periods."""
     path = registry.resolve(store, model)
     scorer, folder = Scorer(path, model), live_folder(path)
-    if scorer.spec["task"] in core.PATTERN_TASKS:
-        raise PipelineError("Groups and unusual rows have no real outcome to compare with.", "usage")
+    if scorer.spec["task"] in NO_OUTCOMES:
+        raise PipelineError(NO_OUTCOMES[scorer.spec["task"]], "usage")
     answers = _lines(folder, "answers")
     if not answers.height:
         text = f"No answers of {model} were recorded yet, so there is nothing to compare."
@@ -393,7 +405,7 @@ def live_use(
         "missed": sum(d["missed"] for d in days.values()),
         "known": int(answers["real"].is_not_null().sum()),
         "outcome": None
-        if task in core.PATTERN_TASKS
+        if task in NO_OUTCOMES
         else {"key": scorer.spec.get("id"), "actual": scorer.spec["target"]},
         "metric": metric,
         "higher_is_better": metric is not None and core.higher_is_better(metric, scorer.spec),
@@ -521,7 +533,7 @@ LABELS_ONLY = {
 def _metric(scorer: Scorer) -> str | None:
     """The score to follow: the one the model was chosen by, where single answers are enough to work it out."""
     spec, chosen = scorer.spec, scorer.manifest["metric"]
-    if spec["task"] in core.PATTERN_TASKS:
+    if spec["task"] in NO_OUTCOMES:
         return None
     if scorer.forecasts:
         return "wape" if "wape" in scorer.manifest["validation"] else "mae"

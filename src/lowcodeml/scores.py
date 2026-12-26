@@ -40,9 +40,14 @@ METRICS = {
         *("rmse", "mae", "r2", "median_ae", "max_error", "mape", "rmsle"),
         *("quantile_10", "quantile_90", "poisson", "tweedie"),
     ],
+    "survival": [
+        *("concordance", "concordance_uno", "concordance_within"),
+        *("auc_by_time", "brier_by_time", "brier_integrated"),
+    ],
     "forecasting": ["mae", "rmse", "wape", "mase", "smape", "bias", "quantile_10", "quantile_90"],
 }
-DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse", "forecasting": "mae"}
+DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse"}
+DEFAULT_METRIC |= {"survival": "concordance", "forecasting": "mae"}
 # A model can learn for the same goal that it is judged by. `weights` and `threshold` are for yes or no and classes.
 SUITS: dict[str, dict] = {
     "mae": {"objective": "absolute"},
@@ -61,6 +66,7 @@ _WORDS = {
     "yes_no": "a target with two values",
     "classes": "a target with three or more classes",
     "numbers": "a target that is a number",
+    "survival": "the time until something happens",
 }
 _USUAL_NAME = re.compile(r"[^\W_][\w .:%()+-]{0,39}")
 _TAKEN = {"value", "rows", "rank", "id", "label", "seconds"}  # columns that stand beside scores in tables
@@ -72,6 +78,8 @@ MOST = 30
 
 
 def kind_of(task: str, classes: list[str] | None) -> str:
+    if task == "survival":
+        return "survival"
     if task != "classification":
         return "numbers"
     return "classes" if classes and len(classes) > 2 else "yes_no"
@@ -83,6 +91,12 @@ def _target(store: Store) -> tuple[str, str, list[str] | None]:
     task, active = manifest["task"], manifest.get("active_split")
     if task == "analysis":
         raise PipelineError("Set the project task first. A score needs something to predict.", "no_task")
+    if task == "survival":
+        raise PipelineError(
+            "Scores of your own compare an answer with the real value. For the time until something happens, some "
+            "real values are not known yet, so only the scores in the list can be used.",
+            "unsuitable",
+        )
     classes = None
     if task == "classification":
         if not active:
@@ -507,17 +521,24 @@ def same_meaning(metric: str, *runs: dict) -> bool:
     return len({digest((r["spec"].get("metrics") or {}).get(metric)) for r in runs}) == 1
 
 
+def from_oof(oof: pl.DataFrame, spec: dict) -> tuple[np.ndarray, np.ndarray]:
+    """The real values and the answers in a table of validation rows, in the form that the scores need."""
+    if core.is_survival(spec):
+        chances = [f"chance_{i}" for i in range(len(spec["times"]))]
+        real, said = ["actual", "happened", "within"], ["predicted", *chances]
+        return oof.select(real).to_numpy(), oof.select(said).to_numpy()
+    if core.is_multiclass(spec):
+        chances = oof.select(core.probability_columns(spec)).to_numpy()
+        return core.encode_target(oof["actual"], spec), chances
+    return oof["actual"].to_numpy(), oof["predicted"].to_numpy()
+
+
 def held_out(store: Store, run: dict) -> tuple[np.ndarray, np.ndarray, list[np.ndarray]]:
     """The real values of the validation rows, what the run said while they were held out, and the rows of each
     fold."""
     oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
-    spec = run["spec"]
-    if core.is_multiclass(spec):
-        actual = core.encode_target(oof["actual"], spec)
-        predicted = oof.select(core.probability_columns(spec)).to_numpy()
-    else:
-        oof = oof.filter(pl.col("actual").is_not_null())
-        actual, predicted = oof["actual"].to_numpy(), oof["predicted"].to_numpy()
+    oof = oof.filter(pl.col("actual").is_not_null())
+    actual, predicted = from_oof(oof, run["spec"])
     fold = oof[FOLD].to_numpy()
     return actual, predicted, [np.flatnonzero(fold == f) for f in np.unique(fold)]
 
@@ -526,7 +547,8 @@ def _score_all(spec: dict, actual: np.ndarray, predicted: np.ndarray, own: dict)
     if spec["task"] == "forecasting":
         found = pf.forecast_metrics(actual[:, None], predicted[:, None], np.ones(len(actual)), own)
         return {k: v for k, v in found.items() if k != "mase"}  # that one needs the history of each series
-    return core.score_metrics(actual, predicted, spec["task"], spec["threshold"], own=own)
+    asked = {"own": own, "times": spec.get("times")}
+    return core.score_metrics(actual, predicted, spec["task"], spec["threshold"], **asked)
 
 
 def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: Progress = silent) -> dict:
@@ -583,7 +605,7 @@ def _simple_scores(store: Store, run: dict, spec: dict, own: dict) -> dict:
             plain = {**spec, "model": "baseline", "params": {}, "log_target": False}
             return core.summarize(pf.backtest(forecasting._panel(store, split), plain, own=own)["scores"])
         path = tables.split_file(store, split["id"], "dev")
-        df = pl.read_parquet(path, columns=[ROW, FOLD, spec["target"]], glob=False)
+        df = pl.read_parquet(path, columns=[ROW, FOLD, *core.answer_columns(spec)], glob=False)
         rule = training.chooser(
             run.get("threshold_rule"), run["metric"], run["spec"], scorers(store, run["spec"], run["id"])
         )

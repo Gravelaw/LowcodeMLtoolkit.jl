@@ -19,8 +19,8 @@ from pydantic import BaseModel, Field
 
 from .follow import Follower
 from .insight import explain_records
-from .portable import PATTERN_TASKS, ROW, PipelineError
-from .watch import outcomes_of, write_outcomes
+from .portable import ROW, PipelineError
+from .watch import NO_OUTCOMES, outcomes_of, write_outcomes
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
@@ -150,11 +150,11 @@ def create_app(
             raise PipelineError(
                 "This service keeps no record of its answers. Start it with --watch.", "usage"
             )
-        if first.forecasts or first.spec["task"] in PATTERN_TASKS:  # the same for every version of a model
+        if first.forecasts or first.spec["task"] in NO_OUTCOMES:  # the same for every version of a model
             raise PipelineError(
                 "Outcomes of a forecast are the later rows of its history. Add them as a table or file."
                 if first.forecasts
-                else "Groups and unusual rows have no real outcome to compare with.",
+                else NO_OUTCOMES[first.spec["task"]],
                 "usage",
             )
         sent = pl.DataFrame(
@@ -189,6 +189,7 @@ def create_app(
         keys += (
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
+        keys += ("event",) if live.manifest.get("event") else ()
         return {"model": live.names, **{k: live.manifest[k] for k in keys}}
 
     @app.get("/health")

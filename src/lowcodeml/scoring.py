@@ -147,11 +147,23 @@ def check_fitted(fitted: dict) -> None:
                 if entry["kind"] in ("group", "unusual"):  # they hold a small model of their own
                     _check_model(entry["model"], len(core.prep_names(entry["inner"])))
             _check_model(part["model"], width)
+            if spec["task"] == "survival":
+                _check_curve(part["model"]["curve"])
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         if isinstance(error, PipelineError):
             raise
         problem = f"{error} is missing" if isinstance(error, KeyError) else str(error)
         raise PipelineError(f"The model file is damaged: {problem}.", "integrity") from error
+
+
+def _check_curve(curve: dict) -> None:
+    """How the chance falls over time, see `portable._settle`."""
+    times, hazard = _finite(curve["times"], (None,)), _finite(curve["hazard"], (None,))
+    _finite([curve["center"], curve["slope"]], (2,))
+    if len(times) != len(hazard) or (np.diff(times) <= 0).any():
+        raise ValueError("the moments of the curve are not in order")
+    if (np.diff(hazard, prepend=0.0) < 0).any():
+        raise ValueError("the curve goes back up")
 
 
 def _finite(values: object, shape: tuple) -> np.ndarray:

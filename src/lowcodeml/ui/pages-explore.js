@@ -6,6 +6,7 @@ import { openClean } from "./pages-quality.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, intervals, legendOf, line, padded, picture, scatterPlot, timeline } from "./charts.js";
 import { whatStays } from "./pages-saved.js";
+import { curvesForm, soonerForm } from "./pages-survival.js";
 import { patternForm } from "./pages-patterns.js";
 
 const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
@@ -17,6 +18,8 @@ const QUESTIONS = {
   relate: ["Do two things go together?", relateForm, "Tests whether two columns are linked."],
   change: ["Why did a number change?", changeForm, "Which parts moved a total or an average between two periods."],
   regression: ["What goes with an outcome, all else equal?", regressionForm, "What each factor does while the others stay the same."],
+  howlong: ["How long until it happens?", (context) => curvesForm(context, answer), "Survival curves, for rows that were watched until something happened, or not yet."],
+  sooner: ["What makes it happen sooner?", (context) => soonerForm(context, answer), "How much each factor speeds it up or slows it down, all else equal."],
   alike: ["Which rows are alike?", (context) => patternForm(context, "clustering"), "Puts rows that resemble each other into groups."],
   unusual: ["Which rows are unusual?", (context) => patternForm(context, "anomaly"), "Finds rows that differ from the rest, and says in what."],
 };
@@ -32,7 +35,7 @@ export async function explorePage(app) {
     holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     const asked = QUESTIONS[q][1](context);
     // These answer on a button, so a change beside an answer makes it an older one.
-    if (["groups", "relate", "change", "regression"].includes(q)) {
+    if (["groups", "relate", "change", "regression", "howlong", "sooner"].includes(q)) {
       const choices = () => JSON.stringify([...asked.querySelectorAll("input:not([type=search]), select, textarea")].map((n) => (n.type === "checkbox" ? n.checked : n.value)));
       const shown = { answer: null, choices: "" };
       let sent = "";

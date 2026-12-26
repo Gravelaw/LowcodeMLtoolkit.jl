@@ -110,7 +110,7 @@ def _columns(
     chosen, notes = [], []
     for name in names:
         role = roles.get(name)
-        if role == "target":
+        if role in ("target", "event"):
             notes.append(
                 f"'{name}' is the column to predict and was left out. Name the inputs to include it."
             )

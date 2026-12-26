@@ -227,13 +227,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--where", help="only rows where this formula holds")
 
+    p = command("survival", "How long until something happens: curves by group, or hazard ratios of factors")
+    p.add_argument("table")
+    p.add_argument("time", help="column with how long each row was watched")
+    p.add_argument("event", help="column that says if it had happened by then")
+    p.add_argument("--happened", help="the value of the event column that means it happened")
+    p.add_argument("--by", help="compare the groups of this column")
+    p.add_argument(
+        "--factors", type=lambda text: text.split(","), help="a,b,c: hazard ratios, all else equal"
+    )
+    p.add_argument("--within", help="compare only rows that share a value of this column")
+    p.add_argument("--at", type=float, help="a moment to read the curves at")
+    p.add_argument("--where", help="only rows where this formula holds")
+
     p = command("split", "Set test rows aside and make validation folds")
     p.add_argument("table")
     p.add_argument("--strategy", choices=STRATEGIES)
     p.add_argument("--folds", type=int, help="folds, or windows of a forecast (default: 5, or what fits)")
     p.add_argument("--test-size", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--positive", help="with two classes: the one to predict the probability of")
+    p.add_argument(
+        "--positive",
+        help="with two classes: the one to predict the probability of; survival: the value that means it happened",
+    )
     group = p.add_argument_group("forecasting projects")
     group.add_argument("--horizon", type=int, help="how many periods to forecast")
     group.add_argument("--every", choices=EVERY, help="length of a period (default: found from the dates)")
@@ -297,6 +313,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
     p.add_argument("--label", default="")
+    group = p.add_argument_group("survival projects")
+    group.add_argument("--at", type=float, help="the time that chances are about, such as 365")
+    group.add_argument(
+        "--within", metavar="COLUMN", help="also compare rows only within the groups of this column"
+    )
 
     for name, task, text in (
         ("groups", "clustering", "Put similar rows together. No target is needed"),
@@ -727,6 +748,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             label=args.label,
             stop_weak=args.stop_weak,
             search=_search(args),
+            at=args.at,
+            within=args.within,
             progress=lambda stage, share=None: print(stage, file=sys.stderr),
         )
         return result, 0
@@ -765,6 +788,14 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "clustermap":
         options = {"by": args.by, "method": args.method, "where": args.where}
         return project.clustermap(args.table, args.columns or None, **options), 0
+    if name == "survival":
+        shared = {k: getattr(args, k) for k in ("happened", "within", "where")}
+        asked = (args.table, args.time, args.event)
+        if args.factors:
+            if args.by or args.at is not None:
+                raise PipelineError("With --factors, leave --by and --at out.", "usage")
+            return project.survival_factors(*asked, args.factors, **shared), 0
+        return project.survival_curves(*asked, group=args.by, at=args.at, **shared), 0
     if name == "importance":
         return project.importance(args.run), 0
     if name == "explain" and args.out:
@@ -1163,12 +1194,29 @@ def show(result: Any) -> str:
             else []
         )
         return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
+    if "happened" in result and "checks" in result:
+        lines = [result["sentence"]]
+        for c in result.get("curves", []):
+            by = "not half" if c["median"] is None else f"{c['median']:g}"
+            at = f"   by {c['at']['time']:g}: {1 - c['at']['share']:.1%}" if c["at"] else ""
+            lines.append(
+                f"  {c['group'] or 'all rows':24} {c['rows']:>7,} rows {c['events']:>7,} events   half by {by}{at}"
+            )
+        for t in result.get("terms", []):
+            low, high = t["hazard_interval"]
+            lines.append(
+                f"  {t['term']:28} {t['hazard_ratio']:7.3g} times as often ({low:.3g} to {high:.3g})  p {t['p']:.2g}"
+            )
+        checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
+        return "\n".join([*lines, *checks])
     if "contributions" in result:
-        what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+        what = _said(result)
         lines = [
             f"Row {result['row']}: {what} {result['prediction']:.4g}, starting from {result['start_prediction']:.4g}",
-            f"Pushes up (+) or down (-), in {result['scale']} units:",
+            f"Pushes up (+) or down (-), in {_units(result)}:",
         ]
+        if curve := result.get("curve"):
+            lines.insert(1, f"Chance that it has happened by {curve['at']:g}: {curve['chance']:.1%}")
         lines += [
             f"  {p['contribution']:+10.4g}  {p['feature']} = {p['value']}" for p in result["contributions"]
         ]
@@ -1176,9 +1224,9 @@ def show(result: Any) -> str:
     if "column_tree" in result:
         return show_clustermap(result)
     if "start_prediction" in result and "features" in result:
-        what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+        what = _said(result)
         lines = [
-            f"Average push on the {what}, in {result['scale']} units, over {len(result['rows']):,} of {result['total']:,} rows:"
+            f"Average push on the {what}, in {_units(result)}, over {len(result['rows']):,} of {result['total']:,} rows:"
         ]
         for f in result["features"]:
             way = f["direction"] or 0
@@ -1200,6 +1248,7 @@ def show(result: Any) -> str:
         return "\n".join([*lines, f"shuffled: how much worse {result['metric']} gets on validation rows"])
     if "usual_range" in result:
         what = f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+        what = f"chance that it has happened by {result['by']:g}" if result.get("by") is not None else what
         points = [(p["value"], p["prediction"]) for p in result["points"]]
         points += [("(missing)", result["missing"])] if result["missing"] is not None else []
         lines = [f"  {value!s:24} {prediction:.4g}" for value, prediction in points]
@@ -1408,6 +1457,17 @@ def show_space(result: dict) -> str:
     else:
         lines += ["", "Delete with: ithax-ml space --safe, or ithax-ml space --delete ID"]
     return "\n".join(lines)
+
+
+def _units(result: dict) -> str:
+    return "logarithms of the risk" if result["scale"] == "risk" else f"{result['scale']} units"
+
+
+def _said(result: dict) -> str:
+    """What a prediction is, for a sentence."""
+    if result["scale"] == "risk":
+        return "risk (1 is usual)"
+    return f"chance of {result['outcome']}" if result["outcome"] else "prediction"
 
 
 def show_metrics(result: dict) -> str:

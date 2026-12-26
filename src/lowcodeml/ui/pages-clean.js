@@ -58,7 +58,7 @@ function conditions({ app, kinds, columns }, first) {
 
 // ---- the fixes. Each one gives [read, ...fields]; read() returns the step or says what is missing. `many`: it takes several columns.
 
-export const of = (context, ...wanted) => context.columns.filter((c) => wanted.includes(context.kinds[c]) && c !== context.target);
+export const of = (context, ...wanted) => context.columns.filter((c) => wanted.includes(context.kinds[c]) && !context.fixed.includes(c));
 const newName = (context, start) => {
   const box = input(start, { required: true, maxlength: 80 });
   let own = false;
@@ -97,12 +97,12 @@ export const WAYS = {
 };
 /** A form that fills blanks from other rows. `ways`: keys of WAYS. With neighbours it matters which row comes first. */
 function fromRows(context, start, ways, neighbours) {
-  const { app, columns, kinds, fact } = context, picked = context.pick("Columns", columns.filter((c) => c !== context.target || app.view.task === "forecasting"));
+  const { app, columns, kinds, fact } = context, picked = context.pick("Columns", columns.filter((c) => !context.fixed.includes(c) || app.view.task === "forecasting"));
   const numbers = picked.chosen.length > 0 && picked.chosen.every((c) => kinds[c] === "number"), way = picks("Fill with", "way", ways.map((k) => [k, ...WAYS[k]]), start.how ?? (neighbours || numbers ? ways[0] : "common"));
   // Who the rows are about: a column that names something and occurs more than once.
   const named = columns.filter((c) => context.roles[c] === "id" || context.roles[c] === "group" || namesRows(c)), alone = named.filter((c) => fact(c) && fact(c).unique === fact(c).count && !fact(c).missing), who = named.filter((c) => !alone.includes(c));
-  const within = select([["", neighbours ? "All rows in one line" : "All rows together"], ...who, ...columns.filter((c) => !who.includes(c) && !alone.includes(c) && c !== context.target)], neighbours ? who[0] ?? "" : "", () => warn());
-  const orders = columns.filter((c) => ["date", "number"].includes(kinds[c]) && c !== context.target && !named.includes(c)), usual = orders.find((c) => kinds[c] === "date") ?? orders.find((c) => /day|date|time|visit|week|month|year/i.test(c)) ?? "";
+  const within = select([["", neighbours ? "All rows in one line" : "All rows together"], ...who, ...columns.filter((c) => !who.includes(c) && !alone.includes(c) && !context.fixed.includes(c))], neighbours ? who[0] ?? "" : "", () => warn());
+  const orders = columns.filter((c) => ["date", "number"].includes(kinds[c]) && !context.fixed.includes(c) && !named.includes(c)), usual = orders.find((c) => kinds[c] === "date") ?? orders.find((c) => /day|date|time|visit|week|month|year/i.test(c)) ?? "";
   const order = select([["", "The order of the table"], ...orders], usual), care = h("div", { class: "form" });
   const warn = () => care.replaceChildren(...[
     neighbours && !within.value && notice("warn", alone.length ? `Every row has its own ${alone[0]}. This would copy the value of one ${alone[0]} to the next one.` : "Rows next to each other must belong together, such as visits of one patient or days of one shop."),
@@ -197,7 +197,7 @@ export const FIXES = {
     return [() => ({ op: "tidy", columns: some(picked), ...(letters.value ? { case: letters.value } : {}) }), picked, field("Letters", letters, "So that Oslo, OSLO and oslo count as the same."), h("small", null, "Extra spaces are removed as well.")];
   } },
   math: { group: "New column", title: "Calculate with two columns", needs: ["number"], make(context, start) {
-    const { app } = context, all = context.columns.filter((c) => context.kinds[c] === "number" && c !== context.target), name = newName(context, "");
+    const { app } = context, all = context.columns.filter((c) => context.kinds[c] === "number" && !context.fixed.includes(c)), name = newName(context, "");
     const first = pickOne(context, all, start.columns, () => propose()), sign = select(Object.entries(math), "/", () => propose());
     const second = select([...all, ["", "a fixed number"]], all.find((c) => c !== first.value) ?? "", () => propose()), fixed = input("", { inputmode: "decimal", oninput: () => propose() }), number = field("Fixed number", fixed);
     const propose = () => {
@@ -242,7 +242,7 @@ export const FIXES = {
     return [read, field("Column", column), field("Limits", cuts, "18, 40, 65 gives four groups: under 18, 18 to under 40, 40 to under 65, 65 and over."), field("Name of the new column", name.box)];
   } },
   flag: { group: "New column", title: "Mark rows with yes or no", make(context, start) {
-    const name = newName(context, ""), columns = context.columns.filter((c) => c !== context.target), tests = conditions({ ...context, columns }, start.columns?.[0]);
+    const name = newName(context, ""), columns = context.columns.filter((c) => !context.fixed.includes(c)), tests = conditions({ ...context, columns }, start.columns?.[0]);
     return [() => ({ op: "derive", name: name.read(), formula: `if_else(${tests.formula()}, "yes", "no")` }), h("p", null, "Yes when"), ...tests.nodes, field("Name of the new column", name.box)];
   } },
   derive: { group: "New column", title: "Write a formula", make(context, start) {
@@ -404,7 +404,7 @@ export function prepDialog(app, name) {
     const shown = h("p", { role: "status" }, "Looking at the training rows…");
     result.replaceChildren(shown);
     try {
-      const seen = await app.run("preview_prep", { model: app.view.task === "classification" ? "logistic" : "ridge", prep: read() }, "Preparation preview", { always: true });
+      const seen = await app.run("preview_prep", { model: { classification: "logistic", survival: "cox" }[app.view.task] ?? "ridge", prep: read() }, "Preparation preview", { always: true });
       const keep = (title, text) => (extra) => app.keep({ title, table: name, text, scope: "Rows to learn from, without the test rows", method: "Preparation preview", ...extra });
       result.replaceChildren(...(seen ? [h("h3", null, "What this does to your columns"), prepResult(seen, target, keep), h("small", null, "Shown for a linear model. Tree models skip scaling.")] : []));
       result.scrollIntoView({ block: "start" });

@@ -178,7 +178,7 @@ def _layout_notes(store: Store, model: str, present: set[str]) -> list[str]:
         return []
     before = set(snapshot_meta(store, old["snapshot"])["columns"])
     missing, made = before - present, set()
-    target = {c for c, r in old["roles"].items() if r == "target"}  # new rows to score have none
+    target = {c for c, r in old["roles"].items() if r in ("target", "event")}  # new rows to score have none
     for number, step in enumerate(old["steps"], 1):
         if lost := ((core.step_columns(step) or set()) & missing) - made - target:
             raise PipelineError(
@@ -1029,6 +1029,32 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     return {c: why for c, why in out.items() if c != target and c not in roles}
 
 
+_NOT_YET = re.compile(r"(no|not|none|false|0|cens|alive|lost|ongoing)([^a-z]|$|ored)", re.IGNORECASE)
+
+
+MOST_EVENTS = 20  # values of a column that says if something happened
+
+
+def event_values(column: pl.Series) -> list[str]:
+    """The values of a column that says if something happened. The last one is the likely "it happened", by its name."""
+    values = sorted(column.drop_nulls().unique().cast(pl.String).to_list())
+    return sorted(values, key=lambda v: not _NOT_YET.match(v))
+
+
+def event_choices(store: Store, table: str, column: str) -> list[str]:
+    """The values of a column that may say if something happened, with the likely "it happened" last."""
+    lf, _ = scoped_scan(store, table)
+    if column not in lf.collect_schema():
+        raise PipelineError(f"No column named '{column}'.", "column_missing")
+    values = event_values(lf.select(pl.col(column).unique()).collect().to_series())
+    if len(values) > MOST_EVENTS:
+        raise PipelineError(
+            f"'{column}' has {len(values):,} different values. A column that says if something happened has a few, such "
+            "as yes and no."
+        )
+    return values
+
+
 NOT_KNOWN = "no longer known before the outcome"
 
 
@@ -1173,7 +1199,7 @@ def set_types(
 
 
 def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=None) -> None:
-    """Give columns a role; None takes it away. Only one target, id, group and time column; the target is never a feature."""
+    """Give columns a role; None takes it away. Only one target, event, id, group and time column; the target is never a feature."""
     columns = {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")}
     _check_columns(roles, columns)
     for role in filter(None, roles.values()):
@@ -1188,7 +1214,7 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         if unsure:
             manifest["tables"][table]["known_before"]["columns"] = [c for c in said if c not in unsure]
         current = manifest["tables"][table]["roles"]
-        for role in ("target", "id", "group", "time"):
+        for role in ("target", "event", "id", "group", "time"):
             chosen = [c for c, r in roles.items() if r == role]
             if len(chosen) > 1:
                 raise PipelineError(f"Only one column can be the {role}. You chose {', '.join(chosen)}.")
@@ -1343,7 +1369,7 @@ def save_file(store: Store, table: str, name: str, progress: Progress = silent) 
 
 def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
     """A forecast is made from a history that holds the target, so there steps may use it."""
-    target = next((c for c, r in roles.items() if r == "target"), None)
+    targets = [c for c, r in roles.items() if r == "target" or (r == "event" and task == "survival")]
     for number, step in enumerate(steps, 1):
         required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("values",)}
         required |= {"python": ("function",), "drop_missing": ("columns",)}
@@ -1364,12 +1390,9 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
             raise PipelineError(f"Step {number}: names starting with __ are reserved.")
         reads = core.step_columns(step) if step.get("op") in core.STEPS else set()
         changes = step.get("name") or step.get("column")
-        if (
-            target
-            and task != "forecasting"
-            and step.get("op") in {"derive", "replace", *core.VALUE_STEPS}
-            and (target in (reads or ()) or changes == target)
-        ):
+        if task == "forecasting" or step.get("op") not in {"derive", "replace", *core.VALUE_STEPS}:
+            continue
+        for target in (c for c in targets if c in (reads or ()) or changes == c):
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",

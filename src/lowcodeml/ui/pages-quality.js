@@ -138,7 +138,7 @@ function cleaning(app, name, mine) {
     return box;
   }
   const unfitWords = (columns) => {
-    const kinds = (fix?.needs ?? []).map((k) => KIND_WORDS[k]), target = columns.includes(context.target);
+    const kinds = (fix?.needs ?? []).map((k) => KIND_WORDS[k]), target = columns.some((c) => context.fixed.includes(c));
     const why = [kinds.length && columns.some((c) => !fix.needs.includes(context.kinds[c])) ? ` It is for columns with ${kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} or ${kinds.at(-1)}` : kinds[0]}.` : "", target && fix.needs ? ` The column to predict never gets it.` : ""].join("");
     return `${brief(columns)} cannot get this fix.${why}`;
   };
@@ -407,7 +407,7 @@ function cleaning(app, name, mine) {
           mine.open.has(key) ? mine.open.delete(key) : mine.open.add(key);
           drawList();
         }, "text", { "aria-expanded": String(open), title: row.c ? "Show its values" : "Show its columns" });
-        const tag = row.c && (row.c === context.target ? h("span", { class: "tag gold" }, "target") : unused(row.c) && h("span", { class: "tag" }, "not used"));
+        const tag = row.c && (context.fixed.includes(row.c) ? h("span", { class: "tag gold" }, row.c === context.target ? "target" : "event") : unused(row.c) && h("span", { class: "tag" }, "not used"));
         return [h("span", { class: `column ${row.deep ? "deep" : ""}` }, h("span", { class: "kind", "aria-hidden": "true" }, row.c ? kindOf(info.types[row.c]) : "···"), opener, tag), found(row)].filter(Boolean);
       } },
       { key: "values", label: "Values", render: (row) => (row.c ? valuesOf(row.c) : row.all.every((c) => facts.get(c)?.kind === "number") ? `${num(Math.min(...row.all.map((c) => facts.get(c).min)))} to ${num(Math.max(...row.all.map((c) => facts.get(c).max)))}` : "")},
@@ -538,7 +538,9 @@ function cleaning(app, name, mine) {
     pane.replaceChildren(h("p", { role: "status" }, "Opening the table…"));
     drawState();
     const kinds = await app.act("kinds", { table: name }), target = app.view.task === "forecasting" ? null : Object.keys(info.roles).find((c) => info.roles[c] === "target");
-    context = { app, name, kinds, columns: Object.keys(kinds), target, roles: info.roles, pick, finder, follow: (f) => followers.push(f), fact: (c) => facts.get(c), fills: (columns = []) => fillDialog(app, name, columns), found: foundIn(app, name) };
+    // No fix may change the column to predict, nor the one that says whether it had happened.
+    const fixed = Object.keys(info.roles).filter((c) => c === target || (info.roles[c] === "event" && app.view.task === "survival"));
+    context = { app, name, kinds, columns: Object.keys(kinds), target, fixed, roles: info.roles, pick, finder, follow: (f) => followers.push(f), fact: (c) => facts.get(c), fills: (columns = []) => fillDialog(app, name, columns), found: foundIn(app, name) };
     for (const c of [...ticked]) if (!(c in kinds)) ticked.delete(c); // it is gone since
     begin();
     show(mine.tab);

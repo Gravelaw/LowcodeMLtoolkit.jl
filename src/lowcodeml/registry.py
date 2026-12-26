@@ -82,6 +82,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "inputs": scorer.spec["inputs"],
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
+            "event": _event(scorer.spec),
             "threshold": scorer.spec["threshold"],
             "forecast": {k: scorer.spec["split"][k] for k in ("horizon", "every", "time", "group")}
             if scorer.forecasts
@@ -111,6 +112,13 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     return {"version": version, **manifest}
 
 
+def _event(spec: dict) -> dict | None:
+    """For survival: what may happen, and the time that the chance is about."""
+    if not core.is_survival(spec):
+        return None
+    return {**{k: spec["event"][k] for k in ("column", "value")}, "at": spec["times"][0]}
+
+
 def _same_kind(store: Store, name: str, run: dict) -> None:
     """A name stands for one question. Its users would not notice when it starts to answer another."""
     home = store.path / "models" / name
@@ -123,6 +131,13 @@ def _same_kind(store: Store, name: str, run: dict) -> None:
         raise PipelineError(
             f"'{name}' answers another question: {last['task']} of '{last['target']}'. This run is {run['task']} "
             f"of '{spec['target']}'. Register it under a new name.",
+            "usage",
+        )
+    old, new = last.get("event"), _event(spec)
+    if old != new:
+        said = [f"{e['column']} = {e['value']} by {e['at']:g}" for e in (old, new)]
+        raise PipelineError(
+            f"'{name}' gives the chance of {said[0]}, and this run that of {said[1]}. Register it under a new name.",
             "usage",
         )
 
@@ -185,6 +200,11 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
             facts.append(f"- Relies most on: {top}")
         if linked:
             facts.append(f"- Columns that say much the same, so they share importance: {linked}")
+        if event := manifest["event"]:
+            facts.append(
+                f"- Answers with the risk (1 is usual, 2 is twice as fast), the chance of {event['column']} = "
+                f"{event['value']} by {event['at']:g}, and the time by which that chance is one half"
+            )
         if ahead := manifest["forecast"]:
             facts.append(
                 f"- Forecasts {ahead['horizon']} periods ({ahead['every']}) from the rows it is given"
@@ -437,7 +457,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     named = score_words(metric, run["spec"])
     named = named[0].upper() + named[1:]
     better = _beats(run["summary"], run["baseline"], metric, run["spec"])
-    simple = "repeating the last season" if run["task"] == "forecasting" else "the average"
+    simple = {"forecasting": "repeating the last season", "survival": "the same curve for every row"}
+    simple = simple.get(run["task"], "the average")
     check(f"better than {simple}", better, f"{named} {manifest['validation'][metric]:.4g}")
     current = _pointer(folder.parent)["production"]
     if current and current != version:
@@ -700,13 +721,13 @@ def worst(statuses: Iterable[str]) -> str:
 
 def _answers(scorer: Scorer, frame: pl.DataFrame) -> pl.Series:
     """What the model says about these rows, in the form that drift counts. With three or more classes that is
-    the predicted class."""
+    the predicted class, for survival the logarithm of the risk."""
     predicted, _ = core.predict_pipeline(scorer.fitted, frame)
     if scorer.spec["task"] == "clustering":
         return _names(pl.Series("p", core.group_numbers(predicted)), "clustering")
     if core.is_multiclass(scorer.spec):
         return core.predicted_labels(predicted, scorer.spec)
-    return pl.Series("p", predicted)
+    return pl.Series("p", predicted[:, 0] if core.is_survival(scorer.spec) else predicted)
 
 
 @contextmanager
