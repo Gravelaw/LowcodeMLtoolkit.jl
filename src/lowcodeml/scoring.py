@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Container
@@ -435,13 +436,18 @@ def _plain(name: str) -> str:
     return name.encode(errors="replace").decode()
 
 
-def _as_text(value: object, column: str, truth: dict[str, dict[bool, str]] | None) -> str | None:
+def _as_text(value: object, column: str, truth: dict[str, dict[bool, str]] | None, comma: bool) -> str | None:
     if value is None:
         return None
     if isinstance(value, bool):
         return (truth or {}).get(column, {}).get(value, "true" if value else "false")
-    whole = isinstance(value, float) and value.is_integer() and abs(value) < 2**53
-    return str(int(value)) if whole else str(value)
+    if isinstance(value, float) and value.is_integer() and abs(value) < 2**53:
+        return str(int(value))
+    if comma and isinstance(value, float) and math.isfinite(value):
+        return np.format_float_positional(value).replace(
+            ".", ","
+        )  # a real number, for a column written "1.200,50"
+    return str(value)
 
 
 def row_problems(rows: list[dict], inputs: dict[str, str]) -> tuple[list[dict], list[dict]]:
@@ -482,7 +488,10 @@ def records_to_frame(
     extra = sorted({_plain(k) for row in rows for k in row} - set(inputs))
     notes = [f"Ignored columns the model does not use: {', '.join(extra)}."] if extra else []
 
-    columns = {c: pl.Series(c, [_as_text(row[c], c, truth) for row in rows], dtype=pl.String) for c in inputs}
+    columns = {
+        c: pl.Series(c, [_as_text(row[c], c, truth, k == "amount_comma") for row in rows], dtype=pl.String)
+        for c, k in inputs.items()
+    }
     frame = pl.DataFrame({ROW: pl.Series(range(len(rows)), dtype=pl.Int64), **columns})
     return frame, notes
 

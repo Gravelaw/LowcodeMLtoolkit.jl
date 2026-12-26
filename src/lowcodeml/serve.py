@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import hmac
 import threading
 import time
@@ -18,6 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from .described import with_columns
 from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError
@@ -253,7 +255,10 @@ def create_app(
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
         keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
-        return {"model": live.names, **{k: live.manifest[k] for k in keys}}
+        about = {"model": live.names, **{k: live.manifest[k] for k in keys}}
+        if not live.scorer.forecasts:
+            about["learned_from"] = live.scorer.learned or "not known"  # lowest and highest number by column
+        return about
 
     @app.get("/health")
     def health() -> dict:
@@ -276,6 +281,19 @@ def create_app(
         lines.append(f'lowcodeml_model_info{{name="{name}",sha256="{live.scorer.sha256[:16]}"}} 1')
         return "\n".join(lines) + "\n"
 
+    general, described = app.openapi, threading.Lock()
+    kept: dict[str, dict] = {}
+
+    def openapi() -> dict:
+        """The description of the version that answers now. It changes when a service follows production."""
+        with described, follower.use() as live:
+            if live.scorer.sha256 not in kept:
+                filled = with_columns(copy.deepcopy(general()), live.scorer, live.manifest)
+                kept.clear()
+                kept[live.scorer.sha256] = filled
+            return kept[live.scorer.sha256]
+
+    app.openapi = openapi
     return app
 
 

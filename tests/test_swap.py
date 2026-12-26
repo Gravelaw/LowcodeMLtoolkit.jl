@@ -123,7 +123,9 @@ def walk(shop, run, folder, model, options):
         "income" if "income" in run["spec"]["features"] else "a"
     )  # where the income is the weight of a row
     tried = shop.try_row(run, {number: 1e7, "city": None}, id=5, **about)
-    assert tried["now"]["number"] is not None and any(f"{number}: above" in n for n in tried["notes"])
+    assert tried["now"]["number"] is not None and any(
+        f"{number}: 1 value is far outside" in n for n in tried["notes"]
+    )
     seen["tried"] = sorted(tried["values"]), sorted(tried["was"]["answer"])
     shop.explain_rows(run, **about)
     shop.shap_values(run, **about)

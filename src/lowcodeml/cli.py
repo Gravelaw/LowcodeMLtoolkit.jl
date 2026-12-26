@@ -739,6 +739,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("verify", "Check that a model or bundle is intact and predicts as it should", actions)
     p.add_argument("model")
     p.add_argument("--allow-code", action="store_true")
+    text = "Print the description for programmers (OpenAPI): columns, types, answers and a row to try"
+    p = command("describe", text, actions)
+    p.add_argument("model", help="name@version, name@production, or a bundle file or folder")
+    p.add_argument("--allow-code", action="store_true")
     p = command("check", "Show the promotion gates for a version", actions)
     p.add_argument("model", help="name@version")
     p = command("promote", "Make a version the production version", actions)
@@ -1335,6 +1339,10 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         extra = registry.extra_of(_model_path(args.project, args.model))
         text = DOCKERFILE.replace('*.whl)"', f'*.whl)[{extra}]"') if extra else DOCKERFILE
         return text, 0
+    if action == "describe":
+        from .serve import create_app
+
+        return create_app(_model_path(args.project, args.model), allow_code=args.allow_code).openapi(), 0
     if action == "verify":
         bundle = registry.OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
         return registry.verify(bundle.folder, allow_code=args.allow_code), 0
