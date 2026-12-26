@@ -315,6 +315,12 @@ def outcomes_of(
         )
         return _outcome_lines(keys, pl.Series("a", panel["y"][row, step]))
     lasts = core.is_survival(spec)
+    per = spec.get("counted")
+    names = set(lf.collect_schema())
+    if per and not actual and spec["target"] not in names and {per["count"], per["over"]} <= names:
+        size = pl.col(per["over"]).cast(pl.Float64, strict=False)  # the count itself, as in the training file
+        rate = pl.col(per["count"]).cast(pl.Float64, strict=False) / pl.when(size > 0).then(size)
+        lf = lf.with_columns(rate.alias(spec["target"]))
     key = key or spec.get("id") or "prediction_id"
     actual = actual or (spec["event"]["column"] if lasts else spec["target"])
     schema = lf.collect_schema()

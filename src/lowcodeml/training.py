@@ -333,6 +333,7 @@ def make_split(
         "event": event,
         **({"weight": weight} if weight else {"weight": f"1 / rows of {once}", "once": once} if once else {}),
         **({"outcomes": names} if names else {}),
+        **({"counted": per} if (per := tables.counted_over(entry)) else {}),
         **({"watched": seen} if seen else {}),
         "classes": classes,
         "labels": [labels[c] for c in classes] if classes and labels else None,
@@ -1129,6 +1130,10 @@ def train(
         with contextlib.suppress(PipelineError):  # a table can have only columns that must be chosen by hand
             unticked = [c for c in feature_choice(store, split)[0] if c not in chosen]
     notes += left_out
+    if per := split.get("counted"):
+        notes.append(
+            f"It predicts {per['count']} for one of {per['over']}. For a whole row, multiply the answer with {per['over']}."
+        )
     if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
         notes.append(f"Used the preparation saved for '{split['table']}'.")
     prep = core.check_prep(prep_settings(prep), chosen)
@@ -1197,6 +1202,7 @@ def train(
         **({"handle": handle} if handle is not None else {}),
         **({"weight": split["weight"]} if split.get("weight") else {}),
         **({"once": split["once"]} if split.get("once") else {}),
+        **({"counted": split["counted"]} if split.get("counted") else {}),
         **({"learn_weight": False} if split.get("weight") and not learn_weight else {}),
         **({"smote": smote} if smote else {}),
         **({"directions": directions} if directions else {}),
