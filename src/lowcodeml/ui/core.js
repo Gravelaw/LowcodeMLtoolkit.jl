@@ -21,7 +21,7 @@ function fill(node, props, children) {
 }
 
 /** Columns with values that were accepted as blanks, because they did not fit the type of the table before. A new type brings them back. */
-export const madeBlank = (info) => Object.entries(info.compared?.misfits ?? {}).filter(([c, f]) => (info.types[c] ?? f.type) === f.type).map(([c]) => c);
+export const madeBlank = (info) => Object.entries(info.compared?.misfits ?? {}).map(([c, f]) => [info.renamed[c] ?? c, f]).filter(([c, f]) => (info.types[c] ?? f.type) === f.type).map(([c]) => c);
 /** Whether a column called this, such as customer_id, only tells rows apart, unlike an amount such as different_customer_id. `names_rows` in data.py asks the same. */
 const WORDS_IN_ID = /(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|rapid|hybrid|android|steroid|centroid|thyroid)$|^(aid|bid|did|hid|kid|lid|mid|rid|arid|avid|laid|maid|raid|said|skid|braid|plaid|rigid|vivid|lipid|timid|squid|orchid|pyramid|plasmid|sigmoid|opioid|asteroid|medicaid)$/;
 const inSmall = (column) => ((word) => Boolean(word) && !WORDS_IN_ID.test(word))(column.match(/(?:^|[^A-Za-z])([a-z]+id)$/)?.[1]);
@@ -948,7 +948,7 @@ export function save(content, name) {
 // ---- background jobs
 
 /** Jobs that a page starts by itself. */
-export const QUIET = new Set(["profile", "suggest_cleaning", "overview"]);
+export const QUIET = new Set(["profile", "suggest_cleaning", "related_rows", "overview"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 /** Whether a job tries several settings, so that it can end early with the best so far. */
 const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.model === "auto");

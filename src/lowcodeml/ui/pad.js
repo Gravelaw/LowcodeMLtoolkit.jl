@@ -1,20 +1,22 @@
 // The pad for SQL: a normal text field with the same text in colours behind it, suggestions at the caret and a mark
 // at the place of a mistake. The browser keeps doing what it does best: selecting, undoing, reading aloud.
 import { h, heightOf, highest, lowerEdge } from "./core.js";
-import { suggest, tokens } from "./sql-text.js";
+import * as SQL from "./sql-text.js";
 
 /**
  * on: { change(text), run(), suggest(): what `suggest` in sql-text.js needs, values(table, column): a promise of texts }.
+ * `language`: how to read the text and what to suggest, as { tokens, suggest } in sql-text.js.
  * Returns { node, field, text, set(text, caret), write(text, caret), mark({line, near, column}) }. `set` replaces everything without a
  * trace. `write` can be undone with Ctrl+Z.
  */
-export function pad(on, { label, describedby }) {
+export function pad(on, { label, describedby, rows = 1, language = SQL }) {
+  const { tokens, suggest } = language;
   const colours = h("pre", { "aria-hidden": "true" }), id = `pad-${Math.random().toString(36).slice(2, 8)}`;
   const box = h("ul", { id, class: "suggestions", role: "listbox", "aria-label": "Suggestions", hidden: true });
-  const field = h("textarea", { id: `${id}-text`, class: "mono", spellcheck: "false", autocapitalize: "off", autocomplete: "off", rows: 1, "aria-label": label, "aria-describedby": describedby, "aria-autocomplete": "list", "aria-controls": id });
+  const field = h("textarea", { id: `${id}-text`, class: "mono", spellcheck: "false", autocapitalize: "off", autocomplete: "off", rows, "aria-label": label, "aria-describedby": describedby, "aria-autocomplete": "list", "aria-controls": id });
   const area = h("div", { class: "pad-text" }, colours, field), high = (size) => (size ? area.style.setProperty("--pane-height", `${size}px`) : area.style.removeProperty("--pane-height"));
-  const node = h("div", { class: "pad" }, area, lowerEdge("the query", { name: () => "query", now: () => area.offsetHeight, most: highest, set: high }), box);
-  high(heightOf("query"));
+  const node = h("div", { class: "pad" }, area, language === SQL && lowerEdge("the query", { name: () => "query", now: () => area.offsetHeight, most: highest, set: high }), box);
+  if (language === SQL) high(heightOf("query"));
   let wrong = null, found = null, chosen = 0, asked = 0;
 
   function paint() {
@@ -27,7 +29,8 @@ export function pad(on, { label, describedby }) {
     }), field.value.length === done && (done === 0 || field.value.endsWith("\n")) ? "\u200b" : "");
   }
   /** Where a mistake is, as [from, to], or null when the text there is another one by now. */
-  function place({ line, column, near }) {
+  function place({ line, column, near, from: start, to }) {
+    if (start !== undefined) return field.value.slice(start, to) === near ? [start, to] : null;
     const lines = field.value.split("\n");
     if (line > lines.length) return null;
     const from = lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0) + [...lines[line - 1]].slice(0, column - 1).join("").length;
@@ -130,7 +133,7 @@ export function pad(on, { label, describedby }) {
     if (!found) return;
     const to = { ArrowDown: chosen + 1, ArrowUp: chosen - 1, PageDown: chosen + 8, PageUp: chosen - 8 }[e.key], last = found.options.length - 1;
     if (to !== undefined) choose(to > last ? (e.key === "ArrowDown" ? 0 : last) : to < 0 ? (e.key === "ArrowUp" ? last : 0) : to);
-    else if (e.key === "Enter" || e.key === "Tab") take(found.options[chosen]);
+    else if (e.key === "Enter" || (e.key === "Tab" && !language.TAB_LEAVES)) take(found.options[chosen]);
     else if (e.key === "Escape") close();
     else return;
     e.preventDefault();

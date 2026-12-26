@@ -162,6 +162,19 @@ def test_a_finding_set_aside_comes_back_only_when_it_changed(tmp_path):
         p.set_aside("t", link["id"], aside=False)
 
 
+def test_a_finding_set_aside_stays_away_after_a_new_name(tmp_path):
+    p = project(tmp_path, customers())
+    link = next(f for f in p.overview("t")["findings"] if f["kind"] == "link")
+    p.set_aside("t", link["id"])
+    p.rename("t", {c: f"The {c}" for c in link["columns"]})
+    found = p.overview("t")
+    columns = {f"The {c}" for c in link["columns"]}
+    assert found["aside"] == 1 and columns not in [set(f["columns"]) for f in found["findings"]]
+    p.steps("t", [])
+    assert link["id"] not in [f["id"] for f in p.overview("t")["findings"]]
+    p.set_aside("t", link["id"], aside=False)
+
+
 def test_what_is_refused(tmp_path):
     p = project(tmp_path, customers())
     with pytest.raises(PipelineError, match="No column named"):

@@ -11,6 +11,7 @@ import pytest
 from test_swap import params_of
 from test_trust import BOOSTED, project
 
+import lowcodeml as lc
 from lowcodeml import data as tables
 from lowcodeml import networks, registry, training, watch
 from lowcodeml import portable as core
@@ -417,3 +418,25 @@ def test_rows_from_the_population_give_no_alarm(survey, tmp_path):
 
 def version_inputs(folder):
     return json.loads((folder / "manifest.json").read_text())["inputs"]
+
+
+@pytest.mark.parametrize("model", ["logistic", "neural_network"])
+def test_weights_with_a_new_name_are_found_in_the_file(tmp_path, model):
+    """A new survey can come with the name that the column always had, or with that of today."""
+    frame = drawn()
+    frame.write_csv(tmp_path / "calls.csv")
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(tmp_path / "calls.csv")
+    p.roles("calls", y="target", w="weight")
+    p.rename("calls", {"w": "People", "x0": "First"})
+    p.split("calls", folds=2)
+    run = p.train(model)
+    assert run["spec"]["weight"] == "People"
+    p.register(run, "m")
+    sample = drawn(60_000, 7)
+    sample.write_csv(tmp_path / "old.csv")
+    sample.rename({"w": "People"}).write_csv(tmp_path / "new.csv")
+    sample.drop("w").write_csv(tmp_path / "bare.csv")
+    found = {n: p.drift("m@1", tmp_path / f"{n}.csv") for n in ("old", "new", "bare")}
+    assert found["old"]["prediction"] == found["new"]["prediction"] != found["bare"]["prediction"]
+    assert found["old"]["status"] == "ok" != found["bare"]["status"]
