@@ -41,6 +41,7 @@ def page():
             pytest.skip(f"no browser: {str(error).splitlines()[0]}")
         page = browser.new_page(viewport={"width": 1360, "height": 860})
         page.set_default_timeout(20_000)
+        expect.set_options(timeout=20_000)  # many steps wait for a job, which a busy machine starts late
         yield page
         browser.close()
 
