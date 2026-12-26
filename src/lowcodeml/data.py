@@ -1058,7 +1058,8 @@ def step_kind(step: dict) -> str:
         "derive": lambda: f"new column {step['name']}" + (f" from {columns}" if columns else ""),
         "filter": lambda: f"keep rows by a rule on {columns}",
         "replace": lambda: f"replace values in {columns}",
-        "fill": lambda: f"fill blanks in {columns}",
+        "fill": lambda: f"fill blanks in {', '.join(sorted(step['columns']))}"
+        + (f" ({step['how']})" if step.get("how") else ""),
         "blank": lambda: f"make values blank in {columns}",
         "tidy": lambda: f"tidy the text in {columns}",
         "drop_missing": lambda: f"remove rows with a blank in {columns}",
@@ -1168,8 +1169,8 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
             absent.insert(0, "column")
         if absent:
             raise PipelineError(f"Step {number} needs: {', '.join(absent)}.")
-        if step.get("op") == "fill" and step.get("value") in (None, ""):
-            raise PipelineError(f"Step {number} needs the value to fill in.")
+        if step.get("op") == "fill":
+            _check_fill(number, step, task)
         if step.get("op") == "blank" and not (step.get("values") or {"below", "above"} & set(step)):
             raise PipelineError(f"Step {number} needs values, below or above: what to turn into blanks.")
         listed = step.get("columns", [])
@@ -1189,6 +1190,30 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str) -> None:
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",
             )
+
+
+def _check_fill(number: int, step: dict, task: str) -> None:
+    how, within = step.get("how"), step.get("within", [])
+    if how is None:
+        if step.get("value") in (None, ""):
+            raise PipelineError(f"Step {number} needs the value to fill in.")
+        return
+    if how not in core.FILL_WAYS:
+        raise PipelineError(f"Step {number}: how must be one of: {', '.join(sorted(core.FILL_WAYS))}.")
+    if not isinstance(within, list) or not all(isinstance(c, str) for c in within):
+        raise PipelineError(f"Step {number}: within must be a list of column names.")
+    if both := sorted({*within, step.get("order")} & set(step["columns"])):
+        raise PipelineError(f"Step {number}: {', '.join(both)} cannot be filled by itself.")
+    if task != "analysis" and how not in core.NEIGHBOURS:
+        raise PipelineError(
+            f"Step {number} fills blanks with a value worked out from all rows, also the test rows, which makes a "
+            "model look better than it is. Undo it and choose this in the preparation, which learns from training rows "
+            'only. In Python: p.prep(table, {"numeric_missing": "auto"}).'
+        )
+    if task == "forecasting" and how != "forward":
+        raise PipelineError(
+            f"Step {number} fills blanks from later rows. A forecast cannot know them. Use how='forward'."
+        )
 
 
 def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -> dict:

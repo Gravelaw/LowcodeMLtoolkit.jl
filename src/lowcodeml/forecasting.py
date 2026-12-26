@@ -136,9 +136,10 @@ def history_plan(steps: list[dict], needed: set[str], types: dict[str, str]) -> 
             needed |= reads
         elif step["op"] == "derive" and (everything or step["name"] in needed):
             needed = (needed - {step["name"]}) | reads
-        elif (not everything and not reads & needed) or step["op"] == "derive":
+        elif (not everything and not core.changes(step) & needed) or step["op"] == "derive":
             continue
         kept.append(step if everything else core.only_for(step, needed))
+        needed |= core.step_columns(kept[-1]) or set()  # filling from other rows also reads who and when
     return {c: types[c] for c in types if c in needed}, kept[::-1]
 
 

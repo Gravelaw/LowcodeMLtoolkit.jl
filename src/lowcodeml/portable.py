@@ -501,7 +501,12 @@ def filter_rows(lf: pl.LazyFrame, formula: str) -> pl.LazyFrame:
 
 
 STEPS = {"derive", "filter", "replace", "fill", "blank", "tidy", "drop_missing", "dedupe", "python"}
-VALUE_STEPS = {"fill", "blank", "tidy"}  # change values in `columns`, each on its own, and keep their type
+VALUE_STEPS = {"fill", "blank", "tidy"}  # change values in `columns`
+# Ways for `fill` to take values from other rows, in place of a fixed `value`. The first three need neighbours in some
+# order; the others are worked out from all rows, so where models learn they belong to the preparation.
+NEIGHBOURS = {"forward", "backward", "between"}
+FILL_WAYS = {*NEIGHBOURS, "mean", "median", "common"}
+_PLACE = "__place"
 ROW_REMOVING = {
     "filter",
     "drop_missing",
@@ -516,7 +521,16 @@ def step_columns(step: dict) -> set[str] | None:
         return formula_columns(step["formula"])
     if op == "replace":
         return set(step.get("columns") or [step["column"]])
+    if op == "fill" and step.get("how"):
+        return {*step["columns"], *step.get("within", []), *([step["order"]] if step.get("order") else [])}
     return set(step.get("columns", [])) if op != "python" else None
+
+
+def changes(step: dict) -> set[str]:
+    """Columns that already exist and get other values from a step."""
+    if step["op"] not in VALUE_STEPS and step["op"] != "replace":
+        return set()
+    return set(step.get("columns") or [step["column"]])
 
 
 def only_for(step: dict, needed: set[str]) -> dict:
@@ -572,6 +586,39 @@ def _new_values(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
     return pl.when(pl.any_horizontal(tests)).then(None).otherwise(column).alias(name)
 
 
+def _fill_from_rows(df: pl.DataFrame, step: dict) -> pl.DataFrame:
+    """Fill blanks from other rows: the last or next known value, a straight line between the two, or the average, middle
+    or most common value. `within` keeps rows apart, such as those of different patients. `order` is the column that
+    says which row comes first; without it that is the order of the table. A row whose `within` or `order` is blank has
+    no place among the others, so it stays as it is."""
+    how, within, order = step["how"], step.get("within") or [], step.get("order")
+    if absent := [c for c in [*step["columns"], *within, *([order] if order else [])] if c not in df.columns]:
+        raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
+    if order and not (_is_numeric(df.schema[order]) or df.schema[order].is_temporal()):
+        raise PipelineError(f"'{order}' holds text. The order needs a column with dates or numbers.")
+    for name in step["columns"]:
+        if how in ("mean", "median", "between") and not _is_numeric(df.schema[name]):
+            raise PipelineError(f"'{name}' does not hold numbers. Use forward, backward or common for it.")
+    placed = pl.all_horizontal(pl.col(c).is_not_null() for c in [*within, order or _PLACE])
+    keep_apart = [*(pl.col(c) for c in within), placed.alias("__placed")]
+    by = pl.col(order) if order else pl.col(_PLACE)
+
+    def filled(name: str) -> pl.Expr:
+        column = pl.col(name)
+        if how in ("mean", "median"):
+            new = getattr(column, how)().over(keep_apart)
+        elif how == "common":  # the first of several that are as common, so the answer never varies
+            new = column.drop_nulls().mode().min().over(keep_apart)
+        elif how == "between":
+            new = column.cast(pl.Float64).interpolate_by(by.fill_null(strategy="zero") if order else by)
+            new = new.over(keep_apart)
+        else:
+            new = getattr(column, f"{how}_fill")().over(keep_apart, order_by=[by, pl.col(_PLACE)])
+        return pl.when(column.is_null() & placed).then(new).otherwise(column).alias(name)
+
+    return df.with_row_index(_PLACE).with_columns(filled(c) for c in step["columns"]).drop(_PLACE)
+
+
 def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, code: Path | None = None):
     """Run table steps in order. Returns the table and a before/after row count for each step."""
     log = []
@@ -594,6 +641,12 @@ def apply_steps(df: pl.DataFrame, steps: list[dict], *, scoring: bool = False, c
                 old, new = list(step["values"]), list(step["values"].values())
                 changed = step.get("columns") or [step["column"]]
                 df = df.with_columns(pl.col(c).cast(pl.String).replace(old, new) for c in changed)
+            elif op == "fill" and step.get("how"):
+                if step["how"] not in FILL_WAYS:
+                    raise PipelineError(f"how must be one of: {', '.join(sorted(FILL_WAYS))}.")
+                # An average of the rows to score is not the one the model knows. Its preparation fills these blanks.
+                if not (scoring and step["how"] not in NEIGHBOURS):
+                    df = _fill_from_rows(df, step)
             elif op in VALUE_STEPS:
                 absent = [c for c in step["columns"] if c not in df.columns]
                 if absent:

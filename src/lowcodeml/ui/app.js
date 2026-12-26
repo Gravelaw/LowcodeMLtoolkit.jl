@@ -343,7 +343,7 @@ async function resume(id) {
 /** Find a page, table, column or run by typing part of its name. */
 /** Words people look for, and where the answer is. The last one names the purpose a project needs for it. */
 const FEATURES = [
-  ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
+  ["Clean a table (blanks, wrong values, spellings)", "data", { view: "clean" }], ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
   ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }],
   ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Drift", "deploy", {}],
 ];

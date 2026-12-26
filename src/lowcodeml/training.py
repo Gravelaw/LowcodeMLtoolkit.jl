@@ -420,8 +420,9 @@ def scoring_plan(
         elif step["op"] == "derive" and step["name"] in needed:
             needed = (needed - {step["name"]}) | reads
             kept.append(step)
-        elif step["op"] != "derive" and reads & needed:
+        elif core.changes(step) & needed:
             kept.append(core.only_for(step, needed))
+            needed |= core.step_columns(kept[-1])  # filling from other rows also reads who and when
     inputs = {c: types[c] for c in types if c in needed}
     return inputs, kept[::-1]
 

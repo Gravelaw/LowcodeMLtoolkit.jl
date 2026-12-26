@@ -759,7 +759,9 @@ def _projects_and_data(app: Server) -> None:
                 '{"op":"replace","column":"port","values":{"S":"Southampton"}} (or "columns":[...]), {"op":"dedupe","columns":["id"]}, '
                 '{"op":"fill","columns":["age"],"value":0}, {"op":"blank","columns":["age"],"values":[999],"below":0}, '
                 '{"op":"tidy","columns":["city"],"case":"title"}, {"op":"drop_missing","columns":["price"]}. '
-                "fill takes a fixed value; averages belong to the preparation"
+                "fill takes a fixed value, or \"how\" in place of it: forward, backward or between (a straight line), with "
+                '"within":["patient"] and "order":"day". Only in a project without models also mean, median and common; '
+                "elsewhere averages belong to the preparation"
             ),
         ],
     ) -> dict:
