@@ -287,12 +287,36 @@ class InTime:
     def join(self, first: str, joined: str) -> str:
         """Neither a row without a match nor one without a date is lost here."""
         same = " AND ".join(f"{a} = %s.key{i}" for i, a in enumerate(self.link.keys(0, f"{first}."), 1))
-        now, after = self._now(first), self._after(joined)
-        out = f"ASOF LEFT JOIN {joined} ON {same.replace('%s', joined)} AND {now} >= {joined}.known"
+        now, wanted = self._now(first), [(joined, ">=")]
+        if self.apart():
+            wanted.append((self._other_moment(joined), ">"))
         if self.how == "nearest":
-            same = same.replace("%s", after)
-            out += f"\nASOF LEFT JOIN {joined} AS {after} ON {same} AND {now} <= {after}.known"
-        return out
+            wanted += [(self._after(name), than.replace(">", "<")) for name, than in wanted]
+        return "\n".join(
+            f"ASOF LEFT JOIN {joined}{'' if name == joined else f' AS {name}'} ON {same.replace('%s', name)} "
+            f"AND {now} {than} {name}.known"
+            for name, than in wanted
+        )
+
+    def apart(self) -> set[str]:
+        """Columns that hold the answer of the first table. A value of the same moment would tell a model what it has to
+        find out, so theirs come from a row of another moment."""
+        link = self.link
+        if self.how not in ONE or self.only_before():
+            return set()
+        # Blanks of the answer itself may be filled from the same moment: that is the answer, and no hint at it.
+        fills = {link.fills[c] for c in self.recipe["fill"] or [] if c not in link.targets}
+        return link.answers & (fills | {c for _, c, _ in link.added})
+
+    def only_before(self) -> bool:
+        """Whether every row found is of an earlier moment. Without a time of day, a day is one moment."""
+        if self.how != "latest":
+            return False
+        return not self.recipe["same_day"] if self.by_day else self.delay > 0
+
+    @staticmethod
+    def _other_moment(joined: str) -> str:
+        return f'{joined[:-1]}_apart"'
 
     def _one(self, name: str, first: str, joined: str) -> str:
         """A value of the row that was found. Of two that are equally near, the earlier one."""
@@ -326,6 +350,8 @@ class InTime:
 
     def value(self, column: str | None, first: str, joined: str) -> str:
         """What a row gets in one new column. No column: how old the found row is."""
+        if column in self.apart():
+            joined = self._other_moment(joined)
         own = self._one("dated", first, joined)
         if column is None:
             now = self._now(first)
@@ -730,6 +756,13 @@ class InTime:
             out.append(
                 f"A row of {other} counts from {dated}. If that is when a sample was taken and the result came later, say "
                 "how much later. Otherwise rows get a value that nobody knew yet."
+            )
+        if apart := [c for c in self.link.taken() if c in self.apart()]:
+            out.append(
+                f"{few(apart)} {'holds' if len(apart) == 1 else 'hold'} what a model on {self.link.base} has to find out, so "
+                f"a value of the same {'day' if self.by_day else 'moment'} is not used. "
+                f"{'It comes' if len(apart) == 1 else 'They come'} from "
+                f"{'an earlier row' if self.how == 'latest' else 'a row of another moment'} instead."
             )
         if self.how == "period":
             out.append(
