@@ -2,13 +2,16 @@
 
 import importlib.util
 import json
+import subprocess
+import sys
 
 import numpy as np
 import polars as pl
 import pytest
 from test_swap import params_of
-from test_trust import project
+from test_trust import BOOSTED, project
 
+from lowcodeml import data as tables
 from lowcodeml import networks, registry, training, watch
 from lowcodeml import portable as core
 from lowcodeml.portable import PipelineError
@@ -44,16 +47,13 @@ def chances(p, run, frame=NEW):
     return core.predict_pipeline(fitted, frame)[0]
 
 
-# How far the average chance may be from the share in the population. Trees and networks hold on to rows more loosely,
-# because a weight of 20 is one row for them and not 20 different ones.
-FAR = {"logistic": 0.005, "svm": 0.007, "lightgbm": 0.02, "neural_network": 0.012, "random_forest": 0.04}
-
-
-@pytest.mark.parametrize("model", FAR)
+@pytest.mark.parametrize("model", ["logistic", "svm", "neural_network", "random_forest", *BOOSTED])
 def test_chances_are_those_of_the_population(survey, model):
     run = survey.train(model, params={"kernel": "linear"} if model == "svm" else {})
     real = (NEW["y"] == "yes").mean()
-    assert chances(survey, run).mean() == pytest.approx(real, abs=FAR[model])
+    assert chances(survey, run).mean() == pytest.approx(real, abs=0.005)
+    noted = any("follows such weights only in part" in n for n in run["notes"])
+    assert noted == (model not in ("logistic", "svm"))
     assert "w" not in run["spec"]["features"] and run["spec"]["weight"] == "w"
     without = survey.train(model, params=run["spec"]["params"], learn_weight=False)
     assert chances(survey, without).mean() > 3 * real
@@ -65,6 +65,39 @@ def test_chances_are_those_of_the_population(survey, model):
 def test_weights_per_outcome_come_on_top_and_are_taken_back(survey, model):
     run = survey.train(model, params={"class_weight": "balanced"})
     assert chances(survey, run).mean() == pytest.approx((NEW["y"] == "yes").mean(), abs=0.015)
+
+
+@pytest.mark.parametrize("model", ["logistic", "random_forest"])
+@pytest.mark.parametrize("learned", [True, False])
+def test_the_limit_fits_what_the_model_learned(survey, model, learned):
+    """The scores use the weights in any case, but a model that ignores them says 28% where 3% is right."""
+    run = survey.train(model, params={"class_weight": "balanced"}, learn_weight=learned)
+    said = chances(survey, run)
+    assert 0.1 < (said >= run["spec"]["threshold"]).mean() < 0.65
+    assert run["spec"]["threshold"] == pytest.approx(
+        0.035 if learned else 0.42, abs=0.1 if not learned else 0.015
+    )
+
+
+def test_three_outcomes_follow_the_weights_too(tmp_path):
+    def three(frame):
+        rng = np.random.default_rng(3)
+        calm = pl.Series(rng.random(frame.height) < 0.5)
+        return frame.with_columns(
+            y=pl.when((pl.col("y") == "no") & calm).then(pl.lit("maybe")).otherwise("y")
+        )
+
+    p = project(tmp_path, three(drawn()), uses={"w": "weight"})
+    said = chances(p, p.train("random_forest"))
+    assert said.mean(axis=0)[-1] == pytest.approx((NEW["y"] == "yes").mean(), abs=0.007)
+
+
+def test_weights_that_have_nothing_to_do_with_the_outcome_need_no_correction(tmp_path):
+    turns = 1.0 + 2.0 * (pl.int_range(pl.len()).over("chance") % 2)  # 1, 3, 1, 3 within each outcome
+    rows = survey_rows(3000).drop("number").with_columns(w=turns)
+    p = project(tmp_path, rows, target="chance", uses={"w": "weight"}, folds=2)
+    run = p.train("random_forest", params={"n_estimators": 20})
+    assert not any("corrected" in n for n in run["notes"])
 
 
 # ---- a weight of three is three rows
@@ -251,6 +284,95 @@ def test_uneven_weights_are_said(tmp_path):
     assert "too narrow" in said and "w" in said
     with pytest.raises(PipelineError, match="how many cases"):
         p.train("logistic", features=["x0", "w"])
+
+
+def visits(patients=40, seed=5):
+    rng = np.random.default_rng(seed)
+    many = rng.integers(1, 6, patients)
+    who = np.repeat([f"p{i:02d}" for i in range(patients)], many)
+    x = rng.normal(size=(len(who), 2))
+    y = 3 + 2 * x[:, 0] - x[:, 1] + rng.normal(size=patients)[np.unique(who, return_inverse=True)[1]]
+    return pl.DataFrame({"patient": who, "a": x[:, 0], "b": x[:, 1], "y": y})
+
+
+def once(folder, frame, on=True, how="group", **options):
+    folder.mkdir()
+    p = project(folder, frame, "regression", how=how, uses={"patient": "group"}, test_size=0)
+    p.roles("t", each_id_once=on)
+    p.split("t", how, folds=3, **{"test_size": 0, **options})
+    return p
+
+
+def test_each_id_counts_once(tmp_path):
+    frame = visits()
+    first = frame.filter(pl.col("patient") == "p03")
+    longer = pl.concat([frame, *[first] * 9])
+    new = visits(seed=6).drop("y", "patient")
+    new.write_csv(tmp_path / "new.csv")
+    said = {}
+    for name, data in (("short", frame), ("long", longer)):
+        for on in (True, False):
+            p = once(tmp_path / f"{name}{on}", data, on)
+            run = p.train("ridge", params={"alpha": 0})
+            p.predict(run, tmp_path / "new.csv", tmp_path / "said.csv")
+            said[name, on] = pl.read_csv(tmp_path / "said.csv")[:, -1].to_numpy()
+            assert (run["weights"]["once"] == "patient") if on else "weights" not in run
+    assert said["long", True] == pytest.approx(said["short", True], abs=1e-9)
+    assert np.abs(said["long", False] - said["short", False]).max() > 0.01
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_one_id_with_most_of_the_rows_leaves_no_fold_empty(tmp_path, on):
+    frame = visits(60)
+    frame = pl.concat([frame, *[frame.filter(pl.col("patient") == "p03")] * 200])
+    p = once(tmp_path / "p", frame, on, test_size=0.2)
+    folder = p.store.path / "splits" / training.get_split(p.store)["id"]
+    parts = pl.read_parquet(folder / "dev.parquet").group_by(core.FOLD)
+    ids = parts.agg(pl.col("patient").n_unique())["patient"]
+    assert len(ids) == 3 and ids.min() >= 1
+    if on:  # the shares are those of the patients
+        assert ids.to_list() == [16, 16, 16]
+        assert pl.read_parquet(folder / "test.parquet")["patient"].n_unique() == 12
+    assert p.train("ridge")["folds"]
+
+
+def test_each_id_counts_once_from_the_choice_to_the_model_in_use(tmp_path):
+    frame = visits(120).with_columns(
+        patient=pl.when(pl.col("a") > 2.0).then(None).otherwise(pl.col("patient"))
+    )
+    frame = pl.concat([frame, *[frame.filter(pl.col("patient") == "p03")] * 200])
+    p = once(tmp_path / "all", frame, test_size=0.2, how="random")
+    assert tables.rows_per_id(p.store, "t")["uneven"]
+    split = training.get_split(p.store)
+    dev = pl.read_parquet(p.store.path / "splits" / split["id"] / "dev.parquet")
+    each = dev.drop_nulls("patient").group_by("patient").agg(pl.col(split["weight"]).sum())
+    assert each[split["weight"]].to_numpy() == pytest.approx(1.0)
+    assert (
+        dev.filter(pl.col("patient").is_null())[split["weight"]].to_list()
+        == [1.0] * dev["patient"].null_count()
+    )
+
+    run = p.train("ridge")
+    assert run["spec"]["once"] == "patient" and set(run["spec"]["features"]) == {"a", "b"}
+    assert "with each patient counted once" in " ".join(run["notes"])
+    p.final_evaluation(run, "Ada")
+    p.register(run, "visits")
+    version = registry.resolve(p.store, "visits@1")
+    assert "Each patient counts once" in (version / "CARD.md").read_text(encoding="utf-8")
+    assert "patient" not in version_inputs(version)
+    frame.write_csv(tmp_path / "again.csv")
+    assert p.drift("visits@1", tmp_path / "again.csv")["status"] == "ok"
+    p.export(run, tmp_path / "exported", score_table="t")
+    done = subprocess.run(
+        [sys.executable, "run.py"], cwd=tmp_path / "exported", capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    p.roles("t", b="weight")  # one way to weigh rows at a time, and both need a new split
+    assert tables.counts_once(p.store, "t") is None and training.get_split(p.store)["stale"]
+    p.roles("t", patient=None)
+    with pytest.raises(PipelineError, match="use Group first"):
+        p.roles("t", each_id_once=True)
 
 
 def test_own_scores_with_and_without_weights(tmp_path):
