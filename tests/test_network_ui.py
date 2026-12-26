@@ -289,3 +289,36 @@ def test_the_settings_of_blocks_are_searched_from_the_model_page(builder, page, 
     expect(page.get_by_role("heading", name="What the search found in 2 trials")).to_be_visible()
     run = builder.runs()[0]
     assert run["tuning"]["space"]["custom_network"]["dense_1.units"] == {"from": 4, "to": 8}
+
+
+def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # noqa: F811
+    builder.save_network("small", builder.network("simple"))
+    params = {"network": "small", "max_epochs": 6, "optimizer": "sgd", "learning_rate": 5.0}
+    advice = builder.train("custom_network", params=params)["training_advice"]
+    assert advice["change"] == {"learning_rate": 0.05}
+    page.reload()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="0001", exact=True).click()
+    net = page.locator("[data-run]")
+    expect(net.get_by_text("the steps are too large")).to_be_visible()
+    page.get_by_text("Step size and gradient", exact=True).click()
+    expect(page.get_by_role("figure", name="Length of the gradient")).to_be_visible()
+    expect(net.get_by_text("were shortened")).to_be_visible()
+
+    page.get_by_role("button", name="Try size of a step 0.05 instead of 5").click()
+    form = page.locator(".panel")
+    step = form.get_by_label(re.compile("^Size of a step"))
+    expect(step).to_have_value("0.05")
+    page.get_by_role("button", name="Put the old value back").click()
+    expect(step).to_have_value("5")
+
+    # The usual size follows the way of learning, a chosen one stays.
+    way = form.get_by_label(re.compile("^Way of learning"))
+    form.get_by_text("Settings of the training", exact=True).click()
+    way.select_option("adamw")
+    expect(step).to_have_value("5")
+    expect(form.get_by_label(re.compile("^Share of the last step"))).to_be_hidden()
+    step.fill("0.001")
+    way.select_option("sgd")
+    expect(step).to_have_value("0.05")
+    expect(form.get_by_label(re.compile("^Share of the last step"))).to_have_value("0.9")

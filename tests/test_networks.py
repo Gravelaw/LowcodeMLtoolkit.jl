@@ -622,3 +622,101 @@ async def test_an_assistant_draws_checks_and_trains(torch, drawn):
             "train_model", **at, model="custom_network", params={"network": "mine", "max_epochs": 3}
         )
         assert run["settings"]["params"]["network"] == "mine@1"
+
+
+def test_the_usual_step_size_follows_the_optimizer():
+    def settings(**given):
+        return core.check_model("custom_network", "regression", {"network": "n@1", **given})
+
+    assert settings()["learning_rate"] == 0.001 and settings(optimizer="sgd")["learning_rate"] == 0.05
+    # A run from before that saved its value, and repeats with it. New settings begin as it was then.
+    old = settings(optimizer="sgd", learning_rate=0.001)
+    assert (old["learning_rate"], old["momentum"], old["gradient_limit"]) == (0.001, 0.9, 1.0)
+    with pytest.raises(core.PipelineError, match="objective"):
+        core.check_model("custom_network", "classification", {"network": "n@1", "objective": "huber"})
+    for wrong in ({"momentum": 1}, {"gradient_limit": -1}, {"extreme_from": 0}, {"optimizer": "adam"}):
+        with pytest.raises(core.PipelineError):
+            settings(**wrong)
+
+    graph, inputs = networks.template("simple"), [{"name": "a", "of": ["a"], "label": False, "at": 0}]
+    assert networks.ranges(graph, inputs, 1)["learning_rate"] == (0.0001, 0.01, "log")
+    assert networks.ranges(graph, inputs, 1, "sgd")["learning_rate"] == (0.005, 0.5, "log")
+
+
+def test_a_search_over_optimizers_gives_each_its_usual_step_size(torch, drawn):
+    run = drawn.tune(
+        "custom_network", trials=4, space={"optimizer": ["adamw", "sgd"]}, params={"network": "first", "max_epochs": 2}
+    )  # fmt: skip
+    assert {t["params"]["optimizer"] for t in run["trials"]} == {"adamw", "sgd"}
+    assert run["spec"]["params"]["learning_rate"] == core.STEP_SIZES[run["spec"]["params"]["optimizer"]]
+
+
+def test_an_extreme_value_moves_the_predictions_less(torch):
+    def predictions(goal, wild):
+        df, spec = prepared("numbers")
+        if wild:
+            amount = pl.when(pl.col(core.ROW) == 1).then(pl.lit(1e5)).otherwise(pl.col("amount"))
+            df = df.with_columns(amount.alias("amount"))
+        params = {"network": "n@1", "max_epochs": 30, "batch_size": 64, "objective": goal, "refit": "no"}
+        spec |= {
+            "labels": None, "features": ["a", "b", "team", "colour"], "prep": {}, "model": "custom_network",
+            "params": core.check_model("custom_network", "regression", params),
+            "networks": {"n@1": networks.template("simple")},
+            "threshold": 0.5, "log_target": False, "seed": 1, "threads": 1,
+        }  # fmt: skip
+        fitted = core.fit_pipeline(df, spec, np.arange(ROWS) % 5 != 0)
+        said = core.predict_pipeline(fitted, df.filter(pl.col(core.FOLD) == 0))[0]
+        return np.sqrt(np.mean((said - teams()["amount"].to_numpy()[::5]) ** 2))
+
+    assert predictions("huber", False) < 12  # about as good as usual without one
+    assert predictions("huber", True) < 12 < 5 * 12 < predictions("squared", True)
+
+
+def tried(rows, noise, columns, **params):
+    """The advice after a training on a made-up table with `columns` that mean nothing."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(rows, 4 + columns))
+    y = np.sin(2 * x[:, 0]) + 0.7 * x[:, 1] * x[:, 2] + x[:, 3] / 2 + noise * rng.normal(size=rows)
+    df = pl.DataFrame({f"x{i}": x[:, i] for i in range(x.shape[1])} | {"y": y}).with_columns(
+        pl.int_range(rows).alias(core.ROW), (pl.int_range(rows) % 5).alias(core.FOLD)
+    )
+    spec = {
+        "target": "y", "classes": [], "task": "regression", "labels": None, "prep": {}, "model": "custom_network",
+        "features": [c for c in df.columns if c.startswith("x")], "networks": {"n@1": networks.template("simple")},
+        "params": core.check_model("custom_network", "regression", {"network": "n@1", **params}),
+        "threshold": 0.5, "log_target": False, "seed": 1, "threads": 1,
+    }  # fmt: skip
+    model = core.fit_pipeline(df, spec, np.arange(rows) % 5 != 0)["model"]
+    return networks.training_advice(spec, model), model
+
+
+@pytest.mark.parametrize(
+    ("rows", "noise", "columns", "params", "case", "change"),
+    [
+        (2000, 0.3, 2, {}, None, {}),
+        (2000, 0.3, 2, {"optimizer": "sgd"}, None, {}),
+        (2000, 0.3, 2, {"schedule": "falling", "max_epochs": 30}, None, {}),
+        (2000, 0.3, 2, {"learning_rate": 0.3}, "steps", {"learning_rate": 0.001}),
+        (2000, 0.3, 2, {"max_epochs": 6}, "rounds", {"max_epochs": 12}),
+        (1000, 0.5, 20, {}, "heart", {"weight_decay": 1.0}),
+    ],
+)
+def test_the_training_gives_one_piece_of_advice(torch, rows, noise, columns, params, case, change):
+    advice, model = tried(rows, noise, columns, **params)
+    assert (advice["case"], advice["change"]) == (case, change)
+    assert advice["now"].keys() == change.keys()
+    curve = model["learning"]
+    assert len(curve["step_size"]) == len(curve["gradient"]) == len(curve["training"])
+    assert curve["batch_size"] == max(32, int(rows * 0.8) // 50) and 0 <= curve["limited"] <= 1
+
+
+def test_runs_without_the_newer_curves_get_no_advice():
+    spec = {"params": core.check_model("custom_network", "regression", {"network": "n@1"})}
+    old = {"learning": {"training": [1.0], "validation": [1.0], "best": 1}}
+    assert networks.training_advice(spec, old) is None
+
+
+def test_the_limit_on_the_gradient_can_be_taken_off(torch):
+    _, free = tried(400, 0.3, 0, max_epochs=3, gradient_limit=0)
+    _, tight = tried(400, 0.3, 0, max_epochs=3, gradient_limit=0.01)
+    assert free["learning"]["limited"] == 0 and tight["learning"]["limited"] == 1

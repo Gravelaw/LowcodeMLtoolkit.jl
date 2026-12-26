@@ -157,6 +157,7 @@ _RUN_PARTS = [
     "result",
     "test_exposed",
     "device",
+    "training_advice",
     "seconds",
     "notes",
     "left_out",
@@ -1220,7 +1221,7 @@ def _model(entry: dict, task: str) -> dict:
     also = entry.get("also", {}).get(task, {})
     choices = {k: v for k, v in entry.get("choices", {}).items() if k in entry["params"] or k in also}
     out = {"label": entry["label"], "params": {**entry["params"], **also}}
-    return out | ({"choices": choices} if choices else {})
+    return out | ({"choices": choices} if choices else {}) | {k: entry[k] for k in ("usual",) if k in entry}
 
 
 def _models(app: Server) -> None:

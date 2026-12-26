@@ -435,7 +435,13 @@ Everything works without a mouse too: the list "Keys" at the right names the key
 
 **Prepare the table.** Networks mind extreme values, very different scales and rare labels, and trees do not. The page looks at your table and says what to change, with a button that does it. The steps are learned from the training rows, as always.
 
-**Train it.** The left-out rows of each fold decide when to stop, and the rounds with the best score on them count. The run shows the curves of both, the drawing, and the size of each layer. When the training curve falls and the other one rises, the network learns rows by heart: use fewer units, more Dropout or a larger penalty. Another computer or a graphics card can give slightly different numbers. "Search for good ones" also tries the settings of the blocks, and a grid can compare several networks.
+**Train it.** The left-out rows of each fold decide when to stop, and the rounds with the best score on them count. The run shows the curves of both, the drawing, and the size of each layer. When the training curve falls and the other one rises, the network learns rows by heart: use fewer units, more Dropout or a larger penalty. Another computer or a graphics card can give slightly different numbers.
+
+**Follow its advice.** Under "How the network learned", one sentence says how the training went: the steps were too large, the error was still falling at the last round, it learned its rows by heart, or it looks normal. Where one setting should help, a button copies the run with that setting changed. The form shows the old and the new value, and "Put the old value back" undoes it. Nothing is trained until you press "Train". "Step size and gradient" shows how large the steps were in each round and how strongly the errors pulled.
+
+**Change how it learns.** These are under "Settings of the training". The usual size of a step follows the way of learning: 0.001 for AdamW and 0.05 for SGD. SGD also has its momentum. A gradient longer than 1 is shortened, and you can change that limit or take it off with 0. When a few values of the target are extreme, choose "The average, extreme values count less" under "What to aim for" (`objective=huber`). An error then counts squared up to a distance of 1 usual spread (`extreme_from`), and only in proportion beyond it.
+
+"Search for good ones" also tries the settings of the blocks, and a grid can compare several networks.
 
 A run keeps the drawing it learned with, also when you change or delete the network later. Versions, scoring, drift and the export work as for other models, and none of them needs PyTorch.
 

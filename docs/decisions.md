@@ -220,6 +220,10 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 221 | The plan "falling" learns all its rounds and keeps the best one. Patience does not count | Training stopped while the steps were still near their full size, so the plan did not do what its name says | Planning over fewer rounds in secret | Akshay's approval of the spec, 2026-12-26 |
 | 222 | Normalize over the rows refuses steps of one row, and keeps the spread of a sample, as PyTorch does | With one row it gave zeros, and the answers were useless without a word | Switching to another kind by itself | Akshay's approval of the spec, 2026-12-26 |
 | 223 | Weights begin to suit the activation, or after He or Glorot. Zeros are not offered | From zero, a hidden layer or Attention does not learn | All of PyTorch's ways to begin | Akshay's approval of the spec, 2026-12-26 |
+| 224 | The usual step size follows the optimizer: 0.001 for AdamW, 0.05 for SGD. The run saves the value it used | One value cannot suit both, and SGD learned next to nothing with 0.001 | A word such as "auto" in the saved settings | Akshay's approval of the spec, 2026-12-26 |
+| 225 | With the Huber goal, the target is scaled by its middle and the distance between its quartiles | An extreme value would otherwise stretch the scale until it no longer counts as extreme | The average and the standard deviation, as for the other goals | Same work |
+| 226 | After a training, one sentence and at most one setting to change. The rules and their limits come from about 50 trainings on made-up tables. The button fills in the form and does not train | Curves say little to people who have not seen many. One change at a time shows what it did | Several hints at once; changing the settings while it learns | Same work |
+| 227 | Against learning by heart, the advice is a larger penalty, not a smaller network | On four kinds of made-up tables, four of each, it was a little better on unseen rows on average, and a smaller network was worse | Fewer units; more Dropout, which not every drawing has | Same work |
 
 ## Dropped from the old project
 

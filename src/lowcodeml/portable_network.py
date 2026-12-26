@@ -874,8 +874,6 @@ def fit(
     notes = (
         [f"Trained on the CPU instead of the GPU. {reason}"] if reason and params["device"] == "cuda" else []
     )
-    if curve["best"] == int(params["max_epochs"]) and params["schedule"] != "falling":
-        notes.append("The error was still falling at the last round. Raise max_epochs.")
     kept = [
         {k: s[k] for k in ("id", "kind", "settings", "from", "node", "out", "reads") if k in s} for s in steps
     ]
@@ -888,7 +886,12 @@ def fit(
         "steps": kept,
         "count": total,
         "learning": curve,
-        "device": {"requested": params["device"], "actual": device, "reason": reason},
+        "device": {
+            "requested": params["device"],
+            "actual": device,
+            "reason": reason,
+            "name": torch.cuda.get_device_name(0) if device == "cuda" else None,
+        },
         "notes": notes,
     }
 
@@ -1053,17 +1056,25 @@ def _enough_rows(steps: list[dict], rows: int) -> None:
             )
 
 
+def _usual_range(y: np.ndarray) -> tuple[float, float]:
+    """The middle and the spread of a target, which a few extreme values hardly move. For a normal distribution it is
+    the standard deviation."""
+    low, middle, high = np.quantile(y, [0.25, 0.5, 0.75])
+    return (float(middle), float((high - low) / 1.349)) if high > low else core._middle(y)
+
+
 def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round):
     params, classify, seed = spec["params"], spec["task"] == "classification", spec["seed"]
     goal, f = params.get("objective", "squared"), torch.nn.functional
-    center, spread = (0.0, 1.0) if classify else core._middle(y)
+    center, spread = (0.0, 1.0) if classify else _usual_range(y) if goal == "huber" else core._middle(y)
     rows = torch.as_tensor(np.ascontiguousarray(x, dtype=np.float32), device=device)
     if classes > 1:
         target = torch.as_tensor(y.astype(np.int64), device=device)
     else:
         target = torch.as_tensor(((y - center) / spread).astype(np.float32), device=device)
     counts = None if weight is None else torch.as_tensor(weight.astype(np.float32), device=device)
-    level = float(params.get("quantile", 0.5))
+    level, extreme = float(params.get("quantile", 0.5)), float(params.get("extreme_from", 1.0))
+    limit = float(params["gradient_limit"]) or math.inf
 
     def loss(said: Any, at: Any) -> Any:
         """The mean error of these rows, in what the network tries to get right."""
@@ -1076,6 +1087,9 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             gap = truth - said[:, 0]
             if goal == "quantile":
                 each = torch.maximum(level * gap, (level - 1) * gap)
+            elif goal == "huber":  # squared up to `extreme`, and from there a straight line
+                size = gap.abs()
+                each = torch.where(size <= extreme, gap * gap, extreme * (2 * size - extreme))
             else:
                 each = gap.abs() if goal == "absolute" else gap * gap
         return (each if counts is None else each * counts[at]).mean()
@@ -1097,15 +1111,19 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
         ]
         rate = float(params["learning_rate"])
         if params["optimizer"] == "sgd":
-            mover = torch.optim.SGD(groups, lr=rate, momentum=0.9, nesterov=True)
+            mover = torch.optim.SGD(
+                groups, lr=rate, momentum=float(params["momentum"]), nesterov=params["momentum"] > 0
+            )
         else:
             mover = torch.optim.AdamW(groups, lr=rate)
         order = torch.Generator().manual_seed((seed + 1) % 2**63)
         dice = torch.Generator(device=device).manual_seed((seed + 2) % 2**63)
         return weights, mover, order, dice
 
-    def one_round(run: tuple, places: Any, share: float) -> None:
+    def one_round(run: tuple, places: Any, share: float) -> list[Any]:
+        """Learn from these rows once. Gives the length of the gradient at each step, before the limit."""
         weights, mover, order, dice = run
+        lengths = []
         for group in mover.param_groups:
             group["lr"] = float(params["learning_rate"]) * share * group["speed"]
         mixed = places[torch.randperm(len(places), generator=order).to(device)]
@@ -1117,8 +1135,10 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             wrong = loss(_forward(torch, steps, weights, rows[at], True, dice), at)
             mover.zero_grad(set_to_none=True)
             wrong.backward()
-            torch.nn.utils.clip_grad_norm_([p for g in mover.param_groups for p in g["params"]], 1.0)
+            learned = [p for g in mover.param_groups for p in g["params"]]
+            lengths.append(torch.nn.utils.clip_grad_norm_(learned, limit).detach())
             mover.step()
+        return lengths
 
     def error(weights: list[dict], places: Any) -> float:
         with torch.no_grad():
@@ -1132,7 +1152,9 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
     _enough_rows(steps, min(batch, len(learn)))
     some = learn if len(learn) <= 20_000 else learn[:: len(learn) // 20_000]
     rounds, patience = int(params["max_epochs"]), int(params["patience"])
-    curve: dict[str, Any] = {"training": [], "validation": []}
+    curve: dict[str, Any] = {"training": [], "validation": [], "step_size": [], "gradient": []}
+    steps_made = limited = 0
+    stopped = "rounds"  # or "patience", or "broken" when the numbers grew without end
     run, shares, share, best, calm = begin(), [], 1.0, 0, 0
     kept: list[dict] = []
     planned = (
@@ -1142,14 +1164,19 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
         if planned:
             share = 0.5 * (1 + math.cos(math.pi * (done - 1) / rounds))
         shares.append(share)
-        one_round(run, learn, share)
+        lengths = torch.stack(one_round(run, learn, share)).cpu().numpy()
         curve["training"].append(error(run[0], some))
         curve["validation"].append(error(run[0], check))
         now = curve["validation"][-1]
         if not math.isfinite(now) or not math.isfinite(curve["training"][-1]):
             curve["training"].pop()
             curve["validation"].pop()
+            stopped = "broken"
             break
+        steps_made += len(lengths)
+        limited += int((lengths > limit).sum())
+        curve["step_size"].append(float(params["learning_rate"]) * share)
+        curve["gradient"].append(float(lengths.mean()))
         if on_round:
             on_round("learning", done, rounds, now)
         if not best or now < curve["validation"][best - 1]:
@@ -1160,6 +1187,7 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
         if params["schedule"] == "careful" and calm % max(2, patience // 3) == 0:
             share /= 2  # smaller steps when the error no longer falls
         if done - best >= patience and not planned:
+            stopped = "patience"
             break
     if not best:
         raise PipelineError(
@@ -1173,8 +1201,8 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             if on_round:
                 on_round("again", done, best, curve["validation"][best - 1])
         kept = [{k: v.detach() for k, v in own.items()} for own in run[0]]
-    names = {"squared": "squared_error", "absolute": "absolute_error", "quantile": "quantile_error"}
-    curve |= {"best": best, "error": "log_loss" if classify else names[goal], "refitted": again}
+    curve |= {"best": best, "error": "log_loss" if classify else f"{goal}_error", "refitted": again}
+    curve |= {"stopped": stopped, "limited": limited / steps_made, "batch_size": batch}
     out = [{k: v.cpu().numpy().astype(np.float32) for k, v in own.items()} for own in kept]
     if not classify:
         out[-1] = {

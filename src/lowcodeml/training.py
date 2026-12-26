@@ -542,7 +542,9 @@ def train(
             search = {**search, **({"space": tried} if space else {})}
             if len(graphs) == 1:
                 seen = networks.look(store, features, prep, log_target, split["id"])
-                usual = networks.ranges(*graphs.values(), seen["inputs"], seen["outputs"])
+                usual = networks.ranges(
+                    *graphs.values(), seen["inputs"], seen["outputs"], params.get("optimizer", "adamw")
+                )
     if search not in (None, False) or model == "auto":
         if grid:
             raise PipelineError(
@@ -816,6 +818,9 @@ def train(
                 "explanation": explanation,
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
+                "training_advice": networks.training_advice(best["spec"], fitted["model"])
+                if graphs
+                else None,
                 "network": _network_of(fitted) if graphs else None,
                 "preparation": preparation,
                 "suspects": []
@@ -1061,6 +1066,9 @@ class _Hunt:
 
     def spec_of(self, trial: tuning.Trial) -> dict:
         params = trial.params if trial.model == "stack" else self.standards[trial.model] | trial.params
+        for name, follows in core.MODELS[trial.model].get("usual", {}).items():
+            if name not in {**self.plan.fixed, **trial.params} and set(follows) & set(trial.params):
+                params = {k: v for k, v in params.items() if k != name}  # the usual value for what is tried
         return {
             **self.spec,
             "model": trial.model,

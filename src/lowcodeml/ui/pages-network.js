@@ -35,7 +35,7 @@ const VALUES = {
 };
 /** The settings of the training, in the words of the Model page. */
 export const TRAINING = {
-  learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", refit: "Learn from the left-out rows at the end", device: "Runs on",
+  learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", momentum: "Share of the last step to keep", gradient_limit: "Longest gradient allowed, 0 for any", refit: "Learn from the left-out rows at the end", device: "Runs on",
 };
 export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No" };
 
@@ -743,7 +743,7 @@ export function networkSetting(app, graph, key) {
  */
 export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve }) {
   const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? old.spec.params : {};
-  let read = () => { throw new Error("Draw a network first."); }, ask = () => {};
+  let read = () => { throw new Error("Draw a network first."); }, ask = () => {}, opened = false;
   const link = (query, words) => h("a", { href: app.address("model", { view: "network", ...query }) }, words);
   (async () => {
     const { networks, pytorch } = await app.act("networks", {}), sound = networks.filter((n) => !n.damaged);
@@ -804,7 +804,16 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
         const box = rule.choices ? select(rule.choices.map((c) => [c, VALUES[c] ?? c]), begun[key] ?? rule.value) : input(begun[key] ?? rule.value, { "aria-label": word(key) });
         return { key, rule, box, node: field(word(key), box), standard: String(rule.value) };
       });
-      const usual = searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: answer.ranges });
+      const optimizer = own.boxes.optimizer, sizes = app.info.models.custom_network.usual.learning_rate.optimizer;
+      const search = () => { // the check gives the ranges for the first optimizer; another one takes other steps
+        const { from, to } = answer.ranges.learning_rate, by = sizes[optimizer.value] / sizes.adamw, right = (v) => Number((v * by).toPrecision(6));
+        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } } });
+      };
+      let usual = search();
+      optimizer.onchange = () => {
+        usual = search();
+        toggle();
+      };
       const searching = h("div", { hidden: true }), way = select([["own", "Use the values below"], ["search", "Search for good ones"]], old?.tuning && begun === params ? "own" : "own", () => toggle());
       const toggle = () => {
         const on = way.value === "search";
@@ -814,6 +823,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
         tip.hidden = on;
         if (on) usual.show();
         else for (const one of [...Object.values(own.fields), ...boxes.map((b) => b.node)]) one.hidden = false;
+        own.tidy();
         changed();
       };
       const plain = () => {
@@ -841,13 +851,16 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
         return { params: asked.params, grid: null, search: { ...search, space: all } };
       };
       for (const one of [...Object.values(own.fields), ...boxes.map((b) => b.node)]) one.hidden = false; // the search hid those it would try
+      own.tidy();
       tip.hidden = false;
       const changedOnes = boxes.some((b) => b.box.value !== b.standard);
       const rare = boxes.filter((b) => b.rule.more), others = rare.length > 0 && fold("More settings", rare.map((b) => b.node));
       const inner = fold("Settings of its blocks", h("small", null, "They change the network for this run only. The drawing stays as it is."), boxes.filter((b) => !b.rule.more).map((b) => b.node), others);
       inner.open = changedOnes;
       if (others) others.open = rare.some((b) => b.box.value !== b.standard);
-      settings.replaceChildren(own.goals, field("Settings", way), searching, fold("Settings of the training", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip), boxes.length ? inner : "");
+      const training = fold("Settings of the training", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip);
+      training.open = opened;
+      settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "");
     }
     spot.replaceChildren(...[
       pytorch && notice("bad", pytorch),
@@ -856,5 +869,5 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
     ask();
     return undefined;
   })().catch((error) => spot.replaceChildren(problem(error)));
-  return { node: spot, read: () => read(), again: () => ask() };
+  return { node: spot, read: () => read(), again: () => ask(), open: () => (opened = true) };
 }

@@ -840,13 +840,83 @@ def layers(steps: list[dict]) -> list[dict]:
     ]
 
 
+# ---------------------------------------------------------------- how the training went
+
+
+def training_advice(spec: dict, model: dict) -> dict | None:
+    """What the curves say about the training: {case, said, change, now}. `change` holds the setting to try instead and
+    `now` its value so far. None for a model without curves. The limits were measured on made-up tables."""
+    curve, params = model.get("learning") or {}, spec["params"]
+    if "stopped" not in curve:
+        return None
+    training, validation = np.array(curve["training"]), np.array(curve["validation"])
+    best, rate = curve["best"] - 1, float(params["learning_rate"])
+    usual = core.STEP_SIZES[params["optimizer"]]
+
+    def says(case: str, words: str, name: str, value: float) -> dict:
+        return {"case": case, "said": words, "change": {name: value}, "now": {name: params[name]}}
+
+    # Up and down as much as forward. The first round says little: the network has only just begun.
+    moves = np.diff(training[1:])
+    up, down = moves[moves > 0].sum(), -moves[moves < 0].sum()
+    if curve["stopped"] == "broken" or (len(moves) >= 4 and up > 0.4 * down and up > 0.05 * training.min()):
+        smaller = usual if rate > 10 * usual else _round(rate / 3)
+        if smaller >= 1e-7:
+            return says("steps", "The error jumps: the steps are too large.", "learning_rate", smaller)
+    if training.min() > 0.98 * training[0] and len(training) > 5:
+        if rate > usual:
+            return says("steps", "It learned nothing: the steps are too large.", "learning_rate", usual)
+        words = "It learned next to nothing. The inputs may say little about the target."
+        return {"case": "nothing", "said": words, "change": {}, "now": {}}
+    rounds = int(params["max_epochs"])
+    if (
+        curve["stopped"] == "rounds"
+        and params["schedule"] != "falling"  # its best round is meant to be one of the last
+        and best + 1 >= rounds - max(1, rounds // 20)
+    ):
+        before = validation[max(0, best - max(3, rounds // 10))]
+        if len(validation) == 1 or before - validation[best] > 0.02 * validation[best]:
+            words = "The error was still falling at the last round."
+            if rounds >= 100 and rate < usual / 3:
+                words += " The steps are very small."
+                return says("rounds", words, "learning_rate", usual)
+            if rounds < 10_000:
+                return says("rounds", f"{words} More rounds may help.", "max_epochs", min(10_000, 2 * rounds))
+    # By heart: most of what it learned from its own rows came when the error on the others no longer fell.
+    end = training[-1]
+    if (
+        curve["stopped"] == "patience"
+        and end < 0.93 * training[best]
+        and training[best] - end > 0.3 * (training[0] - end)
+        and validation[-1] > validation[best]
+    ):
+        now = float(params["weight_decay"])
+        more = 3 * now if params["optimizer"] == "sgd" else max(1.0, 3 * now)
+        more = min(10.0, _round(more) or 0.01)
+        if more > now:
+            words = (
+                "It soon learned its rows by heart, and got worse on others. A larger penalty holds it back."
+            )
+            return says("heart", words, "weight_decay", more)
+    return {"case": None, "said": "The training looks normal.", "change": {}, "now": {}}
+
+
+def _round(value: float) -> float:
+    """To one digit, such as 0.0003."""
+    return float(f"{value:.0e}")
+
+
 # ---------------------------------------------------------------- searching
 
 
-def ranges(graph: dict, inputs: list[dict], outputs: int) -> dict[str, Any]:
+def ranges(graph: dict, inputs: list[dict], outputs: int, optimizer: str = "adamw") -> dict[str, Any]:
     """Where a search looks for the settings of this network, as in `tuning.SPACES`. Only settings that can change alone:
     making one of two paths wider that are added up would not work."""
-    found: dict[str, Any] = {"learning_rate": (0.0001, 0.01, "log"), "weight_decay": (1e-6, 0.3, "log")}
+    usual = core.STEP_SIZES.get(optimizer, 0.001)
+    found: dict[str, Any] = {
+        "learning_rate": (usual / 10, usual * 10, "log"),
+        "weight_decay": (1e-6, 0.3, "log"),
+    }
     kinds = {"units": [], "rate": [], "repeat": [], "size": []}
     for name, one in pn.tunable(graph).items():
         value, setting = one["value"], one["setting"]

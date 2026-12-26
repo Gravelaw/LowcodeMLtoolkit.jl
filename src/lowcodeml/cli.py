@@ -1152,6 +1152,9 @@ def show(result: Any) -> str:
             f"question: is {s['column']} known before {result['spec']['target']}? {s['evidence']}"
             for s in result.get("suspects") or []
         ]
+        if (advice := result.get("training_advice")) and advice["case"]:
+            tries = [f" Try {k}={v:g} instead of {advice['now'][k]:g}." for k, v in advice["change"].items()]
+            notes.append(f"training: {advice['said']}{''.join(tries)}")
         return "\n".join([f"Run {result['id']} · {result['label']} · {result['seconds']} s", scores, *notes])
     if "result" in result and "summary" in result:
         return show_pattern(result)
