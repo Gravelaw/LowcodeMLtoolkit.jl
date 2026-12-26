@@ -9,7 +9,7 @@ from pathlib import Path
 from . import data as tables
 from . import portable as core
 from . import portable_network as pn
-from . import renames
+from . import pretrained, renames
 from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
@@ -344,6 +344,8 @@ def _build(
     engine = ["portable.py", *([Path(pf.__file__).name] if forecasts else [])]
     if core.needs_torch(run["spec"]):
         engine.append(Path(pn.__file__).name)
+    if pretrained.pack(read_json(source / "model.json")["model"], out):
+        engine.append("portable_chronos.py")
     for name in (*engine, "steps.py", "metrics.py"):
         if name in engine or (source / name).is_file():
             shutil.copyfile(source / name, out / name)

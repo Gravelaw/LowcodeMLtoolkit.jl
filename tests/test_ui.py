@@ -5430,4 +5430,63 @@ def test_a_forecast_is_corrected_by_hand_and_judged_later(page, workbench, tmp_p
     expect(page.get_by_text(re.compile("Your 1 correction lowered the error from"))).to_be_visible()
     page.get_by_role("button", name="All kept forecasts").click()
     expect(page.get_by_role("region", name="Kept forecasts")).to_contain_text(f"0001, {day(70)} to {day(76)}")
+    page.get_by_role("button", name="0001").first.click()
+    page.get_by_role("button", name="Delete…").click()
+    page.get_by_role("dialog").get_by_role("button", name="Delete", exact=True).click()
+    expect(page.get_by_text("Nothing kept yet.")).to_be_visible()
+    assert not problems, problems
+
+
+def test_the_pretrained_model_is_fetched_after_a_yes(page, workbench, tmp_path, made_up_weights):
+    """The question names the size and the maker. A file that somebody has already does as well. The app runs on its
+    own here and knows only the real weights, so its answers about them are made up."""
+    from lowcodeml import pretrained
+
+    problems, sent = [], []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    first = dt.date(2024, 1, 1)
+    rows = [{"day": first + dt.timedelta(days=d), "sales": 100 + d % 7} for d in range(90)]
+    pl.DataFrame(rows).write_csv(tmp_path / "sales.csv")
+    p = lc.create(tmp_path / "projects" / "p", task="forecasting")
+    p.add(tmp_path / "sales.csv")
+    p.roles("sales", sales="target", day="time")
+    p.split("sales", horizon=7, folds=3)
+
+    def answer(route):
+        request = route.request
+        if request.method == "GET":
+            return route.fulfill(json=pretrained.state())
+        sent.append((request.method, request.post_data_buffer))
+        if request.method == "PUT" and request.post_data_buffer != made_up_weights.read_bytes():
+            title = "This is not the file of Chronos-3 Synth, tiny."
+            return route.fulfill(status=422, json={"title": title, "code": "changed"})
+        pretrained.remove() if request.method == "DELETE" else pretrained.add_file(made_up_weights)
+        return route.fulfill(json=pretrained.state()[0])
+
+    page.route(re.compile("/api/pretrained(?!/licence)"), answer)
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", re.compile("Pretrained model"))
+    expect(page.get_by_text("from huggingface.co, once. Your data stays here.")).to_be_visible()
+    page.get_by_role("button", name="Read the licence").click()
+    expect(page.get_by_label("Licence", exact=True)).to_contain_text("Apache License")
+    page.get_by_role("dialog").get_by_role("button", name="Close").click()
+    assert sent == []
+
+    other = tmp_path / "other.safetensors"
+    other.write_bytes(b"something else")
+    page.locator("input[accept='.safetensors']").set_input_files(other)
+    expect(page.get_by_text("This is not the file of Chronos-3 Synth, tiny.")).to_be_visible()
+    page.locator("input[accept='.safetensors']").set_input_files(made_up_weights)
+    expect(page.get_by_text("It works without the internet")).to_be_visible()
+    page.get_by_role("button", name="Remove it…").click()
+    page.get_by_role("dialog").get_by_role("button", name="Remove", exact=True).click()
+    page.get_by_role("button", name="Download", exact=True).click()
+    expect(page.get_by_text("It works without the internet")).to_be_visible()
+    assert sent[-1] == ("POST", b'{"yes":true}')
+
+    run = p.train("pretrained")
+    page.goto(f"{page.url.partition('#')[0]}#/p/model?run={run['id']}")
+    expect(page.get_by_text("It learned nothing from your data.")).to_be_visible()
     assert not problems, problems

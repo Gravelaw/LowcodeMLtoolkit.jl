@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import actions, networks, registry, training, watch
+from lowcodeml import actions, networks, pretrained, registry, training, watch
 from lowcodeml import portable as core
 from lowcodeml import portable_forecast as pf
 from lowcodeml.scoring import Scorer, score_file
@@ -463,9 +463,10 @@ def walk_forecast(shop, model, folder):
     return seen
 
 
-def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch):
+def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch, made_up_weights):
     """Season, holidays, a column known ahead, ranges and totals: set once, whatever model comes next."""
     walked = {}
+    pretrained.add_file(made_up_weights)
     for model in pf.FORECASTERS:
         folder = tmp_path / model
         folder.mkdir()

@@ -186,9 +186,11 @@ def plan(
         # Naming the settings to try means only those. Otherwise all usual ones that were not given a value.
         chosen = own if "space" in search else {k: v for k, v in usual.items() if k not in params}
         space = {k: _place(model, k, v, usual.get(k)) for k, v in chosen.items()}
-        if not space and not ways:
+        if model == "pretrained" or (not space and not ways):
             raise PipelineError(
-                f"There is nothing to search for {model}: it has no settings to try, or all have a value.",
+                "There is nothing to search for the pretrained model: it learned nothing from your data."
+                if model == "pretrained"
+                else f"There is nothing to search for {model}: it has no settings to try, or all have a value.",
                 "usage",
             )
         for name, place in space.items():  # every choice and both ends of every range must be allowed

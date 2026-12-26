@@ -129,6 +129,11 @@ FORECASTERS: dict[str, dict] = {
             "objective": ["drawn", "squared", "huber", "absolute", "quantile"],
         },
     },
+    "pretrained": {
+        "label": "Pretrained model (Chronos-3 Synth, tiny)",
+        "params": {"lags": 0, "objective": "absolute", "quantile": 0.5},
+        "choices": {"objective": ["absolute", "quantile"]},
+    },
     # Settings of a member are written with its name in front, such as "arima.orders".
     "average": {"label": "Average of several models", "params": {"models": ["ets", "arima"]}},
 }
@@ -152,7 +157,9 @@ KNOWN = {
 READS: dict[str, tuple[str, ...]] = dict.fromkeys(LEARNERS, tuple(KNOWN)) | {
     "arima": ("ahead",),
     "related": ("until_now",),
+    "pretrained": ("ahead", "until_now"),
 }
+MOST_READ, USUALLY_READ = 8192, 2048  # past values that the pretrained model reads
 
 
 def members_of(spec: dict) -> list[dict]:
@@ -192,6 +199,7 @@ SHORT = {
     "xgboost": "XGBoost",
     "neural_network": "neural network",
     "past_network": "network on the whole past",
+    "pretrained": "pretrained model",
     "baseline": "the last season",
     "last_value": "the last value",
     "season_average": "the last seasons averaged",
@@ -248,6 +256,10 @@ def check_forecaster(name: str, params: dict) -> dict:
         if params[key] not in ("auto", "yes", "no"):
             raise PipelineError(f"{key} must be auto, yes or no.")
     for key, allowed in entry.get("choices", {}).items():
+        if name == "pretrained" and params[key] == "squared":
+            raise PipelineError(
+                "The pretrained model gives the middle or a level, not the average. Use the objective absolute or quantile."
+            )
         if params[key] not in allowed:
             raise PipelineError(f"{key} must be one of: {', '.join(allowed)}.")
     if "orders" in params:
@@ -256,9 +268,12 @@ def check_forecaster(name: str, params: dict) -> dict:
         if orders and any(orders[3:]) and params["season"] == "no":
             raise PipelineError("The last three orders are for the season, so season can't be no.")
     lags = params.get("lags", 0)
-    most = {"related": MOST_RELATED_LAGS, "past_network": MOST_PAST, "custom_network": MOST_PAST}.get(
-        name, 400
-    )
+    most = {
+        "related": MOST_RELATED_LAGS,
+        "past_network": MOST_PAST,
+        "custom_network": MOST_PAST,
+        "pretrained": MOST_READ,
+    }.get(name, 400)
     if not isinstance(lags, int | float) or not float(lags).is_integer() or not 0 <= lags <= most:
         raise PipelineError(f"lags must be a whole number from 0 (automatic) to {most}.")
     for key, least, most, words in (
@@ -2100,6 +2115,61 @@ def _to_log(panel: dict, spec: dict) -> dict:
     return {**panel, "y": np.log1p(panel["y"])}
 
 
+def chronos_engine():
+    """The file that knows the pretrained model. Only runs that need it have it."""
+    if __package__:
+        from . import portable_chronos
+    else:
+        import portable_chronos
+    return portable_chronos
+
+
+def _set_pretrained(panel: dict, spec: dict) -> dict:
+    """Nothing is learned here. The model remembers which weights it uses, and the labels of the other columns."""
+    most = chronos_engine().MOST_AHEAD
+    if reach_of(spec["split"]) > most:
+        raise PipelineError(f"The pretrained model forecasts at most {most:,} periods.", "usage")
+    known = {name: k for name, k in read_known(panel).items() if k["use"] != "fixed"}
+    past = int(spec["params"]["lags"]) or USUALLY_READ
+    return {"kind": "pretrained", **spec["pretrained"], "lags": past, "known": known, "notes": []}
+
+
+def _ask_pretrained(fitted: dict, panel: dict, reach: int) -> np.ndarray:
+    """The next periods from the pretrained model. Other columns go in as series of their own, beside each target."""
+    spec, y, engine = fitted["spec"], panel["y"], chronos_engine()
+    until, params = y.shape[1], spec["params"]
+    numbers = panel["first"] + np.arange(until + reach)
+    days = [np.isin(numbers, listed).astype(float) for listed in event_periods(spec["split"]).values()]
+
+    def beside(i: int) -> np.ndarray:
+        lines = list(days)
+        for name, known in fitted["model"]["known"].items():
+            entry = panel["known"][name]
+            line, given = np.full(until + reach, np.nan), entry["x"][i]
+            last = min(len(given), until + reach if known["use"] == "ahead" else until)
+            line[:last] = given[:last]
+            if (entry["labels"] is None) != ("middle" in known):
+                kind = "numbers" if entry["labels"] is None else "labels"
+                raise PipelineError(f"'{name}' holds {kind}, unlike in training.")
+            if entry["labels"] is None:
+                lines.append(line)
+                continue
+            place, blank = (
+                {label: at for at, label in enumerate(entry["labels"])},
+                np.isnan(line) | (line < 0),
+            )
+            lines += [np.where(blank, np.nan, line == place.get(one, -1)) for one in known["labels"]]
+        return np.array(lines)
+
+    level = float(params["quantile"]) if params["objective"] == "quantile" else 0.5
+    try:
+        return engine.forecast(
+            fitted["model"], y, reach, level, beside if days or fitted["model"]["known"] else None
+        )
+    except engine.NoWeights as error:
+        raise PipelineError(str(error), "not_downloaded") from error
+
+
 def fit_forecaster(panel: dict, spec: dict, on_series=None) -> dict:
     """Learn from the panel. Smoothing and the simple guesses learn from the history they are given when they forecast,
     so for them only the settings are stored. `on_series` hears how many series are done, where that takes time."""
@@ -2109,6 +2179,8 @@ def fit_forecaster(panel: dict, spec: dict, on_series=None) -> dict:
         model = _learn_arima(_to_log(panel, spec), spec, on_series)
     elif spec["model"] == "related":
         model = _learn_related(_to_log(panel, spec), spec)
+    elif spec["model"] == "pretrained":
+        model = _set_pretrained(panel, spec)
     elif spec["model"] == "average":
         parts = members_of(spec)
         return average_of([fit_forecaster(panel, one, on_series) for one in parts], spec)
@@ -2166,6 +2238,9 @@ def forecast(fitted: dict, panel: dict) -> tuple[np.ndarray, list[dict] | None]:
             found, forms = _arima(fitted, {**panel, "y": y}, alive, simple, horizon)
         elif spec["model"] == "related":
             found = _ask_related(fitted, {**panel, "y": y}, reach)[: len(part), delay:]
+        elif spec["model"] == "pretrained":
+            found = _ask_pretrained(fitted, some({**panel, "y": y}, alive), reach)[:, delay:]
+            found = np.where(np.isfinite(found), found, simple)
         else:  # one of LEARNERS
             here = some({**panel, "y": y}, alive)
             where = np.arange(len(part)), np.full(len(part), part.shape[1] - 1)

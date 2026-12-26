@@ -14,7 +14,7 @@ import signal
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -829,6 +829,18 @@ def build_parser() -> argparse.ArgumentParser:
     command("code", "Show metrics.py and whether it may run here", actions)
     command("allow", "Let metrics.py run on this computer, after you have read it", actions)
 
+    models = sub.add_parser("models", help="The pretrained forecaster: download it once, look, remove")
+    actions = models.add_subparsers(dest="action", required=True, metavar="action")
+    command("list", "Say which pretrained models are on this computer", actions, project=False)
+    p = command("get", "Download a pretrained model, after a yes", actions, project=False)
+    p.add_argument("name", nargs="?", default="chronos-3-synth-tiny")
+    p.add_argument("--yes", action="store_true", help="agree to the download without being asked")
+    p = command("add", "Use a file that you downloaded in another way", actions, project=False)
+    p.add_argument("file", type=Path)
+    p = command("remove", "Delete the pretrained model from this computer", actions, project=False)
+    p.add_argument("name", nargs="?", default="chronos-3-synth-tiny")
+    command("licence", "Show the licence of the pretrained model", actions, project=False)
+
     network = sub.add_parser("network", help="Networks of your own: start from a ready-made one, check, save")
     actions = network.add_subparsers(dest="action", required=True, metavar="action")
     command("list", "List the networks of this project, the ready-made ones and the blocks", actions)
@@ -1174,6 +1186,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return None, 0
     if name == "mcp":
         return _run_mcp(args), 0
+    if name == "models":
+        return _run_pretrained(args), 0
     if name == "create":
         store = Store.create(args.path, args.task)
         return {"project": str(store.path), "task": args.task}, 0
@@ -1625,6 +1639,44 @@ def _drift_of_bundle(path: Path, args: argparse.Namespace) -> dict:
         lf, _ = open_source(Path(args.source), Path(work), _file_options(args))
         lf = as_learned(lf, dict(args.rename), core.read_inputs(bundle.scorer.spec))
         return drift(bundle.scorer, bundle.baseline, lf, **_drift_limits(args))
+
+
+def _run_pretrained(args: argparse.Namespace) -> Any:
+    from . import pretrained
+
+    if args.action == "licence":
+        return pretrained.licence()
+    if args.action == "remove":
+        return pretrained.remove(args.name)
+    if args.action == "list":
+        found = pretrained.state()
+        if args.json:
+            return found
+        where = lambda m: f"on this computer, in {m['folder']}" if m["here"] else "not on this computer"  # noqa: E731
+        return "\n".join(
+            f"{m['name']}  {m['label']}, by {m['by']}, {m['licence']}: {where(m)}" for m in found
+        )
+    if args.action == "add":
+        found = pretrained.add_file(args.file)
+    else:
+        yes = args.yes
+        if not yes and sys.stdin.isatty() and not args.json:
+            yes = input(f"{pretrained.question(args.name)} Go on? [y/N] ").strip().lower() in ("y", "yes")
+        found = pretrained.get(args.name, yes, _say_share())
+    return found if args.json else f"{found['label']} is ready, in {found['folder']}."
+
+
+def _say_share() -> Callable[[str, float | None], None]:
+    """Tell how far a download is, at every tenth."""
+    said = [-1]
+
+    def say(stage: str, share: float | None = None) -> None:
+        tenth = int(10 * (share or 0))
+        if tenth > said[0]:
+            said[0] = tenth
+            print(f"{stage}: {10 * tenth}%", file=sys.stderr)
+
+    return say
 
 
 def _run_mcp(args: argparse.Namespace) -> str | None:

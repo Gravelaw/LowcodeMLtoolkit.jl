@@ -1,5 +1,5 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
-import { aged, button, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
+import { aged, button, closer, copyText, del, dialog, get, post, put, size, toast, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { countFits, exportRun, howItLearned, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { columnPicker } from "./columns.js";
@@ -51,8 +51,42 @@ const WORDS = { cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU",
 const WHY = {
   baseline: "The same day last week, or month last year.", last_value: "Tomorrow is like today.", season_average: "The usual value for this day or hour. Often hard to beat.", ets: "Follows level, trend and season. A good first model.",
   arima: "Learns how each value follows from the last ones, and what a holiday or a price adds, in words.", average: "Two or three kinds, each with the same share. Often steadier than one alone.",
-  related: "For 2 to 10 series that move together, each learned from the past of all.", ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.", neural_network: "For many series. Tends to beat trees when the history is long.", past_network: "Reads the past of a series in order and gives all periods at once. For hundreds of series or long ones. Slower than the others.", custom_network: "You put the layers together, or begin with a ready-made one.",
+  related: "For 2 to 10 series that move together, each learned from the past of all.", ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.", neural_network: "For many series. Tends to beat trees when the history is long.", pretrained: "Learned from made-up series before it saw yours, so nothing is trained. Good for short histories.", past_network: "Reads the past of a series in order and gives all periods at once. For hundreds of series or long ones. Slower than the others.", custom_network: "You put the layers together, or begin with a ready-made one.",
 };
+
+/** The pretrained model lies on this computer, or is fetched after a yes. One copy serves all projects. */
+function pretrainedPart() {
+  const part = h("div", { class: "form" }), say = (...nodes) => part.replaceChildren(...nodes.filter(Boolean));
+  const licence = async () => {
+    const { text } = await get("pretrained/licence");
+    dialog("Licence of the pretrained model", h("pre", { tabindex: 0, "aria-label": "Licence" }, text), [() => button("Copy", () => copyText(text)), closer()]);
+  };
+  const show = async () => {
+    const [one] = await get("pretrained");
+    if (one.here) return say(h("small", null, `${one.label} is on this computer (${size(one.bytes)}). It works without the internet, and learns nothing from your data.`), h("div", { class: "row" }, button("Read the licence", licence), button("Remove it…", () => dialog("Remove the pretrained model?", h("p", null, "Registered versions and exports keep their copy. Runs that use it need it again."), [closer("Keep it"), (close) => button("Remove", async () => { await del(`pretrained/${one.name}`); close(); await show(); }, "main")]))));
+    const got = async (work) => {
+      const told = h("p", { role: "status" }, "Starting…"), clock = setInterval(async () => {
+        const { received } = (await get("pretrained").catch(() => [{}]))[0];
+        if (received != null) told.textContent = `${size(received)} of ${size(one.bytes)}`;
+      }, 700);
+      say(told);
+      try {
+        await work();
+        toast("The pretrained model is ready.");
+      } catch (error) {
+        await show();
+        return part.prepend(notice("bad", error.message));
+      } finally {
+        clearInterval(clock);
+      }
+      await show();
+    };
+    const file = h("input", { type: "file", hidden: true, accept: ".safetensors", onchange: (e) => { const [chosen] = e.target.files; if (chosen) got(() => put(`pretrained/${one.name}/file`, chosen)); } });
+    say(notice("warn", one.question), h("div", { class: "row" }, button("Download", () => got(() => post(`pretrained/${one.name}`, { yes: true })), "main"), button("Read the licence", licence), button("I have the file…", () => file.click()), file));
+  };
+  show().catch((error) => say(notice("bad", error.message)));
+  return part;
+}
 
 export function forecastTrainForm(app, now, old) {
   const all = app.info.forecasters, spec = old?.spec, holder = h("div", { class: "form" });
@@ -67,13 +101,15 @@ export function forecastTrainForm(app, now, old) {
   const [few, of] = now.settings.rare ?? [0, 1], zeros = h("div"), warnZeros = () => zeros.replaceChildren(...(few > of / 2 && ["mae", "wape", "mase", "smape"].includes(metric.value) ? [notice("warn", `${of > 1 ? "Most series are 0 in more than half of their periods" : "More than half of the values are 0"}. By ${metricName(metric.value)}, a forecast of 0 would win. Choose by RMSE, or give your costs.`)] : []));
   metric.node.addEventListener("change", warnZeros);
   warnZeros();
-  const { settings } = now, leaves = h("small", { role: "status" });
+  const { settings } = now, leaves = h("small", { role: "status" }), fetched = h("div", { hidden: true });
   /** What the models leave out, and how long they take where that is long. */
   const says = (keys) => {
+    fetched.hidden = !keys.includes("pretrained");
+    if (!fetched.hidden && !fetched.firstChild) fetched.append(pretrainedPart());
     const reads = new Set(keys.flatMap((k) => (k === "related" && settings.group ? [] : all[k].reads))), cannot = Object.keys(settings.known ?? {}).filter((c) => !reads.has(settings.known[c]));
     if (settings.events && !reads.size) cannot.push("holidays and events");
     const minutes = (of * (settings.folds + 1) * 0.25) / 60, whole = Math.min(1, now.rows.dev / 100_000) * (settings.folds + 1) * 2.2;
-    leaves.textContent = [cannot.length && `This model does not use ${cannot.join(", ")}. Ridge, boosted trees and networks do.`, keys.includes("arima") && of > 200 && `ARIMA learns each of the ${num(of)} series alone, at every start. That can take about ${num(minutes, 2)} minutes.`, keys.includes("past_network") && (whole > 1 ? `The network learns anew at every start. That can take about ${num(whole, 2)} minutes, several times that for a search.` : "The network learns anew at every start. That takes about a minute.")].filter(Boolean).join(" ");
+    leaves.textContent = [cannot.length && `This model does not use ${cannot.join(", ")}. Ridge, boosted trees and networks do.`, keys.includes("pretrained") && of > 1000 && `The pretrained model takes about ${num((of * (settings.folds + 1) * 0.026) / 60, 2)} minutes for ${num(of)} series.`, keys.includes("arima") && of > 200 && `ARIMA learns each of the ${num(of)} series alone, at every start. That can take about ${num(minutes, 2)} minutes.`, keys.includes("past_network") && (whole > 1 ? `The network learns anew at every start. That can take about ${num(whole, 2)} minutes, several times that for a search.` : "The network learns anew at every start. That takes about a minute.")].filter(Boolean).join(" ");
   };
   /** The boxes for the settings of one model: [name, box, whether it holds words]. */
   const settingsOf = (key, front = "") => {
@@ -142,6 +178,7 @@ export function forecastTrainForm(app, now, old) {
   };
   const show = (key) => {
     leaves.textContent = "";
+    fetched.hidden = true;
     queueMicrotask(() => recount());
     if (key === "auto") {
       boxes = {};
@@ -200,7 +237,7 @@ export function forecastTrainForm(app, now, old) {
     form("Train", async (say) => {
       const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
       if (run) app.go("model", { run: run.id, reuse: 1 }, trained(run));
-    }, model.node, leaves, holder, metric.node, zeros, tick("Work with the logarithm (when swings grow with the level)", log), h("small", null, "Forecasts then stand for the middle, so sums over many periods come out a little low."), fold("More", field("Name of this run", name), field("Seed", seed)))];
+    }, model.node, leaves, fetched, holder, metric.node, zeros, tick("Work with the logarithm (when swings grow with the level)", log), h("small", null, "Forecasts then stand for the middle, so sums over many periods come out a little low."), fold("More", field("Name of this run", name), field("Seed", seed)))];
   recount = countFits(parts.at(-1), settings.folds, () => read().grid ?? {}, () => read().search?.trials);
   return parts;
 }
@@ -251,6 +288,7 @@ export function forecastDetail(app, run, metric) {
     parts.push([title, chart({ title, keep: keep(title, "How much the error grows when this information is shuffled."), svg: bars(title, why.permutation.map((p) => ({ label: p.feature, value: p.importance, tip: `${num(p.importance, 3)} ± ${num(p.sd, 2)}` })), { format: (v) => num(v, 3) }),
       data: { columns: [{ key: "feature", label: "Information" }, T("importance", "Importance"), T("sd", "±")], rows: why.permutation }, note: "How much the error grows, in units of the usual change, when this information is shuffled. Measured on the last window." })]);
   }
+  if (run.spec.model === "pretrained") parts.push(["What it relies on", h("p", null, "It learned nothing from your data. It only reads the past of each series and the columns you gave, so there is no importance to measure.")]);
   if (run.learning && !run.network) {
     const [title, what] = learningPart(run.learning, keep);
     parts.push([title, chart({ title, ...what })]);

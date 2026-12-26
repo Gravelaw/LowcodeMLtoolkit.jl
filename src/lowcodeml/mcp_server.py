@@ -2602,7 +2602,6 @@ def _models(app: Server) -> None:
     ) -> dict:
         """Make a forecast and keep it as it is. The user can then put own numbers beside it (correct_forecast), and
         compare both with what happened later (compare_forecast)."""
-        app.store(project).table_entry(table)  # a table of the project, never a path
         return app.act(project, "keep_forecast", source=table, run=run, model=model)
 
     @app.tool("Show kept forecasts", reads=True)
@@ -2642,7 +2641,6 @@ def _models(app: Server) -> None:
         table: Annotated[str, Field(description="Table with the history again, now with the new periods")],
     ) -> dict:
         """The error of the forecast and of the corrections, over the corrected periods that are known by now."""
-        app.store(project).table_entry(table)
         return app.act(project, "compare_forecast", forecast=forecast, source=table)
 
     def may_evaluate(project: str, run: str, ctx: Context) -> Approval | Elicit[Approval]:

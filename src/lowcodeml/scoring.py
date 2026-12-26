@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code, portable_network
+from . import own_code, portable_network, pretrained
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
@@ -40,6 +40,8 @@ class Scorer:
             raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
+        if pretrained.used_by(self.fitted["model"]):
+            pretrained.look_here(self.folder)
         self.names_sha256 = None
         if (names := self.folder / "names.json").is_file():
             self.spec["group_names"] = {k: str(v["name"]) for k, v in read_json(names).items()}
@@ -343,6 +345,16 @@ def _check_model(model: dict, width: int | None) -> None:
     elif kind in ("lightgbm", "xgboost"):
         if not isinstance(model["text"], str):
             raise ValueError("the trees are missing")
+    elif kind == "pretrained":
+        config = model["config"]
+        sizes = [
+            config[k] for k in ("patch", "width", "heads", "head_size", "layers", "usual_lines", "usual_rows")
+        ]
+        if not all(isinstance(n, int) and 0 < n <= 100_000 for n in [*sizes, model["lags"]]):
+            raise ValueError("the settings of the pretrained model are wrong")
+        levels = _finite(config["levels"], (None,))
+        if 0.5 not in config["levels"] or (np.diff(levels) <= 0).any():
+            raise ValueError("the levels of the pretrained model are wrong")
     elif kind == "rebuilt":
         portable_network.check(model["network"], width, width)
         _finite(model["usual"], (width,))

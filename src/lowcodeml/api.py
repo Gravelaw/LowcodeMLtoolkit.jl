@@ -13,6 +13,7 @@ import os
 import secrets
 import shutil
 import socket
+import tempfile
 import threading
 import time
 import uuid
@@ -36,6 +37,7 @@ from . import (
     forecasting,
     formulas,
     patterns,
+    pretrained,
     registry,
     report,
     report_page,
@@ -307,6 +309,37 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
 
         reason, networks = probe_cuda(), probe_card()
         return {"usable": reason is None, "reason": reason, "networks": networks}
+
+    # ---- the pretrained forecaster, one copy for all projects
+
+    @app.get("/api/pretrained")
+    def pretrained_models() -> list[dict]:
+        return pretrained.state()
+
+    @app.get("/api/pretrained/licence")
+    def pretrained_licence() -> dict:
+        return {"text": pretrained.licence()}
+
+    @app.post("/api/pretrained/{name}")
+    def get_pretrained(name: str, yes: bool = Body(False, embed=True)) -> dict:
+        return pretrained.get(name, yes)
+
+    @app.put("/api/pretrained/{name}/file")
+    async def add_pretrained(name: str, request: Request) -> dict:
+        most = pretrained.check_name(name)["bytes"]
+        with tempfile.TemporaryFile() as handle:
+            async for chunk in request.stream():
+                if handle.tell() + len(chunk) > most:
+                    raise PipelineError(
+                        "This file is larger than the model, so it is another one.", "changed"
+                    )
+                await run_in_threadpool(handle.write, chunk)
+            handle.seek(0)
+            return await run_in_threadpool(pretrained.take, name, handle)
+
+    @app.delete("/api/pretrained/{name}")
+    def remove_pretrained(name: str) -> dict:
+        return pretrained.remove(name)
 
     @app.post("/api/projects", status_code=201)
     def create_project(name: str = Body(), task: str = Body("analysis")) -> dict:

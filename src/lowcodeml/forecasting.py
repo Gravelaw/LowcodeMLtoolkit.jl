@@ -21,7 +21,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import kept, networks, own_code, portable_network, renames, scores, tuning
+from . import kept, networks, own_code, portable_network, pretrained, renames, scores, tuning
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -714,6 +714,8 @@ def train(
         "threads": threads,
         **({"networks": graphs} if graphs else {}),
     }
+    if "pretrained" in {model, *(name for t in trials for name in t.get("models") or ())}:
+        spec["pretrained"] = pretrained.ready()
     code = own_code.require(store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     if code is not None and _code_sha(store, split["steps"]) != split["code_sha256"]:
         raise PipelineError("steps.py changed after this split was made. Create a new split.", "stale_split")
@@ -929,6 +931,8 @@ def train(
         (work / "portable_forecast.py").write_bytes(Path(pf.__file__).read_bytes())
         if any(one["model"]["kind"] == "graph" for one in pf.fitted_members(fitted)):
             shutil.copyfile(portable_network.__file__, work / "portable_network.py")
+        if pretrained.used_by(fitted["model"]):
+            shutil.copyfile(pretrained.engine.__file__, work / "portable_chronos.py")
         if code is not None:
             (work / "steps.py").write_bytes(code)
         if score_code is not None:

@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import forecasting, insight, own_code, patterns, rare, related, renames, scores
+from . import forecasting, insight, own_code, patterns, pretrained, rare, related, renames, scores
 from . import portable as core
 from .notes import in_words
 from .portable import ROW, PipelineError
@@ -58,10 +58,11 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        engines = ("portable.py", "portable_forecast.py", "portable_network.py")
+        engines = ("portable.py", "portable_forecast.py", "portable_network.py", "portable_chronos.py")
         for file in ("model.json", *engines, "steps.py", GROUP_NAMES):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
+        pretrained.pack(read_json(work / "model.json")["model"], work)  # so that a version works anywhere
         scorer = Scorer(work, name)
         dev = None
         if pattern:

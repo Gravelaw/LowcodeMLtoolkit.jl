@@ -299,6 +299,12 @@ def drift_check(
         return registry.drift(scorer, baseline, lf, **limits)
 
 
+def _a_table(store: Store, source: str) -> str:
+    """A page or an assistant can only name a table of the project. Files are for the command line and Python."""
+    store.table_entry(source)
+    return source
+
+
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
     "query": sql.query,
@@ -454,13 +460,17 @@ IMMEDIATE: dict[str, Callable] = {
     "time_pattern": forecasting.time_pattern,
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,
-    "keep_forecast": corrections.keep,
+    "keep_forecast": lambda store, source, **more: corrections.keep(store, _a_table(store, source), **more),
     "kept_forecasts": corrections.kept,
     "kept_forecast": corrections.view,
     "correct_forecast": corrections.correct,
     "write_forecast": lambda store, forecast: corrections.write(store, forecast),
-    "read_corrections": corrections.read,
-    "compare_forecast": corrections.compare,
+    "read_corrections": lambda store, forecast, source, by, reason="": corrections.read(
+        store, forecast, _a_table(store, source), by, reason
+    ),
+    "compare_forecast": lambda store, forecast, source: corrections.compare(
+        store, forecast, _a_table(store, source)
+    ),
     "delete_forecast": corrections.delete,
     "live_use": watch.live_use,
     "gates": registry.gates,

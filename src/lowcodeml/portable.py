@@ -2686,7 +2686,8 @@ def _squeezed(entry: dict, x: np.ndarray) -> np.ndarray:
 def needs_torch(spec: dict) -> bool:
     """Whether learning this again takes PyTorch and the file that knows networks. Answering never does."""
     squeezes = (spec.get("prep") or {}).get("squeeze", 0)
-    return bool(squeezes) or spec.get("model") in ("custom_network", "past_network", "autoencoder")
+    models = {spec.get("model"), *((spec.get("params") or {}).get("models") or ())}  # those of an average too
+    return bool(squeezes) or bool(models & {"custom_network", "past_network", "autoencoder"})
 
 
 def _parts(weights: np.ndarray, places: list[range]) -> list[float]:
@@ -3545,6 +3546,7 @@ _LIMITS = {  # lowest and highest value for each setting
         "quantile": (0.001, 0.999),
         "seeds": (1, 5),
     },
+    "pretrained": {"quantile": (0.001, 0.999)},
     "custom_network": {
         "learning_rate": (1e-7, 10),
         "weight_decay": (0, 100),
