@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import math
 import platform
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -17,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, own_code, scores, tuning
+from . import cluster, folds, forecasting, networks, own_code, portable_network, scores, tuning
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -502,13 +504,25 @@ def train(
     multiclass = core.is_multiclass(split)
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
         raise PipelineError("seed must be a whole number from 0 to 4,294,967,295.")
-    plan = None
+    plan, graphs, usual = None, {}, None
+    if model == "custom_network" and task in core.MODELS[model]["tasks"]:
+        if why := portable_network.installed():
+            raise PipelineError(why, "missing_package")
+        search = {} if search is True else search
+        space = search.get("space") if isinstance(search, dict) else None
+        params, tried, graphs = networks.chosen(store, params or {}, grid or space)
+        grid = tried if grid else grid
+        if isinstance(search, dict) and not grid:
+            search = {**search, **({"space": tried} if space else {})}
+            if len(graphs) == 1:
+                seen = networks.look(store, features, prep, log_target, split["id"])
+                usual = networks.ranges(*graphs.values(), seen["inputs"], seen["outputs"])
     if search not in (None, False) or model == "auto":
         if grid:
             raise PipelineError(
                 "Use a grid or a search, not both. A search takes lists of values too.", "usage"
             )
-        plan = tuning.plan(model, task, params, search, split["rows"]["dev"])
+        plan = tuning.plan(model, task, params, search, split["rows"]["dev"], usual)
         params = plan.fixed
     kinds = plan.models if plan else [model]
     grid, prep_grid = split_grid(grid)
@@ -539,6 +553,8 @@ def train(
     for name in kinds:
         for one in trials_params:
             core.check_model(name, task, one)
+    for one in _with_ends(plan, trials_params) if graphs else ():
+        networks.check_trial(one, graphs)
     if log_target and task != "regression":
         raise PipelineError("A log target only makes sense for regression.")
     for one in trials_params if log_target else ():
@@ -591,6 +607,7 @@ def train(
         "steps": steps,
         "prep": prep,
         "model": kinds[0],
+        **({"networks": graphs} if graphs else {}),
         "log_target": log_target,
         "threshold": None if multiclass else threshold if isinstance(threshold, int | float) else 0.5,
         "metric": metric,
@@ -619,8 +636,10 @@ def train(
     if task == "regression":
         scores.check_target(metric, df[target].to_numpy())
     k, total = split["settings"]["folds"], len(trials_params) * len(preps)
+    if graphs:
+        progress = _Rounds(progress)
 
-    with PeakMemory() as memory:
+    with PeakMemory() as memory, portable_network.watched_by(progress.round if graphs else None):
         # The preparation of a fold does not depend on the settings of the model, so trials with the same one share
         # it. They stand next to each other.
         trials, learned = [], defaultdict(dict)
@@ -681,6 +700,9 @@ def train(
         best = judge.best
         model, total = best["spec"]["model"], len(trials)
         spec, used = best["spec"], best["used"]
+        if graphs:  # the run keeps the one drawing it learned with
+            ref = spec["params"]["network"]
+            spec = best["spec"] = {**spec, "networks": {ref: graphs[ref]}}
         two = task == "classification" and not multiclass
         suggestion = _best_f1(best["actual"][used], best["oof"][used]) if two else None
         if rule:
@@ -713,6 +735,8 @@ def train(
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
         (work / "portable.py").write_bytes(engine)
+        if graphs:
+            shutil.copyfile(portable_network.__file__, work / "portable_network.py")
         if code is not None:
             (work / "steps.py").write_bytes(code)
         if score_code is not None:
@@ -724,7 +748,7 @@ def train(
             work / "run.json",
             {
                 "created": started,
-                "label": label or core.MODELS[model]["label"],
+                "label": label or _usual_label(model, spec),
                 "task": task,
                 "model": model,
                 "metric": metric,
@@ -750,6 +774,7 @@ def train(
                 "explanation": explanation,
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
+                "network": _network_of(fitted) if graphs else None,
                 "preparation": preparation,
                 "suspects": [] if model == "baseline" else suspects(df, target, chosen),
                 "left_out": unticked,
@@ -774,6 +799,69 @@ def trained(store: Store, event: str) -> dict:
     run = get_run(store, store.last_folder)
     store.audit(event, run=run["id"], table=run["table"], model=run["model"])
     return run
+
+
+class _Rounds:
+    """Adds the round to what `progress` says while a drawn network learns, about twice a second. Other models learn in
+    one go. Folds that run side by side are not heard."""
+
+    def __init__(self, progress: Progress):
+        self.progress, self.last, self.time = progress, ("", None), 0.0
+        self.enough = _enough(progress)
+
+    def __call__(self, stage: str, share: float | None = None) -> None:
+        self.last = stage, share
+        self.progress(stage, share)
+
+    def round(self, what: str, done: int, of: int, error: float) -> None:
+        if time.monotonic() - self.time > 0.5:
+            self.time = time.monotonic()
+            stage, share = self.last
+            words = (
+                f"round {done} of {of}, now from all rows"
+                if what == "again"
+                else f"round {done} of at most {of}"
+            )
+            self.progress(f"{stage}: {words}", share)
+
+
+def _with_ends(plan: tuning.Plan | None, trials: list[dict]) -> list[dict]:
+    """Every trial of a grid. Of a search, each choice and both ends of each range, one at a time."""
+    if not plan:
+        return trials
+    places = {k: v for k, v in plan.space[plan.models[0]].items() if not k.startswith("prep.")}
+    several = places.pop("network", None) or [plan.fixed.get("network")]
+    base = [{**plan.fixed, "network": ref} for ref in several]
+    ends = ((k, v) for k, p in places.items() for v in (p if isinstance(p, list) else p[:2]))
+    return base + [{**one, k: v} for k, v in ends for one in base]
+
+
+def _usual_label(model: str, spec: dict) -> str:
+    """What a run is called when the user gives it no name."""
+    if model != "custom_network":
+        return core.MODELS[model]["label"]
+    name, _, version = spec["params"]["network"].rpartition("@")
+    return f"Network {name}, version {version}"
+
+
+def _network_of(fitted: dict) -> dict | None:
+    """What is worth showing of a trained network, without its weights."""
+    model, params = fitted["model"], fitted["spec"]["params"]
+    if model["kind"] != "graph":
+        return None
+    counts = {
+        s["id"]: sum(math.prod(w["shape"]) for n, w in s["weights"].items() if n not in ("mean", "spread"))
+        for s in model["steps"]
+    }
+    shapes, steps = {s["id"]: s["out"] for s in model["steps"]}, []
+    for s in model["steps"]:
+        steps.append({**s, "count": counts[s["id"]], "in": [shapes[f] for f in s["from"]]})
+    return {
+        "name": params["network"],
+        "graph": portable_network.graph_of(fitted["spec"]),
+        "weights": model["count"],
+        "layers": networks.layers(steps),
+    }
 
 
 def _enough(progress: Progress) -> Callable[[], bool]:
@@ -878,6 +966,11 @@ class _Hunt:
     ):
         self.judge, self.plan, self.spec, self.threads_for, self.count = judge, plan, spec, threads_for, count
         self.standards = {m: core.check_model(m, spec["task"], plan.fixed) for m in plan.models}
+        if graphs := spec.get("networks"):  # the search starts from the settings in the drawing
+            name = next(iter(graphs))
+            drawn = portable_network.tunable(graphs[name])
+            own = {k: drawn[k]["value"] for k in plan.space[plan.models[0]] if k in drawn}
+            self.standards[plan.models[0]] |= {"network": name, **own}
         self.search = tuning.Search(plan, self.standards, spec["prep"], seed)
         self.entries: dict[int, dict] = {}
         self.tests: dict[int, list[dict]] = {}  # fold scores of each finished trial, by its number from 1
@@ -1744,6 +1837,7 @@ def environment() -> dict:
         "lightgbm",
         "xgboost",
         "optuna",
+        "torch",
         "scipy",
         "threadpoolctl",
     ]

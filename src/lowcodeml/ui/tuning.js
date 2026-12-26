@@ -9,9 +9,9 @@ export const withAuto = (options) => [AUTO, ...options];
 
 /**
  * The limits and the ranges of a search. `kinds`: [[key, label]] for the model "auto". `boxes`: the fields of the
- * settings of one model by name, hidden while a search looks after them. `read()` gives what the engine wants.
+ * settings of one model by name, hidden while a search looks after them. `space`: its ranges, when they are not the usual ones. `read()` gives what the engine wants.
  */
-export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, changed = () => {} }) {
+export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, changed = () => {} }) {
   const info = app.info.search, auto = model === "auto", spaces = info.spaces[task];
   const trials = input(auto ? info.trials.auto : info.trials.one, { type: "number", min: 2, max: info.trials.most }), minutes = input(10, { type: "number", min: 0.1, step: "any" });
   const limits = [h("div", { class: "two" }, field("Trials, at most", trials), field("Minutes, at most", minutes)),
@@ -23,7 +23,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
   };
   const limit = () => ({ trials: number(trials, "Trials"), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}) });
   if (auto) {
-    const known = kinds.filter(([key]) => key !== "stack" && key !== "baseline"), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity) && (key !== "xgboost" || info.xgboost));
+    const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network"].includes(key)), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity) && (key !== "xgboost" || info.xgboost));
     const mix = checks("Kinds of models to try", known, usual, "All start with their usual settings. The weaker half drops out after each stage, so most of the time goes to the ones that suit your data."), stack = checkbox(false);
     mix.addEventListener("change", changed);
     return {
@@ -34,7 +34,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
       },
     };
   }
-  const lines_ = Object.entries(spaces[model] ?? {}).map(([name, place]) => {
+  const lines_ = Object.entries(space ?? spaces[model] ?? {}).map(([name, place]) => {
     const on = checkbox(true), list = Array.isArray(place), words = names[name] ?? name;
     const low = input(list ? place.join(", ") : place.from, { "aria-label": list ? `${words}: values to try` : `${words}: from` }), high = list ? null : input(place.to, { "aria-label": `${words}: to` });
     const show = () => {

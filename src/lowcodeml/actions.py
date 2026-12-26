@@ -23,6 +23,7 @@ from . import (
     features,
     forecasting,
     insight,
+    networks,
     own_code,
     patterns,
     queries,
@@ -170,6 +171,26 @@ def metric_code(store: Store) -> dict:
     return scores.metric_code(store, text=True)
 
 
+def make_block(store: Store, graph: dict, nodes: list[str], name: str, about: str = "") -> dict:
+    return networks.make_block(networks.plain(graph), nodes, name, about)
+
+
+def open_block(store: Store, graph: dict, node: str) -> dict:
+    return networks.open_block(networks.plain(graph), node)
+
+
+def renew_block(store: Store, graph: dict, node: str) -> dict:
+    return networks.renew_block(networks.plain(graph), node)
+
+
+def delete_block(store: Store, name: str) -> dict:
+    return networks.delete_block(name)
+
+
+def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> dict:
+    return {"code": networks.network_code(store, network, graph)}
+
+
 def drift_check(
     store: Store,
     model: str,
@@ -256,6 +277,16 @@ IMMEDIATE: dict[str, Callable] = {
     "allow_code": scores.allow_code,
     "show_file": own_code.show_file,
     "allow_file": own_code.allow_file,
+    "networks": networks.options,
+    "get_network": networks.get_network,
+    "save_network": networks.save_network,
+    "check_network": networks.check_network,
+    "delete_network": networks.delete_network,
+    "network_code": network_code,
+    "make_block": make_block,
+    "open_block": open_block,
+    "renew_block": renew_block,
+    "delete_block": delete_block,
     "compare": training.compare,
     "slices": training.slices,
     "explain_row": insight.explain_row,

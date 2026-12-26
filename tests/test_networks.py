@@ -1,0 +1,422 @@
+"""Networks that the user draws: what a drawing means, own blocks, versions, and that every answer without PyTorch is the
+one PyTorch gives."""
+
+import itertools
+import json
+import subprocess
+import sys
+
+import numpy as np
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import cli, networks, registry, training
+from lowcodeml import portable as core
+from lowcodeml import portable_network as pn
+from lowcodeml.portable import PipelineError
+
+ROWS = 600
+
+
+def node(key, kind, **settings):
+    return {"id": key, "kind": kind, "settings": settings}
+
+
+def chain(*nodes, more=()):
+    ids = [n["id"] for n in nodes]
+    return {"nodes": list(nodes), "edges": [*itertools.pairwise(ids), *more]}
+
+
+def teams(rows=ROWS, seed=0):
+    """Numbers, labels with blanks, and a target of each kind that depends on them."""
+    rng = np.random.default_rng(seed)
+    team, colour = rng.choice([f"t{i}" for i in range(12)], rows), rng.choice(["red", "blue", None], rows)
+    a, b = rng.normal(size=rows), rng.normal(size=rows) * 50
+    value = np.sin(2 * a) + np.array([int(t[1:]) % 3 for t in team]) + (colour == "red")
+    return pl.DataFrame(
+        {
+            "a": a,
+            "b": b,
+            "team": team,
+            "colour": pl.Series(colour.tolist(), dtype=pl.String),
+            "amount": 100 + 20 * value,
+            "won": np.where(value > 1.4, "yes", "no"),
+            "size": np.digitize(value, [0.8, 1.9]).astype(str),
+        }
+    )
+
+
+@pytest.fixture
+def drawn(tmp_path):
+    """A project with a split and one saved network."""
+    teams().select("a", "b", "team", "colour", "won").write_csv(tmp_path / "games.csv")
+    p = lc.create(tmp_path / "demo", task="classification")
+    p.add(tmp_path / "games.csv")
+    p.roles("games", won="target")
+    p.split("games", folds=3)
+    p.save_network("first", p.network("simple"))
+    return p
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+# ---------------------------------------------------------------- what a drawing means
+
+
+INPUTS = [
+    {"name": "a", "of": "a", "at": 0, "label": False, "codes": []},
+    {"name": "b", "of": "b", "at": 1, "label": False, "codes": []},
+]
+
+
+def problem(graph, inputs=INPUTS):
+    said = pn.inspect(graph, inputs, 1)
+    assert not said["ready"]
+    return said["problems"][0]
+
+
+def test_every_ready_made_network_fits_a_table(drawn):
+    for one in networks.templates():
+        said = drawn.check_network(one["graph"])
+        assert said["ready"], (one["name"], said["problems"])
+        assert said["weights"] == sum(layer["weights"] for layer in said["layers"]) > 0
+
+
+def test_sizes_and_weights_are_counted():
+    graph = chain(node("input_1", "input"), node("dense_1", "dense", units=8), node("output", "output"))
+    said = pn.inspect(graph, INPUTS, 3)
+    assert said["weights"] == (2 * 8 + 8) + (8 * 3 + 3)
+    assert [tuple(step["out"]) for step in said["steps"]] == [(2,), (8,), (3,)]
+
+
+def test_what_cannot_work_is_said_with_a_way_out():
+    start, dense, end = node("input_1", "input"), node("dense_1", "dense"), node("output", "output")
+    assert problem({"nodes": [start], "edges": []})["fix"]["do"] == "add"
+    assert "nothing coming in" in problem({"nodes": [start, end], "edges": []})["text"]
+    twice = problem(chain(start, dense, end, more=[("input_1", "output")]))
+    assert twice["fix"] == {"do": "join", "node": "output", "words": "Add a Join"}
+    assert "circle" in problem(chain(start, dense, end, more=[("dense_1", "dense_1")]))["text"]
+    lines = problem(chain(node("tokens_1", "tokens"), end))
+    assert (lines["fix"]["do"], lines["fix"]["kind"]) == ("before", "pool")
+    assert "One line per column" in problem(chain(start, node("attention_1", "attention"), end))["text"]
+    join = chain(start, dense, node("join_1", "join", how="add"), end, more=[("input_1", "join_1")])
+    assert problem(join)["fix"]["value"] == "beside"
+    assert "nothing to read" in problem(chain(node("embedding_1", "embedding"), end))["text"]
+
+
+@pytest.mark.parametrize("setting", [{"units": -1}, {"units": 1.5}, {"units": "many"}, {"speed": 3}])
+def test_settings_that_make_no_sense_are_refused(setting):
+    graph = chain(node("input_1", "input"), node("dense_1", "dense", **setting), node("output", "output"))
+    assert problem(graph)["node"] == "dense_1"
+
+
+def test_a_network_that_cannot_be_held_is_refused():
+    layers = [node(f"dense_{i}", "dense", units=4096) for i in range(3)]
+    said = problem(chain(node("input_1", "input"), *layers, node("output", "output")))
+    assert "weights" in said["text"]
+
+
+def test_attention_over_a_wide_table_is_warned_about():
+    wide = [{"name": f"c{i}", "of": f"c{i}", "at": i, "label": False, "codes": []} for i in range(295)]
+    graph = networks.template("attention")
+    said = pn.inspect(graph, wide, 1, 900)
+    assert said["ready"] and any("295 lines" in p["text"] for p in said["problems"])
+
+
+# ---------------------------------------------------------------- the user's own blocks
+
+
+def test_blocks_become_one_and_open_again(drawn):
+    graph = networks.plain(drawn.network("careful"))
+    before = drawn.check_network(graph)["weights"]
+    made = networks.make_block(graph, ["dense_1", "normalize_1", "activation_1"], "Calm layer", "Dense, calm")
+    assert [b["name"] for b in networks.list_blocks() if not b["built_in"]] == ["Calm layer"]
+    assert drawn.check_network(made["graph"])["weights"] == before
+    opened = networks.open_block(made["graph"], made["node"])
+    assert opened["graph"]["blocks"] == {} and len(opened["nodes"]) == 3
+    assert drawn.check_network(opened["graph"])["weights"] == before
+
+
+def test_a_block_can_repeat_and_be_changed_in_one_place(drawn):
+    graph = chain(
+        node("input_1", "input"),
+        node("dense_1", "dense", units=16),
+        {"id": "custom_1", "kind": "custom", "block": "Residual block", "settings": {"repeat": 2}},
+        node("output", "output"),
+    )
+    plain = networks.plain(graph)  # a block can be named; the drawing then holds a copy of it
+    twice = drawn.check_network(plain)
+    assert sum("#" in layer["step"] for layer in twice["layers"]) == 10
+    plain["nodes"][2]["set"] = {"dense_1.units": 4}
+    assert drawn.check_network(plain)["weights"] < twice["weights"]
+    opened = networks.open_block(plain, "custom_1")["graph"]
+    assert drawn.check_network(opened)["weights"] == drawn.check_network(plain)["weights"]
+
+
+def test_a_network_keeps_the_block_it_was_drawn_with(drawn):
+    def small(units):
+        return chain(node("entry", "entry"), node("dense_1", "dense", units=units), node("exit", "exit"))
+
+    networks.save_block(small(8), "Mine")
+    graph = networks.plain(
+        chain(
+            node("input_1", "input"),
+            {"id": "custom_1", "kind": "custom", "block": "Mine"},
+            node("output", "output"),
+        )
+    )
+    weights = drawn.check_network(graph)["weights"]
+    assert networks.save_block(small(32), "Mine")["version"] == 2
+    assert drawn.check_network(graph)["weights"] == weights
+    renewed = networks.renew_block(graph, "custom_1")
+    assert renewed["version"] == 2 and drawn.check_network(renewed["graph"])["weights"] > weights
+    networks.delete_block("Mine")
+    assert drawn.check_network(graph)["ready"]
+
+
+def test_only_what_has_one_way_in_and_out_becomes_a_block(drawn):
+    graph = networks.plain(drawn.network("wide_and_deep"))
+    for chosen, words in (
+        (["input_1", "dense_1"], "depends on the table"),
+        (["dense_1", "dense_2"], "one way"),
+        (["join_1"], "one way in"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            networks.make_block(graph, chosen, "Mine")
+    with pytest.raises(PipelineError, match="comes with the app"):
+        networks.make_block(graph, ["dense_1"], "residual block")
+
+
+# ---------------------------------------------------------------- versions
+
+
+def test_versions_stay_and_the_same_drawing_is_no_new_one(drawn):
+    first = drawn.network("first")
+    assert drawn.save_network("first", first)["version"] == 1
+    drawn.save_network("first", drawn.network("careful"), note="calmer")
+    assert drawn.network("first@1") == first != drawn.network("first")
+    assert [(n["version"], n["note"]) for n in drawn.networks()["networks"]] == [(2, "calmer")]
+    for bad in ("nothing", "first@9", "../first", "first@x"):
+        with pytest.raises(PipelineError):
+            drawn.network(bad)
+
+
+def test_the_command_line_goes_from_a_ready_made_network_to_code(drawn, tmp_path, capsys):
+    at = ["-p", str(drawn.store.path)]
+
+    def run(*args, code=0):
+        assert cli.main(["network", *args, *at]) == code
+        return capsys.readouterr()
+
+    run("start", "residual", "deep")
+    run("show", "deep")
+    shown = drawn.network("deep")
+    shown["nodes"][1]["settings"]["units"] = 24
+    (tmp_path / "deep.json").write_text(json.dumps(shown))
+    assert "deep@2" in run("save", "deep", str(tmp_path / "deep.json"), "--note", "smaller").out
+    assert "ready: True" in run("check", "deep").out
+    assert "class Network(nn.Module)" in run("code", "deep").out
+    assert "--yes" in run("delete", "deep", code=3).err
+    run("delete", "deep", "--yes")
+    assert "deep" not in [n["name"] for n in drawn.networks()["networks"]]
+
+
+# ---------------------------------------------------------------- learning
+
+
+def prepared(kind):
+    target, classes = {
+        "numbers": ("amount", []),
+        "two": ("won", ["no", "yes"]),
+        "three": ("size", list("012")),
+    }[kind]
+    df = teams().with_columns(pl.int_range(ROWS).alias(core.ROW), (pl.int_range(ROWS) % 5).alias(core.FOLD))
+    return df, {"target": target, "classes": classes, "task": "classification" if classes else "regression"}
+
+
+@pytest.mark.parametrize("kind", ["numbers", "two", "three"])
+@pytest.mark.parametrize("name", list(networks.TEMPLATES))
+def test_it_answers_like_pytorch_without_pytorch(torch, name, kind):
+    df, spec = prepared(kind)
+    params = {"network": "n@1", "max_epochs": 12, "batch_size": 64}
+    spec |= {
+        "labels": None,
+        "features": ["a", "b", "team", "colour"],
+        "prep": {},
+        "model": "custom_network",
+        "params": core.check_model("custom_network", spec["task"], params),
+        "networks": {"n@1": networks.template(name)},
+        "threshold": 0.5,
+        "log_target": False,
+        "seed": 1,
+        "threads": 1,
+    }
+    learned = np.arange(ROWS) % 5 != 0
+    fitted = json.loads(json.dumps(core.fit_pipeline(df, spec, learned)))  # it is stored as text
+    model, x = fitted["model"], core.apply_prep(df, fitted["prep"])[0]
+    said = core.predict_pipeline(fitted, df)[0]
+    weights = pn._weights(model)
+    theirs = pn._forward(
+        torch,
+        model["steps"],
+        [{k: torch.tensor(v) for k, v in one.items()} for one in weights],
+        torch.tensor(x),
+        False,
+    ).numpy()
+    np.testing.assert_allclose(pn._say(model["steps"], weights, x, False), theirs, atol=1e-9)
+    np.testing.assert_allclose(core.predict_pipeline(fitted, df[7:8])[0], said[7:8], atol=1e-12)
+    actual = df[spec["target"]]
+    if kind == "numbers":
+        guess = np.abs(actual - actual.mean()).mean()
+        assert np.abs(said - actual.to_numpy())[~learned].mean() < guess
+    else:
+        best = said.argmax(1) if kind == "three" else (said > 0.5).astype(int)
+        right = np.array(spec["classes"])[best] == actual.to_numpy()
+        assert right[~learned].mean() > actual.value_counts()["count"].max() / ROWS
+
+
+@pytest.mark.parametrize("name", list(networks.TEMPLATES))
+def test_the_code_builds_the_same_network(torch, drawn, name):
+    said, code = drawn.check_network(name_graph := drawn.network(name)), drawn.network_code(name_graph)
+    made: dict = {}
+    exec(code, made)
+    net = made["Network"]()
+    assert sum(p.numel() for p in net.parameters()) == said["weights"]
+
+
+def test_a_run_keeps_its_drawing_and_works_everywhere(torch, drawn, tmp_path):
+    run = drawn.train("custom_network", params={"network": "first", "dense_1.units": 12, "max_epochs": 15})
+    assert run["label"] == "Network first, version 1"
+    assert run["network"]["name"] == "first@1"
+    assert next(la for la in run["network"]["layers"] if la["node"] == "dense_1")["out"] == "12"
+    assert len(run["learning"]["training"]) >= run["learning"]["best"]
+    networks.delete_network(drawn.store, "first")
+    row = {"a": 0.4, "b": 10.0, "team": "t2", "colour": "red"}
+    answers = tmp_path / "answers.csv"
+    assert drawn.predict(run["id"], "games", answers)["rows"] == ROWS
+    assert pl.read_csv(answers).height == ROWS
+    registry.register(drawn.store, run["id"], "winner")
+    assert registry.verify(registry.resolve(drawn.store, "winner@1"))
+    made = drawn.export(run["id"], score_table="games")
+    assert "portable_network.py" in made["files"]
+    # A computer without PyTorch: importing it there would fail.
+    block = tmp_path / "none"
+    (block / "torch").mkdir(parents=True)
+    (block / "torch" / "__init__.py").write_text("raise ImportError('PyTorch must not be needed')")
+    script = (
+        "import json, sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]\nimport portable\n"
+        "fitted = json.load(open(sys.argv[3], encoding='utf-8'))\nimport polars as pl\n"
+        "print(portable.predict_pipeline(fitted, pl.DataFrame([json.loads(sys.argv[4])]))[0][0])"
+    )
+    home = drawn.store.path / "runs" / run["id"]
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(block), str(home), str(home / "model.json"), json.dumps(row)],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert 0 < float(done.stdout) < 1
+
+
+def test_networks_and_settings_of_blocks_are_tried(torch, drawn):
+    drawn.save_network("second", drawn.network("careful"))
+    few = {"max_epochs": 4}
+    grid = drawn.train("custom_network", params=few, grid={"network": ["first", "second"]})
+    assert {t["params"]["network"] for t in grid["trials"]} == {"first@1", "second@1"}
+    assert len(grid["spec"]["networks"]) == 1
+    found = drawn.tune("custom_network", trials=3, params={"network": "first", **few})
+    assert set(found["tuning"]["space"]["custom_network"]) >= {"learning_rate", "dense_1.units"}
+    ranges = drawn.check_network("first")["ranges"]
+    assert ranges["dense_1.units"] == {"from": 16, "to": 256}
+
+
+@pytest.mark.parametrize(
+    "params, words",
+    [
+        ({}, "Choose the network"),
+        ({"network": "nothing"}, "no network called"),
+        ({"network": "first", "dense_9.units": 3}, "dense_9"),
+        ({"network": "first", "dense_1.units": -3}, "units|Units"),
+        ({"network": "first", "optimizer": "magic"}, "optimizer"),
+    ],
+)
+def test_wrong_settings_are_named(drawn, params, words):
+    with pytest.raises(PipelineError, match=words):
+        drawn.train("custom_network", params=params)
+
+
+def test_without_pytorch_it_says_what_to_install(drawn, monkeypatch):
+    monkeypatch.setattr(pn, "installed", lambda: "Install it with: pip install torch")
+    assert drawn.networks()["pytorch"] and drawn.check_network("first")["ready"]
+    with pytest.raises(PipelineError, match="pip install torch"):
+        drawn.train("custom_network", params={"network": "first"})
+
+
+def test_the_preparation_that_a_network_needs_is_advised(tmp_path):
+    rng = np.random.default_rng(2)
+    n = 400
+    pl.DataFrame(
+        {
+            "tail": np.exp(3 * rng.normal(size=n)),
+            "flat": rng.normal(size=n),
+            "y": np.exp(rng.normal(size=n) * 2),
+        }
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "demo", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t")
+    said = p.check_network(p.network("simple"))
+    fix = next(q["fix"] for q in said["problems"] if q.get("fix", {}).get("do") == "prep")
+    assert fix["prep"]["columns"] == {"tail": {"transform": "power"}}
+    assert said["table"]["log_target"]
+    calm = p.check_network(p.network("simple"), prep=fix["prep"], log_target=True)
+    assert not calm["table"]["log_target"]
+    assert not [q for q in calm["problems"] if q.get("fix")]
+
+
+def test_a_small_wide_table_with_many_blanks(torch, tmp_path):
+    """The shape of a clinical table: few rows, hundreds of columns, a third of the cells blank."""
+    rng = np.random.default_rng(4)
+    n, wide = 500, 295
+    values = rng.integers(0, 6, (n, wide)).astype(float)
+    yes = values[:, 0] + values[:, 1] + rng.normal(size=n) > 5
+    values[rng.random((n, wide)) < 0.33] = np.nan
+    df = pl.DataFrame({f"q{i}": values[:, i] for i in range(wide)}).fill_nan(None)
+    df.with_columns(event=pl.Series(np.where(yes, "yes", "no"))).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "demo", task="classification")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", event="target")
+    p.split("t", folds=3)
+    p.save_network("n", p.network("careful"))
+    said = p.check_network("n")
+    assert any("by heart" in q["text"] for q in said["problems"])
+    run = p.train("custom_network", params={"network": "n", "max_epochs": 10})
+    assert run["summary"]["roc_auc"]["mean"] > 0.5
+    assert training.get_run(p.store, run["id"])["network"]["weights"] == said["weights"]
+
+
+@pytest.mark.anyio
+async def test_an_assistant_draws_checks_and_trains(torch, drawn):
+    from test_mcp import Assistant, connect
+
+    from lowcodeml.mcp_server import Server, Workspace
+
+    client, asked = connect(Server(Workspace(drawn.store.path.parent)).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        at = {"project": "demo"}
+        found = await call("network_options", **at)
+        assert found["parts"]["dense"]["settings"]["units"]
+        graph = next(t["graph"] for t in found["templates"] if t["name"] == "simple")
+        broken = {**graph, "edges": graph["edges"][:-1]}
+        assert not (await call("check_network", **at, graph=broken))["ready"]
+        assert (await call("save_network", **at, name="mine", graph=graph))["version"] == 1
+        run = await call(
+            "train_model", **at, model="custom_network", params={"network": "mine", "max_epochs": 3}
+        )
+        assert run["settings"]["params"]["network"] == "mine@1"

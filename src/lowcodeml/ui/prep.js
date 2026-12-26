@@ -58,7 +58,14 @@ export function prepForm(info, old, columns, preview) {
     field("Tell the model which group of similar rows a row is in", boxes.groups, "The groups are learned from the training rows of each fold, without the target."), tick("Tell the model how unusual each row is", boxes.unusual),
     fold("Other settings for one column", field("Which column", add), rows),
     preview && [button("Show what this does", preview), h("small", null, "Learned from the training folds only.")]);
-  return { node, read };
+  /** Take over a few settings, as an advice names them. */
+  const apply = ({ columns: single = {}, ...values }) => {
+    set(values);
+    for (const [name, settings] of Object.entries(single)) own[name] = { ...own[name], ...settings };
+    draw();
+    node.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  return { node, read, apply };
 }
 
 /** Preparations to try beside the chosen one. `grid(prep)` gives them as the engine wants them. */
