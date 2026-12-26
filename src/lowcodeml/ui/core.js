@@ -593,6 +593,30 @@ export function select(options, value, onchange, more = {}) {
   if (options.length > MANY) searchable(node);
   return node;
 }
+/**
+ * One column or more, in their order: a list for the first, and once that is chosen a list for the next one below it.
+ * options: names. start: the names chosen at first. More:
+ *   none: the first line of the first list, when nothing is chosen; then: the label of every list after the first;
+ *   words: how the first list calls a column; hint: a line below the first list.
+ * Returns {node, chosen}. `node` sends "change", as every field does.
+ */
+export function chain(label, options, start = [], { none = "Choose a column", then = "And", words = (c) => c, hint } = {}) {
+  let chosen = start.filter((c) => options.includes(c));
+  const node = h("div", { class: "form" });
+  const draw = (focus) => {
+    const open = chosen.length < options.length ? chosen.length + 1 : chosen.length;
+    const lists = Array.from({ length: open }, (_, i) => select([["", i ? "Nothing else" : none], ...options.filter((c) => c === chosen[i] || !chosen.includes(c)).map((c) => [c, i ? c : words(c)])], chosen[i] ?? "", (c) => {
+      const had = lists[i] === document.activeElement;
+      chosen = chosen.flatMap((old, at) => (at !== i ? [old] : c ? [c] : []));
+      if (c && i === chosen.length) chosen.push(c);
+      draw(had ? i : null);
+    }));
+    node.replaceChildren(...lists.map((list, i) => field(i ? then : label, list, i ? null : hint)));
+    if (focus != null) lists[focus]?.focus({ preventScroll: true });
+  };
+  draw();
+  return { node, get chosen() { return [...chosen]; } };
+}
 const MANY = 30;
 /** A list with hundreds of columns opens as a list with a search. Everything else about it stays a normal select. */
 function searchable(node) {

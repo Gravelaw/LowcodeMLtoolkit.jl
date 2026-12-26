@@ -11,7 +11,7 @@ import re
 from typing import Any
 
 from . import data, scores, training
-from .portable import PATTERN_TASKS, PipelineError, higher_is_better, mean_loss, sha256_file
+from .portable import PATTERN_TASKS, PipelineError, as_names, higher_is_better, mean_loss, sha256_file
 from .project import Store
 from .report import groups_words
 from .words import listed, num, pct, plural
@@ -121,7 +121,8 @@ def _survival_words(run: dict) -> str:
         return f"Every row gets the same curve: by {num(at)}, it has happened for {happened(curves['everyone'])}."
     within = run["metric"] == "concordance_within"
     right = pct(summary["concordance_within" if within else "concordance"]["mean"], 0)
-    among = f", comparing only rows with the same {run['spec']['within']}" if within else ""
+    apart = as_names(run["spec"]["within"]) if within else []
+    among = f", comparing only rows with the same {listed(apart)}" if apart else ""
     return (
         f"Of two rows, the model names the one where it happens first in {right} of the cases{among}. Guessing gets "
         f"50%. By {num(at)}, it had happened for {happened(curves['groups'][-1])} of the rows it calls most at risk, "

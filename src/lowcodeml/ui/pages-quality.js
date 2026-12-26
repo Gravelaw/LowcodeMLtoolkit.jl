@@ -1,8 +1,8 @@
 // Cleaning one table on a page of its own. Left: the ticked columns and what to do with them. Right: every column with
 // its quality, where columns are ticked, and what a fix would change. The fixes themselves are in pages-clean.js.
-import { button, checkbox, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
+import { button, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
 import { blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
-import { brief, families, familyOf } from "./columns.js";
+import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
 import { blankWords, CARD_WORDS, describeStep, effect, firstFew, FIXES, formulaName, foundIn, KIND_WORDS, lastLook, lookedAt, lookThrough, markSeen, of, percents, prepDialog, rowCost, shortest, some } from "./pages-clean.js";
 import { columnPicture, factsOf, kindOf, QUICK } from "./pages-data.js";
@@ -126,7 +126,7 @@ function cleaning(app, name, mine) {
     const draw = () => {
       const now = here(), unfit = chosen().filter((c) => !can.has(c));
       box.replaceChildren(...[h("div", { class: "row" }, h("b", null, legend), h("small", { role: "status" }, now.length ? plural(now.length, "column") : "none ticked"), ticked.size > 0 && button("Clear", () => setTicks([...ticked], false), "text")),
-        chips(now), !now.length && h("p", null, icon("table", 16), " Tick columns in the list."), hint && h("small", null, hint),
+        chips(now), !now.length && h("p", null, icon("table", 16), " Tick one or more columns in the list, or choose them here."), h("p", null, button(now.length ? "Add or remove columns…" : "Choose columns…", () => chooseHere(legend, options, now), "text")), hint && h("small", null, hint),
         unfit.length > 0 && notice("warn", unfitWords(unfit))].filter(Boolean));
     };
     followers.push(() => {
@@ -136,6 +136,17 @@ function cleaning(app, name, mine) {
     draw();
     Object.defineProperty(box, "chosen", { get: here });
     return box;
+  }
+  /** The same ticks in a window of their own, for when the list at the right is not in sight. */
+  function chooseHere(legend, options, now) {
+    const picker = columnPicker(legend, options, now, { blanksOnly: Boolean(fix?.blanks) });
+    picker.blanks(Object.fromEntries(options.map((c) => [c, (facts.get(c)?.missing_pct ?? 0) / 100])));
+    dialog("Choose columns", picker, [(end) => button("Use these columns", () => {
+      end();
+      const wanted = new Set(picker.chosen);
+      for (const c of options) if (!wanted.has(c)) ticked.delete(c);
+      setTicks([...wanted]);
+    }, "main"), closer("Cancel")]);
   }
   const unfitWords = (columns) => {
     const kinds = (fix?.needs ?? []).map((k) => KIND_WORDS[k]), target = columns.some((c) => context.fixed.includes(c));

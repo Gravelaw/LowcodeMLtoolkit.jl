@@ -323,6 +323,7 @@ def test_the_code_of_every_test_runs_and_gives_the_numbers_of_the_answer(trial, 
         trial.regression("t", bmi, ["ARM"], cluster="visit", where=where),
         trial.regression("t", "better", factors, references={"ARM": "Low dose"}),
         trial.regression("t", "better", ["ARM"], cluster="visit"),
+        trial.regression("t", bmi, ["ARM"], cluster=["visit", "side"]),
     ):
         model = _run(r["code"], trial, monkeypatch)["model"]
         for part, numbers in (("estimate", model.params), ("se", model.bse), ("p", model.pvalues)):
@@ -380,3 +381,22 @@ def test_codes_spellings_and_repeated_values_are_named(tmp_path):
     p.add(tmp_path / "u.parquet", "u")
     skew = next(c for c in p.compare_groups("u", "v", "g")["checks"] if c["check"] == "skew")
     assert "logarithm" not in skew["detail"]
+
+
+def test_a_pair_and_rows_that_are_alike_can_need_several_columns(tmp_path):
+    """The persons of two clinics are numbered from 1 again. Only clinic and person together name somebody."""
+    two = SLEEP.with_columns(
+        clinic=pl.when(pl.col("person") > 4).then(pl.lit("b")).otherwise(pl.lit("a")),
+        number=pl.col("person") % 5,
+    )
+    p = table(tmp_path, two)
+    together = p.compare_groups("t", "extra", "group", pair=["clinic", "number"])
+    assert together["p"] == pytest.approx(p.compare_groups("t", "extra", "group", pair="person")["p"])
+    with pytest.raises(PipelineError, match="more than once"):
+        p.compare_groups("t", "extra", "group", pair="number")
+    ranges = [
+        p.regression("t", "extra", ["group"], cluster=c)["terms"][1]["interval"]
+        for c in ("person", ["clinic", "number"])
+    ]
+    assert ranges[0] == pytest.approx(ranges[1])
+    assert p.test_log()[0]["variables"]["pair"] == "clinic, number"

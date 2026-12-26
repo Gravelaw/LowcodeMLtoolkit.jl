@@ -2098,7 +2098,14 @@ def _check_fill(number: int, step: dict, task: str) -> None:
         raise PipelineError(f"Step {number}: how must be one of: {', '.join(sorted(core.FILL_WAYS))}.")
     if not isinstance(within, list) or not all(isinstance(c, str) for c in within):
         raise PipelineError(f"Step {number}: within must be a list of column names.")
-    if both := sorted({*within, step.get("order")} & set(step["columns"])):
+    if how == "same" and not within:
+        raise PipelineError(f"Step {number}: {core.NEEDS_WITHIN}")
+    order = step.get("order")
+    if order and not (
+        isinstance(order, str) or (isinstance(order, list) and all(isinstance(c, str) for c in order))
+    ):
+        raise PipelineError(f"Step {number}: order must be a column name or a list of them.")
+    if both := sorted({*within, *core.as_names(order)} & set(step["columns"])):
         raise PipelineError(f"Step {number}: {', '.join(both)} cannot be filled by itself.")
     if not fills_ahead([step], task):
         return

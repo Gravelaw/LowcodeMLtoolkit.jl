@@ -1,6 +1,6 @@
 // Cleaning one table: looking through it, fixes to pick without a formula, and the preparation for models. The page
 // that shows them is in pages-quality.js.
-import { ApiError, asStored, button, closer, dialog, field, fold, form, h, input, namesRows, notice, num, pct, picks, plural, problem, select, table, tell, toast } from "./core.js";
+import { ApiError, asStored, button, chain, closer, dialog, field, fold, form, h, input, namesRows, notice, num, pct, picks, plural, problem, select, table, tell, toast } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
 import { brief, families, familyOf } from "./columns.js";
 import { prepForm, prepResult } from "./prep.js";
@@ -82,6 +82,7 @@ const pickOne = (context, options, wanted = [], onchange) => {
   return box;
 };
 const math = { "+": "plus", "-": "minus", "*": "times", "/": "divided by" };
+const ACROSS = { total: ["The total", "total of"], average: ["The average", "average of"], min: ["The smallest", "smallest of"], max: ["The largest", "largest of"], filled: ["How many are filled in", "number filled in of"] };
 const PARTS = { year: "Year", month: "Month (1 to 12)", day: "Day of the month", weekday: "Day of the week (Monday is 1)", hour: "Hour" };
 
 /** A formula as it was typed. A spreadsheet begins one with "=", which is no part of it. */
@@ -93,24 +94,34 @@ const formulaHelp = (app) => fold("How formulas work", h("p", null, "Use column 
 
 export const WAYS = {
   forward: ["The last known value", "Carried forward from the row before."], backward: ["The next known value", "Carried back from the row after."], between: ["Between the two", "On a straight line from the last to the next known number."],
+  same: ["The same value as its other rows", "For what never changes, such as the birth year of a patient or the material of a product. Taken from any other row of the same one."],
   median: ["The middle value", "The median. A few extreme numbers cannot pull it away."], mean: ["The average", "For numbers that spread evenly around their middle."], common: ["The most common value", "For text, yes/no and codes."],
 };
 /** A form that fills blanks from other rows. `ways`: keys of WAYS. With neighbours it matters which row comes first. */
 function fromRows(context, start, ways, neighbours) {
   const { app, columns, kinds, fact } = context, picked = context.pick("Columns", columns.filter((c) => !context.fixed.includes(c) || app.view.task === "forecasting"));
-  const numbers = picked.chosen.length > 0 && picked.chosen.every((c) => kinds[c] === "number"), way = picks("Fill with", "way", ways.map((k) => [k, ...WAYS[k]]), start.how ?? (neighbours || numbers ? ways[0] : "common"));
+  const numbers = picked.chosen.length > 0 && picked.chosen.every((c) => kinds[c] === "number"), way = picks("Fill with", "way", ways.map((k) => [k, ...WAYS[k]]), start.how ?? (neighbours || numbers ? ways[0] : "common"), () => warn());
   // Who the rows are about: a column that names something and occurs more than once.
   const named = columns.filter((c) => context.roles[c] === "id" || context.roles[c] === "group" || namesRows(c)), alone = named.filter((c) => fact(c) && fact(c).unique === fact(c).count && !fact(c).missing), who = named.filter((c) => !alone.includes(c));
-  const within = select([["", neighbours ? "All rows in one line" : "All rows together"], ...who, ...columns.filter((c) => !who.includes(c) && !alone.includes(c) && !context.fixed.includes(c))], neighbours ? who[0] ?? "" : "", () => warn());
+  const within = chain("Separately for each", [...who, ...columns.filter((c) => !who.includes(c) && !alone.includes(c) && !context.fixed.includes(c))], neighbours ? who.slice(0, 1) : [], { none: neighbours ? "All rows in one line" : "All rows together", then: "And for each", hint: neighbours ? "So that nothing is copied from one patient, shop or player to another." : "Such as the average of the same age group." });
   const orders = columns.filter((c) => ["date", "number"].includes(kinds[c]) && !context.fixed.includes(c) && !named.includes(c)), usual = orders.find((c) => kinds[c] === "date") ?? orders.find((c) => /day|date|time|visit|week|month|year/i.test(c)) ?? "";
-  const order = select([["", "The order of the table"], ...orders], usual), care = h("div", { class: "form" });
-  const warn = () => care.replaceChildren(...[
-    neighbours && !within.value && notice("warn", alone.length ? `Every row has its own ${alone[0]}. This would copy the value of one ${alone[0]} to the next one.` : "Rows next to each other must belong together, such as visits of one patient or days of one shop."),
-    neighbours && !["analysis", "forecasting"].includes(app.view.task) && h("small", null, "For models: the next value may not be known yet when you predict. A single new row has no neighbours, so its blank stays and the preparation fills it."),
-    !neighbours && h("small", null, "Every blank gets the same value, so the numbers look less spread out than they are. Charts and tests on this table count them as measured.")].filter(Boolean));
+  const order = chain("Which row comes first", orders, usual ? [usual] : [], { none: "The order of the table", then: "If that is the same, by", hint: "The lowest number or the earliest date comes first. Rows that are the same in all of these keep the order of the table." }), care = h("div", { class: "form" });
+  const warn = () => {
+    const fact = way.value === "same", apart = within.chosen.length > 0;
+    order.node.hidden = fact;
+    care.replaceChildren(...[
+      fact && (apart ? h("small", null, `A blank stays when the same ${within.chosen.join(" and ")} holds different values, or none.`) : notice("warn", "Choose what names the patient or product, so that no value comes from another one.")),
+      neighbours && !fact && !apart && notice("warn", alone.length ? `Every row has its own ${alone[0]}. This would copy the value of one ${alone[0]} to the next one.` : "Rows next to each other must belong together, such as visits of one patient or days of one shop."),
+      neighbours && !["analysis", "forecasting"].includes(app.view.task) && h("small", null, "For models: the next value may not be known yet when you predict. A single new row has no neighbours, so its blank stays and the preparation fills it."),
+      !neighbours && !apart && who.length > 0 && notice("warn", `Several rows have the same ${who[0]}. The value would come from every ${who[0]} together. To stay with the same one, use "${FIXES.fill_rows.title}", or choose it under "Separately for each".`),
+      !neighbours && h("small", null, "Every blank gets the same value, so the numbers look less spread out than they are. Charts and tests on this table count them as measured.")
+    ].filter(Boolean));
+  };
   warn();
-  return [() => ({ op: "fill", columns: some(picked), how: way.value, ...(within.value ? { within: [within.value] } : {}), ...(neighbours && order.value ? { order: order.value } : {}) }),
-    picked, way.node, field("Separately for each", within, neighbours ? "So that nothing is copied from one patient, shop or player to another." : "Such as the average of the same age group."), neighbours && field("Which row comes first", order), care];
+  within.node.addEventListener("change", warn);
+  const inOrder = () => (order.chosen.length > 1 ? order.chosen : order.chosen[0]); // one column is written as before
+  return [() => ({ op: "fill", columns: some(picked), how: way.value, ...(within.chosen.length ? { within: within.chosen } : {}), ...(neighbours && way.value !== "same" && order.chosen.length ? { order: inOrder() } : {}) }),
+    picked, way.node, within.node, neighbours && order.node, care];
 }
 
 export const FIXES = {
@@ -140,7 +151,7 @@ export const FIXES = {
     // All these columns are blank in the same rows, so the first one speaks for them.
     return [() => ({ op: "derive", name: name.read(), formula: `if_else(is_missing(${formulaName(context.app, columns[0])}), "no", "yes")` }), h("p", null, `Adds one column that says "no" in rows where ${brief(columns)} ${columns.length > 1 ? "are" : "is"} blank, and "yes" in all others. Nothing else changes.`), field("Name of the new column", name.box)];
   } },
-  fill_rows: { group: "Blanks", many: true, blanks: true, title: "Fill from the row before or after", make: (context, start) => fromRows(context, start, context.app.view.task === "forecasting" ? ["forward"] : ["forward", "backward", "between"], true) },
+  fill_rows: { group: "Blanks", many: true, blanks: true, title: "Fill from the row before or after", make: (context, start) => fromRows(context, start, context.app.view.task === "forecasting" ? ["forward"] : ["forward", "backward", "between", "same"], true) },
   fill_statistic: { group: "Blanks", many: true, blanks: true, title: "Fill blanks by statistics", task: "analysis", make: (context, start) => fromRows(context, start, ["median", "mean", "common"], false) },
   fill: { group: "Blanks", many: true, blanks: true, title: "Fill in one value by hand", needs: ["number", "text", "date", "yes/no"], make(context, start) {
     const value = input("", { required: true });
@@ -208,6 +219,18 @@ export const FIXES = {
     return [() => ({ op: "derive", name: name.read(), formula: `${formulaName(app, first.value)} ${sign.value} ${second.value ? formulaName(app, second.value) : typed("number", fixed.value, "the fixed number")}` }),
       field("Column", first), field("Calculation", sign), field("With", second), number, field("Name of the new column", name.box)];
   } },
+  across: { group: "New column", many: true, title: "Calculate across several columns", make(context, start) {
+    const picked = context.pick("Columns", context.columns.filter((c) => !context.fixed.includes(c))), what = select(Object.entries(ACROSS).map(([key, [words]]) => [key, words]), "total", () => propose()), name = newName(context, "");
+    const propose = () => name.propose(picked.chosen.length ? `${ACROSS[what.value][1]} ${brief(picked.chosen, 2).replace(/ \(\d+ columns\)/g, "")}` : "");
+    picked.addEventListener("change", propose);
+    propose();
+    const read = () => {
+      const columns = some(picked), other = columns.filter((c) => context.kinds[c] !== "number");
+      if (what.value !== "filled" && other.length) refuse(`${brief(other)} ${other.length > 1 ? "do" : "does"} not hold numbers. Only "${ACROSS.filled[0]}" works there.`);
+      return { op: "derive", name: name.read(), formula: `${what.value}(${columns.map((c) => formulaName(context.app, c)).join(", ")})` };
+    };
+    return [read, picked, field("Calculate for each row", what, "Blanks do not count."), field("Name of the new column", name.box)];
+  } },
   date: { group: "New column", title: "Take a part of a date", needs: ["date"], make(context, start) {
     const name = newName(context, ""), propose = () => name.propose(`${column.value} ${part.value}`);
     const column = pickOne(context, of(context, "date"), start.columns, () => propose()), part = select(Object.entries(PARTS), "year", () => propose());
@@ -265,13 +288,13 @@ export const rowCost = (gone, rows) => (gone ? `${num(gone)} of ${plural(rows, "
 export const describeStep = (step, full = false) => {
   const listed = full ? (step.columns ?? []).join(", ") : brief(step.columns ?? []);
   return {
-    derive: () => `new column ${step.name} = ${step.formula}`,
+    derive: () => `new column ${step.name} = ${full || step.formula.length <= 200 ? step.formula : `${step.formula.slice(0, 180)}…`}`,
     filter: () => `keep rows where ${step.formula}`,
     replace: () => {
       const pairs = Object.entries(step.values ?? {});
       return `in ${step.columns ? listed : step.column}, replace ${pairs.slice(0, 3).map(([a, b]) => `"${a}" with "${b}"`).join(", ")}${pairs.length > 3 ? ` and ${pairs.length - 3} more` : ""}`;
     },
-    fill: () => (step.how ? `fill blanks in ${listed} with ${WAYS[step.how][0].toLowerCase().replace("between the two", "a straight line between the known ones")}${step.within?.length ? ` of the same ${step.within.join(", ")}` : ""}${step.order ? `, by ${step.order}` : ""}` : `fill blanks in ${listed} with ${step.value}`),
+    fill: () => (step.how ? `fill blanks in ${listed} with ${WAYS[step.how][0].toLowerCase().replace("between the two", "a straight line between the known ones").replace("the same value as its other rows", "the one known value")}${step.within?.length ? ` of the same ${step.within.join(", ")}` : ""}${step.order?.length ? `, by ${[step.order].flat().join(", then ")}` : ""}` : `fill blanks in ${listed} with ${step.value}`),
     blank: () => `make blank in ${listed}: ${[step.values?.join(", "), step.below != null && `below ${step.below}`, step.above != null && `above ${step.above}`].filter(Boolean).join(", ")}`,
     tidy: () => `tidy the text in ${listed}${step.case ? ` (${{ lower: "small letters", upper: "large letters", title: "first letter large" }[step.case] ?? step.case})` : ""}`,
     drop_missing: () => `remove rows with a blank in ${listed}`,
@@ -362,7 +385,7 @@ export function effect(app, name, step, seen) {
   const lead = rowsOnly
     ? (removed ? `${plural(removed, "row")} of ${num(seen.rows_before)} ${removed === 1 ? "goes" : "go"}, ${num(seen.rows_after)} stay.` : "No row would go. This fix changes nothing.")
     : !many.length ? (fresh ? "The new column would be blank in every row." : "No value would change. This fix changes nothing.")
-      : fresh ? `The new column has a value in ${num(many[0].rows)} of ${plural(seen.rows_before, "row")}.` : `${many.length > 3 ? `${plural(many.reduce((n, c) => n + c.rows, 0), "value")} in ${brief(many.map((c) => c.column))}` : many.map((c) => `${plural(c.rows, "value")} in ${c.column}`).join(", ")} would change. No row is lost.${seen.still_blank ? ` ${plural(seen.still_blank, "blank")} would stay, because there is no known value to take.` : ""}`;
+      : fresh ? `The new column has a value in ${num(many[0].rows)} of ${plural(seen.rows_before, "row")}.` : `${many.length > 3 ? `${plural(many.reduce((n, c) => n + c.rows, 0), "value")} in ${brief(many.map((c) => c.column))}` : many.map((c) => `${plural(c.rows, "value")} in ${c.column}`).join(", ")} would change. No row is lost.${seen.still_blank ? ` ${plural(seen.still_blank, "blank")} would stay, ${seen.disagree ? `${seen.disagree === seen.still_blank ? "" : `${num(seen.disagree)} of them `}because the same ${step.within.join(" and ")} holds different values` : "because there is no known value to take"}.` : ""}`;
   const picture = (title, f) => {
     if (!f || f.kind === "empty") return null;
     const keep = (extra) => app.keep({ from: seen, title: `${title} in ${name}`, table: name, text: describeStep(step), scope: seen.note, ...extra });
