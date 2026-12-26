@@ -1582,7 +1582,7 @@ def table_meta(store: Store, table: str) -> dict:
 
 
 def snapshot_meta(store: Store, snapshot: str) -> dict:
-    """The record of an import. It is never changed."""
+    """The record of an import. It is never changed; only `keep_named` adds what an older version did not note."""
     return json.loads(read_kept(store.path / "data" / snapshot / "meta.json"))
 
 
@@ -1709,6 +1709,16 @@ def few_values(store: Store, table: str) -> dict[str, int]:
 def row_numbers(store: Store, table: str) -> list[str]:
     now = names_now(store, table)
     return [now.get(c, c) for c in table_meta(store, table).get("row_numbers", [])]
+
+
+def keep_named(store: Store, table: str, kind: str, named: dict) -> None:
+    """Note which columns the settings of a table meant, where that is missing. The same rows keep the version, and so
+    the settings, that they were first stored with."""
+    path = store.path / "data" / store.table_entry(table)["snapshot"] / "meta.json"
+    meta = read_json(path)
+    if "named" not in meta["options"].get(kind, {"named": 0}):
+        meta["options"][kind]["named"] = named
+        write_json(path, meta)
 
 
 def empty_columns(store: Store, table: str) -> list[str]:

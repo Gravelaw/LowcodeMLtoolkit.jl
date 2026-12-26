@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     import polars as pl
 
 __version__ = version("lowcodeml")
-__all__ = ["PipelineError", "Project", "create", "open"]
+__all__ = ["PipelineError", "Project", "create", "open", "practice"]
 
 
 class Project:
@@ -959,6 +959,13 @@ def create(path: str | Path, task: str = "analysis", name: str | None = None) ->
     """Start a project in a new folder. Task: analysis, classification, regression or forecasting."""
     Store.create(path, task, name)
     return Project(path)
+
+
+def practice(path: str | Path = "practice") -> Project:
+    """A project with made-up customers and orders, to try things with. If it is there already, it is opened."""
+    from .made_up import start
+
+    return Project(start(path)[0].path)
 
 
 def open(path: str | Path = ".") -> Project:
