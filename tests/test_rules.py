@@ -65,11 +65,11 @@ def test_an_end_before_a_start_is_listed(stays, tmp_path, capsys):
 
 def test_stop_ends_with_exit_code_3_and_a_share_may_break(stays, tmp_path, capsys):
     (tmp_path / "rules.json").write_text(json.dumps([ORDER | {"level": "stop"}]))
-    words = ["rules", "stays", "-p", str(stays.store.path)]
-    assert main([*words, str(tmp_path / "rules.json")]) == 3
+    words = ["-p", str(stays.store.path)]
+    assert main(["rules", "stays", str(tmp_path / "rules.json"), *words]) == 3
     assert "14 of 210 rows break this (row 1, 2, 3, 4, 5)" in capsys.readouterr().out
     stays.rules("stays", [ORDER | {"level": "stop", "share": 7}])
-    assert main(words) == 0
+    assert main(["rules", "stays", *words]) == 0
     assert stays.check("stays")["status"] == "pass"
     stays.rules("stays", [ORDER | {"level": "stop", "when": "age >= 30"}])
     assert stays.check("stays")["rules"][0]["rows"] == 4  # ages 30 to 33

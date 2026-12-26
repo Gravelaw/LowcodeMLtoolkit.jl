@@ -34,6 +34,9 @@ def test_a_column_is_renamed_on_clean_and_recognised_on_deploy(page, workbench, 
     page.get_by_role("button", name="Clean this table").or_(
         page.get_by_role("link", name="Clean this table")
     ).first.click()
+    expect(
+        page.get_by_role("heading", name="Clean people")
+    ).to_be_visible()  # the page before has the same buttons
     button("income").click()
     button("Rename income").click()
     page.get_by_label("New name").fill("pay")

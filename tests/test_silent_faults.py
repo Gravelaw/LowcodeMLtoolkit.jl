@@ -321,13 +321,21 @@ def test_a_sqlite_file_in_use_gives_its_newest_rows(tmp_path):
     [
         ("id,x\n1,2\n\n3,4\n\n\n", [(1, 2), (3, 4)], "3 empty lines were passed over, first line 3."),
         ('id,x\n1,"a\n\nb"\n  \n3,4\n', [(1, "a\n\nb"), (3, "4")], "1 empty line was passed over, line 5."),
+        (
+            'id,x\r\n1,"a\r\n\r\nb"\r\n\r\n3,4\r\n',
+            [(1, "a\r\n\r\nb"), (3, "4")],
+            "1 empty line was passed over, line 5.",
+        ),
         ("x\n1\n\n3\n", [(1,), (None,), (3,)], None),  # with one column it is a value that is missing
         ("a\tb\n1\t2\n\t\n3\t4\n", [(1, 2), (None, None), (3, 4)], None),
     ],
 )
 def test_an_empty_line_is_no_row(tmp_path, text, rows, said):
     p = lc.create(tmp_path / "p")
-    meta = p.add(write(tmp_path, "t.csv", text))
+    (tmp_path / "t.csv").write_text(
+        text, encoding="utf-8", newline=""
+    )  # the same ends of lines on every system
+    meta = p.add(tmp_path / "t.csv")
     assert p.frame("t").drop("__row").rows() == rows and meta["notes"] == ([said] if said else [])
     assert "left_out_lines" not in meta
 
