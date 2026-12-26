@@ -1,5 +1,6 @@
 """The network builder in a real browser: with the mouse, with the keyboard only, and on to a trained model."""
 
+import json
 import re
 from pathlib import Path
 
@@ -34,6 +35,10 @@ def builder(page, workbench, csv, tmp_path):  # noqa: F811
 
 def block(page, name):  # noqa: F811
     return page.locator(".net-canvas .net-box").filter(has=page.get_by_text(name, exact=True))
+
+
+def kept_results(project):
+    return json.loads((project.store.path / "findings.json").read_text(encoding="utf-8"))
 
 
 def arrows(page):  # noqa: F811
@@ -219,6 +224,7 @@ def test_every_setting_can_be_changed_in_the_pane(builder, page):  # noqa: F811
     expect(side.get_by_label(re.compile("^Slope below zero"))).to_be_hidden()
     side.get_by_label(re.compile("^Activation")).select_option("leaky_relu")
     side.get_by_label(re.compile("^Slope below zero")).fill("0.2")
+    expect(side.get_by_text("In PyTorch: negative_slope.")).to_be_visible()
     more = side.locator("summary", has_text="More settings")
     expect(side.get_by_label(re.compile("^Add a constant"))).to_be_hidden()
     more.click()
@@ -307,6 +313,12 @@ def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # n
     expect(page.get_by_role("figure", name="Length of the gradient")).to_be_visible()
     expect(net.get_by_text("were shortened")).to_be_visible()
 
+    learned = net.locator(".chart-box", has=page.get_by_role("figure", name="How the network learned"))
+    learned.get_by_role("button", name="Add to report").click()
+    expect(page.get_by_text("Added to the report")).to_be_visible()
+    kept = kept_results(builder)[-1]["text"]
+    assert "the steps are too large" in kept and "Try size of a step 0.05 instead of 5." in kept
+
     page.get_by_role("button", name="Try size of a step 0.05 instead of 5").click()
     form = page.locator(".panel")
     step = form.get_by_label(re.compile("^Size of a step"))
@@ -347,6 +359,94 @@ def test_a_network_is_compared_with_a_tree_and_the_version_before(builder, page)
     expect(found.get_by_role("row")).to_have_count(3)
     expect(found).to_contain_text("another kind of model")
     expect(found).to_contain_text("Dense 1: units 8 instead of 64")
+    page.locator("[data-run] .row", has_text="Is it better?").get_by_role(
+        "button", name="Add to report"
+    ).click()
+    expect(page.get_by_text("Added to the report")).to_be_visible()
+    kept = kept_results(builder)[-1]
+    assert kept["title"] == "Compared with the runs beside it, run 0003" and len(kept["rows"]) == 2
+    assert "Dense 1: units 8 instead of 64" in str(kept["rows"])
     # The next change is compared with this run.
     expect(beside.get_by_label("Run 0003, which these settings come from")).to_be_checked()
     expect(beside.get_by_label("Version 1, the one before, as it was drawn")).not_to_be_checked()
+
+
+def test_the_run_shows_where_numbers_were_cut(builder, page):  # noqa: F811
+    graph = builder.network("attention")
+    next(n for n in graph["nodes"] if n["kind"] == "tokens")["settings"] |= {"numbers": "ranges", "ranges": 5}
+    builder.save_network("cut", graph)
+    builder.train("custom_network", params={"network": "cut", "max_epochs": 2})
+    page.reload()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    # The page shows the only run by itself. Choosing it once more would draw the page anew, and close what is open.
+    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()
+    page.get_by_text(re.compile("^Ranges of the numbers")).click()
+    found = page.get_by_role("region", name="Ranges of the numbers")
+    expect(found.get_by_role("row", name=re.compile("^age"))).to_contain_text("5")
+    assert found.locator(".net-cuts").first.locator("line").count() == 6
+
+
+def test_the_loss_is_chosen_in_the_answer_and_seen_on_the_drawing_and_the_run(builder, page, torch):  # noqa: F811
+    page.get_by_role("link", name="Simple", exact=True).click()
+    answer = block(page, "Answer")
+    expect(answer).to_contain_text("learns by cross-entropy")
+    answer.click()
+    side = page.locator(".net-side")
+    loss = side.get_by_label("Loss, what it learns to get right")
+    # Only what suits classes is offered, and what belongs to one loss alone comes with it.
+    assert loss.locator("option").evaluate_all("all => all.map((o) => o.value)") == [
+        "auto",
+        "cross_entropy",
+        "focal",
+    ]
+    expect(side.get_by_label("Focus on the hard rows")).to_be_hidden()
+    loss.select_option("focal")
+    expect(answer).to_contain_text("learns by focal loss")
+    side.get_by_label("Focus on the hard rows").fill("1.5")
+    page.keyboard.press("Tab")
+    expect(page.locator(".net-state")).to_contain_text("Ready to train.")
+    page.get_by_role("button", name="Save", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("Name").fill("rare")
+    dialog.get_by_role("button", name="Save").click()
+    expect(dialog).to_be_hidden()
+    run = builder.train("custom_network", params={"network": "rare", "max_epochs": 3})
+    assert run["network"]["loss"] == {"loss": "focal", "focus": 1.5}
+    page.goto(page.url.split("/model")[0] + f"/model?run={run['id']}")
+    expect(page.get_by_text("It learned with this loss: focal loss with a focus of 1.5.")).to_be_visible()
+
+
+def test_what_a_model_aims_for_stays_when_a_network_takes_its_place(page, workbench, csv, tmp_path):  # noqa: F811
+    p = lc.create(tmp_path / "projects" / "demo", task="regression")
+    p.add(csv)
+    p.roles("people", income="target", id="id")
+    p.split("people", folds=3)
+    p.save_network("own", p.network("simple"))
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", re.compile("^LightGBM"))
+    aim = page.get_by_label("What to aim for")
+    aim.select_option("quantile")
+    page.get_by_label("Level (0.9: 9 in 10 stay below)").fill("0.8")
+    take(page, "Model", re.compile("^Network of your own"))
+    expect(aim).to_have_value("quantile")
+    expect(page.get_by_label("Level (0.9: 9 in 10 stay below)")).to_have_value("0.8")
+    aim.select_option("drawn")
+    take(page, "Model", re.compile("^LightGBM"))
+    expect(aim).to_have_value("squared")
+
+
+def test_the_pane_works_at_twice_the_size(builder, page):  # noqa: F811
+    page.set_viewport_size({"width": 640, "height": 400})  # what a window of 1280 by 800 shows at 200%
+    page.get_by_role("link", name="Simple", exact=True).click()
+    block(page, "Dense 1").click()
+    side = page.locator(".net-side")
+    side.locator("summary", has_text="More settings").click()
+    fields = side.locator("input:visible, select:visible")
+    assert fields.count() >= 7
+    for one in fields.all():
+        one.focus()
+        box = one.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 640 and 0 <= box["y"] <= 400
+    assert page.evaluate("document.documentElement.scrollWidth") <= 640

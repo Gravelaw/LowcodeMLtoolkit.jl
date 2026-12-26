@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import lowcodeml as lc
-from lowcodeml import cli, portable, profile, survival, training
+from lowcodeml import cli, portable, profile, summary, survival, training
 from lowcodeml.portable import PipelineError
 from lowcodeml.serve import create_app
 from lowcodeml.watch import add_outcomes
@@ -347,10 +347,9 @@ def test_groups_can_be_named_by_several_columns_together(tmp_path):
         assert done.returncode == 0, done.stderr
     p.roles("patients", days="target", progressed="event", patient="id", centre="ignore", both="ignore")
     p.split("patients")
-    scores = [
-        p.train("cox", within=w)["summary"]["concordance_within"]["mean"]
-        for w in (["study", "centre"], "both")
-    ]
+    runs = [p.train("cox", within=w) for w in (["study", "centre"], "both")]
+    scores = [run["summary"]["concordance_within"]["mean"] for run in runs]
     assert scores[0] == pytest.approx(scores[1])
+    assert "only rows with the same study and centre" in summary.in_plain_words(runs[0])
     with pytest.raises(PipelineError, match="No column named 'nowhere'"):
         p.train("cox", within=["study", "nowhere"])

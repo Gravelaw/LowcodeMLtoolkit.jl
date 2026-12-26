@@ -185,12 +185,13 @@ def keep_result(
     warnings: list[str] | None = None,
     defaults: dict | None = None,
     came_from: dict[str, tuple[str, str]] | None = None,
+    later: list[str] | None = None,
 ) -> dict:
     """What `save_query` does, for any part of the tool that writes its own SQL.
 
     `options` are remembered beside the query, `warnings` only matter to projects that make models, and
     `defaults` are the types and roles of a table that is new. `came_from` names the table and column behind
-    each column, where it may have a new name.
+    each column, where it may have a new name. `later` are notes on summaries that count later rows.
     """
     name = check_name(name, "table name")
     known = store.manifest()["tables"]
@@ -214,8 +215,11 @@ def keep_result(
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
+        if made_up := _guessed(store, names, kept, came_from or {}):
+            meta["source"]["guessed"] = made_up
         if store.manifest()["task"] != "analysis" and names:
             meta["notes"] += warnings or []
+        meta["notes"] += later or []  # also without models: the project can get another purpose
         return result, meta
 
     return tables.add_table(
@@ -295,6 +299,20 @@ def _still_found(
             if source == table and name in found:
                 made = found[name]
                 out[column] = sorted({*made, *(c for c, (_, old) in came_from.items() if old in made)})
+    return out
+
+
+def _guessed(
+    store: Store, names: list[str], kept: list[str], came_from: dict[str, tuple[str, str]]
+) -> dict[str, str]:
+    """Kept columns whose blanks were filled from all rows of the table they come from, and with what."""
+    out = {}
+    for table in names:
+        filled = tables.guessed(store, table, steps=True)
+        for column in kept:
+            source, name = came_from.get(column, (table, column))
+            if source == table and name in filled:
+                out[column] = filled[name]
     return out
 
 

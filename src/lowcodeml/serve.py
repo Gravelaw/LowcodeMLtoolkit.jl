@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError
+from .scoring import FAR, NO_ANSWER
 from .watch import NO_OUTCOMES, outcomes_of, write_outcomes
 
 MAX_ROWS = 10_000
@@ -32,11 +33,17 @@ SECONDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
 class PredictRequest(BaseModel):
     rows: list[dict] = Field(min_length=1, description="One object per row, with column names as keys.")
     strict: bool = Field(False, description="Refuse rows with columns the model does not use.")
+    fill_from_rows: bool = Field(
+        False,
+        description="Fill blanks from the other rows of this request, where the model's table did so. Only for rows "
+        "that are a history in order: the answers then depend on which rows are sent together.",
+    )
 
 
 class ExplainRequest(BaseModel):
     rows: list[dict] = Field(min_length=1, description="One object per row, with column names as keys.")
     outcome: str | None = Field(None, description="Class to explain. Default: the predicted one.")
+    fill_from_rows: bool = Field(False, description="As for a prediction.")
 
 
 def problem(status: int, error: PipelineError) -> JSONResponse:
@@ -128,8 +135,14 @@ def create_app(
                 413, PipelineError(f"Send at most {MAX_ROWS:,} rows, or use batch scoring.", "too_large")
             )
         asked: list = []
+        strange: Counter = Counter()
         with follower.use() as live:
-            rows, notes = live.scorer.records(body.rows, seen=lambda *found: asked.extend(found))
+            rows, notes = live.scorer.records(
+                body.rows,
+                unseen_total=strange,
+                seen=lambda *found: asked.extend(found),
+                from_rows=body.fill_from_rows,
+            )
             if body.strict and any(n.startswith("Ignored") for n in notes):
                 raise PipelineError(notes[0], "extra_columns")
             ids = {}
@@ -140,7 +153,10 @@ def create_app(
                 live.recorder.add(*asked, ids.get("prediction_ids"))
         with lock:
             counts["rows_total"] += len(rows)
-            counts["unknown_value_warnings_total"] += sum("never seen" in n for n in notes)
+            for key, count in strange.items():
+                answer = key in (f"{live.scorer.spec['target']}, {k}" for k in (NO_ANSWER, FAR))
+                counts["answers_out_of_reach_total" if answer else "unknown_values_total"] += count
+                counts["unknown_value_warnings_total"] += not answer
         return {"model": live.names, "predictions": rows, "warnings": notes, **ids}
 
     @app.post("/v1/outcomes")
@@ -179,7 +195,7 @@ def create_app(
                 413, PipelineError(f"Send at most {MAX_EXPLAINED:,} rows to explain.", "too_large")
             )
         with follower.use() as live:
-            rows, notes = explain_records(live.scorer, body.rows, body.outcome)
+            rows, notes = explain_records(live.scorer, body.rows, body.outcome, body.fill_from_rows)
         return {"model": live.names, "explanations": rows, "warnings": notes}
 
     @app.get("/v1/schema")
@@ -189,7 +205,7 @@ def create_app(
         keys += (
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
-        keys += ("event",) if live.manifest.get("event") else ()
+        keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
         return {"model": live.names, **{k: live.manifest[k] for k in keys}}
 
     @app.get("/health")

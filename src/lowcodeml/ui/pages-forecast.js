@@ -2,6 +2,7 @@
 import { aged, button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTest, trained, worth } from "./pages-model.js";
+import { fillsNote } from "./pages-target.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, withAuto } from "./tuning.js";
 import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
@@ -24,9 +25,9 @@ export function forecastSplitForm(app, name, info, done) {
   const horizon = input(old.horizon ?? "", { type: "number", min: 1 }), every = select(periodChoices(app), old.every ?? ""), combine = select(COMBINE, old.combine ?? ""), gaps = select(GAPS, old.gaps ?? "missing");
   const folds = input("", { type: "number", min: 2, max: 50 }), season = input("", { type: "number", min: 1, max: 400 }), test = checkbox(true);
   return form("Set aside", async (say) => {
-    const made = await app.run("split", { table: name, horizon: wholeOrNull(horizon), every: every.value || null, combine: combine.value || null, gaps: gaps.value, folds: wholeOrNull(folds), season: wholeOrNull(season), test_size: test.checked ? 0.2 : 0 }, "Set the last periods aside", { say });
+    const made = await app.run("split", { table: name, horizon: wholeOrNull(horizon), every: every.value || null, combine: combine.value || null, gaps: gaps.value, folds: wholeOrNull(folds), season: wholeOrNull(season), test_size: test.checked ? 0.2 : 0, move_fills: info.fills_ahead.length > 0 }, "Set the last periods aside", { say });
     if (made) done();
-  }, field("Periods to forecast", horizon, "How far ahead you need to know. Empty: a usual length for these dates."), field("One period is", every), field("Several rows in one period", combine, by.group ? `Per "${by.group}".` : "To forecast several series, give the column that names them the use Group."), field("Periods without rows are", gaps),
+  }, fillsNote(name, info, true), field("Periods to forecast", horizon, "How far ahead you need to know. Empty: a usual length for these dates."), field("One period is", every), field("Several rows in one period", combine, by.group ? `Per "${by.group}".` : "To forecast several series, give the column that names them the use Group."), field("Periods without rows are", gaps),
   fold("More", field("Windows to check on", folds, "Each is as long as the forecast and comes before the test. Empty: up to 5."), field("Periods in a season", season, "Empty: 12 for months, 7 for days, 24 for hours. 1 for none."), tick("Lock the last periods as a test", test)),
   h("small", null, "The test is the last periods. Every window is forecast only from what came before it."));
 }
@@ -104,7 +105,7 @@ export function forecastTrainForm(app, now, old) {
   };
   const first = all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show), { settings } = now;
   show(first);
-  const parts = [h("h2", null, "New forecast"), old && h("small", null, `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
+  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
       const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
@@ -173,11 +174,11 @@ export function forecastDetail(app, run, metric) {
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }),
       h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Forecast"),
       more(button("Export…", () => exportRun(app, run)), h("a", { href: app.address("model", { run: run.id, reuse: 1 }) }, "Reuse settings")))),
-    worth(run),
+    worth(app, run),
     rowsGone(run),
     notesOf(run),
     mine && h("div", { class: "form" }, h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),
-      table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), T("validation", "Validation", { render: (r) => num(r.validation) })], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })))),
+      table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), mine.simple && T("simple", "Last season again, test periods", { render: (r) => num(r.simple) }), T("validation", "Validation", { render: (r) => num(r.validation) })].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })))),
     h("div", { class: "form" }, h("h3", null, "Forecast against what happened"), windows,
       h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. `, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}. ` : "",
         curves.level?.share != null && run.spec.params.objective === "quantile" && `The forecast aims for the value that ${pct(run.spec.params.quantile, 0)} of the real ones stay below. In validation it was ${pct(curves.level.share, 0)}.`)),
@@ -217,7 +218,7 @@ export async function futureChart(app, about, source, series = null, holder = h(
   const svg = timeline(title, { times, lines: [{ name: "forecast", tone: "--c1", points: [...joined, ...r.forecast.map((p) => [at(p), p.predicted])] }, { name: "known", tone: "--ink", points: r.history.map((p) => [at(p), p.value]) }], bands: [{ points: [...(ranged ? joined : []).map(([i, v]) => [i, v, v]), ...r.forecast.map((p) => [at(p), p.low, p.high])] }] }, { x: eachIs(r.every), y: r.target });
   const columns = [{ key: "time", label: "Period" }, T("predicted", "Forecast"), ...(ranged ? [T("low", "Low"), T("high", "High")] : [])];
   holder.replaceChildren(...[picker(r, (one) => futureChart(app, about, source, one, holder)), r.notes.length > 0 && notice("warn", "Read before you use it:", list(r.notes)),
-    chart({ title, svg, legend: legendOf([["Known", "--ink"], [ranged ? `Forecast, with the range for ${pct(r.level, 0)} of the values` : "Forecast", "--c1"]]), data: { columns, rows: r.forecast }, keep: (extra) => app.keep({ title, table: source, text, notes: [...new Set([...known, ...r.notes])], method: `Forecast by ${about.model ?? `run ${about.run}`}`, ...extra }),
+    chart({ title, svg, legend: legendOf([["Known", "--ink"], [ranged ? `Forecast, with the range for ${pct(r.level, 0)} of the values` : "Forecast", "--c1"]]), data: { columns, rows: r.forecast }, keep: (extra) => app.keep({ from: r, title, table: source, text, notes: [...new Set([...known, ...r.notes])], method: `Forecast by ${about.model ?? `run ${about.run}`}`, ...extra }),
       note: ranged && `About ${pct(r.level, 0)} of the real values should fall in the shaded range, if the future behaves like the past.` })].filter(Boolean));
   return holder;
 }
@@ -228,7 +229,7 @@ export function accuracyResult(app, r, model, source) {
   const rows = [{ what: `${r.from} to ${r.to}`, error: r.scores.mase }, { what: "Validation, average window", error: r.usual }, { what: "Validation, worst window", error: r.worst }];
   const columns = [{ key: "what", label: "Periods" }, T("error", metricName("mase"))], scope = `The last periods of ${source}, forecast from the rows before them`;
   return section(title, null, h("p", { class: `lead ${tone ?? ""}` }, said),
-    r.notes.length > 0 && notice("warn", r.notes.join(" ")), chart({ title, keep: (picked) => app.keep({ title, table: source, text: said, scope, ...picked }), svg: bars(title, rows.map((x) => ({ label: x.what, value: x.error }))), data: { columns, rows }, note: "Error divided by the usual change of each series." }),
+    r.notes.length > 0 && notice("warn", r.notes.join(" ")), chart({ title, keep: (picked) => app.keep({ from: r, title, table: source, text: said, scope, ...picked }), svg: bars(title, rows.map((x) => ({ label: x.what, value: x.error }))), data: { columns, rows }, note: "Error divided by the usual change of each series." }),
     r.in_range != null && h("p", null, `${pct(r.in_range, 0)} of the real values were inside the ${pct(r.range_level, 0)} range.`),
     r.series.length > 1 && fold("Per series", table([{ key: "series", label: "Series" }, T("mase", metricName("mase"), { sort: true })], r.series)));
 }
@@ -280,7 +281,7 @@ export function trendForm({ app, name, columns, holder }) {
 
 function patternResult(app, name, r, pick, lengthen) {
   const about = `${r.value}${r.series ? `, ${r.series}` : ""}`, [times, at] = axis(r.points), unit = periodWords(r.every);
-  const keep = (title) => (extra) => app.keep({ title, table: name, text: r.sentence, scope: r.scope.note, method: "STL decomposition", ...extra });
+  const keep = (title) => (extra) => app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, method: "STL decomposition", ...extra });
   const points = (key) => r.points.map((p) => [at(p), p[key]]), over = { x: eachIs(r.every) || r.time };
   const main = `${about} over time`, season = `What the ${r.season_name || "season"} does to ${about}`, acf = `How ${about} goes with its own past`, rest = `What ${r.season_shown ? "trend and season do" : "the trend does"} not explain in ${about}`;
   const said = r.measure === r.value ? r.value : r.measure[0].toUpperCase() + r.measure.slice(1), trend = r.enough;

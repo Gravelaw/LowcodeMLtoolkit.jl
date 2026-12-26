@@ -106,6 +106,21 @@
 .kept-tip {
   position: fixed;
 }
+/* The line of a series in the label: a short piece of it in front of its name. */
+.tip .of-series {
+  display: flex;
+  gap: var(--space-6);
+  align-items: baseline;
+}
+.tip .of-series i {
+  flex: none;
+  width: 14px;
+  border-top: 2.5px solid;
+  transform: translateY(-4px);
+}
+.tip .of-series .dash {
+  border-top-style: dashed;
+}
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -245,6 +260,10 @@
   }
   .sideways .plot {
     min-width: 600px;
+  }
+  /* A tile of a dashboard draws its chart for its own width. */
+  .dashboard .sideways .plot {
+    min-width: 0;
   }
 }
 /* With the contrast themes of Windows. Here and not in style.css, because this file comes later. */

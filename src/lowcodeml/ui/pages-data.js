@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, lostNotes, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -97,7 +97,7 @@ const opened = new Map();
  */
 function made(app, name, info, things, inShort) {
   const mine = app.view.split?.table === name ? app.view.split : null, models = app.view.task !== "analysis";
-  const said = info.options.combine, from = info.source;
+  const said = info.options.combine, from = info.source, lost = lostNotes(info.notes, info.types);
   const update = async () => {
     const result = await app.run("save_combine", { name, ...said }, `Update ${name}`, { always: true });
     if (!result) return;
@@ -111,8 +111,9 @@ function made(app, name, info, things, inShort) {
   });
   const target = targetOf(info), choose = (at) => () => targetDialog(app, name, at), where = () => whereDialog(app, name, () => removeTable(app, name));
   const steps = [
-    { title: said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : from.name, gold: info.outdated.length > 0 || Boolean(from.without), body: [
+    { title: said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
       h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
+      lost.length > 0 && notice("warn", lost.length === 1 ? lost[0] : "Some values do not fit:", lost.length > 1 && list(lost)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
       from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, said ? "Change the combination" : "Open the query"), button("Details…", where, "text")] },
@@ -147,7 +148,7 @@ function made(app, name, info, things, inShort) {
   /** Open the step that is still to do. `looked`: the search for problems has ended. A choice by hand stays. */
   function setDue(looked) {
     const ready = mine && !mine.stale, clean = !any && !ready && (cleanFirst(app, name) || (!looked && info.rows <= QUICK));
-    due = info.outdated.length ? 1 : clean ? 2 : models && !ready ? 3 : 0;
+    due = info.outdated.length || lost.length ? 1 : clean ? 2 : models && !ready ? 3 : 0;
     if (!due && looked && open === 2) due = 2; // nothing was found: closing it now would move the table
     const kept = opened.get(key);
     show(kept?.due === due ? kept.open : due);
@@ -213,6 +214,7 @@ async function rowsView(app, name) {
     if (asked !== next) return; // another click came after this one
     said.textContent = order.key ? `All ${plural(page.total, "row")} are sorted by ${order.key}, ${order.down ? "highest" : "lowest"} first. Blanks are last.` : "The rows are in the order of the table.";
   }
+  holder.dataset.whole = "true"; // turning a page draws the part again
   const grid = h("div");
   async function open(offset, sorted = order) {
     const mine = ++turn, found = await get(`${app.home()}/tables/${url(name)}/rows?${new URLSearchParams({ offset, limit: many, ...(imported ? { imported } : {}), ...(sorted.key ? { sort: sorted.key, down: sorted.down } : {}) })}`);
@@ -342,7 +344,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   const words = !model ? ROW_WORDS : ({ forecasting: SERIES_WORDS, survival: EVENT_WORDS })[app.view.task] ?? (Object.values(info.roles).includes("event") ? { ...ROLE_WORDS, event: "Event: only for time until something happens" } : ROLE_WORDS);
   const apart = (c) => info.left_out[c.column] ?? (namesRows(c.column) && app.view.task !== "forecasting" ? "names rows" : null);
-  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? "Input (automatic)" : "Used (automatic)");
+  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows", "few values": "called an id" }[apart(c)] ?? "names the rows"})` : model ? "Input (automatic)" : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
@@ -466,13 +468,13 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     if (!profile) offer(`${plural(info.rows, "row")}: measuring every column takes a while.`);
     draw();
   }
-  return [h("header", null, tabs, status, top), info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), grid, bar];
+  return [h("header", null, tabs, status, top, fullScreen()), info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), grid, bar];
 }
 
 /** The values of one column: a chart, and its facts beside it. `p`: the profile it comes from. */
 export function columnPicture(app, p, f) {
   const title = `${f.name} in ${p.table}`;
-  const keep = (extra) => app.keep({ title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
+  const keep = (extra) => app.keep({ from: p, title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
   const ends = f.histogram && binEnds(f.histogram.edges);
   const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: ends[i][0], to: ends[i][1], rows: n }))
     : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];

@@ -1,6 +1,6 @@
 // Cleaning one table on a page of its own. Left: the ticked columns and what to do with them. Right: every column with
 // its quality, where columns are ticked, and what a fix would change. The fixes themselves are in pages-clean.js.
-import { button, checkbox, closer, dialog, field, form, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
+import { button, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
 import { blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
@@ -50,7 +50,7 @@ function cleaning(app, name, mine) {
   const info = app.view.tables[name], models = !["analysis", "forecasting"].includes(app.view.task), large = info.rows > QUICK;
   const state = h("div", { class: "part clean-state" }), body = h("div", { class: "part" }), evidence = h("div", { class: "evidence" }), pane = h("div", { class: "form" });
   const tabs = h("div", { class: "switch", role: "group", "aria-label": "Show" }), { node: stage, say } = progress(), measuring = h("div", { class: "measuring" }, stage);
-  const node = split([state, body], [evidence, h("section", null, h("header", null, tabs, measuring), pane)]);
+  const node = split([state, body], [evidence, h("section", null, h("header", null, tabs, measuring, fullScreen()), pane)]);
   const { ticked } = mine;
   let context, profile, facts = new Map(), stop = null, words = mine.said, fix = null, suggested = "", hits = null, called = "", followers = [], blanksDrawn = null, trouble = null, looking = false, again = false;
   mine.said = "";
@@ -499,7 +499,7 @@ function cleaning(app, name, mine) {
         const text = `${groups.length > shown.length ? `The ${shown.length} largest of ${groups.length} groups of columns. ` : ""}Counted in ${map.note}.`;
         holder.replaceChildren(chart({ title, svg: blankMap(title, marks, map.rows), legend: legendOf([["Blank", "--gold"]]), note: `Each line is a column, or columns that belong together. ${text}`,
           data: { columns: [{ key: "columns" }, { key: "count", label: "number of columns", num: true }, { key: "rows", label: "rows with a blank", num: true }, { key: "blank", label: "share blank" }], rows: shown.map((g) => ({ columns: brief(g.columns), count: g.columns.length, rows: g.rows, blank: pct(g.share) })) },
-          keep: (extra) => app.keep({ title: `Blanks in ${name}`, table: name, text: order.value === "alike" ? "Rows with the same blanks are side by side." : "Rows are in the order of the table.", scope: map.note, ...extra }) }));
+          keep: (extra) => app.keep({ from: map, title: `Blanks in ${name}`, table: name, text: order.value === "alike" ? "Rows with the same blanks are side by side." : "Rows are in the order of the table.", scope: map.note, ...extra }) }));
       };
       draw();
       return picture.replaceChildren(field("Rows", order), holder);

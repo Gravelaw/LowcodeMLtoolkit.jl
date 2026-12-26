@@ -387,7 +387,7 @@ export function effect(app, name, step, seen) {
       : fresh ? `The new column has a value in ${num(many[0].rows)} of ${plural(seen.rows_before, "row")}.` : `${many.length > 3 ? `${plural(many.reduce((n, c) => n + c.rows, 0), "value")} in ${brief(many.map((c) => c.column))}` : many.map((c) => `${plural(c.rows, "value")} in ${c.column}`).join(", ")} would change. No row is lost.${seen.still_blank ? ` ${plural(seen.still_blank, "blank")} would stay, ${seen.disagree ? `${seen.disagree === seen.still_blank ? "" : `${num(seen.disagree)} of them `}because the same ${step.within.join(" and ")} holds different values` : "because there is no known value to take"}.` : ""}`;
   const picture = (title, f) => {
     if (!f || f.kind === "empty") return null;
-    const keep = (extra) => app.keep({ title: `${title} in ${name}`, table: name, text: describeStep(step), scope: seen.note, ...extra });
+    const keep = (extra) => app.keep({ from: seen, title: `${title} in ${name}`, table: name, text: describeStep(step), scope: seen.note, ...extra });
     if (f.histogram) return h("div", null, h("h4", null, title), chart({ title, keep, svg: histogram(title, f.histogram, seen.column), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows: f.histogram.counts.map((rows, i) => ({ from: f.histogram.edges[i], to: f.histogram.edges[i + 1], rows })) }, note: `Blank in ${plural(f.missing, "row")}.` }));
     const rows = [...f.top.map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
     return h("div", null, h("h4", null, title), chart({ title, keep, svg: bars(title, rows), data: { columns: [{ key: "label", label: seen.column }, { key: "value", label: "rows", num: true }], rows }, note: `Blank in ${plural(f.missing, "row")}.` }));
@@ -428,7 +428,7 @@ export function prepDialog(app, name) {
     result.replaceChildren(shown);
     try {
       const seen = await app.run("preview_prep", { model: { classification: "logistic", survival: "cox" }[app.view.task] ?? "ridge", prep: read() }, "Preparation preview", { always: true });
-      const keep = (title, text) => (extra) => app.keep({ title, table: name, text, scope: "Rows to learn from, without the test rows", method: "Preparation preview", ...extra });
+      const keep = (title, text) => (extra) => app.keep({ from: seen, title, table: name, text, scope: "Rows to learn from, without the test rows", method: "Preparation preview", ...extra });
       result.replaceChildren(...(seen ? [h("h3", null, "What this does to your columns"), prepResult(seen, target, keep), h("small", null, "Shown for a linear model. Tree models skip scaling.")] : []));
       result.scrollIntoView({ block: "start" });
       if (seen) tell("What this does to your columns is shown below.");

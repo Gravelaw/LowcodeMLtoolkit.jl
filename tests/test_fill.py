@@ -4,6 +4,9 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import data
+from lowcodeml.actions import set_task
+from lowcodeml.data import guessed
 from lowcodeml.forecasting import history_plan
 from lowcodeml.portable import PipelineError, apply_steps
 from lowcodeml.report import step_words
@@ -329,3 +332,90 @@ def test_everything_after_the_fills_works_with_every_kind_of_model(tmp_path, req
     assert p.final_evaluation(run, by="me")
     assert p.drift("winner@1", "t")
     assert p.compare(run, p.train("logistic"))
+
+
+def filled_study(tmp_path) -> lc.Project:
+    """A project that explored first: blanks in two columns are filled with a value from all rows."""
+    rows = {
+        "age": [None if i % 9 == 0 else 20 + i % 50 for i in range(200)],
+        "arm": [None if i % 11 == 0 else "ab"[i % 2] for i in range(200)],
+        "ill": ["yes" if i % 3 else "no" for i in range(200)],
+    }
+    pl.DataFrame(rows).write_csv(tmp_path / "people.csv")
+    p = lc.create(tmp_path / "study")
+    p.add(tmp_path / "people.csv")
+    p.steps(
+        "people",
+        [
+            {"op": "fill", "columns": ["age"], "how": "mean"},
+            {"op": "filter", "formula": "age > 21"},
+            {"op": "fill", "columns": ["arm"], "how": "common"},
+        ],
+    )
+    return p
+
+
+def test_a_filled_table_does_not_stop_a_project_from_predicting(tmp_path):
+    p = filled_study(tmp_path)
+    p.add(tmp_path / "people.csv", name="other")
+    for task in ("regression", "forecasting", "survival", "classification"):
+        set_task(p.store, task)
+    assert len(p.store.table_entry("people")["steps"]) == 3
+    p.roles("other", ill="target")
+    p.split("other")  # the filled table is none of its business
+
+    p.roles("people", ill="target")
+    with pytest.raises(PipelineError, match="age, arm are filled from rows") as error:
+        p.split("people")
+    assert error.value.code == "fills"
+    with pytest.raises(PipelineError, match="test rows"):  # a new one is still refused
+        p.steps("people", [{"op": "fill", "columns": ["age"], "how": "median"}])
+
+    assert p.split("people", move_fills=True)["warnings"] == []
+    entry = p.store.table_entry("people")
+    assert [s["op"] for s in entry["steps"]] == ["filter"]
+    assert entry["prep"]["columns"] == {
+        "age": {"numeric_missing": "mean"},
+        "arm": {"label_missing": "common"},
+    }
+    spec = p.train("logistic")["spec"]
+    assert spec["prep"]["columns"] == entry["prep"]["columns"]
+
+
+def test_moving_a_fill_keeps_what_somebody_chose_and_leaves_the_target_alone(tmp_path):
+    p = filled_study(tmp_path)
+    p.steps("people", [{"op": "fill", "columns": ["age", "arm"], "how": "common"}])
+    p.prep("people", {"columns": {"arm": {"label_missing": "own"}}, "scale": False})
+    set_task(p.store, "regression")
+    p.roles("people", age="target")
+    made = p.split("people", move_fills=True)
+    assert made["excluded"] == 23  # nobody knows the answer for these rows
+    assert p.store.table_entry("people")["prep"] == {
+        "columns": {"arm": {"label_missing": "own"}},
+        "scale": False,
+    }
+
+
+def test_a_table_made_from_a_filled_one_says_so(tmp_path):
+    p = filled_study(tmp_path)
+    p.save_copy("people", "cleaned")
+    p.save_copy("cleaned", "cleaned again")
+    p.save_query("SELECT age, ill FROM cleaned", "asked")
+    p.save_query("SELECT ill FROM cleaned", "without")
+    assert guessed(p.store, "cleaned again") == {"age": "mean", "arm": "common"}
+    assert guessed(p.store, "asked") == {"age": "mean"}
+    assert guessed(p.store, "without") == guessed(p.store, "people") == {}
+    set_task(p.store, "classification")
+    p.roles("cleaned again", ill="target", arm="ignore")
+    (warning,) = p.split("cleaned again")["warnings"]
+    assert warning.startswith("Blanks in age were filled from all rows before 'cleaned again' was made")
+
+
+def test_a_copy_from_before_this_was_written_down(tmp_path, monkeypatch):
+    p = filled_study(tmp_path)
+    with monkeypatch.context() as old:
+        old.setattr(data, "guessed", lambda *_, **__: {})
+        p.save_copy("people", "cleaned")
+        p.save_copy("cleaned", "again")
+    assert "guessed" not in data.table_meta(p.store, "again")["source"]
+    assert guessed(p.store, "again") == {"age": "mean", "arm": "common"}

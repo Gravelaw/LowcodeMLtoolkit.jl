@@ -808,7 +808,8 @@ def preview_step(store: Store, table: str, step: dict) -> dict:
     """What one more step would do: rows before and after, changed values, and a few examples. Nothing is
     saved."""
     entry = store.table_entry(table)
-    tables.check_steps([*entry["steps"], step], entry["roles"], store.manifest()["task"])
+    steps, task = entry["steps"], store.manifest()["task"]
+    tables.check_steps([*steps, step], entry["roles"], task, kept=[s for s in steps if s != step])
     if step.get("op") == "python":
         raise PipelineError("A step in Python can only be saved, not previewed.")
     lf, note = _rows(store, table)

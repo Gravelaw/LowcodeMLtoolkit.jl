@@ -59,6 +59,7 @@ def _rows(
             )
             checks.append(_check("made from the same values", False, text))
     if independent:
+        checks += _copied_check(store, table, columns, where)
         if id_column:
             repeats = (
                 lf.select(pl.col(id_column).count() - pl.col(id_column).drop_nulls().n_unique())
@@ -124,28 +125,72 @@ def _groups(df: pl.DataFrame, value: str, group: str, only: list[str] | None) ->
     return out
 
 
-def _repeated_check(store: Store, table: str, value: str, group: str, where: str | None) -> list[dict]:
-    """A number that belongs to an order is the same in every line of it. A test would count it once per line."""
+def _copied_check(store: Store, table: str, columns: list[str], where: str | None) -> list[dict]:
+    """One lab result that "Combine tables" wrote to every second of its product is one answer, not thousands."""
     lf, _ = filtered(store, table, where)
-    keys = [c for c in lf.collect_schema() if tables.names_rows(c) and c not in (value, group)][:4]
-    for key in keys:
-        found = (
-            lf.select(key, value, group)
-            .drop_nulls()
-            .group_by(key)
-            .agg(pl.len().alias("rows"), (pl.col(value).min() == pl.col(value).max()).alias("same"))
-            .select(pl.len().alias("keys"), pl.col("rows").sum(), pl.col("same").all())
+    there = lf.collect_schema().names()
+    for link in tables.table_meta(store, table)["options"].get("copied", []):
+        copied = [c for c in columns if c in link["columns"]]
+        if not copied:
+            continue
+        what = pl.struct([c for c in link["by"] if c in there] + copied)
+        rows, different = (
+            lf.drop_nulls(columns)
+            .select(pl.len(), what.n_unique().alias("different"))
             .collect(engine="streaming")
-            .row(0, named=True)
+            .row(0)
         )
-        if found["keys"] and found["same"] and found["keys"] < 0.95 * found["rows"]:
+        if rows and different < 0.95 * rows:
+            one = len(copied) == 1
             text = (
-                f"{value} is the same in all rows with one {key}, and {found['rows']:,} rows have only "
-                f"{found['keys']:,} different values of {key}. The test counts them as {found['rows']:,} separate "
-                f"answers, so its p-value is too small. Test a table with one row per {key} instead."
+                f"{' and '.join(copied)} {'was' if one else 'were'} copied from {link['table']} to many rows: "
+                f"{rows:,} rows hold about {different:,} different results. The test counts each row as a separate "
+                f"answer, so its p-value is far too small. Test {link['table']} itself, with a summary of the other "
+                "table for each of its rows."
             )
             return [_check("repeated values", False, text)]
     return []
+
+
+def _repeated_check(store: Store, table: str, columns: list[str], where: str | None) -> list[dict]:
+    """Several rows about one order, video or person are not separate answers, and a test counts them as such. Worst is
+    a number that belongs to the order and is the same in every line of it. `columns` are those of the test."""
+    lf, _ = filtered(store, table, where)
+    roles = store.table_entry(table)["roles"]
+    # A column with the role id or group has been looked at before.
+    keys = [
+        c
+        for c in lf.collect_schema()
+        if tables.names_rows(c) and c not in columns and roles.get(c) not in ("id", "group")
+    ][:4]
+    worst: tuple[float, list[dict]] = (1.0, [])
+    for key in keys:
+        seen = lf.select(key, *dict.fromkeys(columns)).drop_nulls().group_by(key)
+        same = (pl.col(columns[0]).min() == pl.col(columns[0]).max()).alias("__same")
+        found = (
+            seen.agg(pl.len().alias("__rows"), same)
+            .select(pl.len().alias("keys"), pl.col("__rows").sum().alias("rows"), pl.col("__same").all())
+            .collect(engine="streaming")
+            .row(0, named=True)
+        )
+        rows, different = found["rows"] or 0, found["keys"]
+        if not different or different >= 0.95 * rows:
+            continue
+        few = f"{rows:,} rows have only {different:,} different values of {key}"
+        if found["__same"]:
+            text = (
+                f"{columns[0]} is the same in all rows with one {key}, and {few}. The test counts them as {rows:,} "
+                f"separate answers, so its p-value is too small. Test a table with one row per {key} instead."
+            )
+            return [_check("repeated values", False, text)]
+        # Few values that come back all the time, such as category_id, are labels and not things with several rows.
+        if different >= max(50, 0.01 * rows) and different / rows < worst[0]:
+            text = (
+                f"{few}. Rows with the same {key} are often alike, and the test counts each of them as a separate "
+                f"answer, so its p-value can be far too small. Test a table with one row per {key} instead."
+            )
+            worst = different / rows, [_check("repeated rows", False, text)]
+    return worst[1]
 
 
 def _describe(values: np.ndarray) -> dict:
@@ -433,7 +478,7 @@ def compare_groups(
     else:
         verdict = _verdict(result["interval"], smallest_effect)
     if not pair:
-        checks += _repeated_check(store, table, value, group, where)
+        checks += _repeated_check(store, table, [value, group], where)
     sides = _sides(value, group, _as_stored(names, stored))
     if pair:
         sides = (
@@ -808,6 +853,7 @@ def relate_categories(
 ) -> dict:
     """Do two sets of labels go together?"""
     df, n, checks, scope = _rows(store, table, [first, second], where)
+    checks += _repeated_check(store, table, [first, second], where)
     text = pl.DataFrame({"r": words(df[first]), "c": words(df[second])})
     rows, columns = sorted(text["r"].unique().to_list()), sorted(text["c"].unique().to_list())
     if min(len(rows), len(columns)) < 2:
@@ -818,7 +864,7 @@ def relate_categories(
         )
     counts = dict(((r, c), k) for r, c, k in text.group_by("r", "c").len().iter_rows())
     observed = np.array([[counts.get((r, c), 0) for c in columns] for r in rows])
-    chi2, p, df_, expected = scipy.stats.chi2_contingency(observed, correction=False)
+    chi2, _, _, expected = scipy.stats.chi2_contingency(observed, correction=False)
     total = observed.sum()
     effect = {
         "name": "Cramér's V (bias-corrected, 0 to 1)",
@@ -828,13 +874,10 @@ def relate_categories(
     sparse = float((expected < 5).mean())
     result = {
         "question": f"Do {first} and {second} go together?",
-        "method": "Pearson chi-squared test",
         "estimand": "Whether the share of each label is the same in every row group",
         "estimate": None,
         "interval": None,
-        "statistic": float(chi2),
-        "df": int(df_),
-        "p": float(p),
+        **label_test(observed),
         "effect": effect,
     }
     if observed.shape == (2, 2):
@@ -858,9 +901,6 @@ def relate_categories(
                 "value": float(odds.oddsratio),
                 "interval": [float(low), float(high)],
             }
-        if sparse:
-            p = float(scipy.stats.fisher_exact(observed).pvalue)
-            result |= {"method": "Fisher's exact test", "p": p, "statistic": None, "df": None}
     fisher = result["method"].startswith("Fisher")
     advice = "so Fisher's exact test was used" if fisher else "up to 20% is usual"
     detail = f"{sparse:.0%} of cells expect fewer than 5 rows{',' if fisher else ';'} {advice}."
@@ -887,6 +927,16 @@ def relate_categories(
     return _record(store, table, result, {"first": first, "second": second, "where": where}, family)
 
 
+def label_test(observed: np.ndarray) -> dict:
+    """Whether two sets of labels go together: chi-squared, or Fisher's exact test for a 2 by 2 table with a cell that
+    expects fewer than 5 rows."""
+    chi2, p, df, expected = scipy.stats.chi2_contingency(observed, correction=False)
+    if observed.shape == (2, 2) and (expected < 5).any():
+        p = scipy.stats.fisher_exact(observed).pvalue
+        return {"method": "Fisher's exact test", "statistic": None, "df": None, "p": float(p)}
+    return {"method": "Pearson chi-squared test", "statistic": float(chi2), "df": int(df), "p": float(p)}
+
+
 def _category_sentence(result: dict, rows: list[str], columns: list[str]) -> str:
     if result["estimate"] is not None:
         span = ranged(*result["interval"], result["estimate"], "less", "more", lambda v: f"{100 * v:.1f}")
@@ -911,6 +961,7 @@ def relate_numbers(
 ) -> dict:
     """Do two numbers move together? pearson: straight line; spearman and kendall: any steady rise or fall."""
     df, n, checks, scope = _rows(store, table, [first, second], where)
+    checks += _repeated_check(store, table, [first, second], where)
     a, b = _numeric(df, first), _numeric(df, second)
     if a.std() == 0 or b.std() == 0:
         raise PipelineError("One of the columns never changes, so a correlation is not defined.")
@@ -1044,6 +1095,8 @@ def regression(
     names = [outcome, *factors, *cluster]
     df, n, checks, scope = _rows(store, table, names, where, independent=not cluster)
     checks += _code_checks(df, factors)
+    if not cluster:
+        checks += _repeated_check(store, table, [outcome, *factors], where)
     stored = df.schema
     if stored[outcome] == pl.Boolean:
         df = df.with_columns(words(df[outcome]))
@@ -1348,6 +1401,7 @@ test_log.__test__ = False  # not a pytest test
 __all__ = [
     "compare_groups",
     "factor_matrix",
+    "label_test",
     "mean_difference",
     "regression",
     "relate_categories",

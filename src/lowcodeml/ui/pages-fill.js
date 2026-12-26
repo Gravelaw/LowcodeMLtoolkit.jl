@@ -110,7 +110,7 @@ export function fillDialog(app, name, start = []) {
     try {
       const r = await app.run("fill_effect", { table: name, column: c.column, method }, `Blanks in ${c.column}`, { always: true });
       if (!r || mine !== asked) return undefined;
-      const keep = (title) => (extra) => app.keep({ title, table: name, text: `Blanks: ${WAYS[method][0].toLowerCase()}.`, scope: r.note, ...extra });
+      const keep = (title) => (extra) => app.keep({ from: r, title, table: name, text: `Blanks: ${WAYS[method][0].toLowerCase()}.`, scope: r.note, ...extra });
       if (r.labels) {
         const title = `${c.column} with its blanks`, rows = r.labels.map((l) => ({ label: l.label, value: l.rows + (l.label === r.filled ? r.blank : 0), tone: l.label === r.filled ? "--gold" : "--c1" }));
         if (r.others) rows.push({ label: "All other labels", value: r.others, tone: "--c-rest" });

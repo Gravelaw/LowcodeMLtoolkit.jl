@@ -88,13 +88,6 @@ export function soonerForm(context, answer) {
 const WORDS = { true: "yes", false: "no" };
 export const eventWords = (event) => `${event.column} is ${WORDS[event.value] ?? event.value}`;
 
-/** One sentence about how good a run is. */
-export function survivalWords(run) {
-  const { spec, curves, summary } = run, both = (m) => pct(m, 0), at = num(curves.at), first = curves.groups[0], last = curves.groups.at(-1);
-  if (run.model === "baseline") return `Every row gets the same curve: by ${at}, it has happened for ${pct(1 - shareAt(curves.everyone, curves.at), 0)}.`;
-  const order = `Of two rows, the model names the one where it happens first in ${both(summary[run.metric === "concordance_within" ? run.metric : "concordance"].mean)} of the cases${run.metric === "concordance_within" ? `, comparing only rows with the same ${[spec.within].flat().join(" and ")}` : ""}. Guessing gets 50%.`;
-  return `${order} By ${at}, it had happened for ${pct(1 - shareAt(last, curves.at), 0)} of the rows it calls most at risk, and for ${pct(1 - shareAt(first, curves.at), 0)} of those least at risk.`;
-}
 const shareAt = (c, at) => c.share[c.times.findLastIndex((t) => t <= at)];
 
 /** The charts of a survival run, as parts of the run on the Model page. */
@@ -119,7 +112,7 @@ export function survivalParts(run, keep) {
   const brier = over.filter((o) => o.brier != null && o.simple != null);
   if (run.model !== "baseline" && brier.length > 1) {
     const about = "How far are the chances off, over time?", note = "Average squared error of the chances (Brier score). Lower is better. Where the lines meet, the model adds nothing to one curve for all.";
-    const line = (name, tone, key) => ({ name, tone, points: brier.map((o) => ({ x: o.time, y: o[key], tip: `at ${num(o.time)}: ${num(o[key], 3)}` })) }), both = [line("This model", "--c1", "brier"), line("The same curve for every row", "--c2", "simple")];
+    const line = (name, tone, key) => ({ name, tone, points: brier.map((o) => ({ x: o.time, y: o[key] })) }), both = [line("This model", "--c1", "brier"), line("The same curve for every row", "--c2", "simple")];
     parts.push([about, { keep: keep(about, note), svg: lines(about, both, { x: unit, y: "Squared error" }), legend: legendOf(both.map((b) => [b.name, b.tone])), note, data: { columns, rows: over } }]);
   }
   return parts;
