@@ -11,6 +11,7 @@ import json
 import math
 import re
 from collections.abc import Callable
+from contextvars import ContextVar
 
 import numpy as np
 import polars as pl
@@ -1346,8 +1347,14 @@ def _entries(store: Store) -> list[dict]:
     return entries
 
 
+PART_OF_ANOTHER: ContextVar[bool] = ContextVar("part_of_another", default=False)
+
+
 def _record(store: Store, table: str, result: dict, variables: dict, family: str) -> dict:
-    """Add the test to tests.jsonl, so a report can say how many tests were run."""
+    """Add the test to tests.jsonl, so a report can say how many tests were run. An answer that only fills cells of
+    another one is not a test of its own: the other one is written down."""
+    if PART_OF_ANOTHER.get():
+        return result
     n, scope = result["n"], result["scope"]
     if "groups" in scope:
         scope["note"] += f"; only {scope['groups']}"

@@ -22,6 +22,8 @@ from test_directions import sales
 from test_fill import filled_study
 from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
+from test_known_ahead import promotions
+from test_late import customers, in_use
 from test_multiclass import medals, start
 from test_outcomes import cities
 from test_parts import flights
@@ -428,6 +430,13 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     expect(windows).to_contain_text("sales")
     expect(page.get_by_role("figure", name="Error by how far ahead")).to_be_visible()
     expect(page.get_by_role("region", name="Form per series")).to_contain_text("Lima")
+    expect(page.locator(".lead").last).to_contain_text(re.compile("Tried from .* starts .* clearly better"))
+    page.get_by_text(re.compile("^Tried from [0-9]+ starts$")).click()
+    expect(page.get_by_role("region", name="Scores per start")).to_contain_text("2023-05-01")
+    page.get_by_text("Simple guesses", exact=True).click()
+    expect(page.get_by_role("region", name="Simple guesses")).to_contain_text(
+        "the average of the last 4 years"
+    )
     page.get_by_role("button", name="Score test rows…").click()
     field("Your name").fill("Sam")
     page.get_by_label("I am done choosing between models").check()
@@ -446,6 +455,73 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     expect(page.locator(".lead")).to_contain_text("accurate")
     go("Report")
     expect(page.get_by_text("Forecast of sales, Rome").first).to_be_visible()
+
+
+def test_columns_known_in_advance_and_another_plan(page, workbench, tmp_path):
+    """Say when columns are known, list a holiday, train, forecast with the plan and compare it with another."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    uses = {"sales": "target", "day": "time", "shop": "group"}
+    p = start_forecast(tmp_path / "projects", promotions(2, 150, 7), **uses)
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="Say which columns you know in advance").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("When you know promo").select_option("In advance")
+    dialog.get_by_label("When you know visitors").select_option("Only afterwards")
+    dialog.get_by_label("When you know kind").select_option("It never changes in a series")
+    dialog.get_by_role("button", name="Next").click()
+    expect(dialog.get_by_text("Known in advance: promo. Known only afterwards: visitors.")).to_be_visible()
+    dialog.get_by_text("Holidays and events", exact=True).click()
+    dialog.locator("textarea").fill("2023-02-09 Fair\n2023-05-09 Fair")
+    dialog.get_by_label("Periods to forecast").fill("7")
+    dialog.get_by_role("button", name="Set aside").click()
+    expect(page.get_by_text("The test rows are set aside")).to_be_visible()
+
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(
+        page.get_by_text("This model does not use promo, visitors, kind, holidays and events.")
+    ).to_be_visible()
+    run = p.train("ridge")
+    page.reload()
+    page.get_by_role("link", name=run["id"]).first.click()
+    expect(page.get_by_text("What it relies on").first).to_be_visible()
+    page.get_by_role("link", name="Forecast", exact=True).click()
+    page.get_by_role("button", name="Forecast", exact=True).click()
+    page.get_by_text("Try another plan", exact=True).click()
+    page.get_by_label("promo", exact=False).last.fill("1")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    expect(page.get_by_text("With promo = 1 the forecast adds up to")).to_be_visible()
+    expect(page.get_by_text("That does not prove that the plan is the cause")).to_be_visible()
+    assert not problems
+
+
+def test_arima_says_what_a_column_does_and_joins_an_average(page, workbench, tmp_path):
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    p = start_forecast(
+        tmp_path / "projects", promotions(1, 150, 7), sales="target", day="time", shop="group", promo="ahead"
+    )
+    p.split("sales", horizon=7, folds=3)
+    p.train("arima", params={"orders": "0,1,1,0,1,1"})
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_text("Each day with promo raises sales by")).to_be_visible()  # the latest run is shown
+    expect(page.get_by_text("(0, 1, 1) (0, 1, 1) every 7")).to_be_visible()
+
+    take(page, "Model", "Average of several models")
+    expect(page.get_by_role("checkbox", name="ARIMA (past values and errors)")).to_be_checked()
+    page.get_by_role("checkbox", name="Exponential smoothing").uncheck()
+    page.get_by_role("checkbox", name="Ridge regression on past values").check()
+    page.get_by_text("Settings: ARIMA (past values and errors)").click()
+    page.get_by_label("Orders (auto, or six numbers").fill("0,1,1,0,1,1")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Average of ARIMA and ridge regression")).to_be_visible()
+    assert not problems
 
 
 def test_a_pattern_in_bursts_offers_a_longer_period(page, workbench, tmp_path):
@@ -2169,6 +2245,36 @@ def test_a_model_in_use(page, tmp_path, workbench, csv):
     expect(page.get_by_text("400 matched.")).to_be_visible(timeout=60_000)
     expect(page.get_by_text("Where outcomes are known")).to_be_visible()
     expect(page.get_by_role("figure", name="Expected and real share")).to_be_visible()
+
+
+def test_whether_the_chances_of_a_model_of_time_were_right(page, tmp_path, workbench, monkeypatch):
+    """Rows without news count as still going until a day that somebody has to say. Then there is a verdict."""
+    p = lc.create(tmp_path / "projects" / "left", task="survival")
+    customers(4000, 0).drop("truth").write_csv(tmp_path / "old.csv")
+    p.add(tmp_path / "old.csv", "old")
+    p.roles("old", customer="id", days="target", gone="event")
+    p.split("old")
+    run = p.train("cox", at=180)
+    p.final_evaluation(run)
+    p.register(run, "leavers")
+    p.promote("leavers", 1, by="Test", reason="first")
+    p.add(in_use(p, tmp_path, monkeypatch, "a"), "gone_by_now")
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/left/deploy?tab=watch")
+    page.get_by_text("Add what really happened").click()
+    page.get_by_role("combobox", name="Table with the outcomes").select_option("gone_by_now")
+    expect(page.get_by_role("combobox", name="Column with how long it took")).to_have_value("days")
+    expect(page.get_by_role("combobox", name="Column with what happened")).to_have_value("gone")
+    page.get_by_role("button", name="Add outcomes").click()
+    expect(page.get_by_text("Until which day are the outcomes complete?")).to_be_visible(timeout=60_000)
+    page.get_by_text("How do outcomes arrive? For all rows").click()
+    page.locator("details[open]").get_by_label("Complete until").fill("2025-07-01")
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text(re.compile(r"Said \d+%, happened \d+% .* by 180 days"))).to_be_visible()
+    expect(page.get_by_role("figure", name="What was said, and what happened")).to_be_visible()
+    expect(page.get_by_text("Rows without news count as still going until 2025-07-01.")).to_be_visible()
+    if folder := os.environ.get("LOWCODEML_SCREENSHOTS"):
+        page.screenshot(path=f"{folder}/chances-in-use.png", full_page=True)
 
 
 def test_weak_settings_stop_early(page, workbench, tmp_path):
@@ -4043,6 +4149,145 @@ def test_who_is_still_there_counts_until_a_day(page, workbench, tmp_path):
     expect(page.get_by_text("Not used (empty)").first).to_be_attached()
 
 
+def test_something_else_can_end_it(page, workbench, tmp_path):
+    """Three values of the event column: each one gets a meaning. The lines and the model then follow it."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng, rows = np.random.default_rng(4), 600
+    first, other, lost = rng.exponential(2, rows), rng.exponential(1.5, rows), rng.uniform(0.5, 6, rows)
+    time = np.minimum(np.minimum(first, other), lost)
+    end = np.where(lost == time, "still going", np.where(first == time, "relapse", "died"))
+    frame = pl.DataFrame(
+        {"years": time, "end": end, "size": rng.normal(size=rows), "site": np.arange(rows) % 3}
+    )
+    frame.write_csv(tmp_path / "people.csv")
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = lc.create(tmp_path / "projects" / "trial", task="survival")
+    p.add(tmp_path / "people.csv")
+    p.roles("people", years="target", end="event")
+    page.goto(workbench)
+    page.get_by_role("link", name="trial", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="people").click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="How long until it happens?").click()
+    expect(page.get_by_role("combobox", name="still going")).to_have_value("open")
+    page.get_by_role("button", name="Show curves").click()
+    expect(page.get_by_text("Say what relapse, died means.")).to_be_visible()
+    page.get_by_role("combobox", name="relapse").select_option("happened")
+    page.get_by_role("combobox", name="died").select_option("ended")
+    page.get_by_role("button", name="Show curves").click()
+    expect(page.get_by_text("At every moment the lines add up to 100%.")).to_be_visible()
+    expect(page.get_by_role("heading", name="How it ended")).to_be_visible()
+    expect(page.get_by_text("undefined")).to_have_count(0)
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_role("combobox", name="died")).to_have_value("ended")
+    page.get_by_role("button", name="Set aside").click()
+    expect(page.get_by_text("models say who comes first but give no chances")).to_be_visible()
+    time_asked = page.get_by_role("spinbutton", name="Give chances for this time (years)")
+    expect(time_asked).to_be_hidden()
+    take(page, "Model", "Trees that let effects change")
+    expect(time_asked).to_be_visible()
+    take(page, "Model", "Cox regression")
+    expect(time_asked).to_be_hidden()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("figure", name="Does it tell high from low risk?")).to_be_visible()
+    take(page, "Model", "Trees that let effects change")
+    time_asked.fill("1")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_text("Effects change over time here")).to_be_visible()
+    expect(page.get_by_role("figure", name="Can the chances by 1 be trusted?")).to_be_visible()
+    assert not problems
+
+
+def test_the_time_is_worked_out_from_dates(page, workbench, tmp_path):
+    """The target dialog asks for the dates, tells what comes out and asks about rows older than the records. Explore
+    then counts them only from there."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng = np.random.default_rng(1)
+    built, last = dt.date(2000, 1, 1), 9132  # 2025-01-01
+    start = rng.integers(0, last - 1, 3000)
+    end = start + 11.6 * 365 * rng.weibull(2.0, 3000)
+    rows = [(a, b if b <= last else None) for a, b in zip(start, end, strict=True) if b > 7305]
+    day = [tuple(d and str(built + dt.timedelta(int(d))) for d in r) for r in rows]
+    frame = pl.DataFrame(day, schema=["built", "failed"], orient="row")
+    frame.with_columns(site=pl.int_range(pl.len()) % 2 + 1).write_csv(tmp_path / "machines.csv")
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = lc.create(tmp_path / "projects" / "plant", task="survival")
+    p.add(tmp_path / "machines.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="plant", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="machines").click()
+    page.get_by_role("link", name="Choose what to predict").first.click()
+    page.get_by_role("button", name="My table has dates instead").click()
+    box = page.get_by_role("dialog", name="Work out the time from dates")
+    expect(box.get_by_label("When did it start?")).to_have_value("built")
+    expect(box.get_by_label("When did it happen?")).to_have_value("failed")
+    box.get_by_label("Until this day").fill("2025-01-01")
+    box.get_by_label("Count in").select_option("years")
+    expect(box.get_by_text("rows were still there on 1 January 2025.")).to_be_visible()
+    expect(box.get_by_text("Were some there before your records begin?")).to_be_visible()
+    box.get_by_label("Every row was watched from its start").check()
+    box.get_by_label("First day of the records").fill("2020-01-01")
+    box.get_by_label("First day of the records").blur()
+    expect(box.get_by_label("Every row was watched from its start")).not_to_be_checked()
+    box.get_by_role("button", name="Make the columns").click()
+    expect(box).to_be_hidden()
+    box = page.get_by_role("dialog")
+    expect(box.get_by_role("radio", name="years_watched")).to_be_checked()
+    expect(box.get_by_label("Column that says if it had happened")).to_have_value("has_failed")
+    box.get_by_role("button", name="Close").click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="How long until it happens?").click()
+    expect(page.get_by_label("How long each row was watched")).to_have_value("years_watched")
+    page.get_by_text("Options", exact=True).click()
+    expect(page.get_by_label("Rows count only from")).to_have_value("years_at_entry")
+    page.get_by_role("button", name="Show curves").click()
+    expect(page.get_by_role("figure", name="How long until has_failed is yes")).to_be_visible()
+    expect(page.get_by_text("in the middle case")).to_be_visible()
+    expect(page.get_by_text("from the moment they came into view").first).to_be_visible()
+
+    # A newer file asks for the day again, and then the answer comes.
+    frame.with_columns(site=pl.lit(1)).write_csv(tmp_path / "machines.csv")
+    lc.open(p.store.path).add(tmp_path / "machines.csv")
+    page.reload()
+    page.get_by_role("button", name="Show curves").click()
+    box = page.get_by_role("dialog", name="Until when do you know about them now?")
+    box.get_by_role("button", name="Make the columns").click()
+    expect(page.get_by_role("figure", name="How long until has_failed is yes")).to_be_visible()
+    assert [m for m in problems if "409" not in m and "422" not in m and "400" not in m] == []
+
+
+def test_who_is_next_among_rows_already_under_way(page, workbench, tmp_path):
+    """The form asks for how long the new rows have been there, and the answer has the highest chance on top."""
+    rng = np.random.default_rng(0)
+    life, seen = 10 * rng.weibull(3, 600), rng.uniform(4, 14, 600)
+    failed = np.where(life <= seen, "yes", "no")
+    rows = {"size": rng.normal(size=600).round(2), "years": np.minimum(life, seen).round(2), "failed": failed}
+    pl.DataFrame(rows).write_csv(tmp_path / "parts.csv")
+    pl.DataFrame({"part_id": [1, 2, 3], "size": [0.1] * 3, "age": [1, 8, 5]}).write_csv(tmp_path / "now.csv")
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = lc.create(tmp_path / "projects" / "wear", task="survival")
+    p.add(tmp_path / "parts.csv")
+    p.add(tmp_path / "now.csv")
+    p.roles("parts", years="target", failed="event")
+    p.split("parts")
+    run = p.train("cox", at=2)
+    page.goto(workbench)
+    page.get_by_role("link", name="wear", exact=True).first.click()
+    page.evaluate(f"location.hash = '#/wear/deploy?model=run:{run['id']}'")
+    page.get_by_label("Have the new rows already been running for a while?").select_option("age")
+    page.get_by_label("How far ahead (years)").fill("1")
+    page.get_by_role("button", name="Predict", exact=True).click()
+    table = page.get_by_role("table").filter(has_text="failed_within_1")
+    expect(table.get_by_role("columnheader", name="failed_within_1")).to_be_visible()
+    first = table.locator("tbody tr").first
+    expect(first.locator("td, th").first).to_have_text("2")
+    expect(page.get_by_text("The chance is about the next 1").first).to_be_visible()
+
+
 def test_how_long_until_something_happens(page, workbench, tmp_path):
     """Curves without a model, then the two columns, a model within studies, its charts, one row and new rows."""
     problems = []
@@ -5168,4 +5413,280 @@ def test_cells_with_several_answers_and_dates_are_asked_about(page, workbench, t
         page.screenshot(path=f"{folder}/parts-run.png", full_page=True)
     shown.select_option(label="admitted: weekday")
     expect(page.get_by_role("figure", name=re.compile("^admitted, weekday"))).to_be_visible()
+    assert not problems, problems
+
+
+def test_totals_beside_the_series(page, workbench, tmp_path):
+    """Choose what to add up by, see how good the totals are, and forecast one."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    regions = shops().with_columns(
+        pl.col("shop").replace_strict({"Rome": "South"}, default="Other").alias("region")
+    )
+    p = start_forecast(tmp_path / "projects", regions)
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_text("Totals that add up", exact=True).click()
+    page.get_by_role("group", name="Also show totals by").get_by_label("region").check()
+    page.get_by_role("button", name="Set aside").click()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("figure", name="How good the totals are")).to_contain_text("By region")
+    page.get_by_label("Series", exact=True).select_option("region: South")
+    expect(page.get_by_role("figure", name="sales, region: South: forecast")).to_be_visible()
+    assert p.runs()[-1]["curves"]["levels"][2]["level"] == "region"
+    page.get_by_role("link", name="Forecast", exact=True).click()
+    page.get_by_role("button", name="Forecast", exact=True).click()
+    page.get_by_label("Series", exact=True).select_option("All together")
+    expect(page.get_by_role("figure", name="Forecast of sales, All together")).to_be_visible()
+    assert not problems, problems
+
+
+def test_networks_forecast_from_the_model_page(page, workbench, tmp_path, torch):
+    """The ready-made network, then a drawn one: chosen, checked against the columns of the forecast, and trained."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = start_forecast(tmp_path / "projects", shops())
+    p.split("sales", horizon=4, folds=3)
+    p.save_network("mine", p.network("simple"))
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", "Neural network on past values")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()
+
+    take(page, "Model", "Network of your own")
+    expect(page.get_by_text(re.compile("weights learn from"))).to_be_visible()
+    expect(page.get_by_text("Compare with")).to_have_count(0)  # forecasts are compared in the list of runs
+    page.get_by_text("Settings of the training").click()
+    page.locator('label.field:has(> span:text-is("Rounds, at most")) input').fill("5")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002, Network mine, version 1")).to_be_visible()
+    expect(page.get_by_role("heading", name="The network: mine, version 1")).to_be_visible()
+    assert p.runs()[-1]["model"] == "custom_network"
+    page.get_by_role("link", name="Reuse settings").or_(
+        page.get_by_role("button", name="Open this drawing")
+    ).first.wait_for()
+    page.get_by_role("button", name="Open this drawing").click()
+    expect(page.get_by_text("Ready to train.")).to_be_visible()
+    assert not problems, problems
+
+
+def test_a_network_over_the_whole_past_is_trained_and_drawn(page, workbench, tmp_path, torch):
+    """How long it takes is said first. The same network opens as a drawing, with its blocks in words."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    promotions(4, 200, 7).write_csv(tmp_path / "sales.csv")
+    p = lc.create(tmp_path / "projects" / "p", task="forecasting")
+    p.add(tmp_path / "sales.csv")
+    p.roles("sales", sales="target", day="time", shop="group", promo="ahead", kind="fixed")
+    p.split("sales", horizon=7, folds=2)
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", "Neural network on the whole past")
+    expect(page.get_by_text("The network learns anew at every start.")).to_be_visible()
+    page.locator('label.field:has(> span:text-is("Rounds, at most")) input').fill("5")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()
+
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="Build a neural network").click()
+    page.get_by_role("link", name="Whole past").click()
+    expect(page.get_by_text("Ready to train.")).to_be_visible()
+    boxes = page.locator(".net-canvas .net-box")
+    boxes.filter(has=page.get_by_text("the periods ahead", exact=True)).click()
+    expect(page.get_by_label("Part of the series", exact=True)).to_have_value("ahead")
+    boxes.filter(has=page.get_by_text("8 for each period", exact=True)).click()
+    page.get_by_label("Numbers for each", exact=True).fill("4")
+    page.get_by_label("Numbers for each", exact=True).press("Tab")
+    expect(boxes.filter(has=page.get_by_text("4 for each period", exact=True))).to_be_visible()
+    expect(page.get_by_text("Ready to train.")).to_be_visible()
+    assert not problems, problems
+
+
+def test_a_forecast_is_corrected_by_hand_and_judged_later(page, workbench, tmp_path):
+    """From the forecast to own numbers with a reason, through a file, and to both errors once it is known."""
+    from test_corrections import day, history
+
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    history(70).write_csv(tmp_path / "sales.csv")
+    history(77, change={("s1", 70): 160.0}).write_csv(tmp_path / "later.csv")
+    p = lc.create(tmp_path / "projects" / "p", task="forecasting")
+    p.add(tmp_path / "sales.csv")
+    p.roles("sales", sales="target", day="time", shop="group")
+    p.split("sales", horizon=7, folds=3)
+    p.train("baseline")
+    p.add(tmp_path / "later.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Deploy").click()
+    expect(page.get_by_text("Nothing kept yet.")).to_be_visible()
+    page.get_by_role("button", name="Forecast", exact=True).click()
+    page.get_by_role("button", name="Correct by hand").click()
+    kept = page.locator("section").filter(has=page.get_by_role("heading", name="Corrected by hand"))
+    page.get_by_label(f"Your number for {day(70)}").fill("150")
+    page.get_by_role("textbox", name="Your name").first.fill("Ann")
+    page.get_by_role("button", name="Save corrections").click()
+    expect(page.get_by_text(f"Give a reason for {day(70)}")).to_be_visible()
+    page.get_by_label(f"Reason for {day(70)}").fill("a fair")
+    page.get_by_role("button", name="Save corrections").click()
+    expect(page.get_by_text("1 change saved.")).to_be_visible()
+    expect(page.get_by_role("figure", name="Forecast 0001 of sales, s1, corrected by hand")).to_be_visible()
+
+    kept.get_by_label("Series").select_option("s2")
+    expect(page.get_by_label(f"Your number for {day(70)}")).to_have_value("")
+    expect(page.get_by_text("Correct it in Excel")).to_be_visible()
+    page.get_by_text("Compare with what happened").click()
+    page.get_by_label("Table with the new periods").select_option("later")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    expect(page.get_by_text(re.compile("Your 1 correction lowered the error from"))).to_be_visible()
+    page.get_by_role("button", name="All kept forecasts").click()
+    expect(page.get_by_role("region", name="Kept forecasts")).to_contain_text(f"0001, {day(70)} to {day(76)}")
+    page.get_by_role("button", name="0001").first.click()
+    page.get_by_role("button", name="Delete…").click()
+    page.get_by_role("dialog").get_by_role("button", name="Delete", exact=True).click()
+    expect(page.get_by_text("Nothing kept yet.")).to_be_visible()
+    assert not problems, problems
+
+
+def test_the_pretrained_model_is_fetched_after_a_yes(page, workbench, tmp_path, made_up_weights):
+    """The question names the size and the maker. A file that somebody has already does as well. The app runs on its
+    own here and knows only the real weights, so its answers about them are made up."""
+    from lowcodeml import pretrained
+
+    problems, sent = [], []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    first = dt.date(2024, 1, 1)
+    rows = [{"day": first + dt.timedelta(days=d), "sales": 100 + d % 7} for d in range(90)]
+    pl.DataFrame(rows).write_csv(tmp_path / "sales.csv")
+    p = lc.create(tmp_path / "projects" / "p", task="forecasting")
+    p.add(tmp_path / "sales.csv")
+    p.roles("sales", sales="target", day="time")
+    p.split("sales", horizon=7, folds=3)
+
+    def answer(route):
+        request = route.request
+        if request.method == "GET":
+            return route.fulfill(json=pretrained.state())
+        sent.append((request.method, request.post_data_buffer))
+        if request.method == "PUT" and request.post_data_buffer != made_up_weights.read_bytes():
+            title = "This is not the file of Chronos-3 Synth, tiny."
+            return route.fulfill(status=422, json={"title": title, "code": "changed"})
+        pretrained.remove() if request.method == "DELETE" else pretrained.add_file(made_up_weights)
+        return route.fulfill(json=pretrained.state()[0])
+
+    page.route(re.compile("/api/pretrained(?!/licence)"), answer)
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", re.compile("Pretrained model"))
+    expect(page.get_by_text("from huggingface.co, once. Your data stays here.")).to_be_visible()
+    page.get_by_role("button", name="Read the licence").click()
+    expect(page.get_by_label("Licence", exact=True)).to_contain_text("Apache License")
+    page.get_by_role("dialog").get_by_role("button", name="Close").click()
+    assert sent == []
+
+    other = tmp_path / "other.safetensors"
+    other.write_bytes(b"something else")
+    page.locator("input[accept='.safetensors']").set_input_files(other)
+    expect(page.get_by_text("This is not the file of Chronos-3 Synth, tiny.")).to_be_visible()
+    page.locator("input[accept='.safetensors']").set_input_files(made_up_weights)
+    expect(page.get_by_text("It works without the internet")).to_be_visible()
+    page.get_by_role("button", name="Remove it…").click()
+    page.get_by_role("dialog").get_by_role("button", name="Remove", exact=True).click()
+    page.get_by_role("button", name="Download", exact=True).click()
+    expect(page.get_by_text("It works without the internet")).to_be_visible()
+    assert sent[-1] == ("POST", b'{"yes":true}')
+
+    run = p.train("pretrained")
+    page.goto(f"{page.url.partition('#')[0]}#/p/model?run={run['id']}")
+    expect(page.get_by_text("It learned nothing from your data.")).to_be_visible()
+    assert not problems, problems
+
+
+def test_a_smooth_curve_goes_on_where_nobody_was_watched(page, workbench, tmp_path):
+    rng, problems = np.random.default_rng(0), []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    lasts = np.concatenate([rng.weibull(1.8, 200) * 40, rng.weibull(1.8, 200) * 60])
+    rows = {
+        "months": np.minimum(lasts, 36).round(1),
+        "failed": np.where(lasts <= 36, "yes", "no"),
+        "supplier": ["North"] * 200 + ["South"] * 200,
+    }
+    pl.DataFrame(rows).write_csv(tmp_path / "pumps.csv")
+    p = lc.create(tmp_path / "projects" / "wear", task="analysis")
+    p.add(tmp_path / "pumps.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="wear", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="How long until it happens?").click()
+    page.get_by_label("How long each row was watched").select_option("months")
+    page.get_by_label("Column that says if it had happened").select_option("failed")
+    page.get_by_label("Compare groups of").select_option("supplier")
+    page.get_by_text("Options", exact=True).last.click()
+    page.get_by_label("With a smooth curve").select_option("best")
+    page.get_by_label("Read the curve at").fill("48")
+    page.get_by_role("button", name="Show curves").click()
+    expect(page.get_by_text("happens more and more often as time goes on").first).to_be_visible()
+    expect(page.get_by_text("Nobody was watched up to 48").first).to_be_visible()
+    curves = page.get_by_role("figure", name="How long until failed is yes")
+    expect(
+        page.get_by_text("It is dashed where nobody was watched any more, which is a guess.")
+    ).to_be_visible()
+    assert curves.locator("path[stroke-dasharray]").count() >= 2
+    ends = page.get_by_role("figure", name="How long until failed is yes").locator("text.value.halo")
+    expect(ends).to_have_text(["South", "North"])  # a dash means a guess here, so names tell the lines apart
+    fits = page.get_by_role("figure", name="Does the smooth curve fit?")
+    expect(fits).to_be_visible()
+    assert not problems, problems
+
+
+def test_a_table_for_a_paper_goes_into_the_report(page, workbench, tmp_path):
+    rng, problems = np.random.default_rng(0), []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    arm, stage = rng.integers(0, 2, 400), rng.integers(0, 2, 400)
+    lasts, stop = rng.weibull(1.2, 400) * 20 * np.exp(0.5 * arm - 0.4 * stage), rng.uniform(10, 40, 400)
+    rows = {
+        "months": np.minimum(lasts, stop).round(1),
+        "worse": np.where(lasts <= stop, "yes", "no"),
+        "arm": np.array(["standard", "new"])[arm],
+        "stage": np.array(["I", "II"])[stage],
+    }
+    pl.DataFrame(rows).write_csv(tmp_path / "patients.csv")
+    p = lc.create(tmp_path / "projects" / "trial", task="analysis")
+    p.add(tmp_path / "patients.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="trial", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="How long, as a table for a paper?").click()
+    page.get_by_label("How long each row was watched").select_option("months")
+    page.get_by_label("Column that says if it had happened").select_option("worse")
+    page.get_by_label("A row for each").select_option("arm")
+    page.get_by_label("Shares by these moments").fill("12, soon")
+    page.get_by_role("button", name="Make the table").click()
+    expect(page.get_by_text("Write the moments as numbers, such as 12, 24, 36.")).to_be_visible()
+    page.get_by_label("Shares by these moments").fill("12, 24")
+    page.get_by_role("group", name="Held equal in a second ratio").get_by_label("stage").check()
+    page.get_by_role("button", name="Make the table").click()
+    made = page.get_by_role("region", name="Table for a paper")
+    expect(made).to_contain_text("By 24 (95% range)")
+    expect(made).to_contain_text("Adjusted (95% range)")
+    page.locator("#main").get_by_role("button", name="Add to report").first.click()
+    expect(page.get_by_text("Added to the report").first).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Report").click()
+    expect(page.locator("#main")).to_contain_text("Adjusted (95% range)")
     assert not problems, problems
