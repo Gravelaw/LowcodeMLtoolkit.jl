@@ -267,6 +267,26 @@ button.main {
 button.main:hover {
   filter: brightness(1.12);
 }
+/* The last step before something is gone, only in the dialog that says what will be lost. */
+button.delete {
+  background: var(--bad);
+  border-color: var(--bad);
+  color: var(--bg);
+}
+button.delete:hover {
+  filter: brightness(1.12);
+}
+button[aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+/* Always with a name: aria-label and title. */
+button.icon-only {
+  width: 38px;
+  padding: 0;
+  font-size: var(--text-heading);
+  line-height: 1;
+}
 form > .go > .main {
   flex: 1;
   max-width: 280px;
