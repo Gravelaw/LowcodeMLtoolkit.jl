@@ -188,7 +188,7 @@ class Project:
         return histogram(self.store, table, column, **options)
 
     def boxes(self, table: str, column: str, by: str | None = None, **options: Any) -> dict:
-        """The middle half, the middle value and the unusual values of a number, per group. Options: where."""
+        """The middle half, the middle value and the unusual values of a number, per group. Options: steps, where."""
         from .charts import boxes
 
         return boxes(self.store, table, column, by, **options)
@@ -199,8 +199,14 @@ class Project:
 
         return grouped_bars(self.store, table, by, split, **options)
 
+    def averages(self, table: str, value: str, by: str, **options: Any) -> dict:
+        """The average of a number per group or period, with its range. Options: shows (range, spread), where."""
+        from .charts import averages
+
+        return averages(self.store, table, value, by, **options)
+
     def density(self, table: str, x: str, y: str, **options: Any) -> dict:
-        """How many rows lie where, for two numbers. Options: where, within."""
+        """How many rows lie where, for two numbers. Options: form (squares, hexagons), where, within."""
         from .charts import density
 
         return density(self.store, table, x, y, **options)

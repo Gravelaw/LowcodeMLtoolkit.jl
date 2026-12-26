@@ -1,7 +1,7 @@
 // The everyday charts of Explore: how a number is spread, two labels side by side or stacked, and where most rows lie.
 // Each form returns [draw, ...fields]. The server counts all rows and writes the sentence above the chart.
-import { button, field, fold, h, input, notice, num, plural, section, select } from "./core.js";
-import { boxPlot, chart, densityGrid, grouped, histogram, legendOf, outlines } from "./charts.js";
+import { button, field, fold, h, input, notice, num, pct, plural, section, select } from "./core.js";
+import { boxPlot, chart, densityGrid, grouped, histogram, intervals, legendOf, line, outlines } from "./charts.js";
 import { openClean } from "./pages-quality.js";
 
 export const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Median", min: "Lowest", max: "Highest", unique: "Different values" };
@@ -56,16 +56,35 @@ export function spreadForm(app, name, columns) {
 }
 
 export function boxForm(app, name, columns) {
-  const value = select(columns.numbers, columns.numbers[0]), by = select([["", "Nothing, all rows together"], ...columns.labels], different(value, columns.labels) ?? ""), [where, whereBox] = whereField();
+  const value = select(columns.numbers, columns.numbers[0]), by = select([["", "Nothing, all rows together"], ...columns.labels], different(value, columns.labels) ?? ""), drawn = select([["", "One box with lines"], ["steps", "Many steps, for large groups"]], ""), [where, whereBox] = whereField();
   apart(value, by);
   const draw = async () => {
-    const r = await app.act("boxes", { table: name, column: value.value, by: by.value || null, where: where() }), title = r.by ? `${r.column} by ${r.by}` : `How ${r.column} is spread`;
-    const figures = [["rows", "rows"], ["min", "lowest"], ["q1", "a quarter is below"], ["median", "middle value"], ["q3", "three quarters are below"], ["max", "highest"], ["mean", "average"], ["beyond", "beyond the lines"]];
+    const r = await app.act("boxes", { table: name, column: value.value, by: by.value || null, steps: !!drawn.value, where: where() }), title = r.by ? `${r.column} by ${r.by}` : `How ${r.column} is spread`;
+    const figures = [["rows", "rows"], ["min", "lowest"], ["q1", "a quarter is below"], ["median", "middle value"], ["q3", "three quarters are below"], ["max", "highest"], ["mean", "average"], ["beyond", r.groups.some((g) => g.steps.length) ? "beyond the boxes" : "beyond the lines"]];
     const data = { columns: [{ key: "name", label: r.by ?? "group" }, ...figures.map(([key, label]) => ({ key, label, num: true, sort: true }))], rows: r.groups };
     const test = r.by && r.groups.length > 1 && h("a", { href: app.address("explore", { table: name, q: "groups", a: r.column, b: r.by }) }, "Test whether they differ");
     return shown(app, name, r, title, { data, action: test, more: [others(r, r.by)], svg: boxPlot(title, r.groups, r.column, { by: r.by ?? "" }) });
   };
-  return [draw, field("Number", value), field("For each", by), fold("Options", whereBox)];
+  return [draw, field("Number", value), field("For each", by), field("Boxes", drawn), fold("Options", whereBox)];
+}
+
+/** An average per group or period, with how sure it is or how far the rows spread. */
+export function averageForm(app, name, columns) {
+  const periods = columns.dates.flatMap((d) => [["fit", "over time"], ["month", "by month"], ["week", "by week"], ["day", "by day"], ["quarter", "by quarter"], ["year", "by year"]].map(([p, words]) => [`${d}:${p}`, `${d} ${words}`]));
+  const value = select(columns.values, columns.values[0]), by = select([...columns.labels.map((c) => [c, c]), ...periods], different(value, columns.labels)), shows = select([["range", "How sure the average is (95% range)"], ["spread", "How far the rows spread (SD)"]], "range"), [where, whereBox] = whereField();
+  apart(value, by);
+  const draw = async () => {
+    const r = await app.act("averages", { table: name, value: value.value, by: by.value, shows: shows.value, where: where() });
+    const share = r.figure !== "average", say = share ? (v) => pct(v, 1) : num, of = r.by.includes(":") && r.timed ? r.by.split(":")[0] : r.by;
+    const title = `${share ? "Share of" : "Average"} ${r.value} ${r.timed ? "over time" : `by ${r.by}`}`, tip = (g) => `${say(g.mean)}${g.low == null ? "\none row, no range" : `\n${say(g.low)} to ${say(g.high)}`}\n${num(g.rows)} rows`;
+    const data = { columns: [{ key: "name", label: of }, { key: "rows", num: true, sort: true }, { key: "mean", label: r.figure, num: true, sort: true }, { key: "low", label: "from", num: true }, { key: "high", label: "to", num: true }, ...(share ? [] : [{ key: "sd", label: "spread (SD)", num: true }])], rows: r.groups };
+    const label = `${share ? "Share of" : "Average"} ${r.value}`;
+    const svg = r.timed ? line(title, r.groups.map((g) => ({ label: g.start, value: g.mean, low: g.low, high: g.high, tip: tip(g) })), { x: of, y: label })
+      : intervals(title, r.groups.map((g) => ({ label: `${r.by} = ${g.name}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: tip(g) })), { zero: r.overall, label: `${label}. The dashed line is that of all rows.` });
+    const test = !r.timed && r.groups.length > 1 && h("a", { href: app.address("explore", { table: name, q: share ? "relate" : "groups", a: r.value, b: r.by }) }, "Test whether they differ");
+    return shown(app, name, r, title, { data, action: test, more: [others(r, r.by)], svg });
+  };
+  return [draw, field("Average of", value), field("For each", by), field("Lines show", shows), fold("Options", whereBox)];
 }
 
 /** The chart of `grouped_bars`, also for a summary of two labels. With `whole` there is none when it would leave labels out. */
@@ -91,21 +110,25 @@ export function barsForm(app, name, columns) {
     of.hidden = how.value === "rows";
     return twoLabels(app, name, { by: by.value, split: split.value, how: how.value, value: how.value === "rows" ? null : value.value, form: form.value, where: where() });
   };
-  return [draw, field("For each", by), field("Split by", split), field("Bars", form), fold("Options", field("The", how), of, whereBox)];
+  const swap = button("Swap the two", () => {
+    [by.value, split.value] = [split.value, by.value];
+    by.dispatchEvent(new Event("change", { bubbles: true }));
+  }, "text", { title: "The groups become the colours, and the colours the groups" });
+  return [draw, field("For each", by), field("Split by", split), swap, field("Bars", form), fold("Options", field("The", how), of, whereBox)];
 }
 
 export function gridForm(app, name, columns) {
-  const x = select(columns.numbers, columns.numbers[0]), y = select(columns.numbers, columns.numbers[1] ?? columns.numbers[0]), [where, whereBox] = whereField();
+  const x = select(columns.numbers, columns.numbers[0]), y = select(columns.numbers, columns.numbers[1] ?? columns.numbers[0]), form = select([["squares", "Squares"], ["hexagons", "Hexagons"]], "squares"), [where, whereBox] = whereField();
   apart(x, y);
   const draw = async () => {
-    const asked = { table: name, x: x.value, y: y.value, where: where() }, r = await app.act("density", asked), title = `Where most rows lie: ${r.y} against ${r.x}`;
+    const asked = { table: name, x: x.value, y: y.value, form: form.value, where: where() }, r = await app.act("density", asked), title = `Where most rows lie: ${r.y} against ${r.x}`;
     const middle = (edges, i) => (edges[i] + edges[i + 1]) / 2;
-    const data = { columns: [{ key: "x", label: `${r.x}, middle of the field`, num: true }, { key: "y", label: `${r.y}, middle of the field`, num: true }, { key: "rows", num: true, sort: true }], rows: r.cells.map(([i, j, rows]) => ({ x: middle(r.x_edges, i), y: middle(r.y_edges, j), rows })) };
+    const data = { columns: [{ key: "x", label: `${r.x}, middle of the field`, num: true }, { key: "y", label: `${r.y}, middle of the field`, num: true }, { key: "rows", num: true, sort: true }], rows: r.cells.map(([i, j, rows]) => r.field ? { x: i, y: j, rows } : ({ x: middle(r.x_edges, i), y: middle(r.y_edges, j), rows })) };
     const detail = async (within) => {
       const part = await app.act("density", { ...asked, within });
       return { points: part, note: `In this area: ${plural(part.used, "row")}, in finer fields.` };
     };
     return shown(app, name, r, title, { data, detail, svg: densityGrid(title, r, { x: r.x, y: r.y }), action: h("a", { href: app.address("explore", { table: name, q: "relate", a: r.x, b: r.y }) }, "Test whether they go together") });
   };
-  return [draw, field("Across", x), field("Up", y), fold("Options", whereBox)];
+  return [draw, field("Across", x), field("Up", y), fold("Options", field("Fields", form), whereBox)];
 }

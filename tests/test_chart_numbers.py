@@ -6,7 +6,7 @@ import pytest
 
 import lowcodeml as lc
 from lowcodeml import PipelineError
-from lowcodeml.charts import boxes, class_edges, density, grouped_bars, histogram
+from lowcodeml.charts import averages, boxes, class_edges, density, grouped_bars, histogram
 
 # Miles per gallon, cylinders and gears of the 32 cars of the magazine Motor Trend, 1974 (`mtcars` in R).
 MPG = [21, 21, 22.8, 21.4, 18.7, 18.1, 14.3, 24.4, 22.8, 19.2, 17.8, 16.4, 17.3, 15.2, 10.4, 10.4, 14.7, 32.4, 30.4,
@@ -231,3 +231,84 @@ def test_locked_test_rows_are_not_counted(split):
 def test_a_code_among_the_numbers_is_named(tmp_path):
     s = store(tmp_path, pl.DataFrame({"score": [20.0 + i % 9 for i in range(200)] + [999.0] * 8}))
     assert "999" in histogram(s, "t", "score")["doubt"]
+
+
+def test_averages_with_their_range(tmp_path):
+    from test_stats import PLANTS
+
+    s = store(tmp_path, PLANTS)
+    r = averages(s, "t", "weight", "group")
+    control = next(g for g in r["groups"] if g["name"] == "ctrl")
+    assert [control["mean"], control["low"], control["high"]] == pytest.approx(
+        [5.032, 4.615, 5.449], abs=5e-4
+    )
+    assert r["overall"] == pytest.approx(PLANTS["weight"].mean())
+    assert "how sure each average is" in " ".join(r["notes"])
+    wide = next(
+        g for g in averages(s, "t", "weight", "group", shows="spread")["groups"] if g["name"] == "ctrl"
+    )
+    assert wide["high"] - wide["mean"] == pytest.approx(0.58309, abs=1e-5)
+
+
+def test_averages_of_shares_and_periods(mixed):
+    r = averages(mixed, "t", "member", "region")
+    assert r["figure"] == "share of yes" and all(
+        0 <= g["low"] < g["mean"] < g["high"] <= 1 for g in r["groups"]
+    )
+    with pytest.raises(PipelineError, match="a share and no spread"):
+        averages(mixed, "t", "member", "region", shows="spread")
+    months = averages(mixed, "t", "visits", "day:month")
+    assert months["timed"] and [g["name"] for g in months["groups"]] == ["Jan 2024", "Feb 2024", "Mar 2024"]
+    assert sum(g["rows"] for g in months["groups"]) == months["used"]
+
+
+def test_wilson_and_one_row(tmp_path):
+    s = store(
+        tmp_path, pl.DataFrame({"g": ["a"] * 10 + ["b"], "yes": [True] * 2 + [False] * 9, "v": range(11)})
+    )
+    a = next(g for g in averages(s, "t", "yes", "g")["groups"] if g["name"] == "a")
+    assert [a["low"], a["high"]] == pytest.approx([0.0567, 0.5098], abs=5e-5)  # 2 of 10
+    r = averages(s, "t", "v", "g")
+    b = next(g for g in r["groups"] if g["name"] == "b")
+    assert b["low"] is None and "1 group has one row, so no range." in r["notes"]
+
+
+def test_many_steps_hold_the_shares_they_promise(tmp_path):
+    values = np.random.default_rng(1).normal(size=1000)
+    s = store(tmp_path, pl.DataFrame({"v": [*values, *range(20)], "g": ["large"] * 1000 + ["small"] * 20}))
+    large, small = sorted(boxes(s, "t", "v", "g", steps=True)["groups"], key=lambda g: -g["rows"])
+    assert len(large["steps"]) == 6 and small["steps"] == []  # log2(1000) is 9.97
+    for k, (low, high) in enumerate(large["steps"]):
+        assert [low, high] == pytest.approx(np.quantile(values, [0.5 ** (k + 2), 1 - 0.5 ** (k + 2)]))
+    low, high = large["steps"][-1]
+    assert large["beyond"] == ((values < low) | (values > high)).sum() == len(large["points"])
+
+
+def test_hexagons_count_every_row_once_in_the_nearest_field(tmp_path):
+    rng = np.random.default_rng(2)
+    x, y = rng.normal(size=3000), rng.exponential(size=3000)
+    r = density(store(tmp_path, pl.DataFrame({"x": x, "y": y})), "t", "x", "y", form="hexagons")
+    assert sum(n for *_, n in r["cells"]) == r["used"] == 3000
+    middles, (wide, tall) = np.array([c[:2] for c in r["cells"]]), r["field"]
+    far = ((x[:, None] - middles[:, 0]) / wide) ** 2 + 3 * ((y[:, None] - middles[:, 1]) / tall) ** 2
+    nearest = np.bincount(far.argmin(axis=1), minlength=len(middles))
+    # Each hexagon has all rows for which it is the nearest. A few rows at the edge are nearer to an empty one.
+    assert np.abs(nearest - [n for *_, n in r["cells"]]).sum() == 0
+    part = density(
+        store(tmp_path / "one", pl.DataFrame({"x": [1, 1], "y": [2, 2]})), "t", "x", "y", form="hexagons"
+    )
+    assert part["cells"] == [[1, 2, 2]]
+
+
+def test_a_range_over_repeated_rows_says_that_it_is_too_short(tmp_path):
+    p = lc.create(tmp_path / "demo")
+    rows = {
+        "video_id": [f"v{i % 100}" for i in range(400)],
+        "arm": ["a", "b"] * 200,
+        "x": [float(i % 7) for i in range(400)],
+    }
+    pl.DataFrame(rows).write_parquet(tmp_path / "t.parquet")
+    p.add(tmp_path / "t.parquet")
+    said = " ".join(p.averages("t", "x", "arm")["notes"])
+    assert "400 rows have only 100 different values of video_id" in said
+    assert "it can be far too short" in said and "p-value" not in said
