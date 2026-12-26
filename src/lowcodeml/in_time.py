@@ -195,6 +195,9 @@ class InTime:
             self.link.other.answers |= self.in_disguise(asked)
             self.held = [c for c in self.recipe["measures"] or {} if c in self.link.answers]
             self.recipe["same_day"] = not self.held
+        elif self.how in ONE and not self._all_earlier():
+            asked = [c for c in self.link.taken() if c not in self.link.answers]
+            self.link.other.answers |= self.in_disguise(asked)
 
     def in_disguise(self, columns: list[str]) -> set[str]:
         """Those of these columns that say what the target says at the same moment, whatever they are called: a query, a
@@ -214,25 +217,30 @@ class InTime:
                 (link.keys(1, "l."), self._known(f"l.{quoted(self.recipe['dated'])}")),
             )
         ]
-        sources = (link.table.source, link.from_other())
+        there = " AND ".join(f"{n} IS NOT NULL" for n in [*names, "__at"])
         for target in sorted(link.targets & link.left.keys()):
+            # Both tables are read once, and only for moments that they share.
+            theirs = f"(SELECT {sides[1]}, l.* FROM {link.from_other()} l)"
+            link.db.execute(
+                f"CREATE OR REPLACE TEMP TABLE __shared AS SELECT * FROM (SELECT {sides[0]}, l.{quoted(target)} AS __v FROM "
+                f"{link.table.source} l WHERE __v IS NOT NULL) WHERE {there} AND ({same}, __at) IN "
+                f"(SELECT ({same}, __at) FROM {theirs})"
+            )
+            moments = f"(SELECT DISTINCT {same}, __at FROM __shared%s)"
+            some = f" USING SAMPLE reservoir({MOST_COMPARED} ROWS) REPEATABLE (1)"
+            link.db.execute(
+                f"CREATE OR REPLACE TEMP TABLE __theirs AS FROM {theirs} SEMI JOIN {moments % some} USING ({same}, __at)"
+            )
             for column in columns:
-                rows = [
-                    f"(SELECT {side}, l.{quoted(c)} AS __v FROM {source} l WHERE __v IS NOT NULL AND __at IS NOT NULL)"
-                    for side, source, c in zip(sides, sources, (target, column), strict=True)
-                ]
-                each = [
-                    f"(SELECT {same}, __at, avg({number}) AS n, count(*) = count({number}) AS is_n, "
-                    f"string_agg(DISTINCT CAST(__v AS VARCHAR), chr(31) ORDER BY CAST(__v AS VARCHAR)) AS t FROM {r} GROUP BY ALL)"
-                    for r in rows
-                ]
-                count, numbers, straight, ranks, mine, theirs, both, equal = link.db.execute(
-                    f"WITH p AS (SELECT a.n AS a, b.n AS b, a.t AS s, b.t AS t, a.is_n AND b.is_n AS is_n FROM {each[0]} a "
-                    f"JOIN {each[1]} b USING ({same}, __at) LIMIT {MOST_COMPARED}), "
-                    "q AS (SELECT *, rank() OVER (ORDER BY a) AS ra, rank() OVER (ORDER BY b) AS rb FROM p) "
-                    "SELECT count(*), bool_and(is_n), abs(corr(a, b)), abs(corr(ra, rb)), count(DISTINCT s), count(DISTINCT t), "
-                    "count(DISTINCT (s, t)), bool_and(s = t) FROM q"
+                compare = self._compared(same, number, column)
+                count, numbers, straight, ranks, mine, others, both, equal = link.db.execute(
+                    compare.replace("%s", "__theirs")
                 ).fetchall()[0]
+                if count < 10:  # hardly ever filled, so look at all moments
+                    all_theirs = f"(FROM {theirs} SEMI JOIN {moments % ''} USING ({same}, __at))"
+                    count, numbers, straight, ranks, mine, others, both, equal = link.db.execute(
+                        compare.replace("%s", all_theirs)
+                    ).fetchall()[0]
                 if count < 10 or mine < 2:
                     continue
                 if numbers:
@@ -240,10 +248,29 @@ class InTime:
                         max((r for r in (straight, ranks) if r is not None and r == r), default=0) > 0.99999
                     )
                 else:  # each label goes with one other label, and often enough
-                    known = equal or (mine == theirs == both and 2 * both <= count)
+                    known = equal or (mine == others == both and 2 * both <= count)
                 if known:
                     found.add(column)
         return found
+
+    @staticmethod
+    def _compared(same: str, number: str, column: str) -> str:
+        each = [
+            f"(SELECT {same}, __at, avg({number}) AS n, count(*) = count({number}) AS is_n, "
+            f"string_agg(DISTINCT CAST(__v AS VARCHAR), chr(31) ORDER BY CAST(__v AS VARCHAR)) AS t FROM {rows} GROUP BY ALL)"
+            for rows in (
+                "(FROM __shared SEMI JOIN theirs USING (" + same + ", __at))",
+                "theirs",
+            )
+        ]
+        return (
+            f"WITH theirs AS (SELECT {same}, __at, {quoted(column)} AS __v FROM %s WHERE __v IS NOT NULL), "
+            f"p AS (SELECT a.n AS a, b.n AS b, a.t AS s, b.t AS t, a.is_n AND b.is_n AS is_n FROM {each[0]} a "
+            f"JOIN {each[1]} b USING ({same}, __at) LIMIT {MOST_COMPARED}), "
+            "q AS (SELECT *, rank() OVER (ORDER BY a) AS ra, rank() OVER (ORDER BY b) AS rb FROM p) "
+            "SELECT count(*), bool_and(is_n), abs(corr(a, b)), abs(corr(ra, rb)), count(DISTINCT s), count(DISTINCT t), "
+            "count(DISTINCT (s, t)), bool_and(s = t) FROM q"
+        )
 
     @property
     def strict(self) -> bool:

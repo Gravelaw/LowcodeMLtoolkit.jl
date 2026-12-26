@@ -592,3 +592,25 @@ def test_a_period_that_starts_at_the_same_moment_does_not_give_the_answer(tmp_pa
     t = read(p, "t")
     assert t["x_w"].to_list() == [(r := last(row, True)) and r[3] for row in rows]
     assert t["y_w"].to_list() == [(r := last(row, False)) and r[4] for row in rows]
+
+
+@pytest.mark.parametrize("how", ["latest", "nearest"])
+def test_the_answer_under_another_name_is_found(tmp_path, how):
+    chance = random.Random(3)
+    rows = [(w, at(26 * i), chance.random(), chance.randint(0, 1)) for w in range(20) for i in range(10)]
+    v = pl.DataFrame(rows, schema=["who", "at", "x", "y"], orient="row")
+    w = v.select(
+        "who",
+        "at",
+        "x",
+        pl.when(pl.col("y") == 1).then(pl.lit("ill")).otherwise(pl.lit("well")).alias("state"),
+    )
+    p = project(tmp_path, task="classification", v=v, w=w)
+    p.roles("v", y="target")
+    asked = {"on": "who", "repeats": how, "known_by": "at", "dated": "at", "columns": ["x", "state"]}
+    p.combine("v", "w", **asked, save="t")
+    t = read(p, "t")
+    assert t["x_w"].equals(t["x"])
+    assert t["state"][0] == (None if how == "latest" else w["state"][1])
+    assert t["state"][1] == w["state"][0]
+    assert p.combine("v", "w", **asked)["rules"]["state"].endswith("never from the same moment")
