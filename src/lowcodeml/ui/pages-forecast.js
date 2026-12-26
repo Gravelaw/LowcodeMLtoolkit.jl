@@ -47,7 +47,7 @@ const WORDS = { cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU",
 const WHY = {
   baseline: "The same day last week, or month last year.", last_value: "Tomorrow is like today.", season_average: "The usual value for this day or hour. Often hard to beat.", ets: "Follows level, trend and season. A good first model.",
   arima: "Learns how each value follows from the last ones, and what a holiday or a price adds, in words.", average: "Two or three kinds, each with the same share. Often steadier than one alone.",
-  ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.", neural_network: "For many series. Tends to beat trees when the history is long.", custom_network: "You put the layers together, or begin with a ready-made one.",
+  related: "For 2 to 10 series that move together, each learned from the past of all.", ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.", neural_network: "For many series. Tends to beat trees when the history is long.", custom_network: "You put the layers together, or begin with a ready-made one.",
 };
 
 export function forecastTrainForm(app, now, old) {
@@ -66,7 +66,7 @@ export function forecastTrainForm(app, now, old) {
   const { settings } = now, leaves = h("small", { role: "status" });
   /** What the models leave out, and how long they take where that is long. */
   const says = (keys) => {
-    const reads = new Set(keys.flatMap((k) => all[k].reads)), cannot = Object.keys(settings.known ?? {}).filter((c) => !reads.has(settings.known[c]));
+    const reads = new Set(keys.flatMap((k) => (k === "related" && settings.group ? [] : all[k].reads))), cannot = Object.keys(settings.known ?? {}).filter((c) => !reads.has(settings.known[c]));
     if (settings.events && !reads.size) cannot.push("holidays and events");
     const minutes = (of * (settings.folds + 1) * 0.25) / 60;
     leaves.textContent = [cannot.length && `This model does not use ${cannot.join(", ")}. Ridge, boosted trees and networks do.`, keys.includes("arima") && of > 200 && `ARIMA learns each of the ${num(of)} series alone, at every start. That can take about ${num(minutes, 2)} minutes.`].filter(Boolean).join(" ");
@@ -259,6 +259,10 @@ export function forecastDetail(app, run, metric) {
     const first = why.effects[0].series, one = why.effects.filter((e) => e.series === first), several = why.effects.some((e) => e.series !== first), named = settings.group && first;
     parts.push([`What each column does${several ? `, ${named}` : ""}`, [list(one.slice(0, 8).map((e) => e.said)), h("p", null, h("small", null, "In brackets the range that holds the true value in 95 of 100 cases, if the model is right. Other things may change at the same time, so this is no proof of a cause.")),
       (several || one.length > 8) && fold("All series and columns", table([settings.group && { key: "series", label: "Series" }, { key: "said", label: "Effect", wrap: true }].filter(Boolean), why.effects.slice(0, 200), { label: "Effects per series" }))].filter(Boolean)]);
+  }
+  if (why.related) {
+    const { names, lags, changes, periods } = why.related;
+    parts.push(["Forecast together", [h("p", null, `${names.join(", ")}: each from the last ${plural(lags, "value")} of all ${names.length}${changes ? ", learned from the changes between periods, because the levels drift" : ""}. Learned from ${plural(periods, "period")}.`), h("p", null, h("small", null, `${settings.group ? "" : `Only ${run.spec.target} is scored. The columns are forecast along, because nobody knows them in advance. `}That one series helps to forecast another does not prove that it is the cause.`))]]);
   }
   if (why.orders) {
     const orders = (r) => (r.why ? `none: ${r.why}` : `(${r.orders.slice(0, 3).join(", ")})${r.season > 1 ? ` (${r.orders.slice(3).join(", ")}) every ${r.season}` : ""}${r.waves.length ? `, waves of ${r.waves.join(" and ")}` : ""}`);

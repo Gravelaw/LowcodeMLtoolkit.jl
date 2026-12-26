@@ -937,6 +937,7 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 | `season_average` | the average of the last `seasons` (4), such as this hour and weekday over four weeks; `periods` gives another season than that of the split, such as 168 for a week of hours |
 | `ets` | exponential smoothing; level, trend and season are chosen per series |
 | `arima` | past values and past errors, with a season and with columns known in advance; orders are chosen per series |
+| `related` | 2 to 10 series together, each from the past of all of them (VAR) |
 | `ridge`, `lightgbm`, `xgboost` | one model for all series, from past values, rolling averages, the same season before, the calendar and other columns |
 | `neural_network` | the same table, read by a neural network; for many series or a long history |
 | `custom_network` | the same table, read by a [network that you draw](#draw-a-neural-network); needs PyTorch to train |
@@ -945,7 +946,7 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 **Columns you know in advance.** Say for each other column when its value is known, by the use you give it: `p.roles("sales", promo="ahead", visitors="until_now", size="fixed")`.
 
 - `ahead`: you know it for the periods to forecast, such as a promotion, a price you set or opening hours. `ridge`, the boosted trees, the networks and `arima` use it.
-- `until_now`: you only know it afterwards, such as visitors or the weather. The model sees the last known value and how old it is. Only `ridge`, the boosted trees and the networks use it.
+- `until_now`: you only know it afterwards, such as visitors or the weather. The model sees the last known value and how old it is. Only `ridge`, the boosted trees, the networks and, for a single series, `related` use it.
 - `fixed`: it never changes for a series, such as the size of a shop. Again only `ridge`, the boosted trees and the networks use it.
 
 To forecast, add rows for the coming periods with these columns filled in and the target left blank. When one is missing, the app names the series and the dates and makes no forecast. `p.forecast(run, "sales", {"promo": 1})` asks what would come with another plan, as `--plan promo=1` does on the command line and "Try another plan" on the Deploy page. A difference between two plans does not prove that the plan is the cause.
@@ -961,6 +962,8 @@ Give a column with the measured weather the use `ahead` only if you will have a 
 - On newer data the orders stay and the weights are learned again. A history that is shorter than in training uses the saved weights, and a new series gets orders of its own. Both are noted.
 - It needs ten known periods for each column, and at most 10% of the periods may be unknown. A series for which that does not hold repeats its last season and is named. With too few periods for every holiday, all listed days share one weight.
 - It learns each series alone, which takes about a quarter of a second for each series and start.
+
+**Related series.** `p.train("related")` forecasts 2 to 10 series together, such as income, spending and unemployment: each follows from the last values of all. With a single series, up to nine columns of numbers with the use `until_now` take the place of the others. They are forecast along, but not scored. `lags` is the number of past values, 1 to 6, chosen by itself. When most levels drift, it learns from the changes between periods. It needs every value up to the same period, and five known periods for each weight, and it knows no season. That one series helps to forecast another does not prove that it is the cause.
 
 **A neural network** in the place of the trees needs no other step: blanks become 0 with a column that marks them, and columns are scaled, both learned anew at each start. It learns until the error on the latest eighth of the starts no longer falls, so it never stops by what comes later. Its answer is the middle unless you choose another goal. On 100 public hourly series its error was 12% lower than that of LightGBM, and on 200 monthly ones 2% lower; on a single short series, smoothing or ARIMA is the better start. The range comes from the errors at the starts, as for every model. In the network builder, the columns of the forecast stand beside your drawing.
 

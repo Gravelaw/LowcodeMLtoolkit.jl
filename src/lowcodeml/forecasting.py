@@ -982,6 +982,8 @@ def _found(fitted: dict, panel: dict) -> dict:
         spec, model = one["spec"], one["model"]
         if spec["model"] == "ets":
             out["forms"] = pf.forecast(one, panel)[1][:500]
+        elif spec["model"] == "related":
+            out["related"] = {k: model[k] for k in ("names", "lags", "changes", "periods")}
         elif spec["model"] == "arima":
             chosen = list(model["series"].items())[:500]
             out["orders"] = [
@@ -1882,8 +1884,16 @@ def _sentence(
 # ---- in production
 
 
-def known_rows(raw: pl.DataFrame, dev: pl.DataFrame, settings: dict) -> pl.DataFrame:
-    """Input rows of the longest series, in order, to prove that a bundle forecasts the same on another machine."""
+def known_rows(raw: pl.DataFrame, dev: pl.DataFrame, fitted: dict) -> pl.DataFrame:
+    """Input rows of the longest series, in order, to prove that a bundle forecasts the same on another machine. Related
+    series are only known together, so from those it takes the last periods of all."""
+    settings = fitted["spec"]["split"]
+    together = [one["model"] for one in pf.fitted_members(fitted) if one["spec"]["model"] == "related"]
+    if together:
+        at = pf.period_numbers(dev[settings["time"]], settings)
+        needed = together[0]["lags"] + pf.reach_of(settings) + 6
+        rows = dev.filter(pl.Series(at > at.max() - needed))[ROW]
+        return raw.filter(pl.col(ROW).is_in(rows.to_list()))
     if group := settings["group"]:
         counts = dev[group].cast(pl.String).value_counts().sort(["count", group], descending=[True, False])
         dev = dev.filter(pl.col(group).cast(pl.String) == counts[group][0])

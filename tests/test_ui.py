@@ -5211,5 +5211,5 @@ def test_networks_forecast_from_the_model_page(page, workbench, tmp_path, torch)
         page.get_by_role("button", name="Open this drawing")
     ).first.wait_for()
     page.get_by_role("button", name="Open this drawing").click()
-    expect(page.get_by_text("value 1 back").first).to_be_attached()
+    expect(page.get_by_text("Ready to train.")).to_be_visible()
     assert not problems, problems

@@ -206,7 +206,7 @@ def _golden(scorer: Scorer, raw: pl.DataFrame, dev: pl.DataFrame | None) -> dict
     rng = np.random.default_rng(0)
     if scorer.forecasts:  # a history needs its dates in place, so only the other columns are shuffled
         settings = scorer.spec["split"]
-        raw = forecasting.known_rows(raw, dev, settings)
+        raw = forecasting.known_rows(raw, dev, scorer.fitted)
         fixed = {settings["time"], settings["group"]}
         mixed = [
             raw[c] if c in fixed else raw[c][rng.permutation(raw.height)].alias(c)

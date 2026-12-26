@@ -78,6 +78,7 @@ FORECASTERS: dict[str, dict] = {
         "label": "ARIMA (past values and errors)",
         "params": {"orders": "auto", "season": "auto"},
     },
+    "related": {"label": "Related series (VAR)", "params": {"lags": 0}},
     "ridge": {"label": "Ridge regression on past values", "params": {"lags": 0, "alpha": 1.0}},
     "lightgbm": {
         "label": "Boosted trees on past values (LightGBM)",
@@ -127,7 +128,10 @@ KNOWN = {
     "until_now": "only afterwards",
     "fixed": "it never changes for a series",
 }
-READS: dict[str, tuple[str, ...]] = dict.fromkeys(LEARNERS, tuple(KNOWN)) | {"arima": ("ahead",)}
+READS: dict[str, tuple[str, ...]] = dict.fromkeys(LEARNERS, tuple(KNOWN)) | {
+    "arima": ("ahead",),
+    "related": ("until_now",),
+}
 
 
 def members_of(spec: dict) -> list[dict]:
@@ -143,7 +147,9 @@ def members_of(spec: dict) -> list[dict]:
 
 def reads(spec: dict) -> set[str]:
     """Which columns a model can use, by when their values are known. An average uses what any member uses."""
-    return {use for one in members_of(spec) for use in READS.get(one["model"], ())}
+    several = bool(spec["split"].get("group"))  # related series read each other, not further columns
+    kinds = [one["model"] for one in members_of(spec) if not (several and one["model"] == "related")]
+    return {use for kind in kinds for use in READS.get(kind, ())}
 
 
 def named(spec: dict) -> str:
@@ -159,6 +165,7 @@ def named(spec: dict) -> str:
 SHORT = {
     "ets": "smoothing",
     "arima": "ARIMA",
+    "related": "related series",
     "ridge": "ridge regression",
     "lightgbm": "LightGBM",
     "xgboost": "XGBoost",
@@ -227,8 +234,9 @@ def check_forecaster(name: str, params: dict) -> dict:
         if orders and any(orders[3:]) and params["season"] == "no":
             raise PipelineError("The last three orders are for the season, so season can't be no.")
     lags = params.get("lags", 0)
-    if not isinstance(lags, int | float) or not float(lags).is_integer() or not 0 <= lags <= 400:
-        raise PipelineError("lags must be a whole number from 0 (automatic) to 400.")
+    most = MOST_RELATED_LAGS if name == "related" else 400
+    if not isinstance(lags, int | float) or not float(lags).is_integer() or not 0 <= lags <= most:
+        raise PipelineError(f"lags must be a whole number from 0 (automatic) to {most}.")
     for key, least, most, words in (
         ("seasons", 1, 12, "from 1 to 12"),
         ("periods", 0, MAX_SEASON, f"from 0 (the season of the split) to {MAX_SEASON:,}"),
@@ -1373,14 +1381,21 @@ def _edge(raw: np.ndarray, split: int) -> float:
     return largest
 
 
+WANDERS = 0.463  # the KPSS test at 5%
+
+
 def _wanders(x: np.ndarray) -> bool:
-    """The KPSS test at 5%: whether the level moves too much to come back to one value."""
+    """Whether the level moves too much to come back to one value."""
+    return _kpss(x) > WANDERS
+
+
+def _kpss(x: np.ndarray) -> float:
     if len(x) <= 10 or x.std() <= 1e-9 * (np.abs(x).max() + 1e-300):
-        return False
+        return 0.0
     e, n = x - x.mean(), len(x)
     lags = int(3 * np.sqrt(n) / 13)
     long = e @ e / n + 2 / n * sum((1 - j / (lags + 1)) * (e[j:] @ e[:-j]) for j in range(1, lags + 1))
-    return long > 0 and float((np.cumsum(e) ** 2).sum() / (n * n * long)) > 0.463
+    return float((np.cumsum(e) ** 2).sum() / (n * n * long)) if long > 0 else 0.0
 
 
 def _season_share(x: np.ndarray, season: int) -> float:
@@ -1652,6 +1667,136 @@ def _arima(fitted: dict, panel: dict, lines: np.ndarray, simple: np.ndarray, ste
     return out, forms
 
 
+# ---------------------------------------------------------------- several series, each from the past of all (VAR)
+
+MOST_RELATED, MOST_RELATED_LAGS = 10, 6
+EACH_WEIGHT = 5  # known periods for every weight
+
+
+def _related(panel: dict, spec: dict) -> tuple[list[str], np.ndarray]:
+    """The series that are forecast together, as one table with a column for each: those of the target, or one of them
+    with the columns that are only known afterwards. It begins where all are known."""
+    alive = np.flatnonzero((~np.isnan(panel["y"])).any(axis=1))
+    names, lines = [str(panel["names"][i]) for i in alive], list(panel["y"][alive])
+    if len(names) == 1:
+        names = [spec["target"]]
+        for name, entry in panel.get("known", {}).items():
+            if entry["use"] == "until_now" and entry["labels"] is None:
+                names.append(name)
+                lines.append(entry["x"][alive[0], : panel["y"].shape[1]])
+    if not 2 <= len(names) <= MOST_RELATED:
+        raise PipelineError(
+            f"Related series need 2 to {MOST_RELATED} series, or one series with up to {MOST_RELATED - 1} columns of numbers "
+            f"that are known only afterwards. Here "
+            + (f"are {len(names)}." if len(names) > 1 else "is one series without such a column."),
+            "usage",
+        )
+    table = np.column_stack(lines)
+    seen = ~np.isnan(table)
+    for name, known in zip(names, seen.T, strict=True):
+        if not known.any():
+            raise PipelineError(f"Nothing is known about {name}. Leave it out, or use another model.")
+        if not known[-1]:
+            raise PipelineError(
+                f"{name} has no value for the last period, and related series need all of them up to the same period. "
+                "Use ridge or boosted trees, which take the last known value.",
+                "gaps",
+            )
+    table = table[int(seen.argmax(axis=0).max()) :]
+    if holes := int(np.isnan(table).any(axis=1).sum()):
+        name = names[int(np.isnan(table).any(axis=0).argmax())]
+        raise PipelineError(
+            f"{holes:,} of {len(table):,} periods have a value missing, such as in {name}. Related series need every value. "
+            "Fill the gaps first, or use ridge or boosted trees.",
+            "gaps",
+        )
+    return names, table
+
+
+def _together(table: np.ndarray, lags: int, skip: int = 0) -> tuple[np.ndarray, float]:
+    """The weights by least squares, a constant first and then all series one period back, two back and so on. Also
+    Akaike's score. `skip` leaves out the first periods, so that several numbers of lags are compared on the same ones."""
+    middle, spread = table.mean(axis=0), table.std(axis=0)
+    spread = np.where(spread > 1e-12 * (1 + np.abs(middle)), spread, 1.0)
+    scaled, begin = (table - middle) / spread, max(lags, skip)
+    past = np.column_stack(
+        [np.ones(len(table) - begin)]
+        + [scaled[begin - back : len(table) - back] for back in range(1, lags + 1)]
+    )
+    now = scaled[begin:]
+    weights = np.linalg.lstsq(past, now, rcond=None)[0]
+    left = now - past @ weights
+    _, size = np.linalg.slogdet(left.T @ left / len(now) + 1e-12 * np.eye(table.shape[1]))
+    score = float(size) + 2 * weights.size / len(now)
+    weights[1:] *= spread / np.tile(spread, lags)[:, None]
+    weights[0] = middle + weights[0] * spread - np.tile(middle, lags) @ weights[1:]
+    return weights, score
+
+
+def _learn_related(panel: dict, spec: dict, before: dict | None = None) -> dict:
+    """One model for all series together. With `before`, its form stays and only the weights change."""
+    names, table = _related(panel, spec)
+    kind = {"kind": "related", "names": names, "periods": len(table)}
+    changes = before["changes"] if before else float(np.median([_kpss(x) for x in table.T])) > WANDERS
+    work = np.diff(table, axis=0) if changes else table
+    enough = [
+        k
+        for k in range(1, MOST_RELATED_LAGS + 1)
+        if len(work) - k >= EACH_WEIGHT * (1 + k * len(names)) and len(work) - k > 10
+    ]
+    wanted = before["lags"] if before else int(spec["params"]["lags"])
+    if not enough or wanted > enough[-1]:
+        need = (max(wanted, 1) * len(names) + 1) * EACH_WEIGHT + max(wanted, 1) + changes
+        raise PipelineError(
+            f"The history of {len(table):,} periods is too short for {len(names)} related series"
+            + (f" with {wanted} past values" if wanted else "")
+            + f": they need {need:,}. Use fewer series"
+            + (", fewer past values" if wanted > 1 else "")
+            + ", or smoothing.",
+            "too_few",
+        )
+    lags = wanted or min(enough, key=lambda k: _together(work, k, enough[-1])[1])
+    notes = []
+    season = spec["split"]["season"]
+    if not before and season > 1 and len(work) >= 3 * season and _season_share(work[:, 0], season) > 0.64:
+        notes.append(
+            f"The values repeat every {season} periods, and related series do not know that. ARIMA, ridge and the trees do."
+        )
+    weights = _together(work, lags)[0]
+    until = last_period(panel)
+    return kind | {
+        "lags": lags,
+        "changes": changes,
+        "weights": weights.tolist(),
+        "until": until,
+        "notes": notes,
+    }
+
+
+def _ask_related(fitted: dict, panel: dict, steps: int) -> np.ndarray:
+    """The next periods of the target series. A longer or newer history teaches the weights again."""
+    model = fitted["model"]
+    names, table = _related(panel, fitted["spec"])
+    if sorted(names) != sorted(model["names"]):
+        new, gone = set(names) - set(model["names"]), set(model["names"]) - set(names)
+        words = [f"{', '.join(sorted(s))} {w}" for s, w in ((new, "new"), (gone, "missing")) if s]
+        raise PipelineError(
+            f"Related series forecast the ones they learned from together. Here: {'; '.join(words)}. Train again.",
+            "usage",
+        )
+    if names != model["names"] or (last_period(panel) != model["until"] and len(table) >= model["periods"]):
+        model = _learn_related(panel, fitted["spec"], before=model)
+    lags, weights = model["lags"], np.array(model["weights"])
+    if len(table) < lags + model["changes"]:
+        raise PipelineError(f"The history needs at least {lags + model['changes']} periods.", "too_few")
+    work = np.diff(table, axis=0) if model["changes"] else table
+    rows = list(work[-lags:])
+    for _ in range(steps):
+        rows.append(weights[0] + np.concatenate(rows[: -lags - 1 : -1]) @ weights[1:])
+    said = np.array(rows[lags:])
+    return (table[-1] + np.cumsum(said, axis=0) if model["changes"] else said).T
+
+
 # ---------------------------------------------------------------- the whole pipeline
 
 
@@ -1674,6 +1819,8 @@ def fit_forecaster(panel: dict, spec: dict, on_series=None) -> dict:
         model = _learn(_to_log(panel, spec), spec)
     elif spec["model"] == "arima":
         model = _learn_arima(_to_log(panel, spec), spec, on_series)
+    elif spec["model"] == "related":
+        model = _learn_related(_to_log(panel, spec), spec)
     elif spec["model"] == "average":
         parts = members_of(spec)
         return average_of([fit_forecaster(panel, one, on_series) for one in parts], spec)
@@ -1729,6 +1876,8 @@ def forecast(fitted: dict, panel: dict) -> tuple[np.ndarray, list[dict] | None]:
             forms = [{"series": panel["names"][i], **f} for i, f in zip(alive, forms, strict=True)]
         elif spec["model"] == "arima":
             found, forms = _arima(fitted, {**panel, "y": y}, alive, simple, horizon)
+        elif spec["model"] == "related":
+            found = _ask_related(fitted, {**panel, "y": y}, reach)[: len(part), delay:]
         else:  # one of LEARNERS
             here = some({**panel, "y": y}, alive)
             where = np.arange(len(part)), np.full(len(part), part.shape[1] - 1)
