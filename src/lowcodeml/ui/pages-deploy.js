@@ -310,19 +310,50 @@ function elsewhere(app, model, ahead) {
     schedule: ["On a schedule", `ithax-ml score ${inside} ${which} --in new.csv --out predictions.csv --run-key ${today}${ahead ? "" : " --rejects rejected.csv"}${isRun ? "" : " --watch"}`, `Scores a file once per key, checks the model first and writes a manifest beside the output.${ahead ? "" : " Rows with a value that does not fit go to rejected.csv with the reason. Without --rejects, one such row stops the file."}${watched}`],
     ...(isRun ? {} : {
       service: ["As a web service", `ithax-ml serve ${inside} --model "${model}" --port 8080 --watch${own}`, `Other computers can only reach it with an API key. Its description with every column, for programs and programmers, is at /openapi.json.${ahead ? "" : " One bad row refuses the request. Send \"on_error\": \"skip\" with the rows, and the others get their answers."}${follows}${watched}`],
-      ...(ahead ? {} : { stream: ["On a stream", `ithax-ml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl --watch${own}`, `Reads JSON lines as they arrive. A row that cannot be scored goes to scored.jsonl.rejects.jsonl. After a restart, a row can be scored twice but never skipped.${follows}${watched}`] }),
+      ...(ahead ? {} : { stream: ["On a stream", `ithax-ml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl --watch${own}`, `Reads JSON lines as they arrive. For a new file per day, write a pattern such as --in "events-*.jsonl": the files are read in order of name. A row that cannot be scored goes to scored.jsonl.rejects.jsonl. After a restart, a row can be scored twice but never skipped.${follows}${watched}`] }),
+      always: ["Always, on this computer"],
       alert: ["As a message when something is wrong", `ithax-ml live ${inside} --model "${model}" --on-alert "python tell.py"`, "Run it every night. It starts your command once per alert and gives it the verdict as JSON on its standard input. Your command can send an e-mail or a message; the app itself sends nothing."],
       package: ["On another computer", `ithax-ml model package ${inside} "${model}" --out model.lcml\nithax-ml model verify model.lcml${own}`, "One file with the model, checksums and known answers. “ithax-ml model add model.lcml” takes it into a project there, or the button “Add a model file…” on the tab Versions. Both check first that it predicts the same."],
       drift: [ahead ? "As a regular accuracy check" : "As a nightly drift check", `ithax-ml drift ${inside} --model "${model}" --in new.csv`, ahead ? "Ends with code 5 when the forecast became much less accurate." : "Ends with code 5 when the rows clearly changed."],
     }),
   };
-  const text = h("pre"), about = h("p");
+  const text = h("pre"), about = h("p"), always = h("div", { class: "form" });
+  const once = h("div", { class: "form" }, about, text, h("p", { class: "row" }, button("Copy command", () => copyText(text.textContent), "text")));
   const show = (way) => {
+    [once.hidden, always.hidden] = [way === "always", way !== "always"];
+    if (way === "always") return always.hasChildNodes() || always.append(...keepRunning(app, model, ahead));
     text.textContent = ways[way][1];
     about.textContent = ways[way][2];
+    return undefined;
   };
   const way = select(Object.entries(ways).map(([k, [words]]) => [k, words]), "schedule", show, { "aria-label": "Where to run it", style: { width: "auto" } });
   show("schedule");
   const describe = async () => save(new Blob([JSON.stringify(await app.act("describe_model", { model }), null, 2)], { type: "application/json" }), `${model.replace("@", "-")}-openapi.json`);
-  return fold("For programmers", h("p", null, way), about, text, h("p", { class: "row" }, button("Copy command", () => copyText(text.textContent), "text"), !isRun && button("Save the description of the service (OpenAPI)", describe, "text")));
+  return fold("For programmers", h("p", null, way), once, always, !isRun && h("p", { class: "row" }, button("Save the description of the service (OpenAPI)", describe, "text")));
+}
+
+const SYSTEMS = [["systemd", "Linux (systemd)"], ["task", "Windows, as a scheduled task"], ["winsw", "Windows, as a service (WinSW)"]];
+
+/** The file and the commands that keep a model running, also after a restart. The app only writes them. */
+function keepRunning(app, model, ahead) {
+  const jobs = [["service", "The web service"], ...(ahead ? [] : [["stream", "The stream"]])], holder = h("div", { class: "form" });
+  const job = select(jobs, "service", () => draw()), system = select(SYSTEMS, navigator.userAgent.includes("Windows") ? "task" : "systemd", () => draw());
+  const user = input("", { placeholder: "You", onchange: () => draw() }), boot = checkbox(true, { onchange: () => draw() });
+  let latest = 0;
+  const part = (title, text) => [h("h3", null, title), h("pre", null, text), h("p", { class: "row" }, button("Copy", () => copyText(text), "text", { "aria-label": `Copy: ${title}` }))];
+  const draw = async () => {
+    const mine = ++latest;
+    let shown;
+    try {
+      const r = await app.act("keep_running", { model, job: job.value, system: system.value, user: user.value.trim() || null, with_computer: boot.checked });
+      shown = [h("h3", null, `1. The file ${r.file}`), h("pre", null, r.text), h("p", { class: "row" }, button("Save the file", () => save(new Blob([r.text], { type: "text/plain" }), r.file), "text")),
+        r.note && h("p", null, r.note), part("2. Install and start it, in the folder of the file", r.commands), part("See how it does", r.look), part("Take it away again", r.remove)];
+    } catch (error) {
+      shown = [notice("bad", error.message)];
+    }
+    if (mine === latest) holder.replaceChildren(...shown.flat(9).filter(Boolean));
+  };
+  draw();
+  return [h("p", null, "It keeps running when nobody is signed in, and starts again after a fault. The app only writes the text, because installing it takes an administrator."),
+    ...(jobs.length > 1 ? [field("What", job)] : []), field("System", system), field("User it runs as", user, "Use one that may read this project folder."), tick("Start it with the computer", boot), holder];
 }

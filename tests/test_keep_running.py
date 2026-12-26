@@ -1,0 +1,80 @@
+"""The text that keeps a model running on a computer. Whether it survives a restart is tried on real machines."""
+
+import shutil
+import subprocess
+import xml.etree.ElementTree as xml
+
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import PipelineError, keep_running
+from lowcodeml.cli import build_parser, main
+
+WHO = {"by": "dana", "reason": "test"}
+SPACE = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+
+
+@pytest.fixture
+def store(split, tmp_path):
+    """In a folder with every character that has a meaning in one of the files."""
+    split.register(split.train("logistic"), "churn")
+    split.promote("churn", 1, waive=True, **WHO)
+    odd = tmp_path / "R&D 100% $HOME"
+    shutil.copytree(split.store.path, odd)
+    return lc.open(odd).store
+
+
+@pytest.mark.parametrize("job", keep_running.JOBS)
+def test_systemd_understands_the_unit(store, job, tmp_path):
+    made = keep_running.text_for(store, "churn", job, "systemd", user="root")
+    assert "Restart=always" in made["text"] and "enable --now" in made["commands"]
+    assert (
+        "enable" not in keep_running.text_for(store, "churn", job, "systemd", with_computer=False)["commands"]
+    )
+    if not shutil.which("systemd-analyze"):
+        return
+    file = tmp_path / made["file"]
+    file.write_text(made["text"])
+    done = subprocess.run(
+        ["systemd-analyze", "verify", str(file)], capture_output=True, text=True, check=False
+    )
+    assert file.name not in done.stderr, done.stderr
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("system", ["task", "winsw"])
+def test_the_files_for_windows_hold_the_whole_command(store, system):
+    made = keep_running.text_for(store, "churn@1", "stream", system, user="R&D\\dana")
+    root = xml.fromstring(made["text"])
+    order, folder = (
+        (f".//{SPACE}Arguments", f".//{SPACE}WorkingDirectory")
+        if system == "task"
+        else ("arguments", "workingdirectory")
+    )
+    words = root.find(order).text
+    assert root.find(folder).text == str(store.path)
+    assert f'-p "{store.path}" --model churn@1 --in ' in words and words.endswith("--watch")
+    assert "events-*.jsonl" in words
+    if system == "task":
+        assert root.find(f".//{SPACE}UserId").text == "R&D\\dana"
+        assert (
+            root.find(f".//{SPACE}ExecutionTimeLimit").text == "PT0S"
+        )  # otherwise Windows ends it after three days
+        assert root.find(f".//{SPACE}BootTrigger") is not None
+        by_hand = keep_running.text_for(store, "churn", system="task", with_computer=False)["text"]
+        assert "BootTrigger" not in by_hand
+
+
+def test_the_command_that_is_printed_can_be_read_and_wrong_settings_are_refused(store, capsys):
+    assert (
+        main(["model", "autostart", "churn", "-p", str(store.path), "--system", "winsw", "--user", "dana"])
+        == 0
+    )
+    shown = capsys.readouterr().out
+    assert "ithax-ml-churn.xml" in shown and "services.msc" in shown and "password stands" in shown
+    for job in keep_running.JOBS:
+        parts = ["stream", "--in", "a", "--out", "b"] if job == "stream" else ["serve", "--port", "80"]
+        assert build_parser().parse_args([*parts, "-p", "x", "--model", "churn", "--watch"]).watch is True
+    for wrong in ({"system": "mac"}, {"job": "x"}, {"port": 0}, {"user": "a\nExecStart=evil"}):
+        with pytest.raises(PipelineError):
+            keep_running.text_for(store, "churn", **wrong)

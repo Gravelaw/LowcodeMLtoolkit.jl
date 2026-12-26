@@ -26,6 +26,8 @@ from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, S
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
 
+SYSTEMS = ("systemd", "task", "winsw")
+
 EXIT = {
     "usage": 2,
     "gate": 4,
@@ -984,6 +986,21 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("package", "Write a version as one .lcml file", actions)
     p.add_argument("model")
     p.add_argument("--out", required=True)
+    text = "Print what keeps a service or stream running on this computer, also after a restart"
+    p = command("autostart", text, actions)
+    p.add_argument("model", help="name (goes along with production) or name@version")
+    p.add_argument("--stream", action="store_true", help="a stream instead of a service")
+    text = (
+        "systemd (Linux), task (Windows Task Scheduler) or winsw (Windows service); default: this computer's"
+    )
+    p.add_argument("--system", choices=SYSTEMS, help=text)
+    p.add_argument("--user", help="the user it runs as (default: you)")
+    p.add_argument("--by-hand", action="store_true", help="do not start it with the computer")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument(
+        "--in", dest="source", help='with --stream: the file, or a pattern such as "events-*.jsonl"'
+    )
+    p.add_argument("--out", help="with --stream: the file for the answers")
     p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions)
     p.add_argument("--model", help="the bundle or version, to install what this model needs")
 
@@ -1617,7 +1634,7 @@ def _metric_lines(store: Store) -> dict:
 
 
 def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
-    from . import registry
+    from . import keep_running, registry
 
     action = args.action
     if action == "dockerfile":
@@ -1655,6 +1672,11 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         options = {"to": args.to, "expected": args.expected}
         done = registry.rollback(store, args.model, by=args.by, reason=args.reason, **options)
         return done, 0
+    if action == "autostart":
+        options = {"system": args.system, "user": args.user, "with_computer": not args.by_hand}
+        options |= {"port": args.port, "source": args.source, "out": args.out}
+        job = "stream" if args.stream else "service"
+        return keep_running.text_for(store, args.model, job, **options), 0
     if action == "add":
         return registry.add_model(store, args.file, args.name, allow_code=args.allow_code), 0
     if action == "withdraw":
@@ -1961,6 +1983,8 @@ def show(result: Any) -> str:
         return show_outcomes(result)
     if "scales" in result and "suggested" in result:
         return show_target(result)
+    if "commands" in result and "remove" in result:
+        return show_autostart(result)
     if "about" in result and "summary" not in result:
         return show_note(result)
     if "saved" in result and "cautions" in result:
@@ -2596,6 +2620,15 @@ def _said(result: dict) -> str:
     if result["scale"] == "risk":
         return "risk (1 is usual)"
     return f"chance of {result['outcome']}" if result["outcome"] else "prediction"
+
+
+def show_autostart(result: dict) -> str:
+    parts = [("Save this as", result["text"]), ("Then, in its folder", result["commands"])]
+    parts += [("To see how it does", result["look"]), ("To take it away again", result["remove"])]
+    said = [
+        f"# {head}{' ' + result['file'] if i == 0 else ''}\n{text}" for i, (head, text) in enumerate(parts)
+    ]
+    return "\n\n".join([*said, *([f"# {result['note']}"] if result["note"] else [])])
 
 
 def show_metrics(result: dict) -> str:

@@ -169,3 +169,31 @@ def test_a_model_comes_from_a_file_and_goes_out_of_use(page, workbench, split, t
     box.get_by_role("button", name="Put back").click()
     expect(table).to_contain_text("1, in production")
     assert not problems, problems
+
+
+def test_what_keeps_a_model_running_is_written_for_each_system(page, workbench, shop):  # noqa: F811
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/shop/deploy")
+    page.get_by_text("For programmers").click()
+    page.get_by_role("combobox", name="Where to run it").select_option(label="Always, on this computer")
+    page.get_by_role("combobox", name="System").select_option(label="Linux (systemd)")
+    file = page.locator("#main pre").filter(has_text="[Service]")
+    expect(file).to_contain_text("WantedBy=multi-user.target")
+    expect(page.locator("#main pre").filter(has_text="enable --now")).to_be_visible()
+    picture(page, "always")
+    page.get_by_role("combobox", name="What").select_option(label="The stream")
+    expect(file).to_contain_text("events-*.jsonl")
+    page.get_by_role("combobox", name="System").select_option(label="Windows, as a scheduled task")
+    page.get_by_label("User it runs as").fill("dana")
+    page.get_by_label("Start it with the computer").uncheck()
+    expect(page.locator("#main pre").filter(has_text='/RU "dana" /RP *')).to_be_visible()
+    expect(page.locator("#main pre").filter(has_text="<BootTrigger>")).to_have_count(0)
+    with page.expect_download() as got:
+        page.get_by_role("button", name="Save the file").click()
+    assert got.value.suggested_filename == "ithax-ml-churn-stream.xml"
+    page.get_by_role("combobox", name="Where to run it").select_option(label="On a schedule")
+    expect(page.get_by_role("button", name="Save the file")).to_be_hidden()
+    expect(page.get_by_text("Scores a file once per key")).to_be_visible()
+    assert not problems, problems
