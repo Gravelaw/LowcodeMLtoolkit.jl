@@ -1,6 +1,6 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { button, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, tell, toast, when } from "./core.js";
+import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, tell, tick, toast, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { exportRun, register } from "./pages-model.js";
@@ -20,7 +20,14 @@ export function patternForm({ app, name, holder }, task) {
   const usable = [...Object.keys(info.types), ...info.derived];
   const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && (info.roles[c] || (info.types[c] !== "text" && !namesRows(c))));
   const features = columnPicker("Compare rows by", usable, usual), method = select(methods.map(([k, m]) => [k, m.label]), methods[0][0]);
-  const number = input("", { type: "number", min: 2, max: 50, placeholder: "Find a good number" }), share = input(1, { type: "number", min: 0.01, max: 49, step: "any", required: true });
+  const number = input("", { type: "number", min: 2, max: 50, placeholder: "Find a good number" });
+  const few = input(10, { type: "number", min: 1, required: true, "aria-label": "Rows you can check", style: { width: "5em" } }), many = input(1000, { type: "number", min: 3, required: true, "aria-label": "Out of how many rows", style: { width: "5em" } });
+  const value = select([], null), restChecked = checkbox(false), cases = h("div", { class: "form", hidden: true }, field("The value that marks a known case", value), tick("All other rows were checked too, and are fine", restChecked), h("small", null, "Tick this only if somebody looked at them. Then the app can also say how many flagged rows are wrong."));
+  const known = select([["", "None"], ...usable.map((c) => [c, c])], "", () => {
+    cases.hidden = !known.value;
+    // One value is enough: the other rows may be blank, because nobody knows about them.
+    if (known.value) app.act("event_values", { table: name, column: known.value }).then(({ values }) => value.replaceChildren(...values.toReversed().map((v) => h("option", { value: v }, v))), (error) => value.replaceChildren(h("option", { value: "" }, error.message)));
+  });
   const by = select([], null), scores = () => {
     const mixture = method.value === "gaussian_mixture";
     by.replaceChildren(...(mixture ? ["bic", ...app.info.group_metrics] : app.info.group_metrics).map((m) => h("option", { value: m }, metricName(m))));
@@ -41,9 +48,10 @@ export function patternForm({ app, name, holder }, task) {
     const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value, ...(groups && { transform: tails.value, outliers: far.value }) }, seed: Number(seed.value), label: label.value.trim() };
     const made = groups
       ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null, metric: number.value ? null : by.value }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
-      : await app.run("find_unusual", { ...shared, share: Number(share.value) / 100 }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
+      : await app.run("find_unusual", { ...shared, handle: [Number(few.value), Number(many.value)], known: known.value ? { column: known.value, value: value.value } : null, rest_checked: Boolean(known.value) && restChecked.checked }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
     if (made) app.go("explore", { table: name, q, run: made.id }, groups ? "The groups are found." : "The unusual rows are found.");
-  }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : field("Rows to flag (%)", share, "Your choice. The data cannot say how many rows are wrong."),
+  }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : h("fieldset", null, h("legend", null, "How many rows can you check?"), h("div", { class: "row" }, few, "out of every", many), h("small", null, "Your choice. The data cannot say how many rows are wrong.")),
+  !groups && field("Column with known cases", known, "Such as fraud that was found before. It never changes the answer; it only shows how many are found."), !groups && cases,
   groups && field("Clearest by", by), field("Method", method), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   fold("Options", groups && field("Pull in long tails", tails, "Otherwise a few very large values can decide the groups."), groups && field("Far values", far, "Limiting them can hide a small group that lies far away. A note says when that may have happened."), field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
 }
@@ -59,7 +67,7 @@ function earlierRuns(app, runs, current) {
 
 // ---- shared parts
 
-const quality = ({ task, summary, result }) => (task === "clustering" ? `Silhouette ${num(summary.silhouette.mean, 2)}, shuffled data ${num(result.shuffled_silhouette, 2)}, stability ${num(summary.stability.mean, 2)}${result.groups.some((g) => g.comes_back != null) ? `, weakest group comes back ${pct(Math.min(...result.groups.map((g) => g.comes_back ?? 1)), 0)}` : ""}` : `Stability ${num(summary.stability.mean, 2)}`);
+const quality = ({ task, summary, result, known }) => (task === "clustering" ? `Silhouette ${num(summary.silhouette.mean, 2)}, shuffled data ${num(result.shuffled_silhouette, 2)}, stability ${num(summary.stability.mean, 2)}${result.groups.some((g) => g.comes_back != null) ? `, weakest group comes back ${pct(Math.min(...result.groups.map((g) => g.comes_back ?? 1)), 0)}` : ""}` : `Stability ${num(summary.stability.mean, 2)}${known ? `, ${num(known.found)} of ${num(known.known)} known cases found` : ""}`);
 const keeper = (app, run, title, words) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, run: run.id, text: words, scope: run.scope, method: `${run.label}. ${quality(run)}`, notes: run.notes, ...extra });
 const part = (title, ...body) => h("div", { class: "form" }, h("h3", null, title), body);
 const heading = (app, run, title, lead, words, ...more) => section(title, [
@@ -168,6 +176,16 @@ function numberChart(app, run) {
 
 // ---- unusual rows
 
+/** How many known cases are among the flagged rows. */
+function knownFound(app, run) {
+  const k = run.known, title = "Known cases", sure = k.share_found != null;
+  const words = `${num(k.found)} of your ${plural(k.known, "known case")} ${k.found === 1 ? "is" : "are"} among the ${plural(k.flagged, "flagged row")}${sure ? ` (${pct(k.share_found, 0)}, between ${pct(k.low, 0)} and ${pct(k.high, 0)})` : ""}.`;
+  return [h("h3", null, title), h("p", { class: "lead" }, words), facts([
+    ["Known by", `${k.column} = ${k.value}`], ["Found by chance", `about ${num(k.by_chance, 2)}`],
+    ...(k.precision == null ? [] : [["Flagged rows that are known cases", pct(k.precision, 0)], ["PR AUC", `${num(k.pr_auc, 2)}. 1 is perfect, a random order has ${num(k.known / run.rows, 2)}.`]]),
+  ]), h("div", null, button("Add to report", () => keeper(app, run, title, words)({}), "text", { "aria-label": "Add the known cases to the report" }))];
+}
+
 function unusualShown(app, run) {
   const r = run.result, title = `Unusual rows in ${run.table}`, id = run.spec.id, spread = "Spread of the scores", which = "Columns that make rows unusual", why = h("div", { class: "form" });
   const explain = async (row) => {
@@ -181,7 +199,8 @@ function unusualShown(app, run) {
     tell(`Shown: ${words}.`);
   };
   return [
-    heading(app, run, title, `${plural(r.flagged, "row")} flagged of ${num(run.rows)} (${pct(r.flagged_share, 2)})`, `Stability ${num(run.summary.stability.mean, 2)}: how much the flagged rows overlap when the method learns from other rows; 1 means the same rows, 0 none.`),
+    heading(app, run, title, `${plural(r.flagged, "row")} flagged of ${num(run.rows)} (${pct(r.flagged_share, 2)})`, `Stability ${num(run.summary.stability.mean, 2)}: how much the flagged rows overlap when the method learns from other rows; 1 means the same rows, 0 none.`,
+      run.known && knownFound(app, run)),
     section(`The ${r.top.length === 1 ? "most unusual row" : `${r.top.length} most unusual rows`}`, null, table([
       { key: "row", label: id ?? "Row", render: (t) => button(String(t.id ?? t.row), () => explain(t.row), "text", { "aria-label": `Why is ${id ?? "row"} ${t.id ?? t.row} unusual?` }) }, { key: "score", label: "Score", num: true, render: (t) => num(t.score, 3) },
       { key: "reasons", label: "What stands out", wrap: true, render: (t) => t.reasons.map((c) => `${c.column} = ${text(c.value)} (usual: ${text(c.usual)})`).join("; ") || "Only the combination" },

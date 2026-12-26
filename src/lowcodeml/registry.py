@@ -242,8 +242,12 @@ def _pattern_facts(run: dict) -> list[str]:
             + f"): {'; '.join(g['traits']) or 'close to the average row'}"
             for g in found["groups"]
         ]
+    checked = (
+        [f"- Checked with known cases: {patterns.known_words(run['known'])}"] if run.get("known") else []
+    )
     return [
         f"- Flags a score from {found['threshold']:.4g}: {found['flagged']:,} of the training rows",
+        *checked,
         f"- Relies most on: {', '.join(c['column'] for c in found['columns'][:5])}",
     ]
 

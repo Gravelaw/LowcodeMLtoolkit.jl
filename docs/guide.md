@@ -125,10 +125,10 @@ p.save_result(g, "passenger groups")  # every row with its group, as a new table
 - Group 1 is the largest. Numbers do not keep their meaning when you search again.
 - Columns with the role target, id, group, time or ignore are left out, and so are columns whose name ends in "id". Name `features` to choose yourself: the groups depend on it more than on the method.
 
-**Find unusual rows.** You choose the share, because the data cannot say how many rows are wrong.
+**Find unusual rows.** You say how many rows you can check, because the data cannot say how many are wrong.
 
 ```python
-u = p.find_unusual("passengers", share=0.02)
+u = p.find_unusual("passengers", handle="20/1000")  # 20 out of every 1,000
 u["result"]["top"]  # the most unusual rows and the columns that make them stand out
 p.explain_row(
     u, row=259
@@ -138,6 +138,16 @@ p.explain_row(
 - The standard method measures the distance from the average row and knows which columns move together, so it also finds a normal weight with an impossible height. Many extreme rows can hide each other: remove the obvious ones and look again.
 - `method="isolation_forest"` makes no assumption about the shape of the data, but misses more when there are many yes/no and label columns. Neither method finds rows that lie between two groups.
 - Unusual is not the same as wrong.
+- The number becomes a fixed limit on the score, so a row gets the same answer alone or in a file. A later file can therefore have more or fewer flagged rows than planned, and scoring says so.
+- `share=0.02` says the same as a share.
+
+**Check the result with known cases.** `p.find_unusual("payments", handle="20/1000", known="fraud=1")` leaves the column `fraud` out, ranks the rows, and only then counts how many known cases were flagged: "14 of your 20 known cases are among the 570 flagged rows (70%, between 48% and 85%)".
+
+- Known cases never change a score, a flag or a reason. Columns made from the known column are left out too, and test rows that were set aside are not used.
+- Add `rest_checked=True` only if somebody checked all other rows. Then you also see how many flagged rows are right, and the PR AUC.
+- Below 10 known cases you get counts only. From 50 on, a model with a target usually finds more.
+- A note names inputs that almost give the known cases away, such as a column that is filled in only afterwards.
+- On the command line: `ithax-ml unusual payments --handle 20/1000 --known fraud=1`.
 - A saved group or score that was worked out from the column you want to predict is never used as an input: it would give the answer away.
 
 **Ask in SQL.** Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes.

@@ -319,6 +319,8 @@ def score_file(
                 return {**earlier, "unchanged": True}
         frame = scorer.frame(lf)
         result, notes = scorer.table(frame, output)
+        if scorer.spec["task"] == "anomaly" and result.height:
+            notes = [_flagged(scorer.spec, result, output), *notes]
         if recorder:
             both = result if output == "both" else scorer.table(frame, "both")[0]
             live = core.cast_table(lf, scorer.spec["inputs"]).collect(), both
@@ -389,6 +391,16 @@ def _named(lf: pl.LazyFrame, result: pl.DataFrame, target: str | None) -> pl.Dat
         return result
     rows = lf.select(ROW, *names).sort(ROW).drop(ROW).collect()
     return rows.hstack(result) if rows.height == result.height else result
+
+
+def _flagged(spec: dict, result: pl.DataFrame, output: str) -> str:
+    """How many rows to check there are now, beside how many somebody planned for."""
+    if output == "probability":
+        count = int((result[result.columns[-1]] >= spec["threshold"]).sum())
+    else:
+        count = int(result[spec["target"]].sum())
+    planned = max(1, round(result.height * spec["share"]))
+    return f"Flagged {count:,} of {result.height:,} rows; you planned {planned:,}."
 
 
 def refuse_same_file(out: str | Path, *inputs: str | Path) -> None:

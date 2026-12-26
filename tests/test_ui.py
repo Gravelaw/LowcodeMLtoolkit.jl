@@ -561,8 +561,14 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
 
     take(page, "Question", "Which rows are unusual?")
+    page.get_by_label("Rows you can check").fill("20")
+    page.get_by_label("Column with known cases").select_option("city")
+    page.get_by_label("The value that marks a known case").select_option("Lima")
     page.get_by_role("button", name="Find unusual rows").click()
     expect(page.get_by_role("figure", name="Spread of the scores")).to_be_visible(timeout=60_000)
+    expect(
+        page.get_by_text(re.compile("of your .* known cases are among the 12 flagged rows"))
+    ).to_be_visible()
     page.get_by_role("button", name="Why is id 7 unusual?").click()
     expect(page.get_by_role("figure", name="Why id 7 is unusual")).to_contain_text("spend = 900")
     page.get_by_role("link", name="Answer for new rows").click()

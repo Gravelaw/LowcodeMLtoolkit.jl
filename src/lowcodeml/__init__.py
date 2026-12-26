@@ -239,8 +239,9 @@ class Project:
 
         return find_groups(self.store, table, groups, **options)
 
-    def find_unusual(self, table: str, share: float = 0.01, **options: Any) -> dict:
-        """Flag the most unusual `share` of rows, with reasons. Options: method, params, features, prep, seed."""
+    def find_unusual(self, table: str, share: float | None = None, **options: Any) -> dict:
+        """Flag the most unusual rows, with reasons. `handle="20/1000"` says how many you can check, `known="fraud=1"`
+        checks the result against known cases. Options: rest_checked, method, params, features, prep, seed."""
         from .patterns import find_unusual
 
         return find_unusual(self.store, table, share, **options)

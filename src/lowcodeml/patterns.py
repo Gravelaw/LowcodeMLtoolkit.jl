@@ -20,6 +20,7 @@ from . import own_code, sql
 from . import portable as core
 from .folds import usable_cores
 from .portable import ROW, PipelineError
+from .profile import suspects
 from .project import Store, now, write_json
 from .training import (
     SMALL_TABLE,
@@ -30,6 +31,7 @@ from .training import (
     environment,
     get_run,
     get_split,
+    list_runs,
     scoring_plan,
     silent,
     trained,
@@ -41,6 +43,11 @@ TRIAL_ROWS = 20_000
 MAP_ROWS = 1_500
 LISTED = 50  # unusual rows kept with their reasons
 SHUFFLES = 3
+HANDLE = (10, 1000)  # rows that somebody can check, when nobody says how many
+FEW_KNOWN, MANY_KNOWN = (
+    10,
+    50,
+)  # known cases: below the first only counts, from the second a target is worth it
 CLEAR = ("silhouette", "davies_bouldin", "calinski_harabasz")  # scores for how clear groups are
 CLEARER = 0.03  # silhouette above that of one cloud; less than this is luck
 STABLE = {"clustering": 0.6, "anomaly": 0.5}  # below this, a warning and a failed promotion gate
@@ -85,8 +92,11 @@ def find_groups(
 def find_unusual(
     store: Store,
     table: str,
-    share: float = 0.01,
+    share: float | None = None,
     *,
+    handle: str | tuple[int, int] | None = None,
+    known: str | dict | None = None,
+    rest_checked: bool = False,
     method: str = "distance",
     params: dict | None = None,
     features: list[str] | None = None,
@@ -96,11 +106,52 @@ def find_unusual(
     label: str = "",
     progress: Progress = silent,
 ) -> dict:
-    """Rank rows by how unusual they are and flag the top `share`. The share is a choice, not a finding."""
+    """Rank rows by how unusual they are and flag the top ones. How many is a choice, not a finding.
+
+    `handle` says how many rows you can check, such as "20/1000": 20 out of every 1,000. Without it, 10 are. `share`
+    says the same as a share. `known` names cases that are known to be wrong, such as "fraud=1". They never change
+    the answer: after the ranking is done, they show how many of them it found. `rest_checked` says that all other
+    rows were checked too and are fine; only then can the flags be called right or wrong."""
+    if share is not None and handle is not None:
+        raise PipelineError("Give either the rows you can check or a share, not both.", "usage")
+    if share is None:
+        handle = _handled(handle or HANDLE)
+        share = handle[0] / handle[1]
     if isinstance(share, bool) or not isinstance(share, int | float) or not 0 < share < 0.5:
         raise PipelineError("The share of unusual rows must be above 0 and below 0.5, such as 0.01 for 1%.")
+    if rest_checked and not known:
+        raise PipelineError("Name the column with the known cases, such as fraud=1.", "usage")
+    asked = {"handle": handle, "known": _known_named(known) if known else None, "rest_checked": rest_checked}
     settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
-    return _find(store, table, "anomaly", method, params or {}, share=share, progress=progress, **settings)
+    return _find(
+        store, table, "anomaly", method, params or {}, share=share, asked=asked, progress=progress, **settings
+    )
+
+
+def _handled(handle: Any) -> list[int]:
+    """Rows to check, out of how many: "20/1000" becomes [20, 1000]."""
+    parts = handle.split("/") if isinstance(handle, str) else handle
+    try:
+        few, many = (int(str(p).replace(",", "").strip()) for p in parts)
+    except (TypeError, ValueError):
+        raise PipelineError(
+            f"Write the rows you can check as two whole numbers, such as 20/1000. Got: {handle!r}.", "usage"
+        ) from None
+    if not 0 < few < many / 2:
+        raise PipelineError(
+            "The rows you can check must be at least 1 and fewer than half of all rows, such as 20/1000."
+        )
+    return [few, many]
+
+
+def _known_named(known: Any) -> dict:
+    """The column and the value that mark a known case."""
+    if isinstance(known, dict) and {"column", "value"} == set(known):
+        return {"column": str(known["column"]), "value": str(known["value"])}
+    column, sign, value = known.partition("=") if isinstance(known, str) else ("", "", "")
+    if not sign or not column.strip() or not value.strip():
+        raise PipelineError("Name known cases by a column and its value, such as fraud=1.", "usage")
+    return {"column": column.strip(), "value": value.strip()}
 
 
 # ---- what the search works on
@@ -189,6 +240,7 @@ def _find(
     params: dict,
     *,
     share: float | None = None,
+    asked: dict | None = None,
     metric: str | None = None,
     features: list[str] | None,
     prep: dict | None,
@@ -209,7 +261,10 @@ def _find(
     source = _source(store, table)
     lf, scope = tables.scoped_scan(store, table)
     made_from = {table: tables.fingerprint(store, table)}
-    chosen, notes = _columns(store, table, lf.collect_schema(), features)
+    schema, asked = lf.collect_schema(), asked or {}
+    chosen, notes = _columns(store, table, schema, features)
+    if case := asked.get("known"):
+        chosen = _without_known(store, table, schema, source, case["column"], chosen, features, notes)
     notes += tables.outdated_note(store, table)
     core.check_prep(prep, chosen)
     id_column = next((c for c, r in store.table_entry(table)["roles"].items() if r == "id"), None)
@@ -286,7 +341,10 @@ def _find(
             answers = values
             usual = _usual(df, fitted)
             view |= _describe_unusual(df, fitted, values, usual)
-            notes += _unusual_notes(view, summary, share)
+            notes += _unusual_notes(view, summary, share, asked.get("handle"))
+            if case:  # only now, when nothing can change any more
+                case = _check_known(store, table, lf, df, fitted, values, case, asked["rest_checked"])
+                notes += _known_notes(case)
     notes += fitted["model"]["notes"]
 
     with store.new_folder("runs") as work:
@@ -320,6 +378,7 @@ def _find(
             "best_trial": None,
             "chosen_by": chosen_by,
             "result": view,
+            **({"handle": asked["handle"], "known": case} if task == "anomaly" else {}),
             "rows": df.height,
             "rows_checksum": core.folds_checksum(df[ROW].to_numpy(), np.zeros(df.height)),
             "test_exposed": False,
@@ -748,9 +807,170 @@ def _describe_unusual(df: pl.DataFrame, fitted: dict, scores: np.ndarray, usual:
     }
 
 
-def _unusual_notes(view: dict, summary: dict, share: float) -> list[str]:
+# ---- known cases
+
+
+def _without_known(
+    store: Store,
+    table: str,
+    schema: pl.Schema,
+    source: dict,
+    column: str,
+    chosen: list[str],
+    asked: list[str] | None,
+    notes: list[str],
+) -> list[str]:
+    """The columns to compare by, without the one that holds the known cases and without any made from it."""
+    if column not in schema or column == ROW:
+        raise PipelineError(f"No column named {column}.", "column_missing")
+    out = []
+    for name in chosen:
+        needs = {name}
+        if source["steps"] and name != column:
+            needs = set(scoring_plan(source["steps"], {name}, source["types"], "")[0])
+        if column in needs:
+            out.append(name)
+    if not out:  # left out by its role already, so there is nothing to add
+        return chosen
+    if len(out) == len(chosen):
+        raise PipelineError("There are no columns left to compare rows by.", "no_features")
+    made = [c for c in out if c != column]
+    if asked and column in out:
+        notes.append(f"'{column}' holds the known cases and was left out, or it would find them by itself.")
+    if made:
+        notes.append(f"{listed(made)} {'is' if len(made) == 1 else 'are'} made from '{column}' and left out.")
+    return [c for c in chosen if c not in out]
+
+
+def _is_known(column: pl.Series, value: str) -> np.ndarray:
+    """Which rows hold the value that marks a known case. A blank does not."""
+    if column.dtype == pl.Boolean and value.lower() in ("yes", "no", "1", "0"):
+        value = "true" if value.lower() in ("yes", "1") else "false"
+    if column.dtype.is_numeric():
+        try:
+            return (column == float(value)).fill_null(False).to_numpy()
+        except ValueError:
+            return np.zeros(column.len(), dtype=bool)
+    return (column.cast(pl.String).str.strip_chars() == value).fill_null(False).to_numpy()
+
+
+def share_range(found: int, of: int) -> tuple[float, float]:
+    """The share that a count stands for, with 95% certainty (Wilson)."""
+    z, share = 1.959963984540054, found / of
+    middle, spread = share + z * z / (2 * of), z * math.sqrt(share * (1 - share) / of + (z / (2 * of)) ** 2)
+    return max(0.0, (middle - spread) / (1 + z * z / of)), min(1.0, (middle + spread) / (1 + z * z / of))
+
+
+def _check_known(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    df: pl.DataFrame,
+    fitted: dict,
+    scores: np.ndarray,
+    case: dict,
+    rest_checked: bool,
+) -> dict:
+    """How many known cases are among the flagged rows. Rows set aside for a test are not looked at."""
+    column = lf.select(ROW, case["column"]).collect()
+    column = df.select(ROW).join(column, on=ROW, how="left", maintain_order="left")[case["column"]]
+    known, flagged = _is_known(column, case["value"]), scores >= fitted["spec"]["threshold"]
+    count, found = int(known.sum()), int((known & flagged).sum())
+    if not count:
+        raise PipelineError(f"No row has {case['column']} = {case['value']}.", "usage")
+    if count == len(known):
+        raise PipelineError(
+            f"Every row has {case['column']} = {case['value']}, so nothing is left to compare."
+        )
+    out = {
+        **case,
+        "rest_checked": rest_checked,
+        "known": count,
+        "found": found,
+        "flagged": int(flagged.sum()),
+    }
+    out |= {"by_chance": count * float(flagged.mean())}
+    if count >= FEW_KNOWN:
+        low, high = share_range(found, count)
+        out |= {"share_found": found / count, "low": low, "high": high}
+        if rest_checked:
+            from sklearn.metrics import average_precision_score
+
+            out |= {
+                "precision": found / out["flagged"],
+                "pr_auc": float(average_precision_score(known, scores)),
+            }
+    # All known cases and a sample of the others, because a sample of everything would hold few cases.
+    others = np.flatnonzero(~known)
+    some = np.sort(
+        np.r_[np.flatnonzero(known)[:TRIAL_ROWS], others[core.some_rows(len(others), TRIAL_ROWS, 0)]]
+    )
+    mark = "known case"
+    while mark in df.columns:
+        mark += "_"
+    looked = df[some].with_columns(pl.Series(mark, known[some]))
+    out["gives_away"] = [s["column"] for s in suspects(looked, [mark], fitted["spec"]["features"])]
+    same = [r.get("known") for r in list_runs(store) if r["task"] == "anomaly" and r["table"] == table]
+    out["result_number"] = 1 + sum(k is not None and all(k[c] == case[c] for c in case) for k in same)
+    return out
+
+
+def known_words(case: dict) -> str:
+    """What the known cases say about the flagged rows, in one or two sentences."""
+    count, found = case["known"], case["found"]
+    said = (
+        f"{found:,} of your {count:,} known case{'s' if count != 1 else ''} ({case['column']} = {case['value']}) "
+        f"{'is' if found == 1 else 'are'} among the {case['flagged']:,} flagged row{'s' if case['flagged'] != 1 else ''}"
+    )
+    if "share_found" in case:
+        said += f" ({case['share_found']:.0%}, between {case['low']:.0%} and {case['high']:.0%})"
+    said += f". By chance it would be about {case['by_chance']:.2g}."
+    if "precision" in case:
+        said += f" {case['precision']:.0%} of the flagged rows are known cases. PR AUC {case['pr_auc']:.2f}."
+    return said
+
+
+def _known_notes(case: dict) -> list[str]:
+    notes, count = [], case["known"]
+    if case["gives_away"]:
+        names = listed(case["gives_away"])
+        notes.append(
+            f"{names} almost tell{'s' if len(case['gives_away']) == 1 else ''} the known cases apart alone. If "
+            "you only learn it after a case is found, leave it out: the check looks too good."
+        )
+    if count < FEW_KNOWN:
+        notes.append(
+            f"{count} known case{'s are' if count != 1 else ' is'} too few for a share. Read the count only."
+        )
+    notes.append(
+        "Known cases that an older rule found favour methods that work like that rule. Kinds nobody has found yet "
+        "are not counted."
+    )
+    if case["result_number"] > 1:
+        notes.append(
+            f"This is result {case['result_number']} checked against these cases. The best of several looks a "
+            "little better than it is."
+        )
+    if count >= MANY_KNOWN:
+        notes.append(
+            f"With {count:,} known cases, a model that learns from them usually finds more. "
+            + (
+                f"Choose '{case['column']}' as the column to predict."
+                if case["rest_checked"]
+                else "It needs rows that were checked and are fine, because unknown does not mean no."
+            )
+        )
+    return notes
+
+
+def _unusual_notes(view: dict, summary: dict, share: float, handle: list[int] | None) -> list[str]:
+    asked = (
+        f"{handle[0]:,} out of every {handle[1]:,} rows"
+        if handle
+        else f"the {100 * share:.3g}% most unusual rows"
+    )
     notes = [
-        f"You asked for the {100 * share:.3g}% most unusual rows, so some are flagged even when nothing is wrong. "
+        f"You asked for {asked}, so some are flagged even when nothing is wrong. "
         "Unusual does not mean faulty."
     ]
     if view["flagged_share"] > 1.5 * share and view["flagged"] > 1:

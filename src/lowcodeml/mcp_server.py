@@ -149,6 +149,8 @@ _RUN_PARTS = [
     "baseline",
     "trials",
     "best_trial",
+    "handle",
+    "known",
     "tuning",
     "suggested_threshold",
     "threshold_rule",
@@ -1134,14 +1136,28 @@ def _questions(app: Server) -> None:
         table: Table,
         ctx: Context,
         share: Annotated[
-            float, Field(gt=0, lt=0.5, description="Share of rows to flag. The data cannot tell it")
-        ] = 0.01,
+            float | None, Field(gt=0, lt=0.5, description="Share of rows to flag, instead of handle")
+        ] = None,
+        handle: Annotated[
+            str | None,
+            Field(description="Rows the user can check, such as 20/1000. Ask; the data cannot tell it"),
+        ] = None,
+        known: Annotated[
+            str | None,
+            Field(
+                description="Known cases as column=value, such as fraud=1. Only checks the result afterwards"
+            ),
+        ] = None,
+        rest_checked: Annotated[
+            bool, Field(description="True only if the user says that all other rows were checked too")
+        ] = False,
         method: Literal["distance", "isolation_forest"] = "distance",
         features: list[str] | None = None,
         prep: Prep = None,
     ) -> dict:
         """Flag the most unusual rows, with the columns that make each one stand out. The result is a run."""
         options = {"share": share, "method": method, "features": features, "prep": prep}
+        options |= {"handle": handle, "known": known, "rest_checked": rest_checked}
         return await app.job(ctx, project, "find_unusual", table=table, **options)
 
     def may_save(project: str, table: str, replace: bool, ctx: Context) -> Approval | Elicit[Approval]:

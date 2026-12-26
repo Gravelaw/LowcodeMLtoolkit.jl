@@ -461,3 +461,97 @@ def test_every_group_says_how_much_of_it_comes_back(search):
 def test_overlap_of_groups():
     first, second = np.array([1, 1, 1, 1, 2, 2]), np.array([2, 2, 2, 1, 1, 1])
     assert core._came_back(first, second, 3, 2) == [3 / 4, 2 / 3, None]
+
+
+# ---- how many rows can be checked, and known cases
+
+
+def payments(rows: int = 1200) -> pl.DataFrame:
+    """Payments with 30 cases of fraud. Two out of three stand out, and `blocked` is only known afterwards."""
+    rng = np.random.default_rng(5)
+    fraud = np.zeros(rows, dtype=int)
+    fraud[rng.choice(rows, 30, replace=False)] = 1
+    x = rng.normal(size=(rows, 3))
+    x[np.flatnonzero(fraud)[:20]] += 6
+    return pl.DataFrame(x, schema=["a", "b", "c"]).with_columns(
+        fraud=pl.Series(fraud), blocked=pl.Series(fraud * 1.0 + rng.normal(0, 0.1, rows))
+    )
+
+
+def test_known_cases_check_the_result_and_never_change_it(search, capsys):
+    p = search("pay", payments())
+    abc = ["a", "b", "c"]
+    plain = p.find_unusual("pay", handle="20/1000", features=abc)
+    # The known column stays out, also when it is named as an input.
+    run = p.find_unusual("pay", handle=(20, 1000), features=[*abc, "fraud"], known="fraud=1")
+    for name in ("model.json", "rows.parquet"):
+        both = [(p.store.path / "runs" / r["id"] / name).read_bytes() for r in (plain, run)]
+        assert both[0] == both[1]
+    assert plain["result"] == run["result"] and plain["known"] is None
+    assert any("'fraud' holds the known cases and was left out" in n for n in run["notes"])
+    known = run["known"]
+    real = payments()["fraud"].to_numpy() == 1
+    flagged = answers(p, run)["answer"].to_numpy() >= run["spec"]["threshold"]
+    assert (known["known"], known["found"], known["flagged"]) == (30, int((real & flagged).sum()), 24)
+    assert known["low"] < known["share_found"] < known["high"]
+    assert "precision" not in known and "pr_auc" not in known  # nobody checked the others
+    again = p.find_unusual(
+        "pay", 0.02, features=abc, known={"column": "fraud", "value": 1}, rest_checked=True
+    )
+    assert again["known"]["precision"] == known["found"] / 24 and again["known"]["pr_auc"] > 0.5
+    assert again["known"]["result_number"] == 2 and "result 2 checked" in " ".join(again["notes"])
+
+    p.register(run, "watch")
+    card = (p.store.path / "models" / "watch" / "0001" / "CARD.md").read_text("utf-8")
+    assert f"{known['found']} of your 30 known cases (fraud = 1)" in card
+    call = ["unusual", "pay", "--handle", "20/1000", "--known", "fraud=1", "-p", str(p.store.path)]
+    assert main(call) == 0 and "of your 30 known cases" in capsys.readouterr().out
+
+
+def test_an_input_that_gives_known_cases_away_is_named(search):
+    p = search("pay", payments())
+    run = p.find_unusual("pay", known="fraud=1")
+    assert run["known"]["gives_away"] == ["blocked"] and "fraud" not in run["spec"]["features"]
+    p.steps("pay", [{"op": "derive", "name": "double", "formula": "fraud * 2"}])
+    run = p.find_unusual("pay", features=["a", "double"], known="fraud=1")
+    assert run["spec"]["features"] == ["a"] and any("made from 'fraud'" in n for n in run["notes"])
+
+
+def test_few_known_cases_give_counts_only(search):
+    few = payments().with_columns(
+        kind=pl.when(pl.int_range(pl.len()) < 4).then(pl.lit("theft")).otherwise(None)
+    )
+    p = search("few", few)
+    known = p.find_unusual("few", known="kind=theft", rest_checked=True)["known"]
+    assert known["known"] == 4 and not {"share_found", "precision", "pr_auc"} & set(known)
+
+
+def test_the_range_of_the_share_found_holds():
+    from lowcodeml.patterns import share_range
+
+    rng, right = np.random.default_rng(0), 0
+    for found in rng.binomial(50, 0.6, 1000):
+        low, high = share_range(int(found), 50)
+        right += low <= 0.6 <= high
+    assert 920 <= right <= 980
+    assert share_range(14, 20) == pytest.approx((0.481, 0.855), abs=0.001)
+
+
+def test_wrong_ways_to_ask_for_rows_to_check(shop):
+    for options, words in (
+        ({"handle": "20"}, "two whole numbers"),
+        ({"handle": "600/1000"}, "fewer than half"),
+        ({"handle": "20/1000", "share": 0.1}, "not both"),
+        ({"known": "city"}, "such as fraud=1"),
+        ({"known": "nope=1"}, "No column named nope"),
+        ({"known": "city=Bern"}, "No row has city = Bern"),
+        ({"rest_checked": True}, "Name the column"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            shop.find_unusual("shoppers", **options)
+
+
+def test_scoring_says_how_many_rows_there_are_to_check(shop, unusual, tmp_path):
+    for output in ("label", "probability", "both"):
+        out = shop.predict(unusual, tmp_path / "shoppers.csv", tmp_path / f"{output}.csv", output=output)
+        assert out["notes"][0] == "Flagged 6 of 600 rows; you planned 6."
