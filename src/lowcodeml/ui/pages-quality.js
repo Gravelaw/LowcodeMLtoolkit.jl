@@ -449,6 +449,7 @@ function cleaning(app, name, mine) {
     const items = result.found, blanks = items.find((i) => i.kind === "blanks");
     const line = (text, why, ...tools) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tools));
     const all = items.filter((i) => i !== blanks).map((item) => {
+      if (item.kind === "total row") return line(item.text, item.why, button(item.rows > 1 ? "Remove these rows…" : "Remove this row…", () => edit("where", { step: item.steps[0], now: true })));
       if (item.steps) return line(item.text, item.why, button("Fix…", () => edit(item.steps[0].op, { columns: item.columns, step: item.steps[0], now: true }), "", { "aria-label": `Fix: ${item.text}` }));
       if (item.types) return line(item.text, item.why, button("Make it a number", async () => {
         await saving(() => app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision }));

@@ -1584,7 +1584,8 @@ def main(argv: list[str] | None = None) -> int:
                 words = words.replace("own_types", "--own-type").replace("accept_blanks", "--accept-blanks")
             print(f"error: {words}", file=sys.stderr)
             for detail in error.details[:10]:
-                print("  " + ", ".join(f"{k} {v}" for k, v in detail.items()), file=sys.stderr)
+                said = {k: " | ".join(v) if k == "cells" else v for k, v in detail.items()}
+                print("  " + ", ".join(f"{k} {v}" for k, v in said.items()), file=sys.stderr)
         return code
     except MemoryError:
         print("error: not enough memory", file=sys.stderr)

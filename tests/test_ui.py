@@ -3166,3 +3166,35 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible(timeout=30_000)
     assert not problems, problems
+
+
+def test_a_report_with_a_title_and_a_total_is_put_right_in_a_few_clicks(page, workbench, tmp_path):
+    """The names stand in row 4 and the last row is a total: one press for each, and the sum is right."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "shop", task="analysis")
+    lines = [f"Region {i % 5},{i}.5" for i in range(50)]
+    total = f"Total,{sum(range(50)) + 25}"
+    (tmp_path / "sales.csv").write_text(
+        "\n".join(["Sales of May,", ",", "Made by hand,", "Region,Amount", *lines, total])
+    )
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    page.set_input_files("input[type=file]", tmp_path / "sales.csv")
+    dialog.get_by_role("button", name="Import", exact=True).click()
+    expect(dialog).to_contain_text("Are the names in row 4?", timeout=60_000)
+    expect(dialog.get_by_role("region", name="First rows of sales.csv")).to_contain_text("Made by hand")
+    assert not p.store.manifest()["tables"]
+    dialog.get_by_role("button", name="Yes, import from row 4").click()
+    expect(dialog).to_have_count(0, timeout=60_000)
+    assert p.frame("sales").columns[1:] == ["Region", "Amount"]
+
+    page.goto(f"{workbench.split('#')[0]}#/shop/data?table=sales&view=clean&show=found")
+    page.get_by_role("button", name="Remove this row…").click()
+    expect(page.locator(".lead")).to_have_text("1 row of 51 goes, 50 stay.", timeout=60_000)
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.get_by_text("Nothing stands out.")).to_be_visible(timeout=60_000)
+    assert p.frame("sales")["Amount"].sum() == sum(range(50)) + 25
+    assert not problems

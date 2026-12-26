@@ -566,7 +566,10 @@ class Server:
 
 
 def _words(error: PipelineError) -> str:
-    details = [", ".join(f"{k} {v}" for k, v in d.items()) for d in error.details[:10]]
+    details = [
+        ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items())
+        for d in error.details[:10]
+    ]
     return "\n".join([str(error), *(f"- {one_line(d)}" for d in details)])
 
 

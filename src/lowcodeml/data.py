@@ -45,6 +45,8 @@ LARGE = 20_000  # rows; below this, checking every type at once is as fast as gu
 TEXT_FILES = {".csv", ".tsv", ".txt"}
 JSON_FILES = {".json", ".jsonl", ".ndjson"}
 EXCEL_FILES = {".xlsx", ".xlsm", ".xls", ".xlsb", ".ods"}
+# What is shown of a file whose column names seem to stand further down.
+FIRST_ROWS, FIRST_CELLS, FIRST_LETTERS = 8, 8, 40
 DATABASE_FILES = {".sqlite", ".sqlite3", ".db", ".duckdb", ".ddb"}  # the content says which of the two it is
 
 
@@ -64,6 +66,7 @@ def import_table(
     sql: str | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
+    ask_header: bool = False,
     progress: Progress = silent,
 ) -> dict:
     """Copy a file into the project, read every row and record its checksum.
@@ -72,6 +75,9 @@ def import_table(
     then compared with that table, as also happens when it replaces one. Values that do not fit its types are
     refused, unless they may become blanks (`accept_blanks`) or the columns get the type of this file (`own_types`):
     True for all columns, or a list of names.
+
+    When the column names seem to stand below `header_row`, a note says so. With `ask_header` nothing is imported
+    then: the error `title_rows` holds the row that looks right and the rows around it.
     """
     path = Path(path)
     name = name or table_name(path)
@@ -87,7 +93,7 @@ def import_table(
     return add_table(
         store,
         name,
-        lambda work: _copy_in(path, work, options, progress),
+        lambda work: _copy_in(path, work, {**options, "ask_header": ask_header}, progress),
         like=like,
         options=options,
         accept_blanks=accept_blanks,
@@ -169,7 +175,7 @@ def add_table(
         except pl.exceptions.PolarsError as error:
             message = f"The file could not be read: {_first_line(error)}."
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
-        del meta["likely_header"]
+        del meta["likely_header"], meta["first_rows"]
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
         made_from = [meta["source"][k] for k in ("inputs", "origins") if k in meta["source"]]
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
@@ -465,16 +471,33 @@ def _title_rows(message: str, meta: dict) -> PipelineError | None:
     if row is None:
         return None
     hint = f"The column names seem to be in row {row}. Set 'Row with the column names' (header_row) to {row}."
-    return PipelineError(f"{message} {hint}", "title_rows", [{"header_row": row}])
+    return PipelineError(
+        f"{message} {hint}".strip(), "title_rows", [{"header_row": row}, *meta["first_rows"]]
+    )
 
 
-def _title_note(header: list, likely: int | None) -> list[str]:
-    """For a title row that was read as the header without any error."""
+def _check_header(header: list, meta: dict, ask: bool) -> None:
+    """For a title row that was read as the header without any error: a note above all others, or a question."""
+    likely = meta["likely_header"]
     if likely is None or (len(header) > 1 and sum(map(bool, header)) > len(header) / 2):
-        return []
-    return [
+        return
+    if ask:
+        raise _title_rows("", meta)
+    meta["notes"].insert(
+        0,
         f"This does not look like one row of column names. The names seem to be in row {likely}: "
-        f"set 'Row with the column names' (header_row) to {likely}."
+        f"set 'Row with the column names' (header_row) to {likely}.",
+    )
+
+
+def _first_rows(rows: list, likely: int | None, first: int = 1) -> list[dict]:
+    """Eight rows of a file, among them the one that seems to hold the names, to look at before importing.
+    `first` is the number of the first of these rows in the file."""
+    start = max(first, (likely or 1) - FIRST_ROWS + 3)
+    shown = rows[start - first :][:FIRST_ROWS]
+    return [
+        {"row": number, "cells": [str(v or "")[:FIRST_LETTERS] for v in row[:FIRST_CELLS]]}
+        for number, row in enumerate(shown, start)
     ]
 
 
@@ -527,7 +550,7 @@ def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent)
 
 def new_meta(name: str, sha: str, size: int, dialect: dict, notes: list[str]) -> dict:
     source = {"name": name, "sha256": sha, "bytes": size}
-    return {"source": source, "dialect": dialect, "notes": notes, "likely_header": None}
+    return {"source": source, "dialect": dialect, "notes": notes, "likely_header": None, "first_rows": []}
 
 
 def _copy(source: Path, target: Path, progress: Progress) -> tuple[str, int]:
@@ -578,23 +601,27 @@ def _copy_text(
     lines = head.splitlines()[:50]
     # Line by line, so that a lone quote in a title cannot swallow the table.
     by_separator = [
-        [sum(map(bool, row)) for line in lines for row in [next(csv.reader([line], delimiter=s), [])]]
+        [row for line in lines for row in [next(csv.reader([line], delimiter=s), [])]]
         for s in (",", ";", "\t", "|")
     ]
-    best = max(by_separator, key=lambda widths: sorted(widths)[len(widths) // 2] if widths else 0)
-    likely = _likely_header(best, header_row)
-    meta = new_meta(original.name, sha, size, _csv_dialect(head, separator, header_row, likely, notes), notes)
-    return target, {**meta, "likely_header": likely}
+    filled = [[sum(map(bool, row)) for row in rows] for rows in by_separator]
+    best = max(range(len(filled)), key=lambda i: sorted(filled[i])[len(lines) // 2] if lines else 0)
+    likely = _likely_header(filled[best], header_row)
+    dialect, header = _csv_dialect(head, separator, header_row, notes)
+    meta = new_meta(original.name, sha, size, dialect, notes)
+    meta |= {"likely_header": likely, "first_rows": _first_rows(by_separator[best], likely)}
+    _check_header(header, meta, options.get("ask_header", False))
+    return target, meta
 
 
-def _csv_dialect(head: str, separator: str, header_row: int, likely: int | None, notes: list[str]) -> dict:
+def _csv_dialect(head: str, separator: str, header_row: int, notes: list[str]) -> tuple[dict, list[str]]:
     # Skip physical lines first: title rows above the header may contain unbalanced quotes.
     body = "".join(head.splitlines(keepends=True)[header_row - 1 :])
     header = next(csv.reader(io.StringIO(body), delimiter=separator), None)
     if not header:
         raise PipelineError(f"Row {header_row} is empty, so there are no column names.", "empty")
-    notes += _title_note(header, likely)
-    return {"separator": separator, "skip_rows": header_row - 1, "columns": column_names(header, notes)}
+    columns = column_names(header, notes)
+    return {"separator": separator, "skip_rows": header_row - 1, "columns": columns}, header
 
 
 def column_names(header: list, notes: list[str]) -> list[str]:
@@ -832,10 +859,13 @@ def _copy_excel(
     header, frame = list(cells.row(0)), cells[1:]
     filled = [sum(bool(v) for v in row) for row in cells.head(50).iter_rows()]
     likely = _likely_header([0] * (options["header_row"] - 1) + filled, options["header_row"])
-    notes += _title_note(header, likely)
     dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(header, notes)}
     frame.write_csv(work / "source.csv")
-    return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
+    meta = new_meta(original.name, sha, size, dialect, notes)
+    first = _first_rows(cells.head(50).rows(), likely, options["header_row"])
+    meta |= {"likely_header": likely, "first_rows": first}
+    _check_header(header, meta, options.get("ask_header", False))
+    return work / "source.csv", meta
 
 
 _SQLITE_READS = {

@@ -1,5 +1,5 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
-import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, fitting, grouped, get, h, input, notice, num, plural, problem, select, size, start, tell, toast, upload, url } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, fitting, grouped, get, h, input, notice, num, plural, problem, select, size, start, table, tell, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 
 const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
@@ -107,20 +107,35 @@ export function addData(app) {
       if (!sent) return undefined;
       file.source = { upload: sent.upload };
     }
-    const told = { ...params, name: file.name.value, header_row: Number(file.header?.value ?? header.value) || 1, ...file.fits?.read(), ...file.source };
+    const told = { ...params, name: file.name.value, header_row: Number(file.header?.value ?? header.value) || 1, ask_header: !file.header, ...file.fits?.read(), ...file.source };
     const { result } = await start(project, "import", told, `Import ${file.name.value}`, (text, ...more) => say(place ? `${place}, ${file.label}: ${text}` : text, ...more));
     return result;
   }
   function failed(file, error) {
+    file.asks = false;
     file.fits = error.code === "misfits" ? fitting(error) : null;
     if (file.fits) {
       file.said.replaceChildren(h("div", { class: "form" }, notice("warn", `${file.label} does not fit ${like.value || file.name.value.trim()}. Nothing was imported yet. Choose what happens to these values, then import it again.`), file.fits.node));
       return file.fits.node.querySelector("select").focus({ preventScroll: true });
     }
-    if (error.code === "title_rows" && !file.header) file.header = input(1, { type: "number", min: 1 });
+    if (error.code === "title_rows") return askHeader(file, error.details);
     if (file.header) file.header.value = error.details?.[0]?.header_row ?? file.header.value;
     file.said.replaceChildren(...[problem(error), file.header && field(`Row with the column names in ${file.label}`, file.header)].filter(Boolean));
     return undefined;
+  }
+  /** The names seem to stand further down: the first rows to look at, and one press for the row that looks right. */
+  function askHeader(file, [{ header_row: likely }, ...seen]) {
+    const wide = Math.max(...seen.map((r) => r.cells.length)), title = `First rows of ${file.label}`;
+    const cells = Array.from({ length: wide }, (_, i) => ({ key: `${i}`, label: `${i + 1}`, render: (r) => r.cells[i] ?? "" }));
+    file.header = input(likely, { type: "number", min: 1 });
+    const yes = button(`Yes, import from row ${likely}`, () => {
+      file.header.value = likely;
+      box.querySelector(".go > .main").click();
+    });
+    file.asks = true;
+    file.said.replaceChildren(h("div", { class: "form" }, notice("warn", `Are the names in row ${likely}? ${file.label} seems to begin with a title. Nothing was imported yet.`),
+      table([{ key: "row", label: "Row" }, ...cells], seen, { label: title, picked: (r) => r.row === likely }), h("div", { class: "row" }, yes), field(`Row with the column names in ${file.label}`, file.header, "Or type another row, then import again.")));
+    return yes.focus({ preventScroll: true });
   }
   async function importAll(say) {
     const open = files.filter((f) => !f.done);
@@ -164,7 +179,7 @@ export function addData(app) {
     if (!box.open) return away(added, stopped, wrong, count, replaced);
     if (stopped) {
       if (files.length > 1) note.replaceChildren(h("p", null, `Stopped. ${count}.`));
-    } else if (wrong && files.length === 1 && files[0].fits) return; // the question stands below the file
+    } else if (wrong && files.length === 1 && (files[0].fits || files[0].asks)) return; // the question stands below the file
     else if (wrong) throw files.length > 1 ? new ApiError({ title: `${count}. The reason is below each file that is missing. Fix it or remove the file, then import again.` }) : hushed();
     else if (added.length > 1) finished(added, replaced);
     else {
