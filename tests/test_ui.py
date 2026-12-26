@@ -158,6 +158,8 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     go("Data")
     page.get_by_role("link", name="Query with SQL").click()
     pad = page.get_by_label("Query", exact=True)
+    # The page writes a first query, which would stand beside what is typed before it is there.
+    expect(pad).not_to_have_value("")
     pad.fill("SELECT city, count(*) AS people FROM people GROUP BY city ORDER BY city")
     pad.press("Control+Enter")
     expect(
@@ -2276,6 +2278,8 @@ def test_the_menu_says_what_uses_each_table(page, workbench, csv, tmp_path):
     page.get_by_role("navigation", name="Pages").get_by_role("link", name="Model").click()
     expect(menu.locator("[aria-current]")).to_have_count(1)
     expect(menu.locator("[aria-current]")).to_contain_text("people cleaned")
+    # A page that opens takes the focus once, and the key must not go to its title.
+    expect(page.get_by_role("heading", name="Model", level=1)).to_be_focused()
     more = line("people cleaned").get_by_role("button", name="What uses people cleaned")
     more.press("Enter")
     told = page.get_by_role("group", name="What uses people cleaned")
