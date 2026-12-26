@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import data, scores, sql, training
+from . import portable as core
 from .portable import PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
 from .words import listed, num, plural
@@ -43,11 +44,16 @@ def step_words(step: dict) -> str:
             "forward": "the last known value",
             "backward": "the next known value",
             "between": "a straight line",
+            "same": "the one known value",
         }
         ways |= {"mean": "the average", "median": "the middle value", "common": "the most common value"}
-        within, order = ", ".join(step.get("within", [])), step.get("order")
+        within, order = ", ".join(step.get("within", [])), core.as_names(step.get("order"))
         said = f"fill blanks in {listed} with {ways[step['how']]}"
-        return said + (f" of the same {within}" if within else "") + (f", by {order}" if order else "")
+        return (
+            said
+            + (f" of the same {within}" if within else "")
+            + (f", by {', then '.join(order)}" if order else "")
+        )
     if op == "fill":
         return f"fill blanks in {listed} with {step['value']}"
     if op == "blank":

@@ -307,7 +307,7 @@ Write a column name with spaces as `[Total due]`.
 
 **Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, a total in the last row, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search can miss. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
 
-**Without a formula.** In the browser, open the Data page and press "Clean this table". On the right you see every column with its quality: a small picture of its values, its range, the share of blanks, how many different values it has, and what was found in it. Tick the columns to fix there. On the left you choose the fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save, and you can undo each fix. The file itself never changes.
+**Without a formula.** In the browser, open the Data page and press "Clean this table". On the right you see every column with its quality: a small picture of its values, its range, the share of blanks, how many different values it has, and what was found in it. Tick the columns to fix there. On the left you choose the fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns or across many, take a part of a date, put numbers into groups. You see the rows and values that change before you save, and you can undo each fix. The file itself never changes.
 
 "Found" lists what stands out in the whole table, "Blanks" shows where values are missing, and "Changes" has everything that was saved.
 
@@ -321,6 +321,8 @@ p.steps(
 )
 ```
 
+- Several columns can be filled in one step. `within` and `order` take several as well: `"within": ["site", "patient"]` when patients are numbered from 1 in every site, and `"order": ["year", "visit"]` when the visits start again each year. The lowest number or the earliest date comes first, the next column decides between rows that are the same in the one before, and rows that are the same in all keep the order of the table. With several columns in `order`, `between` counts every row as one step.
+- `same` is for facts that never change, such as a patient's sex or the material of a product: `{"op": "fill", "columns": ["sex"], "how": "same", "within": ["patient"]}`. It takes the one known value from any row of the same patient. Where these rows disagree the blank stays, and the page says how many there are.
 - Do this in the table that has a row per visit, before you combine it with others. In a table with one row per patient, the row before is somebody else.
 - If the value is in another table, such as laboratory results for a log, see [Match by time](#match-by-time).
 - A row without a patient or a day has no place among the others, so its blank stays. So does a blank before the first known value.
@@ -328,6 +330,8 @@ p.steps(
 - A forecast only offers `forward`, because it cannot know later rows.
 - `mean`, `median` and `common` (the most common value) put a statistic into the table, for all rows or `within` each group. Only a project that explores and trains no models has them. Everywhere else they belong to the preparation, because an average of all rows also knows the test rows.
 - When such a project goes on to predict, its filled tables stay as they are. Setting test rows aside undoes these fills in the table that you predict from, and the preparation fills the same columns with the same kind of value from training rows: `p.split("visits", move_fills=True)`, or `--move-fills` on the command line. In a table that was saved or combined after the fill it cannot be undone. The app then says so and leads to the table before it.
+
+**One number from many columns.** "Calculate across several columns…" gives the total, the average, the smallest, the largest or how many are filled in, for each row. In a formula: `total(pain_1, pain_2, pain_3)`, `average(...)`, `min(...)`, `max(...)` and `filled(...)`. Blanks do not count. A row with blanks only gets a blank, not 0.
 
 **Where it is saved.** A fix is saved in the table at once, as a line in `project.toml`. The rows as imported stay in the `data` folder of the project. The step Clean, above the table, shows it before and after, "See it as imported" shows the first rows, and "Where?" names the folders. To keep a cleaned version apart, press "Save as a new table or file…":
 
@@ -368,7 +372,7 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | --- | --- | --- |
 | Do two groups differ? | `p.compare_groups("passengers", "Fare", "Survived")` | Welch's t-test |
 | Do more than two groups differ? | `p.compare_groups("passengers", "Fare", "Pclass")` | Welch's ANOVA, Games-Howell pairs |
-| Same people measured twice? | add `pair="person"` | paired t-test, or Wilcoxon with `method="rank"` |
+| Same people measured twice? | add `pair="person"`, or `pair=["site", "person"]` when both together name somebody | paired t-test, or Wilcoxon with `method="rank"` |
 | Skewed values, or a few very large ones? | add `method="rank"`, for 2 to 20 groups | Brunner-Munzel for two groups; Kruskal-Wallis and Brunner-Munzel pairs (Bonferroni) for more |
 | Fewer than 10 rows in a group? | add `method="rank", permutation=True` | the same, with up to 9,999 shuffles instead of the t distribution |
 | Do two arms differ over several visits? | `p.compare_visits("trial", "pressure", "patient", "arm", "week", baseline="before")` | mixed model for repeated measures: own spread per visit, own correlation per pair of visits, REML, Satterthwaite |
@@ -377,7 +381,7 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
 | How long until something happens? | `p.survival_curves("patients", "days", "died", group="arm")` | Kaplan-Meier curves, log-rank test, hazard ratio for two groups |
 | What makes it happen sooner, others held equal? | `p.survival_factors("patients", "days", "died", ["age", "arm"])` | Cox regression with Efron's ties. Add `within="hospital"` to compare only inside each hospital |
-| Rows come in clusters? | add `cluster="ward"` to `regression` | cluster-robust errors |
+| Rows come in clusters? | add `cluster="ward"`, or several columns, to `regression` | cluster-robust errors |
 
 **The first table of a study.** On Explore, "How do the groups compare at a glance?" puts one row per column beside one figure per group: median and quartiles, mean and SD, or both, and for labels the number and share of the rows.
 

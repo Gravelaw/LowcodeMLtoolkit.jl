@@ -249,6 +249,38 @@ def test_a_forecast_asks_for_the_date(page, workbench, tmp_path):
     assert roles["sales"] == "target" and roles["shop"] == "group" and "time" in roles.values()
 
 
+def test_two_columns_name_a_series_together(page, workbench, tmp_path):
+    """The step that joins them is made for the user, and a forecast repeats it."""
+    rows = shops()
+    both = pl.concat(
+        [
+            rows.with_columns(product=pl.lit(p), sales=pl.col("sales") * i)
+            for i, p in ((1, "tea"), (2, "milk"))
+        ]
+    )
+    both.write_csv(tmp_path / "sales.csv")
+    p = lc.create(tmp_path / "projects" / "sales", task="forecasting")
+    p.add(tmp_path / "sales.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="sales").first.click()
+    page.get_by_role("link", name="Choose what to predict").click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("radio", name="sales").check()
+    box.get_by_role("button", name="Next").click()
+    page.get_by_label("Column that names the series").select_option("shop")
+    page.get_by_label("Together with").select_option("product")
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_label("Periods to forecast")).to_be_visible()
+    entry = lc.open(tmp_path / "projects" / "sales").store.table_entry("sales")
+    assert entry["roles"]["shop, product"] == "group"
+    assert entry["steps"] == [
+        {"op": "derive", "name": "shop, product", "formula": 'concat(shop, " / ", product)'}
+    ]
+    p.split("sales", horizon=7)
+    run = p.train("ridge")
+    assert p.backtest(run)["names"][0].endswith((" / tea", " / milk"))
+
+
 def test_a_date_and_a_time_of_day_become_the_date_of_a_forecast(page, workbench, tmp_path):
     rows = [f"{1 + i // 24:02} Jan 2022,{i % 24:02}:05:{i % 60:02},{10 + i % 24}" for i in range(24 * 28)]
     (tmp_path / "meter.csv").write_text("\n".join(["Day,Clock,Used", *rows]), "utf-8")
@@ -3465,10 +3497,33 @@ def test_a_visit_table_is_cleaned_beside_its_quality(page, workbench, tmp_path):
     expect(state).to_contain_text("Undone.")
     expect(line).to_contain_text("25.0%", timeout=60_000)  # measured again in a process of its own
 
+    # Several columns can say whose rows they are and which comes first. The next list appears below the one before.
+    click("← All fixes")
+    click("Fill from the row before or after…")
+    panel.get_by_label("And for each").select_option("grade")
+    panel.get_by_label("If that is the same, by").first.select_option("age")
+    expect(panel.get_by_label("If that is the same, by")).to_have_count(2)
+    click("Show what changes")
+    expect(page.locator(".evidence")).to_contain_text("of the same PATIENT_ID, grade, by day, then age")
+    panel.get_by_label("Separately for each").select_option("")
+    expect(panel.get_by_label("Separately for each")).to_have_value("grade")  # the next one moves up
+    panel.get_by_role("radio", name="The same value as its other rows").check()
+    expect(panel.get_by_label("Which row comes first")).to_be_hidden()
+    panel.get_by_label("Separately for each").select_option("PATIENT_ID")
+    click("Show what changes")
+    expect(panel.locator(".lead")).to_contain_text("30 values in weight would change.")
+
     # In a project that only explores, an average can go into the table itself.
     click("← All fixes")
     click("Fill blanks by statistics…")
-    page.get_by_label("Tick weight", exact=True).check()
+    click("Add or remove columns…")  # in a window, without going back to the list
+    picker = page.get_by_role("dialog")
+    picker.get_by_label("Only columns with blanks").uncheck()
+    for column in ("age", "weight"):
+        picker.get_by_role("checkbox", name=column).check()
+    picker.get_by_role("button", name="Use these columns").click()
+    expect(page.get_by_label("Tick age", exact=True)).to_be_checked()
+    expect(panel).to_contain_text("The value would come from every PATIENT_ID together.")
     panel.get_by_role("radio", name="The middle").check()
     click("Show what changes")
     expect(panel.locator(".lead")).to_contain_text("30 values in weight would change.")

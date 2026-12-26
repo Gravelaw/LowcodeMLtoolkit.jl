@@ -108,6 +108,8 @@ def _comparable(
             why[name] = "It only tells rows apart."
         elif role == "ignore":
             why[name] = "It is left out."
+        elif role == "weight":
+            why[name] = "It says how much a row counts for in a model. Here each row counts once."
         elif f["unique"] < 2:
             why[name] = "Every row has the same value." if f["count"] else "It is empty."
         elif f["kind"] == "category" and f["unique"] > links.LABELS:

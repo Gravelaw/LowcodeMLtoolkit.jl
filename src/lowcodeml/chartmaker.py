@@ -96,7 +96,7 @@ def _another_number(store: Store, table: str, schema: pl.Schema, taken: tuple) -
     """The first number that could be the size of a bubble or the second of two dots."""
     roles = store.table_entry(table)["roles"]
     for name, dtype in schema.items():
-        plain = name not in taken and name != ROW and roles.get(name) not in ("id", "ignore")
+        plain = name not in taken and name != ROW and roles.get(name) not in ("id", "ignore", "weight")
         if plain and dtype.is_numeric() and not tables.names_rows(name):
             return name
     return None

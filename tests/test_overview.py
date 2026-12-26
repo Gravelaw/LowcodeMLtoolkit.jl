@@ -49,6 +49,17 @@ def by_kind(result):
     return {f["kind"]: f for f in result["findings"]}
 
 
+def test_the_weight_of_a_row_is_no_finding(tmp_path):
+    frame = customers().with_columns(
+        counts_for=pl.when(pl.col("contract") == "monthly").then(1.0).otherwise(3.0)
+    )
+    frame = frame.with_columns(pl.col("counts_for") + pl.Series(np.arange(4000) % 7) / 100)
+    p = project(tmp_path, frame)
+    assert any("counts_for" in f["columns"] for f in p.overview("t")["findings"])
+    p.roles("t", counts_for="weight")
+    assert not any("counts_for" in f["columns"] for f in p.overview("t")["findings"])
+
+
 def test_what_stands_out_in_a_churn_table(tmp_path):
     p = project(tmp_path, customers())
     seen = p.overview("t", understand="churned")

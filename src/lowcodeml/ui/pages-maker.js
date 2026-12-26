@@ -34,7 +34,7 @@ export function makerForm({ app, name, columns, holder }) {
   const shows = select([["range", "How sure the average is (95% range)"], ["spread", "How far the rows spread (SD)"]], "range"), method = select([["spearman", "Steady rise or fall (Spearman)"], ["pearson", "Straight line (Pearson)"], ["strength", "Any link, labels too (0 to 1)"]], "spearman");
   const order = select([["size", "The largest first"], ["name", "By name"]], "size"), groups = input("", { type: "number", min: 1, max: 30, placeholder: "30" }), [where, whereBox] = whereField();
   const own = { kind: "", summary: false, saved: null }; // what somebody chose; the rest is left to the rules
-  const plain = (c) => !["id", "ignore"].includes(roles[c]) && (roles[c] || !/^U?SUBJID$|(^|_)id$/i.test(c));
+  const plain = (c) => !["id", "ignore", "weight"].includes(roles[c]) && (roles[c] || !/^U?SUBJID$|(^|_)id$/i.test(c));
   const ticks = h("div");
   let picked = null, offered = "", latest = 0;
 

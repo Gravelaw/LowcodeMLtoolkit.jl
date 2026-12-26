@@ -997,7 +997,7 @@ def _projects_and_data(app: Server) -> None:
                 '{"op":"fill","columns":["age"],"value":0}, {"op":"blank","columns":["age"],"values":[999],"below":0}, '
                 '{"op":"tidy","columns":["city"],"case":"title"}, {"op":"drop_missing","columns":["price"]}. '
                 'fill takes a fixed value, or "how" in place of it: forward, backward or between (a straight line), with '
-                '"within":["patient"] and "order":"day". Only in a project without models also mean, median and common; '
+                '"within":["patient"] and "order":"day", or several in "order":["year","visit"]; or same, the one known value of the same patient, for facts that never change. Only in a project without models also mean, median and common; '
                 "elsewhere averages belong to the preparation"
             ),
         ],
@@ -1341,7 +1341,10 @@ def _questions(app: Server) -> None:
         group: str,
         groups: Annotated[list[str] | None, Field(description="Only these groups")] = None,
         pair: Annotated[
-            str | None, Field(description="Column that links two measurements of one case")
+            str | list[str] | None,
+            Field(
+                description="Column that links two measurements of one case, or several that do so together"
+            ),
         ] = None,
         method: Annotated[Literal["mean", "rank"], Field(description="rank suits skewed numbers")] = "mean",
         permutation: Annotated[
@@ -1432,7 +1435,10 @@ def _questions(app: Server) -> None:
         table: Table,
         outcome: str,
         factors: list[str],
-        cluster: Annotated[str | None, Field(description="Column of rows that are not independent")] = None,
+        cluster: Annotated[
+            str | list[str] | None,
+            Field(description="Rows that share a value of this column, or of all these, are not independent"),
+        ] = None,
         references: Annotated[
             dict[str, str] | None,
             Field(
@@ -1460,7 +1466,8 @@ def _questions(app: Server) -> None:
         group: Annotated[str | None, Field(description="Compare the groups of this column")] = None,
         groups: Annotated[list[str] | None, Field(description="Only these groups")] = None,
         within: Annotated[
-            str | None, Field(description="Compare only rows that share a value of this column")
+            str | list[str] | None,
+            Field(description="Compare only rows that share a value of this column, or of all these"),
         ] = None,
         at: Annotated[float | None, Field(description="A moment to read the curves at")] = None,
         where: Where = None,
@@ -1483,7 +1490,8 @@ def _questions(app: Server) -> None:
             str | None, Field(description="Value of the event column that means it happened")
         ] = None,
         within: Annotated[
-            str | None, Field(description="Compare only rows that share a value of this column")
+            str | list[str] | None,
+            Field(description="Compare only rows that share a value of this column, or of all these"),
         ] = None,
         references: Annotated[
             dict[str, str] | None, Field(description="{factor: label} the other labels are compared with")
@@ -1987,9 +1995,10 @@ def _models(app: Server) -> None:
             float | None, Field(description="Survival: the time that chances are about, such as 365")
         ] = None,
         within: Annotated[
-            str | None,
+            str | list[str] | None,
             Field(
-                description="Survival: compare rows only within the groups of this column (concordance_within)"
+                description="Survival: compare rows only within the groups of this column, or of several together "
+                "(concordance_within)"
             ),
         ] = None,
         beside: Annotated[

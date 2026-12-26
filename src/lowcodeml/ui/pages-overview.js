@@ -183,7 +183,7 @@ export function overviewPart(app, name, dates) {
   const key = JSON.stringify([app.id, name]), find = findBox(key), wanted = app.query.understand || null, holder = h("div", { class: "says" }), { node: stage, say } = progress(), id = JSON.stringify([key, wanted]);
   const { types, roles, derived, rows } = app.view.tables[name], target = Object.keys(roles).find((c) => roles[c] === "target");
   const waits = target && app.view.task !== "analysis" && app.view.split?.table !== name;
-  const all = [...Object.keys(types), ...derived].filter((c) => !["id", "ignore"].includes(roles[c]) && !(waits && c === target));
+  const all = [...Object.keys(types), ...derived].filter((c) => !["id", "ignore", "weight"].includes(roles[c]) && !(waits && c === target));
   const asked = select([["", target && !waits ? `${target}, the target` : "Nothing in particular"], ...all.filter((c) => c !== target).map((c) => [c, c])], wanted ?? "", (c) => app.go("explore", { table: name, ...(c && { understand: c }) }));
   const params = { table: name, ...(wanted && { understand: wanted }) };
   const say_ = (r) => tell(r.findings.length ? `Overview ready, ${plural(r.findings.length, "finding")}.` : r.nothing);

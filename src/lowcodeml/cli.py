@@ -80,6 +80,10 @@ def _prep(args: argparse.Namespace) -> dict | None:
     return prep or None
 
 
+def _names(text: str) -> list[str]:
+    return [name.strip() for name in text.split(",") if name.strip()]
+
+
 def _span(text: str | None) -> str | float | None:
     """A length of time in words, or a bare number."""
     try:
@@ -376,7 +380,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--factors", type=lambda text: text.split(","), help="a,b,c: hazard ratios, all else equal"
     )
-    p.add_argument("--within", help="compare only rows that share a value of this column")
+    p.add_argument(
+        "--within", type=_names, metavar="a,b", help="compare only rows that share a value of these columns"
+    )
     p.add_argument("--at", type=float, help="a moment to read the curves at")
     p.add_argument("--where", help="only rows where this formula holds")
 
@@ -487,7 +493,10 @@ def build_parser() -> argparse.ArgumentParser:
     group = p.add_argument_group("survival projects")
     group.add_argument("--at", type=float, help="the time that chances are about, such as 365")
     group.add_argument(
-        "--within", metavar="COLUMN", help="also compare rows only within the groups of this column"
+        "--within",
+        type=_names,
+        metavar="a,b",
+        help="also compare rows only within the groups of these columns",
     )
 
     for name, task, text in (
