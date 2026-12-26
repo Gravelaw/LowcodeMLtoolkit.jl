@@ -1,0 +1,233 @@
+"""The numbers behind the everyday charts, against values worked out elsewhere, and that no row gets lost."""
+
+import numpy as np
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import PipelineError
+from lowcodeml.charts import boxes, class_edges, density, grouped_bars, histogram
+
+# Miles per gallon, cylinders and gears of the 32 cars of the magazine Motor Trend, 1974 (`mtcars` in R).
+MPG = [21, 21, 22.8, 21.4, 18.7, 18.1, 14.3, 24.4, 22.8, 19.2, 17.8, 16.4, 17.3, 15.2, 10.4, 10.4, 14.7, 32.4, 30.4,
+       33.9, 21.5, 15.5, 15.2, 13.3, 19.2, 27.3, 26, 30.4, 15.8, 19.7, 15, 21.4]  # fmt: skip
+CYL = [6, 6, 4, 6, 8, 6, 8, 4, 4, 6, 6, 8, 8, 8, 8, 8, 8, 4, 4, 4, 4, 8, 8, 8, 8, 4, 4, 4, 8, 6, 8, 4]
+GEAR = [4, 4, 4, 3, 3, 3, 3, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 4, 4, 4, 3, 3, 3, 3, 3, 4, 5, 5, 5, 5, 5, 4]
+CARS = pl.DataFrame({"mpg": [float(v) for v in MPG], "cyl": CYL, "gear": GEAR})
+
+
+def store(tmp_path, frame: pl.DataFrame):
+    p = lc.create(tmp_path / "charts")
+    frame.write_parquet(tmp_path / "t.parquet")
+    p.add(tmp_path / "t.parquet", "t")
+    return p.store
+
+
+@pytest.fixture
+def cars(tmp_path):
+    return store(tmp_path, CARS)
+
+
+@pytest.fixture
+def mixed(tmp_path):
+    """Blanks, a value that is no number, labels of every kind and five regions."""
+    rng = np.random.default_rng(5)
+    n = 3000
+    amount = pl.Series(rng.normal(50, 12, n)).to_frame("a").with_row_index()
+    amount = amount.select(
+        pl.when(pl.col("index") % 10 == 0)
+        .then(None)
+        .when(pl.col("index") == 7)
+        .then(float("inf"))
+        .otherwise("a")
+    )
+    region = rng.choice(["north", "south", "east", "west", "far"], n, p=[0.4, 0.25, 0.15, 0.15, 0.05])
+    return store(
+        tmp_path,
+        pl.DataFrame(
+            {
+                "amount": amount.to_series(),
+                "region": pl.Series(region)
+                .to_frame("r")
+                .select(pl.when(pl.col("r") != "far").then("r"))
+                .to_series(),
+                "member": rng.random(n) < 0.3,
+                "visits": rng.poisson(2, n),
+                "town": rng.integers(0, 60, n),
+                "day": pl.Series(np.datetime64("2024-01-01") + rng.integers(0, 90, n)).cast(pl.Date),
+            }
+        ),
+    )
+
+
+def test_the_box_of_the_cars(cars):
+    [box] = boxes(cars, "t", "mpg")["groups"]
+    assert [box["q1"], box["median"], box["q3"]] == pytest.approx([15.425, 19.2, 22.8])
+    assert (box["low"], box["high"], box["beyond"]) == (10.4, 32.4, 1)
+    assert [v for v, unusual in box["points"] if unusual] == [33.9]
+    r = boxes(cars, "t", "mpg", "cyl")
+    assert [(g["name"], g["rows"], g["median"]) for g in r["groups"]] == [
+        ("4", 11, 26), ("6", 7, pytest.approx(19.7)), ("8", 14, pytest.approx(15.2)),
+    ]  # fmt: skip
+    assert "highest for cyl = 4 (26) and lowest for cyl = 8 (15.2)" in r["sentence"]
+
+
+def test_a_histogram_has_classes_that_people_count_in(cars):
+    r = histogram(cars, "t", "mpg")
+    assert r["edges"] == [10, 15, 20, 25, 30, 35]
+    assert r["counts"] == np.histogram(MPG, r["edges"])[0].tolist()
+    # Without rounding, the rule of Freedman and Diaconis gives the six bars of NumPy.
+    six = histogram(cars, "t", "mpg", bars=6)
+    assert six["counts"] == np.histogram(MPG, bins="fd")[0].tolist()
+    assert "between 15.43 and 22.8, with 19.2 in the middle" in r["sentence"]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_rule_for_the_bars(seed):
+    rng = np.random.default_rng(seed)
+    n = int(rng.integers(2, 20_000))
+    kind, scale = seed % 5, 10.0 ** rng.integers(-6, 7)
+    values = [rng.normal(3, 1, n), rng.exponential(1, n), rng.standard_cauchy(n), rng.uniform(-1, 1, n),
+              np.where(rng.random(n) < 0.9, 0.0, rng.random(n))][kind] * scale  # fmt: skip
+    whole = bool(seed % 2)
+    if whole:
+        values = np.round(values * 50 / scale)
+    edges = class_edges(values, whole)
+    assert np.histogram(values, edges)[0].sum() == n
+    assert np.allclose(np.diff(edges), edges[1] - edges[0])
+    if values.min() < values.max():
+        assert len(edges) - 1 <= 101
+        assert len(edges) - 1 >= 4 or (whole and edges[1] - edges[0] == 1)
+    if whole:
+        assert (edges % 1 == 0.5).all()
+
+
+@pytest.mark.parametrize("values", [[3.0], [0.0, 0.0], [-2.0, -2.0], [0.1, 0.2, 0.3], [1e15, 1e15 + 2]])
+def test_very_few_values_get_a_histogram_too(values):
+    edges = class_edges(np.array(values), False)
+    assert np.histogram(values, edges)[0].sum() == len(values)
+
+
+def test_every_row_is_counted_once(mixed):
+    r = histogram(mixed, "t", "amount")
+    assert sum(r["counts"]) == r["used"] == 3000 - 300 - 1 and r["blank"] == 301
+    split = histogram(mixed, "t", "amount", by="region")
+    assert [g["name"] for g in split["groups"]] == ["north", "south", "west"]
+    assert sum(g["rows"] for g in split["groups"]) + split["left_out_rows"] == split["used"]
+    assert all(sum(g["counts"]) == g["rows"] for g in split["groups"])
+    assert "(blank)" in split["left_out"]
+
+    r = boxes(mixed, "t", "amount", "town")
+    assert len(r["groups"]) == 30 and r["left_out_count"] == 30
+    assert sum(g["rows"] for g in r["groups"]) + r["left_out_rows"] + r["blank"] == 3000
+    for g in r["groups"]:
+        assert len(g["points"]) == (g["rows"] if g["all_points"] else g["beyond"])
+        assert g["beyond"] == sum(unusual for _, unusual in g["points"])
+    blank = next(g for g in boxes(mixed, "t", "amount", "region")["groups"] if g["name"] == "(blank)")
+    assert blank["rows"] > 100
+
+    r = density(mixed, "t", "amount", "visits")
+    assert sum(n for _, _, n in r["cells"]) == r["used"] == 2699 and r["blank"] == 301
+    assert all(0 <= i < len(r["x_edges"]) - 1 and 0 <= j < len(r["y_edges"]) - 1 for i, j, _ in r["cells"])
+
+
+def test_bars_of_two_labels_add_up(mixed):
+    beside = grouped_bars(mixed, "t", "member", "region")
+    assert beside["series"] == ["north", "south", "west"]
+    assert [g["name"] for g in beside["groups"]] == ["no", "yes"]
+    drawn = sum(sum(g["rows"]) for g in beside["groups"])
+    assert drawn + beside["left_out_rows"] == 3000 and beside["left_out_count"] == 2
+    assert "Not drawn" in beside["notes"][0]
+
+    stacked = grouped_bars(mixed, "t", "member", "region", form="share")
+    assert stacked["series"][-1] == "All others" and stacked["left_out_rows"] == 0
+    assert sum(g["total"] for g in stacked["groups"]) == 3000
+    assert all(sum(g["values"]) == g["total"] for g in stacked["groups"])
+
+    total = grouped_bars(mixed, "t", "town", "region", how="sum", value="visits", form="stacked")
+    frame = pl.read_parquet(next(mixed.path.glob("data/*/*.parquet")))
+    want = dict(frame.group_by("town").agg(pl.col("visits").sum()).iter_rows())
+    assert {int(g["name"]): g["total"] for g in total["groups"]} == {int(g["name"]): want[int(g["name"])] for g in total["groups"]}  # fmt: skip
+    mean = grouped_bars(mixed, "t", "member", "region", how="mean", value="visits")
+    i = mean["series"].index("north")
+    north = frame.filter((pl.col("region") == "north") & pl.col("member"))["visits"].mean()
+    assert mean["groups"][1]["values"][i] == pytest.approx(north)
+
+
+def test_numbers_as_labels_keep_their_order(cars):
+    r = grouped_bars(cars, "t", "gear", "cyl")
+    assert r["series"] == ["4", "6", "8"] and [g["name"] for g in r["groups"]] == ["3", "4", "5"]
+    assert r["groups"][0]["values"] == [1, 2, 12]
+    assert r["sentence"] == "The largest bar is gear = 3 with cyl = 8: 12."
+
+
+def test_a_part_of_a_chart_gets_finer_classes(mixed):
+    whole = histogram(mixed, "t", "amount")
+    part = histogram(mixed, "t", "amount", within={"x": [48, 52]})
+    assert part["edges"][1] - part["edges"][0] < whole["edges"][1] - whole["edges"][0]
+    assert part["edges"][0] <= 48 and part["edges"][-1] >= 52
+    grid = density(mixed, "t", "amount", "visits", within={"x": [48, 52], "y": None})
+    assert grid["x_edges"][1] - grid["x_edges"][0] < 0.11
+    assert grid["usable"] == 2699 > grid["used"] == sum(n for _, _, n in grid["cells"])
+
+
+def test_whole_numbers_get_equal_fields(tmp_path):
+    """72 possible values on 50 fields would make stripes, if some fields held two values and others one."""
+    s = store(
+        tmp_path, pl.DataFrame({"a": [i % 72 for i in range(7200)], "b": [i // 72 for i in range(7200)]})
+    )
+    r = density(s, "t", "a", "b")
+    inner = [n for i, j, n in r["cells"] if i < len(r["x_edges"]) - 2 and j < len(r["y_edges"]) - 2]
+    assert set(inner) == {4}
+
+
+@pytest.mark.parametrize(
+    ("call", "words"),
+    [
+        (lambda s: histogram(s, "t", "region"), "is not a number"),
+        (lambda s: histogram(s, "t", "amount", by="day"), "is a date"),
+        (lambda s: histogram(s, "t", "amount", bars=0), "from 1 to 100"),
+        (lambda s: histogram(s, "t", "amount", within={"x": [3, 3]}), "lowest and a highest"),
+        (lambda s: histogram(s, "t", "amount", by="amount"), "another column"),
+        (lambda s: boxes(s, "t", "amount", "none"), "No column named"),
+        (lambda s: boxes(s, "t", "amount", where="visits > 900"), "No rows match"),
+        (lambda s: grouped_bars(s, "t", "region", "region"), "two different"),
+        (
+            lambda s: grouped_bars(s, "t", "region", "member", how="mean", value="amount", form="stacked"),
+            "add up",
+        ),
+        (lambda s: density(s, "t", "amount", "amount"), "two different"),
+    ],
+)
+def test_what_cannot_be_drawn_says_why(mixed, call, words):
+    with pytest.raises(PipelineError, match=words):
+        call(mixed)
+
+
+def test_totals_below_zero_are_not_stacked(tmp_path):
+    s = store(
+        tmp_path, pl.DataFrame({"a": ["x", "y"] * 5, "b": ["k", "k", "m", "m", "k"] * 2, "v": [-3, 1] * 5})
+    )
+    with pytest.raises(PipelineError, match="below zero"):
+        grouped_bars(s, "t", "a", "b", how="sum", value="v", form="share")
+    assert grouped_bars(s, "t", "a", "b", how="sum", value="v")["groups"][0]["values"][0] < 0
+
+
+def test_a_small_group_shows_its_rows_and_no_box(tmp_path):
+    s = store(tmp_path, pl.DataFrame({"v": [1.0, 2, 3, *range(1, 301)], "g": ["few"] * 3 + ["many"] * 300}))
+    groups = {g["name"]: g for g in boxes(s, "t", "v", "g")["groups"]}
+    assert groups["few"]["few"] and len(groups["few"]["points"]) == 3
+    assert not groups["many"]["few"] and groups["many"]["points"] == []
+
+
+def test_locked_test_rows_are_not_counted(split):
+    r = histogram(split.store, "people", "income")
+    assert r["used"] == r["scope"]["total"] < 400 and "left out" in r["scope"]["note"]
+    assert boxes(split.store, "people", "income", "city")["used"] == r["used"]
+    assert density(split.store, "people", "income", "branch")["used"] == r["used"]
+    assert sum(g["total"] for g in grouped_bars(split.store, "people", "city", "left")["groups"]) == r["used"]
+
+
+def test_a_code_among_the_numbers_is_named(tmp_path):
+    s = store(tmp_path, pl.DataFrame({"score": [20.0 + i % 9 for i in range(200)] + [999.0] * 8}))
+    assert "999" in histogram(s, "t", "score")["doubt"]
