@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__
+from . import Project, __version__, kept
 from .data import table_name
 from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
@@ -790,6 +790,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "network":
         return _run_network(project.store, args), 0
     if name == "runs":
+        _tell_unfinished(args.project)
         return project.runs(), 0
     if name == "compare":
         return project.compare(*args.runs, metric=args.metric), 0
@@ -1529,6 +1530,18 @@ def show_line(item: Any) -> str:
     return "  ".join(f"{k}={v}" for k, v in item.items())
 
 
+def _tell_unfinished(folder: str) -> None:
+    """Tunings that were cut off, on the way that notes take, so that the output stays the same."""
+    for one in kept.unfinished(Store(folder)):
+        best = one["best"]
+        shown_ = json.dumps({"model": best["model"], "params": best["params"], "prep": best["prep"]})
+        print(
+            f"A tuning was cut off. {one['said']}\n  Its settings: {shown_}\n  All of them: {one['file']} "
+            "(delete this file when you do not need it)",
+            file=sys.stderr,
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     as_json = getattr(args, "json", False)
@@ -1551,6 +1564,11 @@ def main(argv: list[str] | None = None) -> int:
     except MemoryError:
         print("error: not enough memory", file=sys.stderr)
         return 7
+    except KeyboardInterrupt:
+        print("Stopped.", file=sys.stderr)
+        if args.command == "train":
+            _tell_unfinished(args.project)
+        return 130
     if result is not None:
         try:
             print(

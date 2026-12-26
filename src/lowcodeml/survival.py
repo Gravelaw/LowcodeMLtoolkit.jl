@@ -26,6 +26,7 @@ from .stats import (
     _load,
     _p_text,
     _record,
+    _repeated_check,
     _rows,
     factor_matrix,
     show,
@@ -88,6 +89,7 @@ def _load_rows(store, table, time, event, happened, more, where):
     if time == event:
         raise PipelineError("Choose two different columns: one for the time and one for whether it happened.")
     df, n, checks, scope = _rows(store, table, [time, event, *more], where)
+    checks += _repeated_check(store, table, [time, event], where)
     found, notes = event_of(df, time, event, happened)
     checks += [_check("what the event means", False, note) for note in notes]
     length, status = df[time].cast(pl.Float64).to_numpy(), core.happened(df[event], found)

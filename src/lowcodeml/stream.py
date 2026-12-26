@@ -275,6 +275,6 @@ def run_stream(
             )
     return {
         **totals,
-        "unseen_values": dict(unseen),  # labels the model never saw in training, by column
+        "unseen_values": dict(unseen),  # labels and blanks the model never met in training, by column
         "unfinished_bytes": getattr(source, "unfinished", 0),
     }

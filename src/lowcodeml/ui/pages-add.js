@@ -1,5 +1,5 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
-import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, notice, num, plural, problem, select, size, start, tell, toast, upload, url } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, lostNotes, notice, num, plural, problem, select, size, start, tell, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 
 const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
@@ -153,7 +153,8 @@ export function addData(app) {
     } else if (wrong) throw files.length > 1 ? new ApiError({ title: `${count}. The reason is below each file that is missing. Fix it or remove the file, then import again.` }) : hushed();
     else if (added.length > 1) finished(added, replaced);
     else {
-      if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`);
+      if (lost(added)) toast(lost(added), true);
+      else if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`);
       leave("data", { table: added[0].table });
     }
   }
@@ -165,6 +166,7 @@ export function addData(app) {
     const at = added.length ? app.address("data", { table: added[0].table }, project) : null;
     if (wrong) toast(`${files.length > 1 ? `${count}. ` : ""}${wrong.message}`, true, at);
     else if (stopped) toast(files.length > 1 ? `Stopped. ${count}.` : `Cancelled: Import ${files[0].label}.`, false, at);
+    else if (lost(added)) toast(lost(added), true, at);
     else toast(added.length > 1 ? (replaced ? `${outcome(added, replaced)}.` : `${added.length} files were added.`) : `${replaced ? "Replaced" : "Added"} ${added[0].table}.${old(added) ? ` ${old(added)}` : ""}`, false, at);
     if (added.length && app.id === project) !names.length && location.hash === here ? app.reload() : app.menu();
   }
@@ -176,6 +178,8 @@ export function addData(app) {
     const tables = [...new Set(added.flatMap((r) => r.now_outdated ?? []))].filter((t) => !added.some((r) => r.table === t));
     return tables.length ? `Now out of date: ${joined(tables)}. ${tables.length === 1 ? "It still holds" : "They still hold"} the old rows until you update ${tables.length === 1 ? "it" : "them"} on the Data page.` : "";
   };
+  /** What became blank because it did not fit the types that a table already had. */
+  const lost = (added) => added.flatMap((r) => lostNotes(r.notes)).join(" ");
   function leave(page, query) {
     leaving = true;
     box.close();
@@ -187,7 +191,7 @@ export function addData(app) {
     const only = added.length === 2 ? "Both files have" : "All files have";
     box.setAttribute("aria-label", outcome(added, replaced));
     const title = h("h2", { tabindex: -1 }, outcome(added, replaced));
-    box.replaceChildren(...[title, old(added) && notice("warn", old(added))].filter(Boolean),
+    box.replaceChildren(...[title, old(added) && notice("warn", old(added)), lost(added) && notice("warn", lost(added))].filter(Boolean),
       h("ul", { class: "files" }, added.map((r) => h("li", null, button(`${r.table}, ${plural(r.rows, "row")}`, () => leave("data", { table: r.table }))))),
       ...alike.map((group) => h("div", { class: "form" }, h("p", null, `${group.length === added.length ? only : `${joined(group)} have`} the same columns, so they can become one table. The tables you added stay as they are.`),
         h("div", { class: "row" }, button("Put them under each other…", () => leave("data", { view: "combine", under: group.join(",") }), "main")))),

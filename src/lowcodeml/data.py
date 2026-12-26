@@ -139,6 +139,8 @@ def add_table(
                 lf, meta["rows"], prefer_comma=comma, view=view if fits else None
             )
             meta["row_numbers"] = _row_numbers(lf, meta["types"])
+            meta["few_values"] = _few_values(lf, meta["types"], meta["rows"])
+            notes += _lost_values(store, lf, like or name, meta["types"])
             if view.exists():  # keep it under the name that a table with these types looks for
                 kept = work / _view_name(meta["types"], [], "")
                 with contextlib.suppress(OSError):
@@ -169,6 +171,60 @@ def add_table(
         rows=meta["rows"],
     )
     return {"table": name, **meta, "now_outdated": now_outdated(store, name)}
+
+
+def _taken_over(store: Store, old: dict, found: dict[str, str]) -> dict[str, str]:
+    """The types that a file gets from the table whose layout it follows, where they differ from what was `found`."""
+    types = {c: t for c, t in old["types"].items() if c in found}
+    # Same meaning as the reference table: its detected types win over this file's own detection.
+    for column, kind in snapshot_meta(store, old["snapshot"])["types"].items():
+        if column in found and kind != found[column]:
+            types.setdefault(column, kind)
+    return types
+
+
+def _lost_values(store: Store, lf: pl.LazyFrame, model: str, found: dict[str, str]) -> list[str]:
+    """Values that do not fit the type taken over from the table `model`. They become blanks, so somebody has to be
+    told. Also amounts with several currencies, which would be kept as text in a new table."""
+    old = store.manifest()["tables"].get(model)
+    if old is None:
+        return []
+    types = {c: t for c, t in _taken_over(store, old, found).items() if t != found[c]}
+    notes = []
+    for column, lost in core.cast_failures(lf, types, limit=1000).items():
+        values = list(dict.fromkeys(e["value"].strip() for e in lost["examples"]))
+        shown = ", ".join(f'"{v[:40]}"' for v in values[:3]) + (" and others" if len(values) > 3 else "")
+        some = "1 value does" if lost["count"] == 1 else f"{lost['count']:,} values do"
+        notes.append(
+            f"'{column}': {some} not fit the type {types[column]}, which '{model}' has, and "  # the browser looks
+            f"{'is' if lost['count'] == 1 else 'are'} blank now: {shown}. Change the type of the column to see "  # for it
+            f"{'it' if lost['count'] == 1 else 'them'} again."
+        )
+    amounts = [
+        c for c, t in types.items() if t in ("amount", "amount_comma") and found[c] in ("text", "category")
+    ]
+    if amounts:
+        marks = lf.select(e.alias(f"{i}|{m}") for i, c in enumerate(amounts) for m, e in _marks(c).items())
+        seen = marks.collect(engine="streaming").row(0, named=True)
+        for i, column in enumerate(amounts):
+            if len(mixed := [m for m in MARKS if seen[f"{i}|{m}"]]) > 1:
+                notes.append(_mixed_words(column, mixed) + " They are read as plain numbers all the same.")
+    return notes
+
+
+MARKS = "$€£¥₹%"
+
+
+def _marks(column: str) -> dict[str, pl.Expr]:
+    """Whether a text column has each of these signs."""
+    value = core.clean_text(column)
+    return {m: value.str.contains(m, literal=True).any() for m in MARKS}
+
+
+def _mixed_words(column: str, marks: list[str]) -> str:
+    return (
+        f"'{column}' has values with {', '.join(marks[:-1])} and {marks[-1]}, which are not the same amounts."
+    )
 
 
 def _layout_notes(store: Store, model: str, present: set[str]) -> list[str]:
@@ -212,13 +268,7 @@ def _name_table(
     entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
     old, before = manifest["tables"].get(like or name), manifest["tables"].get(name)
     if old:
-        present = set(meta["columns"])
-        entry["types"] = {c: t for c, t in old["types"].items() if c in present}
-        # Same meaning as the reference table: its detected types win over this file's own detection.
-        reference = snapshot_meta(store, old["snapshot"])["types"]
-        for column, kind in reference.items():
-            if column in present and kind != meta["types"][column]:
-                entry["types"].setdefault(column, kind)
+        entry["types"] = _taken_over(store, old, meta["types"])
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
         for kept in ("prep", "known_before"):
             if old.get(kept):
@@ -764,6 +814,8 @@ def infer_types(
             value.str.ends_with("%").mean().alias(f"{i}|percent"),
             value.approx_n_unique().alias(f"{i}|unique"),
         ]
+        if {"amount", "amount_comma"} & set(to_check[column]):
+            expressions += [e.alias(f"{i}|{m}") for m, e in _marks(column).items()]
         expressions += [
             core.cast_expr(column, k, pl.String()).is_not_null().sum().alias(f"{i}|{k}")
             for k in to_check[column]
@@ -782,6 +834,13 @@ def infer_types(
             continue
         if "integer" in fitting:
             fitting = [k for k in fitting if k != "boolean"]
+        mixed = [m for m in MARKS if full.get(f"{i}|{m}")]
+        if fitting and fitting[0] in ("amount", "amount_comma") and len(mixed) > 1:
+            types[column] = "category" if unique <= max(50, min(0.05 * rows, 1000)) else "text"
+            notes.append(
+                f"{_mixed_words(column, mixed)} Kept as text. If the signs do not matter, choose {fitting[0]}."
+            )
+            continue
         if "date" in fitting:  # year first also fits the other two
             fitting = [k for k in fitting if k not in ("date_dmy", "date_mdy")]
         if "date_dmy" in fitting and "date_mdy" in fitting:
@@ -801,6 +860,11 @@ def infer_types(
             if fitting[0] in ("amount", "amount_comma") and full[f"{i}|percent"] >= 0.95:
                 notes.append(  # the browser looks for "is in percent"
                     f"'{column}' is in percent: 5 means 5%. In a formula, divide it by 100 first."
+                )
+            elif fitting[0] in ("amount", "amount_comma") and full[f"{i}|percent"] > 0:
+                notes.append(
+                    f"'{column}': {full[f'{i}|percent']:.0%} of the values are written with % and the others without. "
+                    "5% and 5 are both read as 5."
                 )
             if fitting[0] in ("amount", "amount_comma") and full[f"{i}|commas"]:
                 mark = "the decimal mark" if fitting[0] == "amount_comma" else "a thousands separator"
@@ -947,16 +1011,29 @@ def found_columns(meta: dict) -> dict[str, list[str]]:
     return meta["source"].get("found", {})
 
 
+# Part of a note on a summary that counts later rows. Setting test rows aside looks for it.
+NOT_KNOWN_YET = "A model that has to answer on that date cannot know them yet"
 _NAMES_ROWS = re.compile(r"(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$")  # the last ones: clinical data
 _AMOUNTS = re.compile(
     r"^(number_of|different|average|total|median|spread)_"
 )  # what "Combine tables" worked out
 
 
+# Names in small letters, such as kepid and userid. Words that only end like that are no ids.
+_SMALL = re.compile(r"(?:^|[^A-Za-z])([a-z]+id)$")
+_WORDS = re.compile(
+    r"(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|rapid|hybrid|android|steroid|centroid|thyroid)$|"
+    r"^(aid|bid|did|hid|kid|lid|mid|rid|arid|avid|laid|maid|raid|said|skid|braid|plaid|rigid|vivid|lipid|timid|"
+    r"squid|orchid|pyramid|plasmid|sigmoid|opioid|asteroid|medicaid)$"
+)
+
+
 def names_rows(column: str) -> bool:
     """Whether a column called this, such as customer_id, only tells rows apart. The number of different ones is an
     amount like any other. The browser asks the same."""
-    return bool(_NAMES_ROWS.search(column)) and not _AMOUNTS.match(column)
+    small = _SMALL.search(column)
+    named = _NAMES_ROWS.search(column) or (small and not _WORDS.search(small[1]))
+    return bool(named) and not _AMOUNTS.match(column)
 
 
 _COUNTS_ROWS = re.compile(
@@ -982,12 +1059,26 @@ def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     return [c for c, yes in ends.collect(engine="streaming").row(0, named=True).items() if yes]
 
 
+def _few_values(lf: pl.LazyFrame, types: dict[str, str], rows: int) -> dict[str, int]:
+    """Columns that are called an id but hold few values, each many times, such as category_id: how many values."""
+    named = [c for c in types if names_rows(c)]
+    if not named or rows < 40:
+        return {}
+    ask = (core.clean_text(c).approx_n_unique().alias(c) for c in named)
+    maybe = [c for c, n in lf.select(ask).collect(engine="streaming").row(0, named=True).items() if n <= 60]
+    if not maybe:
+        return {}
+    ask = (core.clean_text(c).drop_nulls().n_unique().alias(c) for c in maybe)
+    exact = lf.select(ask).collect(engine="streaming").row(0, named=True)
+    return {c: n for c, n in exact.items() if 1 < n <= min(50, rows / 20)}
+
+
 def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[str, tuple[int, int]]:
     """Columns that say which thing a row is about, where a thing has several rows: (rows, different values).
 
     Without the use Id (`marked`) the name must say so, and the values must look like it. Either nearly all are
-    different, so a repeat is a copy, or most things have several rows, such as a video on each day. A few values,
-    such as category_id, are labels."""
+    different, so a repeat is a copy, or things have several rows, such as a video on each day. A few values, such as
+    category_id, are labels."""
     lf = pl.scan_parquet(view_path(store, table), glob=False)
     roles = store.table_entry(table)["roles"]
     names = [c for c in lf.collect_schema() if c == marked or (names_rows(c) and c not in roles)]
@@ -1001,7 +1092,7 @@ def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[
     found = {}
     for i, name in enumerate(names):
         rows, different = seen[f"{i}"], seen[f"{i} different"]
-        copies, several = different >= 0.9 * rows, max(50, 0.01 * rows) <= different <= rows / 3
+        copies, several = different >= 0.9 * rows, different >= max(50, 0.01 * rows)
         if different < rows and (name == marked or copies or several):
             found[name] = (rows, different)
     return found
@@ -1009,15 +1100,18 @@ def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[
 
 def left_out(store: Store, table: str, target: str | None = None) -> dict[str, str]:
     """Columns that are no input of a model unless somebody chooses them (role "feature"), and why: "names rows",
-    "row number", or "same rows" when they were summarised from the rows that the target was summarised from."""
+    "few values" when the name says so but the values look like labels, "row number", or "same rows" when they were summarised from the rows that the target was summarised from."""
     roles = store.table_entry(table)["roles"]
     target = target or next((c for c, r in roles.items() if r == "target"), None)
     columns = [*table_types(store, table), *derived_columns(store, table)]
     labels = {
         c for c, kind in store.table_entry(table)["types"].items() if kind == "category"
     }  # somebody said so
-    out = {c: "names rows" for c in columns if names_rows(c) and c not in labels}
     meta = table_meta(store, table)
+    few = meta.get("few_values", {})
+    out = {
+        c: "few values" if c in few else "names rows" for c in columns if names_rows(c) and c not in labels
+    }
     out |= dict.fromkeys(meta.get("row_numbers", []), "row number")
     # A first column without a name holds the row numbers that a program wrote beside its table.
     if meta["types"].get("column 1") == "integer":
