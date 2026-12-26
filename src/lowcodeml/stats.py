@@ -152,16 +152,19 @@ def _copied_check(store: Store, table: str, columns: list[str], where: str | Non
     return []
 
 
-def _repeated_check(store: Store, table: str, columns: list[str], where: str | None) -> list[dict]:
+def _repeated_check(
+    store: Store, table: str, columns: list[str], where: str | None, *, several: bool = False
+) -> list[dict]:
     """Several rows about one order, video or person are not separate answers, and a test counts them as such. Worst is
-    a number that belongs to the order and is the same in every line of it. `columns` are those of the test."""
+    a number that belongs to the order and is the same in every line of it. `columns` are those of the test. With `several` tests at once it is not said which number
+    is the same."""
     lf, _ = filtered(store, table, where)
     roles = store.table_entry(table)["roles"]
     # A column with the role id or group has been looked at before.
     keys = [
         c
         for c in lf.collect_schema()
-        if tables.names_rows(c) and c not in columns and roles.get(c) not in ("id", "group")
+        if tables.names_things(c) and c not in columns and roles.get(c) not in ("id", "group")
     ][:4]
     worst: tuple[float, list[dict]] = (1.0, [])
     for key in keys:
@@ -177,7 +180,7 @@ def _repeated_check(store: Store, table: str, columns: list[str], where: str | N
         if not different or different >= 0.95 * rows:
             continue
         few = f"{rows:,} rows have only {different:,} different values of {key}"
-        if found["__same"]:
+        if found["__same"] and not several:
             text = (
                 f"{columns[0]} is the same in all rows with one {key}, and {few}. The test counts them as {rows:,} "
                 f"separate answers, so its p-value is too small. Test a table with one row per {key} instead."

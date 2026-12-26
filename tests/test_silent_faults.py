@@ -9,6 +9,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+from collections import Counter
 
 import numpy as np
 import openpyxl
@@ -20,6 +21,7 @@ import lowcodeml as lc
 from lowcodeml import PipelineError, combine, data, forecasting, registry, stream, survival
 from lowcodeml import portable as core
 from lowcodeml import portable_forecast as pf
+from lowcodeml.scoring import Scorer
 
 
 def write(folder, name, text):
@@ -528,3 +530,147 @@ def test_the_workbench_stops_although_a_page_still_asks(tmp_path):
     finally:
         app.kill()
         app.communicate()
+
+
+# ---- after the check against the specification
+
+
+def test_the_latest_date_of_the_table_is_advised_and_its_step_is_ready(tmp_path):
+    rng = np.random.default_rng(0)
+    begin = [dt.date(2016, 1, 1) + dt.timedelta(int(d)) for d in rng.integers(0, 1000, 800)]
+    end = [s + dt.timedelta(int(d) + 1) for s, d in zip(begin, rng.exponential(480, 800), strict=True)]
+    end = [e if e <= dt.date(2019, 1, 1) else None for e in end]
+    end[0] = dt.date(2019, 1, 1)
+    rows = {"start day": begin, "end": end, "left": ["yes" if e else "no" for e in end]}
+    p = lc.create(tmp_path / "p", task="survival")
+    p.add(table(tmp_path, "c", rows | {"valid until": [dt.date(2999, 12, 31)] * 800}))
+    p.steps("c", [{"op": "derive", "name": "years", "formula": "days_between([start day], end) / 365.25"}])
+    with pytest.raises(PipelineError, match="2019-01-01 is the latest date in the table") as found:
+        p.survival_curves("c", "years", "left")
+    fix = found.value.details[0]
+    assert fix["until"] == "2019-01-01" and fix["column"] == "years"
+    formula = fix["before"] + fix["until"] + fix["after"]
+    assert formula == "days_between(col('start day'), if_missing(end, date(\"2019-01-01\"))) / 365.25"
+    p.steps("c", [{"op": "derive", "name": "years", "formula": formula}])
+    still = p.survival_curves("c", "years", "left", at=700 / 365.25)["curves"][0]["at"]["share"]
+    assert abs(still - np.exp(-700 / 480)) < 0.05
+
+
+@pytest.mark.parametrize("name", ["patient", "player", "Customer", "subject", "participant", "person"])
+def test_people_with_several_rows_are_named_beside_every_test(tmp_path, name):
+    rng, p = np.random.default_rng(0), lc.create(tmp_path / "p")
+    who = np.repeat(np.arange(40), 5)
+    score = np.repeat(rng.normal(size=40), 5) + 0.1 * rng.normal(size=200)
+    rows = {name: who, "arm": np.where(who % 2, "a", "b"), "score": score, "other": rng.normal(size=200)}
+    p.add(table(tmp_path, "t", rows))
+    for found in (
+        p.compare_groups("t", "score", "arm"),
+        p.relate("t", "score", "other"),
+        p.regression("t", "score", ["arm"]),
+        p.describe_groups("t", ["score", "other"], "arm", p_values=True),
+    ):
+        said = {c["check"]: c["detail"] for c in found["checks"]}
+        assert f"200 rows have only 40 different values of {name}" in said["repeated rows"]
+    calm = p.describe_groups("t", ["score"], "arm")
+    assert not any(c["check"] == "repeated rows" for c in calm["checks"])
+    p.roles("t", **{name: "group"})
+    once = p.describe_groups("t", ["score"], "arm", p_values=True, one_row="first")
+    assert not any(c["check"] == "repeated rows" for c in once["checks"])
+
+
+@pytest.mark.parametrize("known", [1, 0])
+def test_a_file_that_is_written_over_while_it_is_followed_loses_no_row(tmp_path, monkeypatch, known):
+    """`cp new.jsonl in.jsonl` keeps the file and changes what is in it, while the stream waits for the next line."""
+    path = write(tmp_path, "in.jsonl", lines([1]))
+    source = stream.FileSource(path, tmp_path / "at.json")
+    source.commit(source.poll(10, 0)[-1].next)
+    if known:  # a row of the old file that was not read yet
+        path.write_text(lines([1, 2]))
+    waits = []
+
+    def wait(_seconds):
+        waits.append(1)
+        if len(waits) == 2:
+            path.write_text(lines([11, 12, 13, 14, 15]))
+
+    monkeypatch.setattr(stream.time, "sleep", wait)
+    if known:
+        assert [json.loads(r.value)["x"] for r in source.poll(10, 5)] == [2]
+    with pytest.raises(PipelineError, match="was replaced while it was read"):
+        source.poll(10, 5)
+
+
+@pytest.mark.parametrize(
+    ("model", "prep"), [("ridge", {}), ("lightgbm", {}), ("ridge", {"max_categories": 1})]
+)
+def test_a_new_label_is_counted_where_rare_ones_share_a_place(tmp_path, model, prep):
+    rng = np.random.default_rng(0)
+    label = [f"L{i}" for i in np.repeat(np.arange(70), np.r_[[30] * 50, [2] * 20])]
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(table(tmp_path, "t", {"kind": label, "y": rng.normal(size=len(label))}))
+    p.roles("t", y="target")
+    p.split("t", test_size=0)
+    run = p.train(model, prep={"categories": "labels", **prep})
+    p.register(run, "m")
+    fitted = Scorer(p.store.path / "models" / "m" / "0001")
+    state = fitted.fitted["prep"][0]
+    assert state["other"] and "L69" not in json.dumps(state)
+    unseen = Counter()
+    rows = [{"kind": k} for k in ("L0", "L69", "brandnew", "brandnew", None)]
+    _, notes = fitted.records(rows, unseen_total=unseen)
+    assert unseen["kind"] == 2 and any("kind: 2 value(s) never seen" in n for n in notes)
+
+
+def test_a_column_without_values_is_no_input(tmp_path):
+    rng, p = np.random.default_rng(0), lc.create(tmp_path / "p", task="regression")
+    rows = pl.DataFrame({"x": rng.normal(size=200), "y": rng.normal(size=200)})
+    rows = rows.with_columns(pl.lit("").alias("note"), pl.lit(None, pl.Float64).alias("size"))
+    rows = rows.with_columns(pl.when(pl.int_range(200) == 199).then(pl.lit("5")).alias("late"))
+    p.add(table(tmp_path, "t", rows.to_dict()))
+    assert data.left_out(p.store, "t") == {"note": "empty", "size": "empty"}
+    p.roles("t", y="target")
+    p.split("t")
+    run = p.train("ridge")
+    assert set(run["spec"]["features"]) == {"x", "late"}
+    assert any("'note' was left out: it has no value in any row" in n for n in run["notes"])
+    p.register(run, "m")
+    assert Scorer(p.store.path / "models" / "m" / "0001").records([{"x": 1.0, "late": 5}])[0]
+    p.steps(
+        "t",
+        [{"op": "fill", "columns": ["note"], "value": "none"}, {"op": "rename", "names": {"size": "width"}}],
+    )
+    assert data.left_out(p.store, "t") == {"width": "empty"}
+
+
+def test_a_single_series_that_ends_early_is_named(tmp_path):
+    hours = [dt.datetime(2024, 1, 1) + dt.timedelta(hours=i) for i in range(24 * 40)]
+    opened = [h for h in hours if 9 <= h.hour <= 17]
+    short = [h for h in opened if h < dt.datetime(2024, 2, 9, 11)]
+    p = lc.create(tmp_path / "p", task="forecasting")
+    rows = {"at": opened + short, "shop": ["a"] * len(opened) + ["b"] * len(short)}
+    p.add(table(tmp_path, "t", rows | {"n": [1.0] * len(rows["at"])}))
+    p.roles("t", at="time", shop="group", n="target")
+    said = p.split("t", every="day", combine="sum", horizon=5)["warnings"]
+    assert any(
+        "On the last day, 2024-02-09, some series end earlier" in w and "b at 10:00." in w for w in said
+    )
+    p.steps("t", [{"op": "filter", "formula": 'at < date("2024-02-09")'}])
+    said = p.split("t", every="day", combine="sum", horizon=5)["warnings"]
+    assert not any("some series end earlier" in w for w in said)
+
+
+def test_gaps_that_are_zero_already_are_not_advised_again(tmp_path):
+    _, split, _ = blanks(tmp_path, gaps="zero")
+    assert not any("count gaps as zero" in w for w in split["warnings"])
+
+
+def test_jumps_that_were_not_learned_are_counted(tmp_path):
+    day = [dt.date(2023, 1, 1) + dt.timedelta(i) for i in range(200)]
+    rng = np.random.default_rng(0)
+    y = 10 + rng.normal(size=200)
+    y[120] = 5000
+    p = lc.create(tmp_path / "p", task="forecasting")
+    p.add(table(tmp_path, "t", {"day": day, "y": y}))
+    p.roles("t", day="time", y="target")
+    p.split("t", horizon=5)
+    assert any("times the usual spread" in n for n in p.train("ridge")["notes"])

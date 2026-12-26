@@ -334,7 +334,8 @@ def test_labels_are_compared_with_the_untreated_ones(trial):
     r = trial.regression("t", "better", ["ARM", "it's", "RACE_CD"])
     assert r["references"]["ARM"] == "Control"  # not the most common one
     assert "ARM = Control" in r["sentence"]
-    assert [c["check"] for c in r["checks"] if not c["ok"]] == ["a code used as a number"]
+    # Each person has two rows, which a test takes for separate answers.
+    assert [c["check"] for c in r["checks"] if not c["ok"]] == ["a code used as a number", "repeated rows"]
     other = trial.regression("t", "better", ["ARM", "it's", "RACE_CD"], references={"ARM": "High dose"})
     assert other["references"]["ARM"] == "High dose"
     # The same model seen from another side counts once, and the log does not hold the label.
