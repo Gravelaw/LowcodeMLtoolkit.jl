@@ -1705,6 +1705,8 @@ class _Columns:
         would learn from the future. `moment` is the date that counts, otherwise every date of the first table does."""
         dates, out = [moment] if moment in self.root.dates else [*self.root.dates], []
         for link in self.root.links if dates else ():
+            if link.time:  # its rows are matched by their moments, and `_Link.later` speaks for them
+                continue
             query, found = _latest(link, False)
             known = [d for d in dates if d not in {a for a, _ in link.recipe["on"]}]
             for label in dict.fromkeys(label for label, *_ in found):
@@ -1904,6 +1906,8 @@ def _latest(link: _Link, summed: bool) -> tuple[str, list[tuple[str, str, bool]]
     found = [(other.label, c, day) for c, day in other.dates.items() if summed and c not in keys]
     values, joins = [f"max(r.{quoted(c)})" for _, c, _ in found], []
     for n, behind in enumerate(other.links):
+        if behind.time:
+            continue
         query, more = _latest(behind, summed)
         if more:
             same = " AND ".join(f"{k} = b{n}.k{j}" for j, k in enumerate(behind.keys(0, "r.")))
