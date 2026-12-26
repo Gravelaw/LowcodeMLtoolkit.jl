@@ -381,6 +381,12 @@ export const timeline = (title, { times, lines, bands = [], marks = [] }, labels
   // More periods than the screen has places: neighbours share one, and their lowest and highest values are drawn.
   const first = Math.max(0, Math.floor(x.low)), final = Math.min(times.length - 1, Math.ceil(x.high)), share = Math.max(1, Math.ceil((final - first + 1) / ((box[2] - box[0]) / 1.5)));
   const drawn = shown.map((l) => ({ ...l, runs: runs(l.points, first - 1, final + 1, share) }));
+  // A line to or from a period that is not complete is dashed, as its value can still change.
+  const firm = (l) => (l.open?.length && share === 1 ? l.runs.flatMap((run) => run.reduce((all, p, n) => {
+    n && !l.open.includes(p[0]) && !l.open.includes(run[n - 1][0]) ? all.at(-1).push(p) : all.push([p]);
+    return all;
+  }, [])).filter((run) => run.length > 1) : l.runs);
+  const loose = (l) => (l.open?.length && share === 1 ? l.runs.flatMap((run) => run.slice(1).map((p, n) => [run[n], p]).filter((two) => two.some(([i]) => l.open.includes(i)))) : []);
   const path = (parts) => parts.map((run) => run.map(([i, v], n) => `${n ? "L" : "M"}${x(i)},${y(v)}`).join("")).join("");
   const alone = (parts) => parts.filter((run) => run.length === 1).map((run) => run[0]);
   const tips = Array.from({ length: Math.max(0, Math.floor((final - first) / share) + 1) }, (_, k) => {
@@ -400,7 +406,7 @@ export const timeline = (title, { times, lines, bands = [], marks = [] }, labels
       tips[k].keys.push({ tone: l.tone, dashed: l.dashed });
     }
     for (const [k, [low, high]] of found) {
-      tips[k].words.push(low < high ? `${l.name} ${num(low)} to ${num(high)}` : `${l.name} ${num(low)}`);
+      tips[k].words.push(`${l.name} ${low < high ? `${num(low)} to ${num(high)}` : num(low)}${share === 1 && l.open?.includes(first + k) ? ", not complete yet" : ""}`);
       tips[k].keys.push({ tone: l.tone, dashed: l.dashed });
       for (const v of low < high ? [low, high] : [low]) if (y(v) >= box[1] && y(v) <= box[3]) tips[k].dots.push({ y: y(v), tone: l.tone });
     }
@@ -421,7 +427,8 @@ export const timeline = (title, { times, lines, bands = [], marks = [] }, labels
     })),
     marks.filter(([i]) => i >= x.low && i <= x.high).map(([i, text]) => [s("path", { class: "ref", d: `M${x(i)},${box[1]}V${box[3]}` }), text && s("text", { x: x(i) + 4, y: box[1] + 10 * t }, text)]),
     inside([box[0] - 5, box[1] - 5, box[2] + 5, box[3] + 5], drawn.map((l) => [
-      s("path", { d: path(l.runs), fill: "none", style: { stroke: ink(l.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round", "stroke-dasharray": l.dash || (l.dashed ? "5 4" : null) }),
+      s("path", { d: path(firm(l)), fill: "none", style: { stroke: ink(l.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round", "stroke-dasharray": l.dash || (l.dashed ? "5 4" : null) }),
+      loose(l).length > 0 && s("path", { d: path(loose(l)), fill: "none", style: { stroke: ink(l.tone) }, "stroke-width": 2 * size, "stroke-dasharray": "5 4" }),
       (view.dots ? l.runs.flat() : alone(l.runs)).map(([i, v]) => s("circle", { cx: x(i), cy: y(v), r: (share > 1 ? 1.5 : 3.5) * size, style: color(l.tone) })),
       l.points.filter(([i, v]) => v != null && l.open?.includes(i)).map(([i, v]) => hollow(x(i), y(v), 4 * size, l.tone)),
     ])), most],

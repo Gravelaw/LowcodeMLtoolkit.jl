@@ -31,9 +31,11 @@ from starlette.concurrency import run_in_threadpool
 
 from . import (
     __version__,
+    alerts,
     combine,
     data,
     formulas,
+    made_up,
     patterns,
     registry,
     report,
@@ -313,6 +315,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         Store.create(workspace.folder / name, task)
         return {"project": name}
 
+    @app.post("/api/practice")
+    def practice() -> dict:
+        store, _ = made_up.start(workspace.folder / made_up.NAME)
+        return {"project": store.path.name}
+
     @app.get("/api/files")
     def files(root: str, path: str = "") -> dict:
         return workspace.list(root, path)
@@ -329,6 +336,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
+            "practice": bool(manifest.get("practice")),
             "tables": {name: _table(store, name) for name in manifest["tables"]},
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
@@ -414,6 +422,21 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.get("/api/projects/{project}/models")
     def models(project: str) -> list[dict]:
         return registry.list_models(workspace.store(project))
+
+    @app.get("/api/projects/{project}/alerts")
+    def model_alerts(project: str) -> list[dict]:
+        return alerts.current(workspace.store(project))
+
+    @app.get("/api/alerts")
+    def all_alerts() -> dict[str, int]:
+        """How many models have an alert, per project. Asked for after the page is there, as it can take a while."""
+        out = {}
+        for name, path in workspace.stores().items():
+            with contextlib.suppress(
+                PipelineError, OSError, ValueError, KeyError
+            ):  # the list says what is wrong
+                out[name] = len(alerts.current(Store(path)))
+        return out
 
     @app.get("/api/projects/{project}/audit")
     def audit(project: str) -> dict:

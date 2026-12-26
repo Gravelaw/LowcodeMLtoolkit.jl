@@ -91,7 +91,11 @@ def test_records_and_outcomes_go_to_the_version_that_answered(churn):
         assert (first["model"]["version"], second["model"]["version"]) == (1, 2)
         no = client.get("/v1/schema").json()["classes"][0]
         real = [{"id": i, "actual": no} for i in first["prediction_ids"] + second["prediction_ids"][:2]]
-        assert client.post("/v1/outcomes", json={"outcomes": real}).json() == {"received": 8}
+        assert client.post("/v1/outcomes", json={"outcomes": real}).json() == {
+            "received": 8,
+            "matched": 8,
+            "unknown": 0,
+        }
     one, two = (churn.live_use(f"churn@{v}") for v in (1, 2))
     assert (one["rows"], one["known"], two["rows"], two["known"]) == (6, 6, 6, 2)
 

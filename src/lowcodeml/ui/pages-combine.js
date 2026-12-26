@@ -508,7 +508,7 @@ export function combinePage(app) {
     } else if (facts()?.linked) {
       const sides = [facts().left, facts().right].map((x) => ({ ...x, off: (x.early ?? 0) + (x.old ?? 0), blank: x.blank + (x.undated ?? 0) }));
       const blank = sides.some((x) => x.blank), title = "How many rows find a match";
-      const kinds = [["Match", "--c1", "matched"], ["No match", "--c-rest", "alone"], ...(blank ? [["Nothing to match on", "--c2", "blank"]] : []), ...(sides[0].off ? [["Not at that time", "--c3", "off"]] : [])];
+      const kinds = [["Match", "--c1", "matched"], ["No match", "--c-rest", "alone"], ...(blank ? [["Nothing to match on", "--c2", "blank"]] : []), ...(sides.some((x) => x.off) ? [["Not at that time", "--c3", "off"]] : [])];
       const data = { columns: [{ key: "table" }, { key: "rows", num: true }, ...kinds.map(([label, , k]) => ({ key: k, label: label.toLowerCase(), num: true }))], rows: sides };
       parts.push(section(state.links.length > 1 ? `What matches between ${sides[0].table} and ${sides[1].table}` : "What matches", null,
         chart({ title, keep, legend: legendOf(kinds), svg: shares(title, sides.map((x) => ({ label: x.table, total: x.rows, parts: kinds.map(([label, tone, k]) => ({ label, tone, value: x[k] })) }))), data }),
