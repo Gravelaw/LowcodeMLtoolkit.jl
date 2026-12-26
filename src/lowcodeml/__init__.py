@@ -261,10 +261,48 @@ class Project:
 
         return train(self.store, model, **options)
 
-    def tune(self, model: str, grid: dict[str, list], **options: Any) -> dict:
+    def tune(
+        self,
+        model: str = "auto",
+        grid: dict[str, list] | None = None,
+        *,
+        trials: int | None = None,
+        minutes: float | None = None,
+        space: dict[str, Any] | None = None,
+        models: list[str] | None = None,
+        stack: bool = False,
+        **options: Any,
+    ) -> dict:
+        """Find good settings. With `grid`, try every combination of the values in it.
+
+        Without a grid, a search picks the values and learns from each trial. `trials` and `minutes` limit it, and
+        `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
+        The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
+        `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
+        """
         from .training import train
 
+        wanted = {
+            "trials": trials,
+            "minutes": minutes,
+            "space": space,
+            "models": models,
+            "stack": stack or None,
+        }
+        wanted = {k: v for k, v in wanted.items() if v is not None}
+        if grid is None:
+            return train(self.store, model, search=wanted, **options)
+        if wanted:
+            raise PipelineError(
+                f"A grid tries every combination, so {', '.join(wanted)} does not apply.", "usage"
+            )
         return train(self.store, model, grid=grid, **options)
+
+    def usual_space(self, model: str) -> dict:
+        """The settings that a search tries for a model, and between which values."""
+        from .tuning import spaces_shown
+
+        return spaces_shown(self.store.manifest()["task"]).get(model, {})
 
     def metrics(self) -> dict:
         """Your own scores, by name."""

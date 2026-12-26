@@ -127,7 +127,7 @@ export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot(title
 });
 
 /** points: [{x, y, tone, tip}]. The chart can be given other points later, such as all rows of the part shown. */
-export function scatterPlot(title, points, labels, { diagonal, zero } = {}) {
+export function scatterPlot(title, points, labels, { diagonal, zero, logX } = {}) {
   const spread = (key) => padded(zero && key === "y" ? [...points.map((p) => p.y), 0] : points.map((p) => p[key]));
   const both = diagonal ? padded(points.flatMap((p) => [p.x, p.y])) : null, xs = both ?? spread("x"), ys = both ?? spread("y");
   const least = { x: labels.dates ? 0 : smallest(points.map((p) => p.x)), y: smallest(points.map((p) => p.y)) };
@@ -145,7 +145,7 @@ export function scatterPlot(title, points, labels, { diagonal, zero } = {}) {
         // The grey of "all others" is close to some blues and purples for colour-blind readers, so those are rings.
         drawn.map((p) => p.tone === "--c-rest" ? s("circle", { cx: x(p.x), cy: y(p.y), r: (few ? 4 : 2.7) * size, style: { fill: "none", stroke: ink(p.tone) }, "stroke-width": 1.2 }) : s("circle", { cx: x(p.x), cy: y(p.y), r: (few ? 5 : 3.5) * size, style: { ...color(p.tone ?? "--c1"), stroke: "var(--bg)" }, "stroke-width": few ? 2 : 0.7, "fill-opacity": few ? 1 : 0.75 }))), most],
     };
-  });
+  }, logX ? { logX } : {});
 }
 
 const hollow = (cx, cy, r, tone) => s("circle", { cx, cy, r, style: { fill: "var(--bg)", stroke: ink(tone) }, "stroke-width": 2 });
@@ -191,7 +191,7 @@ export const curve = (title, points, labels, ends) => plot(title, (view) => {
   };
 });
 
-/** Several lines over the same axis. series: [{name, tone, points: [{x, y}]}]. `at` = {x, text} marks one place. */
+/** Several lines over the same axis. series: [{name, tone, points: [{x, y}], loose}], where `loose` leaves the points without a line. `at` = {x, text} marks one place. */
 export const lines = (title, series, labels, at) => plot(title, (view) => {
   const shown = series.filter((one) => seen(view, one.tone)), all = (shown.length ? shown : series).flatMap((one) => one.points);
   const xs = [smallest(all.map((p) => p.x)), -smallest(all.map((p) => -p.x))];
@@ -201,8 +201,8 @@ export const lines = (title, series, labels, at) => plot(title, (view) => {
     height, box, axes: { x, y }, can: { size: true, dots, tall: true },
     targets: shown.flatMap((one, row) => one.points.filter((p) => within(x(p.x), y(p.y))).map((p, col) => ({ x: x(p.x), y: y(p.y), tip: `${one.name}\n${p.tip}`, tone: one.tone, row, col }))),
     marks: [parts, at && at.x >= x.low && at.x <= x.high && [s("path", { class: "ref", d: `M${x(at.x)},${box[1]}V${box[3]}` }), s("text", { x: x(at.x) + (back ? -6 : 6), y: box[1] + 10 * t, "text-anchor": back ? "end" : "start" }, at.text)],
-      inside(box, shown.map((one) => [s("path", { d: one.points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join(""), fill: "none", style: { stroke: ink(one.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round" }),
-        dots && one.points.map((p) => s("circle", { cx: x(p.x), cy: y(p.y), r: 3 * size, style: color(one.tone) }))])), most],
+      inside(box, shown.map((one) => [!one.loose && s("path", { d: one.points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join(""), fill: "none", style: { stroke: ink(one.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round" }),
+        (one.loose || (dots && !series.some((other) => other.loose))) && one.points.map((p) => s("circle", { cx: x(p.x), cy: y(p.y), r: 3 * size, style: color(one.tone) }))])), most],
   };
 });
 

@@ -511,7 +511,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
         button("Use these colours and text for all charts", () => { localStorage.setItem("chart-look", JSON.stringify({ colors: view.colors, text: view.text, grid: view.grid })); toast("Saved. New charts will look like this one."); }, "text"),
         button("Back to the standard look", () => {
           localStorage.removeItem("chart-look");
-          for (const key of ["x", "y", "logX", "logY", "xLabel", "yLabel", "order", "first", "form", "join", "limit", "size", "dots", "values", "title", "points", "said"]) view[key] = undefined;
+          for (const key of ["x", "y", "logX", "logY", "xLabel", "yLabel", "order", "first", "form", "join", "limit", "size", "dots", "values", "title", "points", "said"]) view[key] = plot.start[key];
           clearTimeout(waiting);
           asked++;
           Object.assign(view, { colors: {}, text: 1, grid: true, pins: [], refs: [], hidden: new Set() });

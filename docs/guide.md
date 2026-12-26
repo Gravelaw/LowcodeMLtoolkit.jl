@@ -304,6 +304,23 @@ t["spec"]["prep"]  # the preparation of the best trial
 
 On the command line: `ithax-ml train logistic --grid prep.groups=0,4,8`. In the browser, open "Try other preparations too" and tick some. A chart shows which values did well. Settings for single columns cannot be tried this way, and forecasts have no preparation. With many trials the best score is a little too good, because it was picked for being the best; the locked test rows give the honest one.
 
+**Let the app find good settings.** Without a grid, `tune` searches by itself. The usual settings come first, and each round of trials learns from the ones before:
+
+```python
+t = p.tune("lightgbm", trials=40, minutes=10)
+t["tuning"]["said"]  # what it gained over the usual settings, and whether that can be chance
+p.usual_space("lightgbm")  # where each setting is looked for
+p.tune("lightgbm", space={"num_leaves": {"from": 8, "to": 64}, "prep.outliers": ["keep", "iqr"]})
+```
+
+`space` names the only settings to try, each with a range or a list of values. The search ends at the first limit it reaches: at most 200 trials, 40 if you say nothing. The number of cores does not change what is found, unless `minutes` ended the search.
+
+**Let the app find the model.** `p.tune()` tries several kinds of models. All start with their usual settings, and the weaker half drops out after each stage. `models=["logistic", "lightgbm"]` limits the kinds, and `stack=True` tries the best three together at the end. The curved support vector machine is left out above 5,000 rows and the neural network above 100,000 rows, unless you name them.
+
+On the command line: `ithax-ml train auto --minutes 10`, or `ithax-ml train lightgbm --search --trials 40 --range num_leaves=8..64`. In the browser, choose "Find the best model", or a model and then "Search for good ones". "Finish now, keep the best" ends it early without losing anything. The run shows how the search went, the score of each kind, which settings mattered and every trial. When the best value lies at the edge of its range, it says so.
+
+A search is no substitute for better columns or more rows. The more trials, the more the best score is partly luck, above all with a few hundred rows. The locked test rows give the honest one.
+
 **Save time on large grids.** With `stop_weak=True`, every combination is scored on the first fold, and only the best third (at least three) goes on to the others:
 
 ```python

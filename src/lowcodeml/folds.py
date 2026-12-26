@@ -56,9 +56,10 @@ def stay(trials: int) -> int:
     return max(3, math.ceil(trials / 3))
 
 
-def prep_key(prep: dict) -> str:
-    """Tells preparations apart. Two trials with the same settings learn the same from the same rows."""
-    return json.dumps(prep, sort_keys=True)
+def prep_key(spec: dict) -> str:
+    """Tells preparations apart. Two trials with the same settings learn the same from the same rows, when their
+    models read the columns in the same way."""
+    return json.dumps([core.reads_like(spec["model"]), spec["prep"]], sort_keys=True)
 
 
 def run_folds(
@@ -69,74 +70,90 @@ def run_folds(
     cores: int,
     learned: dict,
     took: list[float],
-    choose: Callable[[], list[int]] | None = None,
+    feed: Callable[[], list[tuple[int, int]]] | None = None,
+    ahead: Callable[[], tuple[int, list[dict]]] | None = None,
+    forgive: bool = False,
 ) -> Iterator[dict]:
     """The result of `portable.fit_fold` for every fold of every trial, in order. `df` holds the rows in `path`.
     `learned` holds what each preparation learned per fold, by `prep_key`, for the folds that run here.
     `took` gets the seconds of each fold: side by side, the clock on the wall cannot tell them.
 
-    With `choose`, the first fold of every trial comes first. Then `choose` names the trials that go on, and
-    their other folds follow.
+    With `feed`, the work is not known beforehand: `feed` gives the next (trial, fold) pairs whenever all results so
+    far have been used, and nothing when it is over. It may add trials to `specs`. `ahead` says about how many folds
+    `feed` will still give, and which trials need the most memory. With `forgive`, a fold that cannot be computed gives
+    {"problem": why} instead of ending everything.
 
     The first fold runs here. Its time and memory tell whether workers are worth starting.
     """
-    trials = range(len(specs))
-    todo = deque((t, 0) for t in trials) if choose else deque((t, n) for t in trials for n in range(folds))
+    todo = deque() if feed else deque((t, n) for t in range(len(specs)) for n in range(folds))
     tried: set[str] = set()
+    alone = full = False
 
     def more() -> bool:
-        nonlocal choose
-        if not todo and choose:
-            todo.extend((t, n) for t in choose() for n in range(1, folds))
-            choose = None
+        if not todo and feed:
+            todo.extend(feed())
         return bool(todo)
+
+    def ready(trial: int) -> dict:
+        return _without_gpu(specs[trial]) if full else specs[trial]
 
     while more():
         trial, number = todo[0]
-        spec, key = specs[trial], prep_key(specs[trial]["prep"])
+        spec, key = ready(trial), prep_key(specs[trial])
         with PeakMemory() as memory:
             used = time.process_time()
-            found = _fit(df, spec, number, learned.get(key, {}).get(number), took)
+            found = _fit(df, spec, number, learned.get(key, {}).get(number), took, forgive)
             used = time.process_time() - used
         todo.popleft()
+        if "problem" in found:
+            yield found
+            continue
         if not _used_gpu(found):  # a graphics card that is full once stays full
-            specs = [_without_gpu(spec) for spec in specs]
+            full = True
         workers = 1
-        if key not in tried and not any(_on_gpu(spec) for spec in specs):
-            # Another preparation can take much longer than the one before, so each one is asked anew.
+        # Another preparation can take much longer than the one before, so each one is asked anew. So is every trial of
+        # a search, whose next ones are not known yet.
+        if (
+            not alone
+            and (key not in tried or ahead)
+            and not any(_on_gpu(ready(t)) for t in range(len(specs)))
+        ):
             tried.add(key)
-            ahead = [spec, *(specs[t] for t in dict.fromkeys(t for t, _ in todo))]
+            left, largest = ahead() if ahead else (0, [])
+            coming = [spec, *(specs[t] for t in dict.fromkeys(t for t, _ in todo)), *largest]
             need = memory.peak + _more_memory(
-                ahead, len(core.prep_names(found["prep"])), df.height, df.schema
+                coming, len(core.prep_names(found["prep"])), df.height, df.schema
             )
-            left = len(todo) + (stay(len(specs)) * (folds - 1) if choose else 0)
-            workers = _workers(left, took[-1], used / max(took[-1], 1e-9), cores, need)
+            workers = _workers(left + len(todo), took[-1], used / max(took[-1], 1e-9), cores, need)
         yield found
         if workers > 1:
-            yield from _side_by_side(path, df, specs, folds, workers, cores, todo, more, took)
+            yield from _side_by_side(path, df, folds, workers, cores, todo, more, ready, took, forgive)
             # If the workers could not go on, the rest runs here: one at a time needs the least memory.
-            tried.update(prep_key(spec["prep"]) for spec in specs)
+            alone = True
 
 
 def _side_by_side(
     path: Path,
     df: pl.DataFrame,
-    specs: list[dict],
     folds: int,
     workers: int,
     cores: int,
     todo: deque,
     more: Callable[[], bool],
+    ready: Callable[[int], dict],
     took: list[float],
+    forgive: bool,
 ) -> Iterator[dict]:
     """The results of `todo` from worker processes. What is still in `todo` afterwards has not been done."""
     inner, helpers, idle = max(1, cores // workers), [], SimpleQueue()
-    given = str(path), df.columns, [{**s, "threads": min(inner, s["threads"])} for s in specs], folds
+    given = str(path), df.columns, folds, forgive
 
     def one(place: tuple[int, int]) -> tuple[dict, float]:
+        trial, number = place
+        spec = ready(trial)
         helper = idle.get()
         try:
-            return helper.ask(place)
+            return helper.ask(({**spec, "threads": min(inner, spec["threads"])}, number))
         finally:
             idle.put(helper)
 
@@ -184,7 +201,7 @@ class _Helper:
         )
         self.given: tuple | None = given
 
-    def ask(self, what: tuple[int, int]) -> tuple[dict, float]:
+    def ask(self, what: tuple[dict, int]) -> tuple[dict, float]:
         try:
             pickle.dump((self.given, what), self.process.stdin)
             self.process.stdin.flush()
@@ -203,9 +220,21 @@ class _Helper:
         self.process.wait()
 
 
-def _fit(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None, took: list[float]) -> dict:
+def _fit(
+    df: pl.DataFrame,
+    spec: dict,
+    number: int,
+    state: list[dict] | None,
+    took: list[float],
+    forgive: bool = False,
+) -> dict:
     clock = time.perf_counter()
-    found = core.fit_fold(df, spec, number, state)
+    try:
+        found = core.fit_fold(df, spec, number, state)
+    except core.PipelineError as error:
+        if not forgive:
+            raise
+        found = {"problem": error}
     took.append(time.perf_counter() - clock)
     return found
 
@@ -382,15 +411,16 @@ def _work() -> None:
     given = rows = None
     learned: dict[tuple[str, int], list[dict]] = {}  # trials with the same preparation share it
     while True:
-        news, (trial, number) = asked.get()
+        news, (spec, number) = asked.get()
         given, took = news or given, []
         try:
-            path, columns, specs, folds = given
+            path, columns, folds, forgive = given
             if rows is None:
                 rows = pl.read_parquet(path, columns=columns, glob=False)
-            key = prep_key(specs[trial]["prep"]), number
-            found = _fit(rows, specs[trial], number, learned.get(key), took)
-            learned[key] = found["prep"]
+            key = prep_key(spec), number
+            found = _fit(rows, spec, number, learned.get(key), took, forgive)
+            if "problem" not in found:
+                learned[key] = found["prep"]
             if number < folds - 1:  # only the last fold is explained, and a forest is large to send
                 found["fitted"] = None
             answer = pickle.dumps((found, took[0]), protocol=5)

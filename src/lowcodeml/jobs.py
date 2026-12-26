@@ -25,6 +25,7 @@ CLOSED = {"message": "The app closed while this was running."}
 # How a process ends that was told to stop, and did not break: SIGHUP, SIGINT and SIGTERM on Linux and macOS, and on
 # Windows STATUS_CONTROL_C_EXIT for Ctrl+C and for a closed window.
 TOLD_TO_STOP = {-1, -2, -15, 0xC000013A, 0xC000013A - 2**32}
+ENOUGH = "enough"  # a file in the folder of a tuning that should end now and keep its best trial
 CANCELLED = "cancelled"  # a file in the folder of a job that somebody stopped
 
 
@@ -105,6 +106,15 @@ class JobRunner:
         while get_job(store, job_id)["state"] not in FINISHED and time.monotonic() < deadline:
             time.sleep(0.02)
         return get_job(store, job_id)
+
+    def finish(self, store: Store, job_id: str) -> dict:
+        """End a tuning after the trials that are going, and keep the best one. Works for any app's job."""
+        job = get_job(store, job_id)
+        if job["kind"] != "train":
+            raise PipelineError("Only a training can be ended early. Cancel this job instead.", "usage")
+        if job["state"] not in FINISHED:
+            (job_folder(store, job_id) / ENOUGH).touch()
+        return job
 
     def recover(self, store: Store) -> None:
         """After a restart, mark jobs whose process is gone. Those waiting in another running app are left alone."""
@@ -234,6 +244,7 @@ def work(project: str, job_id: str) -> int:
             last = time.monotonic()
             write_json(folder / "status.json", status)
 
+    progress.enough = (folder / ENOUGH).exists  # asked between trials
     progress("Starting")
     try:
         status |= {

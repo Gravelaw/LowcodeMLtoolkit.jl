@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, patterns, registry, report, scores, training
+from . import __version__, data, patterns, registry, report, scores, training, tuning
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
@@ -202,6 +202,17 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 for name, m in MODELS.items()
             },
             "forecasters": FORECASTERS,
+            "search": {
+                "spaces": {t: tuning.spaces_shown(t) for t in tuning.AUTO},
+                "auto": tuning.AUTO,
+                "auto_rows": tuning.AUTO_ROWS,
+                "xgboost": "xgboost" in tuning.auto_models("regression", 1),
+                "trials": {
+                    "one": tuning.USUAL_TRIALS,
+                    "auto": tuning.USUAL_TRIALS_AUTO,
+                    "most": tuning.MAX_TRIALS,
+                },
+            },
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
             "prep": {"standard": DEFAULT_PREP, "automatic": AUTO_PREP},
@@ -371,6 +382,10 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.get("/api/projects/{project}/jobs/{job}")
     def job(project: str, job: str) -> dict:
         return get_job(workspace.store(project), job)
+
+    @app.post("/api/projects/{project}/jobs/{job}/finish")
+    def finish(project: str, job: str) -> dict:
+        return runner.finish(workspace.store(project), job)
 
     @app.post("/api/projects/{project}/jobs/{job}/cancel")
     def cancel(project: str, job: str) -> dict:

@@ -2189,6 +2189,11 @@ def member_params(params: dict, member: str) -> dict:
     return {k.partition(".")[2]: v for k, v in params.items() if k.startswith(f"{member}.")}
 
 
+def reads_like(name: str) -> str:
+    """Models with the same word here get the same columns from one preparation."""
+    return "tree" if name in TREES else name if name in ("baseline", "linear", "stack") else "other"
+
+
 def checks_itself(name: str) -> bool:
     """Whether a model splits its training rows again while it learns."""
     return name in ("svm", "neural_network", "stack")
@@ -3182,7 +3187,7 @@ def _fit_part(
         # A group or time split can keep a class out of the training rows. The model learns the others.
         seen, y = np.unique(y, return_inverse=True)
         classes, outcomes = len(seen), [spec["classes"][int(c)] for c in seen]
-    alike = "tree" if spec["model"] in TREES else "linear" if spec["model"] == "linear" else "other"
+    alike = reads_like(spec["model"])
     state, x = (made or {}).get(alike, (state, None))
     if state is None:
         prep = {} if spec["model"] == "baseline" else spec["prep"]
