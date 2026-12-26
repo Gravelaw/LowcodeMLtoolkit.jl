@@ -477,6 +477,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rejects", help="file for records that cannot be scored (default: OUT.rejects.jsonl)")
     p.add_argument("--checkpoint", help="where the position is kept (default: OUT.checkpoint.json)")
     p.add_argument("--once", action="store_true", help="stop at the end of the file")
+    text = (
+        "fill blanks from the other rows of a batch, for a history in order; answers then depend on the batch"
+    )
+    p.add_argument("--fill-from-batch", action="store_true", help=text)
     watch_option(p)
     p.add_argument("--allow-code", action="store_true")
 
@@ -1100,7 +1104,8 @@ def _run_stream(args: argparse.Namespace) -> dict:
     try:
         with contextlib.closing(Follower(path, **options)) as follower:
             sinks = JsonlSink(args.out), JsonlSink(refused)
-            totals = run_stream(follower.now.scorer, source, *sinks, follow=not args.once, follower=follower)
+            settings = {"follow": not args.once, "from_rows": args.fill_from_batch}
+            totals = run_stream(follower.now.scorer, source, *sinks, follower=follower, **settings)
         if totals["unfinished_bytes"]:
             print("The last line has no line end, so it was not scored.", file=sys.stderr)
         return totals

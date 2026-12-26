@@ -822,6 +822,8 @@ def train(
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
+    if model != "baseline" and (said := never_answered(spec, best["actual"][used], best["oof"][used])):
+        notes.append(said)
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
         notes.append(_no_better(metric, spec, summary))
 
@@ -893,6 +895,30 @@ def train(
     if keep:
         keep.done()
     return trained(store, "model trained")
+
+
+def never_answered(spec: dict, actual: np.ndarray, predicted: np.ndarray) -> str | None:
+    """A note that names the outcomes that occur in the validation rows, but that the model never gives as its
+    answer. A good score can hide this when an outcome is rare."""
+    if spec["task"] != "classification":
+        return None
+    names = np.array(spec.get("labels") or spec["classes"])
+    given = set(core.predicted_labels(predicted, spec))
+    rows = np.bincount(actual.astype(int), minlength=len(names))
+    lost = [
+        f"'{name}' ({count:,} rows)"
+        for name, count in zip(names, rows, strict=True)
+        if count and name not in given
+    ]
+    if not lost:
+        return None
+    said = ", ".join(lost[:10]) + (f" and {len(lost) - 10} more" if len(lost) > 10 else "")
+    way = (
+        "Look at the chances, or choose another threshold."
+        if len(names) == 2
+        else "Look at the chances, or let rare outcomes count more with class weights."
+    )
+    return f"On the validation rows the model never answers {said}, though it occurs there. {way}"
 
 
 def _moments(rows: Path, spec: dict, at: float | None) -> list[float]:

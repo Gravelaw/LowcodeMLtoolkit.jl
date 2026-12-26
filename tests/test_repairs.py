@@ -1,5 +1,6 @@
 """Faults that the council found in the app on 2026-12-26: each was silent or misleading. All rows here are made up."""
 
+import itertools
 import json
 import re
 import signal
@@ -12,17 +13,21 @@ import polars as pl
 import pytest
 import scipy.stats
 from conftest import people
+from fastapi.testclient import TestClient
 from playwright.sync_api import expect
 from test_jobs import wait
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, data, jobs, kept, stats, training
+from lowcodeml import PipelineError, data, jobs, kept, portable_network, stats, training
 from lowcodeml import portable as core
 from lowcodeml import registry as reg
 from lowcodeml.cli import main
 from lowcodeml.jobs import JobRunner
 from lowcodeml.project import read_json, write_json
+from lowcodeml.scoring import Scorer, score_file
+from lowcodeml.serve import create_app
+from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
 WHO = {"by": "dana", "reason": "test"}
 
@@ -434,3 +439,227 @@ def test_the_browser_offers_the_best_settings_of_a_stopped_tuning(page, workbenc
         page.locator("#recent, [popover]:popover-open").get_by_text("trials were finished before").first
     ).to_be_visible()
     expect(page.get_by_role("link", name="Use its settings")).to_be_visible()
+
+
+# ---- 13. values the model never met
+
+
+@pytest.fixture
+def labelled(tmp_path):
+    """x is 60% of the rows and means 100; b and c mean 0. No blanks."""
+    p = lc.create(tmp_path / "labelled", task="regression")
+    label = ["x"] * 180 + ["b"] * 60 + ["c"] * 60
+    p.add(file(tmp_path, "rows", {"label": label, "y": [100.0 * (v == "x") for v in label]}))
+    p.roles("rows", y="target")
+    p.split("rows", test_size=0.0)
+    return p
+
+
+STRANGE = [{"label": "new"}, {"label": None}, {"label": "x"}]
+
+
+def answers(project, run, rows, **options):
+    scorer = Scorer(project.store.path / "runs" / str(run["id"]), allow_code=True)
+    found, notes = scorer.records(rows, **options)
+    return [r[scorer.spec["target"]] for r in found], notes
+
+
+@pytest.mark.parametrize("model", ["linear", "ridge", "random_forest", "lightgbm"])
+def test_a_value_the_model_never_met_counts_as_the_average_row(labelled, model):
+    (new, blank, known), notes = answers(labelled, labelled.train(model), STRANGE)
+    if model in ("linear", "ridge"):
+        assert new == pytest.approx(60, abs=1) and blank == pytest.approx(60, abs=1)
+        assert known == pytest.approx(100, abs=2)
+    assert any("never seen" in n for n in notes) and any("never blank" in n for n in notes)
+
+
+@pytest.mark.parametrize("first", ["embedding", "input", "tokens"])
+def test_a_drawn_network_does_so_too(labelled, first):
+    pytest.importorskip("torch")
+    labelled.save_network("drawn", drawing(first))
+    run = labelled.train("custom_network", params={"network": "drawn", "max_epochs": 60})
+    fitted = read_json(labelled.store.path / "runs" / str(run["id"]) / "model.json")
+    [step] = [s for s in fitted["model"]["steps"] if s["kind"] == first]
+    [one] = step["reads"]["labels"]
+    if first == "input":
+        assert one["shares"] == pytest.approx([0.6, 0.2, 0.2])
+    else:
+        table = portable_network._unpack(step["weights"]["table0"])
+        for code in (0, 1):
+            np.testing.assert_allclose(table[code], np.array([0.6, 0.2, 0.2]) @ table[2:], atol=1e-5)
+    (new, blank, known), notes = answers(labelled, run, STRANGE)
+    assert new == pytest.approx(blank) and 5 < new < 98 < known + 10
+    assert any("never seen" in n for n in notes) and any("never blank" in n for n in notes)
+
+
+def drawing(first, columns="all"):
+    """A small network that starts with this block."""
+    kinds = [first, *(["pool"] if first == "tokens" else []), "dense", "output"]
+    ids = [f"n{i}" for i in range(len(kinds))]
+    nodes = [{"id": i, "kind": k, "settings": {}} for i, k in zip(ids, kinds, strict=True)]
+    nodes[0]["settings"] = {"columns": columns}
+    return {"nodes": nodes, "edges": [list(pair) for pair in itertools.pairwise(ids)]}
+
+
+def test_a_network_keeps_the_columns_it_cannot_do_without():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=300)
+    noise = {c: rng.choice(["a", "b", "c"], 300) for c in ("one", "two")}
+    df = pl.DataFrame({"x": x, "z": rng.normal(size=300), **noise})
+    prep = {"select": "auto"}
+
+    def kept(needed):
+        state = core.fit_prep(df, df.columns, prep, "custom_network", None, 3 * x, needed=needed)
+        return {s["name"] for s in state if s["kind"] != "dropped"}
+
+    assert kept(None) == {"x"}
+    assert len(kept(portable_network.reads(network_spec("embedding"))) - {"x"}) == 1
+    assert kept(portable_network.reads(network_spec("embedding", ["two"]))) == {"x", "two"}
+    assert kept(portable_network.reads(network_spec("input"))) == {"x"}
+
+
+def network_spec(first, columns="all"):
+    return {"params": {"network": "drawn"}, "networks": {"drawn": drawing(first, columns)}}
+
+
+# ---- 14. limits also hold for new rows
+
+
+def test_limits_hold_for_new_rows_when_no_training_value_was_outside():
+    df = pl.DataFrame({"a": [float(v) for v in range(101)]})
+    for how, limits in {"iqr": [-50, 150], "far": [-125, 225], "percentile": [1, 99]}.items():
+        [s] = core.fit_prep(df, ["a"], {"outliers": how, "scale": False}, "ridge")
+        assert s["clip"] == pytest.approx(limits)
+        x, _ = core.apply_prep(pl.DataFrame({"a": [1e7, 50.0]}), [s])
+        assert x[:, 0].tolist() == pytest.approx([limits[1], 50])
+
+
+def test_how_unusual_a_row_is_ends_at_the_most_unusual_training_row():
+    rng = np.random.default_rng(0)
+    df = pl.DataFrame({"a": rng.normal(size=300), "b": rng.normal(size=300)})
+    state = core.fit_prep(df, ["a", "b"], {"unusual": True}, "ridge")
+    trained = core.apply_prep(df, state)[0][:, -1]
+    strange = core.apply_prep(pl.DataFrame({"a": [1e9], "b": [0.0]}), state)[0][:, -1]
+    assert strange[0] == pytest.approx(trained.max())
+
+
+# ---- 15. answers without end
+
+
+@pytest.fixture
+def steep(tmp_path):
+    """The logarithm of y grows with x, which lies between -3 and 3."""
+    p = lc.create(tmp_path / "steep", task="regression")
+    x = np.linspace(-3, 3, 200)
+    p.add(file(tmp_path, "rows", {"x": x, "y": np.expm1(x + 4)}))
+    p.roles("rows", y="target")
+    p.split("rows", test_size=0.0)
+    p.register(p.train("linear", log_target=True), "steep")
+    return p
+
+
+FAR = [{"x": 900.0}, {"x": 9.0}, {"x": 1.0}]
+
+
+def test_an_answer_without_end_is_blank_and_told_at_every_door(steep, tmp_path):
+    scorer = Scorer(steep.store.path / "models" / "steep" / "0001")
+    source, out = file(tmp_path, "new", pl.DataFrame(FAR).to_dict()), tmp_path / "out.csv"
+    told = score_file(scorer, source, out)["notes"]
+    by_file = pl.read_csv(out)["y"].to_list()
+    assert by_file[0] is None and by_file[1] > 10 * np.expm1(7) and by_file[2] == pytest.approx(np.expm1(5))
+    assert any("1 answer left blank" in n for n in told) and any("10 times the largest" in n for n in told)
+
+    client = TestClient(create_app(steep.store.path / "models" / "steep" / "0001"))
+    said = client.post("/v1/predict", json={"rows": FAR}).json()
+    assert [r["y"] for r in said["predictions"]] == pytest.approx(by_file) and said["warnings"] == told
+    assert "lowcodeml_answers_out_of_reach_total 2" in client.get("/metrics").text
+
+    lines = tmp_path / "in.jsonl"
+    lines.write_text("".join(json.dumps(r) + "\n" for r in FAR))
+    sinks = JsonlSink(tmp_path / "out.jsonl"), JsonlSink(tmp_path / "bad.jsonl")
+    totals = run_stream(scorer, FileSource(lines, tmp_path / "at.json"), *sinks, follow=False)
+    streamed = [json.loads(line)["y"] for line in (tmp_path / "out.jsonl").read_text().splitlines()]
+    assert streamed == pytest.approx(by_file)
+    assert totals["unseen_values"] == {"y, no answer": 1, "y, far above what was learned": 1}
+
+
+# ---- 16. an answer does not depend on the rows sent with it
+
+
+@pytest.fixture
+def patients(tmp_path):
+    rng = np.random.default_rng(0)
+    p = lc.create(tmp_path / "patients", task="regression")
+    bp = np.round(rng.normal(200, 30, 300), 1)
+    columns = {
+        "patient": np.repeat(np.arange(100), 3),
+        "visit": np.tile([1, 2, 3], 100),
+        "bp": pl.Series(np.where(np.tile([0, 0, 1], 100) == 1, np.nan, bp)).fill_nan(None),
+        "y": bp + rng.normal(size=300),
+    }
+    p.add(file(tmp_path, "visits", columns))
+    fill = {"op": "fill", "columns": ["bp"], "how": "forward", "within": ["patient"], "order": "visit"}
+    p.steps("visits", [fill])
+    p.roles("visits", y="target")
+    p.split("visits", test_size=0.0)
+    p.register(p.train("ridge", features=["bp"]), "bp")
+    return p
+
+
+def test_records_get_the_same_answer_alone_and_together(patients, tmp_path):
+    rng = np.random.default_rng(1)
+    rows = [
+        {"patient": i // 2, "visit": i % 2 + 1, "bp": None if i % 2 else float(rng.normal(200, 30))}
+        for i in range(100)
+    ]
+    scorer = Scorer(patients.store.path / "models" / "bp" / "0001")
+    together, notes = scorer.records(rows)
+    alone = [scorer.records([row])[0][0] for row in rows]
+    assert together == alone
+    assert any(n.startswith("bp: 50 blank values not filled") for n in notes)
+    filled, notes = scorer.records(rows, from_rows=True)
+    assert filled[1] == filled[0] != together[1] and not any("not filled" in n for n in notes)
+
+    source = file(tmp_path, "new", pl.DataFrame(rows).to_dict())
+    score_file(scorer, source, tmp_path / "out.csv")  # a file is a whole history
+    assert pl.read_csv(tmp_path / "out.csv")["y"].to_list() == pytest.approx([r["y"] for r in filled])
+
+    client = TestClient(create_app(patients.store.path / "models" / "bp" / "0001"))
+    assert client.post("/v1/predict", json={"rows": rows}).json()["predictions"] == together
+    assert "lowcodeml_unknown_values_total 50" in client.get("/metrics").text
+    asked = client.post("/v1/predict", json={"rows": rows, "fill_from_rows": True}).json()
+    assert asked["predictions"] == filled
+
+
+def test_a_stream_fills_from_its_batch_only_when_asked(patients, tmp_path, capsys):
+    rows = [{"patient": 1, "visit": 1, "bp": 270.0}, {"patient": 1, "visit": 2, "bp": None}]
+    lines = tmp_path / "in.jsonl"
+    lines.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    found = {}
+    for name, more in {"plain": [], "filled": ["--fill-from-batch"]}.items():
+        out = tmp_path / f"{name}.jsonl"
+        command = ["stream", "-p", str(patients.store.path), "--model", "bp@1", "--in", str(lines), "--once"]
+        assert main([*command, "--out", str(out), *more]) == 0
+        found[name] = [json.loads(line)["y"] for line in out.read_text().splitlines()]
+    assert found["filled"][0] == found["filled"][1] == found["plain"][0] != found["plain"][1]
+
+
+# ---- 17. outcomes that are never the answer
+
+
+@pytest.mark.parametrize("count", [2, 3, 12])
+def test_an_outcome_that_is_never_the_answer_is_named(tmp_path, count):
+    rng = np.random.default_rng(0)
+    names = [f"kind {i}" for i in range(count)]
+    common = rng.integers(0, max(1, count - 1), 1200)
+    labels = [names[i] for i in common]
+    for place in range(0, 1200, 60):  # the last kind is rare, and nothing tells it apart
+        labels[place] = names[-1]
+    p = lc.create(tmp_path / "kinds", task="classification")
+    p.add(file(tmp_path, "rows", {"x": common + rng.normal(size=1200, scale=0.1), "y": labels}))
+    p.roles("rows", y="target")
+    p.split("rows", "stratified", test_size=0.0)
+    notes = p.train("logistic")["notes"]
+    [said] = [n for n in notes if "never answers" in n]
+    assert f"'{names[-1]}' (20 rows)" in said
+    assert not any("never answers" in n for n in p.train("baseline")["notes"])

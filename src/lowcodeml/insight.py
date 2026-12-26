@@ -19,7 +19,7 @@ from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, read_json
-from .scoring import Scorer, blank_notes
+from .scoring import Scorer, blank_notes, left_notes
 from .training import get_model_run, get_run, raw_inputs
 
 BACKGROUND_ROWS = 20_000  # rows behind the average that linear models are compared with
@@ -78,7 +78,7 @@ def explain_row(
 
 
 def explain_records(
-    scorer: Scorer, rows: list[dict], outcome: str | None = None
+    scorer: Scorer, rows: list[dict], outcome: str | None = None, from_rows: bool = False
 ) -> tuple[list[dict], list[str]]:
     """Why a registered model gives these records their predictions. It needs no project, only the bundle."""
     pattern = scorer.spec["task"] in core.PATTERN_TASKS
@@ -86,7 +86,8 @@ def explain_records(
     if pattern and outcome is not None:
         raise PipelineError("There are no classes to choose from when looking for unusual rows.", "usage")
     frame, notes = scorer.read_records(rows)
-    frame = scorer.frame(frame.lazy())
+    frame = scorer.frame(frame.lazy(), from_rows)
+    notes += [] if from_rows else left_notes(scorer.left_blank(frame))
     if pattern:
         return patterns.explain_unusual(scorer.fitted, frame, usual), notes
     why = _explain(scorer, frame, _stored_center(scorer))
