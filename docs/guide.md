@@ -348,7 +348,9 @@ p.explain_row(
 **Let a network rebuild each row.** An autoencoder squeezes a row through a few numbers and gives it back. What most rows follow gets through; a row that does not follow it comes back wrong.
 
 ```python
-u = p.find_unusual("parts", method="autoencoder", params={"middle": 8, "layers": "64, 32"}, known="broken=yes")
+u = p.find_unusual(
+    "parts", method="autoencoder", params={"middle": 8, "layers": "64, 32"}, known="broken=yes"
+)
 u["result"]["beside"]  # what the distance and the isolation forest flag among the same rows
 u["result"]["rebuilt"]  # how well each column comes back
 ```
