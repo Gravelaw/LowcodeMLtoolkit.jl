@@ -32,7 +32,7 @@ _KNOW = re.compile(
     r"left out: |was left out\b|^Used the preparation saved|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
-    r"^Forecasts use past values|^Not used: |^This model does not use |values to learn from lay more than|rows are flagged, more than asked"
+    r"^Forecasts use past values|^Not used: |^This model does not use |^In this average, |^Left out of the average: |values to learn from lay more than|rows are flagged, more than asked"
 )
 
 

@@ -794,7 +794,35 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 | `last_value` | repeats the last value |
 | `season_average` | the average of the last `seasons` (4), such as this hour and weekday over four weeks; `periods` gives another season than that of the split, such as 168 for a week of hours |
 | `ets` | exponential smoothing; level, trend and season are chosen per series |
-| `ridge`, `lightgbm`, `xgboost` | one model for all series, from past values, rolling averages, the same season before and the calendar |
+| `arima` | past values and past errors, with a season and with columns known in advance; orders are chosen per series |
+| `ridge`, `lightgbm`, `xgboost` | one model for all series, from past values, rolling averages, the same season before, the calendar and other columns |
+| `average` | two or three of the others, each with the same share |
+
+**Columns you know in advance.** Say for each other column when its value is known, by the use you give it: `p.roles("sales", promo="ahead", visitors="until_now", size="fixed")`.
+
+- `ahead`: you know it for the periods to forecast, such as a promotion, a price you set or opening hours. `ridge`, the boosted trees and `arima` use it.
+- `until_now`: you only know it afterwards, such as visitors or the weather. The model sees the last known value and how old it is. Only `ridge` and the boosted trees use it.
+- `fixed`: it never changes for a series, such as the size of a shop. Again only `ridge` and the boosted trees use it.
+
+To forecast, add rows for the coming periods with these columns filled in and the target left blank. When one is missing, the app names the series and the dates and makes no forecast. `p.forecast(run, "sales", {"promo": 1})` asks what would come with another plan, as `--plan promo=1` does on the command line and "Try another plan" on the Deploy page. A difference between two plans does not prove that the plan is the cause.
+
+Give a column with the measured weather the use `ahead` only if you will have a forecast of it. The scores then look better than they will be in use, because they were made with the weather that really came. The run says so.
+
+**Holidays and events** need no column: `p.split("sales", horizon=14, events={"2024-12-25": "Christmas", "2025-12-25": "Christmas"}, before_events=2)`, or `--events days.txt` with a date and a name in each line. Give a day the same name every year, and list those to come too. `before_events` and `after_events` count the days around them apart.
+
+**ARIMA** finds its orders by itself, or you give them: `params={"orders": "1,1,1,0,1,1"}`, which are past values, differences and past errors, then the same for the season.
+
+- It says what a column does: "Each day with promo raises sales by 110 (99.7 to 121)." The brackets hold the true value in 95 of 100 cases if the model is right. With `log_target=True` it is a percentage.
+- A season of more than 24 periods, or two seasons at once, is drawn with waves. A season needs three repeats in the history.
+- On newer data the orders stay and the weights are learned again. A history that is shorter than in training uses the saved weights, and a new series gets orders of its own. Both are noted.
+- It needs ten known periods for each column, and at most 10% of the periods may be unknown. A series for which that does not hold repeats its last season and is named. With too few periods for every holiday, all listed days share one weight.
+- It learns each series alone, which takes about a quarter of a second for each series and start.
+
+**An average** is often steadier than one model: `p.train("average", params={"models": ["ets", "arima"]})`. Settings of a member have its name in front, such as `arima.orders`. A member that is worse than the simple guess is left out and named. The range and the verdict come from the errors of the average itself. `p.tune(stack=True)` also tries the average of the best kinds.
+
+**A day and a week.** With hours, both seasons count when the history before the first start holds two weeks: `season="24, 168"`, found by itself. `time_pattern` then shows the usual day and the usual week. `ets` keeps only the first season and says so.
+
+**Things that rarely sell.** When more than half of the values are 0, a forecast of 0 wins by `mae`, `wape`, `mase` and `smape`. The split and the run say so. Choose by `rmse`, or give your costs. Each run also compares the sum of its forecasts with what really came, and a promotion checks that the first is neither under half nor over twice the second.
 
 **The simple guess.** Every model is compared with the best of a few guesses that need no model: the last value, the last season, and the average of the last four seasons. With hours, both the day and the week count as a season. The same guess is used on the test rows and before a promotion.
 
@@ -807,7 +835,7 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 - Data can come in bursts, such as games on some days. When fewer than half of the periods have rows, `time_pattern` takes a longer period and says so. If you set `every` yourself, it shows the values but no trend or season, because those would only describe the gaps.
 - A short history, or one series that stops before the others, gives a note with the forecast.
 - When swings grow with the level, train with `log_target=True`.
-- The models know only past values and the calendar. A price or a promotion is not used.
+- A column with no use, or with the use `feature`, is left out, and the run names it.
 - Table steps also apply to a new history, so a formula may use the target here.
 
 **In use.** Give the model a history and it forecasts what follows: `ithax-ml score --model demand@production --in sales.csv --out next.csv`. Over HTTP, the rows you send are that history. `ithax-ml drift` works differently for a forecaster: it forecasts the last periods of the new rows from the rows before them, and compares the error with validation. Streams, reasons per row and output contracts do not apply.
@@ -1026,7 +1054,7 @@ On the command line: `ithax-ml combine log lab --in-time latest --back "8 hours"
 - **Give the ID the use "Group"** when you set test rows aside, so all rows of one product or patient are on one side. If tables only share the time, use "Time". The app says so if you forget it. An ID with many rows still counts more in the training and in the scores than one with few.
 - **New rows** have to be combined in the same way: `p.combine("log_may", "lab_may", like="log_with_lab", save="may")`, or `--like log_with_lab`. A saved model names the rule for each such column in its card, in its manifest and under `/v1/schema`. A single row that is sent over HTTP or a stream must already hold the last known value.
 - **Statistics** count rows. Ten thousand rows with one result are still one result, so compare results in the laboratory table.
-- **Forecasts** learn from the series and the calendar only. They do not use laboratory values, because nobody knows the future ones.
+- **Forecasts** can use laboratory values with the use "known only afterwards" (`until_now`): the model sees the last known one and its age.
 
 **What is left out, and why.** Straight lines between two results use a later one, so a model would know the future. Gaussian processes and state-space models give a value with a range for every moment. They need many results for each ID and assumptions about how the value moves, and they too lean on later rows unless they are fitted again for each moment. If you need them, make the column elsewhere and import it. For a picture, "Fill from the row before or after" draws a straight line between two values.
 

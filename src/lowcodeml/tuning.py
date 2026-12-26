@@ -71,11 +71,12 @@ AUTO = {
     "regression": ["ridge", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "classification": ["logistic", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "survival": ["cox", "lightgbm", "xgboost"],
-    "forecasting": ["last_value", "ets", "ridge", "lightgbm", "xgboost"],
+    "forecasting": ["last_value", "ets", "arima", "ridge", "lightgbm", "xgboost"],
 }
 AUTO_ROWS = {
     "svm": 5_000,
     "neural_network": 100_000,
+    "arima": 5_000,
 }  # with more rows these take too long to be tried unasked
 
 
@@ -187,17 +188,13 @@ def plan(
     allowed = pf.FORECASTERS if task == "forecasting" else core.MODELS
     names = list(dict.fromkeys(names)) if isinstance(names, list) else [names]
     for name in names:
-        if name in core.ALONE or name not in allowed:
-            fitting = [m for m in allowed if m not in core.ALONE]
+        alone = ("average",) if task == "forecasting" else core.ALONE
+        if name in alone or name not in allowed:
+            fitting = [m for m in allowed if m not in alone]
             raise PipelineError(f"Cannot try '{name}'. Choose from: {', '.join(fitting)}.", "usage")
         _checked(name, task, {})
-    if search.get("stack") and (task == "forecasting" or len(names) < 2):
-        raise PipelineError(
-            "Forecasts cannot be stacked."
-            if task == "forecasting"
-            else "A stack needs at least two kinds of models.",
-            "usage",
-        )
+    if search.get("stack") and len(names) < 2:
+        raise PipelineError("Putting models together needs at least two kinds of them.", "usage")
     if trials < len(names):
         raise PipelineError(
             f"Trying {len(names)} kinds of models takes at least {len(names)} trials.", "usage"
@@ -430,16 +427,18 @@ class Search:
         """The best trial of each of the best kinds, which can be put together."""
         return [k.best for k in self.ranked() if k.best][:STACK_OF]
 
-    def stack(self, params: Callable[[Trial], dict]) -> Trial | None:
-        """The leading trials put together. `params` gives all settings of a trial."""
+    def stack(
+        self, params: Callable[[Trial], dict], name: str = "stack", settings: dict[str, dict] | None = None
+    ) -> Trial | None:
+        """The leading trials put together. `params` gives all settings of a trial, `settings` those a member can have."""
         leading = self.leading()
         if not self.plan.stack or self.ended == "stopped" or len(leading) < 2:
             return None
         both: dict[str, Any] = {"models": [t.model for t in leading]}
         for t in leading:  # what a model aims for is not a setting of a member
-            own = core.MODELS[t.model]["params"]
+            own = settings[t.model] if settings else core.MODELS[t.model]["params"]
             both |= {f"{t.model}.{k}": v for k, v in params(t).items() if k in own}
-        return Trial(self.count, "stack", both, leading[0].prep)
+        return Trial(self.count, name, both, leading[0].prep)
 
     # ---- learning
 

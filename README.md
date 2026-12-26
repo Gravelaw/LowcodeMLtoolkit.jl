@@ -133,7 +133,7 @@ ithax-ml train ets
 ithax-ml score --run 1 --in ../sales.csv --out ../next-8-weeks.csv
 ```
 
-Every model is tested on past windows and compared with the best of a few simple guesses, such as the last season. The [guide](docs/guide.md#forecasting) has the details.
+Every model is tested on past windows and compared with the best of a few simple guesses, such as the last season. Smoothing, ARIMA, boosted trees and their average are there to choose from, and promotions, prices and holidays that you know in advance can go in. The [guide](docs/guide.md#forecasting) has the details.
 
 ## Groups and unusual rows
 

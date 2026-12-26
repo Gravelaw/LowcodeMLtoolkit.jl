@@ -113,9 +113,13 @@ def test_values_from_after_the_start_change_no_forecast(tmp_path, model, delay):
     assert not np.array_equal(answers(changed("visitors", at - 1, at)), before)
 
 
-def test_every_door_gives_the_same_forecast(few, tmp_path):
+@pytest.mark.parametrize("model", ["ridge", "arima", "average"])
+def test_every_door_gives_the_same_forecast(few, tmp_path, model):
     """Python, command, page, HTTP, a registered model and an export."""
-    run, source = few.train("ridge"), tmp_path / "sales.csv"
+    run, source = (
+        few.train(model, **({"params": {"models": ["ridge", "arima"]}} if model == "average" else {})),
+        tmp_path / "sales.csv",
+    )
     wanted = few.forecast(run, source)
     assert wanted.height == 21 and wanted["day"].min() == date(2023, 6, 1)
     values = pytest.approx(wanted["sales"].to_list(), abs=1e-9)
@@ -135,11 +139,10 @@ def test_every_door_gives_the_same_forecast(few, tmp_path):
     assert main(["model", "package", *here, "demand@1", "--out", str(tmp_path / "d.lcml")]) == 0
     assert main(["model", "verify", *here, str(tmp_path / "d.lcml")]) == 0
     client = TestClient(create_app(tmp_path / "d.lcml"))
-    assert client.get("/v1/schema").json()["forecast"]["known"] == {
-        "promo": "ahead",
-        "visitors": "until_now",
-        "kind": "fixed",
-    }
+    known = {"promo": "ahead", "visitors": "until_now", "kind": "fixed"}
+    assert client.get("/v1/schema").json()["forecast"]["known"] == (
+        {"promo": "ahead"} if model == "arima" else known
+    )
     answer = client.post("/v1/predict", json={"rows": pl.read_csv(source).to_dicts()}).json()
     assert [r["sales"] for r in answer["predictions"]] == values
     assert answer["plan_sha256"] == view["plan_sha256"]
@@ -147,7 +150,8 @@ def test_every_door_gives_the_same_forecast(few, tmp_path):
     few.export(run, tmp_path / "export", score_table="sales")
     folder = str(tmp_path / "export")
     code = (
-        f"import sys, runpy; sys.path[0:0] = [{folder!r}]; sys.modules['lowcodeml'] = None; "
+        f"import sys, runpy; sys.path[0:0] = [{folder!r}]; "
+        "sys.modules['lowcodeml'] = sys.modules['statsmodels'] = None; "
         f"runpy.run_path({folder + '/run.py'!r}, run_name='__main__')"
     )
     done = subprocess.run(

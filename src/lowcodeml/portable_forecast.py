@@ -11,7 +11,9 @@ a function here returns for a period can depend on values after the end of the h
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import date, timedelta
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -64,6 +66,10 @@ FORECASTERS: dict[str, dict] = {
     "last_value": {"label": "Repeat the last value", "params": {}},
     "season_average": {"label": "Average of the last seasons", "params": {"seasons": 4, "periods": 0}},
     "ets": {"label": "Exponential smoothing", "params": {"trend": "auto", "season": "auto"}},
+    "arima": {
+        "label": "ARIMA (past values and errors)",
+        "params": {"orders": "auto", "season": "auto"},
+    },
     "ridge": {"label": "Ridge regression on past values", "params": {"lags": 0, "alpha": 1.0}},
     "lightgbm": {
         "label": "Boosted trees on past values (LightGBM)",
@@ -75,6 +81,8 @@ FORECASTERS: dict[str, dict] = {
         "params": _boosted("xgboost"),
         "choices": {**_TREES, "device": core.MODELS["xgboost"]["choices"]["device"]},
     },
+    # Settings of a member are written with its name in front, such as "arima.orders".
+    "average": {"label": "Average of several models", "params": {"models": ["ets", "arima"]}},
 }
 LEARNERS = {"ridge", "lightgbm", "xgboost"}  # one model for all series; the others treat each on its own
 # When the value of another column is known, and which models can use such a column.
@@ -83,13 +91,80 @@ KNOWN = {
     "until_now": "only afterwards",
     "fixed": "it never changes for a series",
 }
-READS: dict[str, tuple[str, ...]] = dict.fromkeys(LEARNERS, tuple(KNOWN))
+READS: dict[str, tuple[str, ...]] = dict.fromkeys(LEARNERS, tuple(KNOWN)) | {"arima": ("ahead",)}
+
+
+def members_of(spec: dict) -> list[dict]:
+    """The models behind a spec, each as a spec of its own: those of an average, or the one."""
+    if spec["model"] != "average":
+        return [spec]
+    given = spec["params"]
+    return [
+        {**spec, "model": m, "params": {k: given[f"{m}.{k}"] for k in FORECASTERS[m]["params"]}}
+        for m in given["models"]
+    ]
+
+
+def reads(spec: dict) -> set[str]:
+    """Which columns a model can use, by when their values are known. An average uses what any member uses."""
+    return {use for one in members_of(spec) for use in READS.get(one["model"], ())}
+
+
+def named(spec: dict) -> str:
+    """What to call a model, such as "Average of smoothing and ARIMA"."""
+    if spec["model"] != "average":
+        return FORECASTERS[spec["model"]]["label"]
+    names = [
+        SHORT.get(m) or FORECASTERS[m]["label"].partition(" (")[0].lower() for m in spec["params"]["models"]
+    ]
+    return f"Average of {', '.join(names[:-1])} and {names[-1]}"
+
+
+SHORT = {
+    "ets": "smoothing",
+    "arima": "ARIMA",
+    "ridge": "ridge regression",
+    "lightgbm": "LightGBM",
+    "xgboost": "XGBoost",
+    "baseline": "the last season",
+    "last_value": "the last value",
+    "season_average": "the last seasons averaged",
+}
+
+
+def _check_average(params: dict) -> dict:
+    """The members, and every setting of every member."""
+    names = params.get("models") or FORECASTERS["average"]["params"]["models"]
+    names = (
+        [n for n in names.replace("+", ",").replace(" ", ",").split(",") if n]
+        if isinstance(names, str)
+        else list(names)
+    )
+    fitting = [m for m in FORECASTERS if m != "average"]
+    if wrong := [str(n) for n in names if n not in fitting]:
+        raise PipelineError(f"An average cannot use {', '.join(wrong)}. Choose from: {', '.join(fitting)}.")
+    if not 2 <= len(names) <= 3 or len(set(names)) < len(names):
+        raise PipelineError("An average needs two or three different models.")
+    own: dict[str, dict] = {n: {} for n in names}
+    for key, value in params.items():
+        member, dot, setting = key.partition(".")
+        if key == "models":
+            continue
+        if not dot or member not in own:
+            raise PipelineError(
+                f"An average has no setting '{key}'. Write the model in front, such as {names[0]}.setting, and use only "
+                f"models in the average: {', '.join(names)}."
+            )
+        own[member][setting] = value
+    return {"models": names} | {f"{n}.{k}": v for n in names for k, v in check_forecaster(n, own[n]).items()}
 
 
 def check_forecaster(name: str, params: dict) -> dict:
     """Fill in defaults and reject unknown models and settings."""
     if name not in FORECASTERS:
         raise PipelineError(f"Model '{name}' cannot forecast. Use one of: {', '.join(FORECASTERS)}.")
+    if name == "average":
+        return _check_average(params)
     entry = FORECASTERS[name]
     unknown = set(params) - set(entry["params"])
     if unknown:
@@ -104,6 +179,11 @@ def check_forecaster(name: str, params: dict) -> dict:
     for key, allowed in entry.get("choices", {}).items():
         if params[key] not in allowed:
             raise PipelineError(f"{key} must be one of: {', '.join(allowed)}.")
+    if "orders" in params:
+        orders = read_orders(params["orders"])
+        params["orders"] = ",".join(map(str, orders)) if orders else "auto"
+        if orders and any(orders[3:]) and params["season"] == "no":
+            raise PipelineError("The last three orders are for the season, so season can't be no.")
     lags = params.get("lags", 0)
     if not isinstance(lags, int | float) or not float(lags).is_integer() or not 0 <= lags <= 400:
         raise PipelineError("lags must be a whole number from 0 (automatic) to 400.")
@@ -912,6 +992,448 @@ def _answer(fitted: dict, x: np.ndarray) -> np.ndarray:
     return core.predict_model(fitted["model"], np.nan_to_num(x) if fitted["spec"]["model"] == "ridge" else x)
 
 
+# ---------------------------------------------------------------- ARIMA with outside columns
+
+LONGEST_SEASON = 24  # a longer season is drawn with waves, because as weights it would need too many numbers
+WAVES = (8, 6)  # most waves for the season, and for the longer one
+MOST_WEIGHTS = 7  # for past values and past errors together
+TRIES = 40  # orders tried per series
+MOST_HISTORY, MOST_GAPS = 5_000, 60  # periods learned from per series, and unknown ones among them
+MOST_UNKNOWN = 0.1
+
+
+def read_orders(given: Any) -> list[int] | None:
+    """Six whole numbers p, d, q, P, D, Q, from a list or a text such as "1,1,1,0,1,1". None: find them out."""
+    if given in ("auto", "", None):
+        return None
+    try:
+        parts = re.split(r"[,;\s]+", given.strip("()[] ")) if isinstance(given, str) else given
+        orders = [int(str(v)) for v in parts]
+    except (TypeError, ValueError):
+        orders = []
+    if len(orders) not in (3, 6) or min(orders) < 0:
+        raise PipelineError(
+            "orders must be auto, or six whole numbers such as 1,1,1,0,1,1: past values, differences and past errors, "
+            "then the same for the season."
+        )
+    orders += [0] * (6 - len(orders))
+    p, d, q, P, D, Q = orders
+    if p > 5 or q > 5 or P > 2 or Q > 2 or d > 2 or D > 1 or p + q + P + Q > MOST_WEIGHTS:
+        raise PipelineError(
+            "orders are too large. Allowed are up to 5 past values and errors, 2 for the season, 2 differences, 1 for the "
+            f"season, and at most {MOST_WEIGHTS} weights together."
+        )
+    return orders
+
+
+def _stable(raw: np.ndarray) -> np.ndarray:
+    """Any numbers as weights that never explode, by way of partial autocorrelations."""
+    out = np.zeros(0)
+    for r in raw / np.sqrt(1 + raw**2) * 0.999:
+        out = np.append(out - r * out[::-1], r)
+    return out
+
+
+def _filters(raw: np.ndarray, orders: list[int], season: int) -> tuple[np.ndarray, np.ndarray]:
+    """The weights of past values and of past errors, each as one row that starts with 1.
+
+    Both have the same sign, 1 - w1 - w2 ...: only so do the numbers from `_stable` keep both sides from exploding."""
+    p, _, q, P, _, _ = orders
+    short_past, short_errors, long_past, long_errors = np.split(raw, np.cumsum([p, q, P]))
+
+    def both(short: np.ndarray, long: np.ndarray) -> np.ndarray:
+        far = np.zeros(season * len(long) + 1)
+        far[0], far[season::season] = 1.0, -_stable(long)
+        return np.convolve(np.r_[1.0, -_stable(short)], far)
+
+    return both(short_past, long_past), both(short_errors, long_errors)
+
+
+def _changed(z: np.ndarray, d: int, D: int, season: int) -> np.ndarray:
+    for _ in range(D):
+        z = z[season:] - z[:-season]
+    for _ in range(d):
+        z = z[1:] - z[:-1]
+    return z
+
+
+def _regressors(y: np.ndarray, outside: np.ndarray, changes: int, length: int):
+    """The history without gaps, and the columns: level or slope, the outside ones, and one per unknown period."""
+    periods, gaps = len(y), np.flatnonzero(np.isnan(y))
+    known = np.flatnonzero(~np.isnan(y))
+    filled = np.interp(np.arange(periods), known, y[known])
+    base = _base(np.arange(periods), changes, length)
+    unknown = np.zeros((periods, len(gaps)))
+    unknown[gaps, np.arange(len(gaps))] = 1.0
+    return filled, np.hstack([base, outside, unknown]), len(gaps)
+
+
+def _base(at: np.ndarray, changes: int, length: int) -> np.ndarray:
+    """A level without differences, a slope with one, and nothing with more."""
+    return (
+        np.ones((len(at), 1))
+        if changes == 0
+        else at[:, None] / length
+        if changes == 1
+        else np.zeros((len(at), 0))
+    )
+
+
+def _solve(raw, orders, season, w, z, before_too: bool):
+    """The errors for given weights, with the column weights by least squares.
+
+    `before_too` estimates the errors before the first period along; otherwise they count as 0. Returns the errors, the
+    column weights, the spread that belongs to the exact likelihood, and the filtered columns."""
+    from scipy.signal import lfilter
+
+    past, errors = _filters(raw, orders, season)
+    e, k = lfilter(past, errors, w), z.shape[1]
+    table = lfilter(past, errors, z, axis=0) if k else np.zeros((len(w), 0))
+    before = len(errors) - 1 if before_too else 0
+    spread = 0.0
+    if before:
+        first = np.zeros((len(w), before))
+        for i in range(before):
+            first[: before - i, i] = errors[i + 1 :][: len(w)]
+        first = lfilter([1.0], errors, first, axis=0)
+        spread = float(np.linalg.slogdet(np.eye(before) + first.T @ first)[1])
+        table = np.vstack([np.hstack([table, first]), np.hstack([np.zeros((before, k)), np.eye(before)])])
+        e = np.r_[e, np.zeros(before)]
+    if not table.shape[1]:
+        return e, np.zeros(0), spread, table
+    found = np.linalg.lstsq(table, e, rcond=1e-9)[0]
+    return e - table @ found, found[:k], spread, table
+
+
+def _fit_orders(
+    y: np.ndarray, outside: np.ndarray, orders: list[int], season: int, before_too: bool, start=None
+) -> dict | None:
+    """The numbers for given orders. None: the history is too short for them."""
+    from scipy.optimize import least_squares
+
+    p, d, q, P, D, Q = orders
+    if len(y) <= d + D * season + 2:
+        return None
+    filled, z, gaps = _regressors(y, outside, d + D, len(y))
+    w, z = _changed(filled, d, D, season), _changed(z, d, D, season)
+    known, count = len(w) - gaps, p + q + P + Q
+    size = count + z.shape[1] - gaps + 1
+    if known - size - 1 <= 0:
+        return None
+    scale = w.std() if w.std() > 1e-9 * (np.abs(filled).max() + 1e-300) else 1.0
+    raw = np.full(count, 0.1) if start is None else np.clip(start, -19.0, 19.0)
+
+    def weighted(r: np.ndarray) -> np.ndarray:  # the exact likelihood, written as a sum of squares
+        e, _, spread, _ = _solve(r, orders, season, w / scale, z / scale, before_too)
+        return e * np.exp(min(spread / (2 * known), 50.0))
+
+    if count:
+        raw = least_squares(weighted, raw, max_nfev=30, bounds=(-20, 20), ftol=1e-6, xtol=1e-6).x
+    e, found, spread, table = _solve(raw, orders, season, w, z, before_too)
+    squares = float(e @ e)
+    score = known * np.log(max(squares / known, 1e-12 * scale**2)) + spread
+    score += 2 * size + 2 * size * (size + 1) / (known - size - 1)
+    if count and max(_edge(raw[: p + q], p), _edge(raw[p + q :], P)) > 0.995:
+        score = np.inf  # at the edge: the same as another number of differences
+    kept = z.shape[1] - gaps
+    variance = squares / max(known - size + 1, 1)
+    sure = np.zeros(kept)
+    if before_too and kept:
+        sure = np.sqrt(
+            np.maximum(np.diag(np.linalg.pinv(table.T @ table, hermitian=True))[:kept] * variance, 0.0)
+        )
+    return {
+        "orders": [int(v) for v in orders],
+        "season": season,
+        "raw": raw.tolist(),
+        "columns": found[:kept].tolist(),
+        "sure": sure.tolist(),
+        "length": len(y),
+        "score": float(score),
+    }
+
+
+def _edge(raw: np.ndarray, split: int) -> float:
+    """How close the past values, or the errors, are to never fading: 1 is never."""
+    largest = 0.0
+    for part in (raw[:split], raw[split:]):
+        if len(part):
+            largest = max(largest, float(np.abs(np.roots(np.r_[1.0, -_stable(part)])).max()))
+    return largest
+
+
+def _wanders(x: np.ndarray) -> bool:
+    """The KPSS test at 5%: whether the level moves too much to come back to one value."""
+    if len(x) <= 10 or x.std() <= 1e-9 * (np.abs(x).max() + 1e-300):
+        return False
+    e, n = x - x.mean(), len(x)
+    lags = int(3 * np.sqrt(n) / 13)
+    long = e @ e / n + 2 / n * sum((1 - j / (lags + 1)) * (e[j:] @ e[:-j]) for j in range(1, lags + 1))
+    return long > 0 and float((np.cumsum(e) ** 2).sum() / (n * n * long)) > 0.463
+
+
+def _season_share(x: np.ndarray, season: int) -> float:
+    """How much of the spread around the moving average the season explains."""
+    half = np.r_[0.5, np.ones(season - 1), 0.5] / season if season % 2 == 0 else np.ones(season) / season
+    pad = len(half) // 2
+    rest = x[pad:-pad] - np.convolve(x, half, "valid")
+    place = np.arange(len(rest)) % season
+    cycle = np.array([rest[place == j].mean() for j in range(season)])[place]
+    whole = rest.var()
+    return max(0.0, 1 - (rest - cycle).var() / whole) if whole > 0 else 0.0
+
+
+def _find_orders(y: np.ndarray, outside: np.ndarray, season: int, force: bool) -> dict | None:
+    """Step by step to the orders with the best corrected AIC (Hyndman and Khandakar, 2008)."""
+    filled, z, gaps = _regressors(y, outside, 0, len(y))
+    z = z[:, : z.shape[1] - gaps]
+    x = filled - z @ np.linalg.lstsq(z, filled, rcond=None)[0]
+    D = int(season > 1 and (force or _season_share(x, season) > 0.64))
+    x, d = _changed(x, 0, D, season), 0
+    while d < 2 and _wanders(x):
+        x, d = np.diff(x), d + 1
+    seen: dict[tuple, dict | None] = {}
+
+    def score(o: tuple) -> float:
+        if o not in seen:
+            p, q, P, Q = o
+            seen[o] = _fit_orders(y, outside, [p, d, q, P, D, Q], season, before_too=False)
+        return seen[o]["score"] if seen[o] else np.inf
+
+    starts = [(0, 0, 0, 0), (2, 2, 1, 1), (1, 0, 1, 0), (0, 1, 0, 1)]
+    best = min([(p, q, 0, 0) for p, q, _, _ in starts] if season < 2 else starts, key=score)
+    moves = [(0, 0, -1, 0), (0, 0, 1, 0), (0, 0, 0, -1), (0, 0, 0, 1), (0, 0, 1, 1), (0, 0, -1, -1)]
+    moves = moves if season > 1 else []
+    moves += [(-1, 0, 0, 0), (1, 0, 0, 0), (0, -1, 0, 0), (0, 1, 0, 0), (1, 1, 0, 0), (-1, -1, 0, 0)]
+    moved = True
+    while moved and len(seen) < TRIES:
+        moved = False
+        for move in moves:
+            new = tuple(a + b for a, b in zip(best, move, strict=True))
+            if min(new) < 0 or max(new[:2]) > 5 or max(new[2:]) > 2 or sum(new) > MOST_WEIGHTS:
+                continue
+            if score(new) < score(best) - 1e-6:
+                best, moved = new, True
+                break
+    if (quick := seen[best]) is None:
+        return None
+    # Orders by the quick form, numbers by the exact one. The exact one in the search too was clearly worse in trials.
+    return _fit_orders(y, outside, quick["orders"], season, before_too=True) or quick
+
+
+def arima_ahead(model: dict, y: np.ndarray, outside: np.ndarray, future: np.ndarray) -> np.ndarray:
+    """The next values from saved numbers and any history. Nothing is learned here."""
+    orders, season, horizon = model["orders"], model["season"], len(future)
+    _, d, _, _, D, _ = orders
+    weights = np.array(model["columns"])
+    filled, z, gaps = _regressors(y, outside, d + D, model["length"])
+    kept = z.shape[1] - gaps
+    rest, w = filled - z[:, :kept] @ weights, _changed(z[:, kept:], d, D, season)
+    # The best values for unknown periods, given the saved numbers.
+    raw = np.array(model["raw"])
+    e, found, _, _ = _solve(raw, orders, season, _changed(rest, d, D, season), w, True)
+    e, rest = e[: len(w)], rest - z[:, kept:] @ found
+    past, errors = _filters(raw, orders, season)
+    for lag in [1] * d + [season] * D:
+        past = np.convolve(past, np.r_[1.0, np.zeros(lag - 1), -1.0])
+    pad = max(len(past), len(errors))
+    rest = np.r_[np.zeros(pad), rest, np.zeros(horizon)]
+    e = np.r_[np.zeros(pad + len(y) - len(e)), e, np.zeros(horizon)]
+    for t in range(pad + len(y), len(rest)):
+        rest[t] = -past[1:] @ rest[t - 1 : t - len(past) : -1] + errors[1:] @ e[t - 1 : t - len(errors) : -1]
+    ahead = np.hstack([_base(np.arange(len(y), len(y) + horizon), d + D, model["length"]), future])
+    return rest[-horizon:] + ahead @ weights
+
+
+def _waves(numbers: np.ndarray, waves: list) -> np.ndarray:
+    """One column per half of each wave, by the number of the period, so that a later history starts in step."""
+    turns = [2 * np.pi * ((numbers * j) % season) / season for season, j in waves]
+    return (
+        np.column_stack([f(t) for t in turns for f in (np.sin, np.cos)])
+        if turns
+        else np.zeros((len(numbers), 0))
+    )
+
+
+def _choose_waves(y: np.ndarray, numbers: np.ndarray, seasons: list[int]) -> list[list[int]]:
+    """The waves that explain most of the spread around a straight line. A wave that a shorter season has is not taken twice."""
+    known = np.flatnonzero(~np.isnan(y))
+    at = np.arange(len(y))
+    w = np.interp(at, known, y[known])
+    w = w - np.polyval(np.polyfit(at, w, 1), at)
+    out: list[list[int]] = []
+    for season, most in zip(seasons, WAVES, strict=False):
+        had = {j * season / s for s, j in out}
+        found = []
+        for j in (j for j in range(1, season // 2 + 1) if j not in had):
+            z = _waves(numbers, [[season, j]])
+            fit = z @ np.linalg.lstsq(z, w, rcond=None)[0]
+            found.append((float(fit @ fit), j))
+        out += [[season, j] for _, j in sorted(found, reverse=True)[:most]]
+    return out
+
+
+def _outside(panel: dict, learned: dict, settings: dict, line: int, at: np.ndarray, pooled: bool) -> dict:
+    """The columns known in advance and the special days, for the periods `at` of one series. A label counts against
+    the most common one, so that one has no column of its own."""
+    out = {}
+    for name, known in learned.items():
+        if known["use"] != "ahead":
+            continue
+        entry = panel["known"][name]
+        if (entry["labels"] is None) != ("middle" in known):
+            raise PipelineError(
+                f"'{name}' holds {'numbers' if entry['labels'] is None else 'labels'}, unlike in training."
+            )
+        x = np.full(len(at), np.nan)
+        inside = at < entry["x"].shape[1]
+        x[inside] = entry["x"][line, at[inside]]
+        if entry["labels"] is None:
+            out[name] = np.nan_to_num((x - known["middle"]) / known["spread"])
+        else:
+            place = {label: i for i, label in enumerate(entry["labels"])}
+            for label in known["labels"][1:]:
+                out[f"{name} = {_words(label)}"] = (x == place.get(label, -2)).astype(float)
+    events = event_periods(settings)
+    if pooled and events:
+        events = {"any listed day": np.unique(np.concatenate(list(events.values())))}
+    numbers = panel["first"] + at
+    return out | {name: np.isin(numbers, days).astype(float) for name, days in events.items()}
+
+
+def _learn_series(panel: dict, learned: dict, spec: dict, line: int, before: dict | None = None) -> dict:
+    """The ARIMA model of one series, or `why` it has none. With `before`, its orders stay and only numbers change."""
+    settings, params, y = spec["split"], spec["params"], panel["y"][line]
+    known = np.flatnonzero(~np.isnan(y))
+    if len(known) < 10:
+        return {"why": "it has fewer than 10 known values"}
+    start, stop = known[0], known[-1] + 1
+    start = max(start, stop - MOST_HISTORY)
+    if len(gaps := start + np.flatnonzero(np.isnan(y[start:stop]))) > MOST_GAPS:
+        start = gaps[-MOST_GAPS - 1] + 1
+        while np.isnan(y[start]):
+            start += 1
+    y, at = y[start:stop], np.arange(start, stop)
+    count = int((~np.isnan(y)).sum())
+    if count < (1 - MOST_UNKNOWN) * len(y):
+        return {"why": f"more than {MOST_UNKNOWN:.0%} of its periods are unknown"}
+    pooled = False
+    for pooled in (False, True):
+        columns = _outside(panel, learned, settings, line, at, pooled)
+        columns = {k: v for k, v in columns.items() if np.ptp(v) > 0}
+        if len(columns) <= count / 10:
+            break
+    else:
+        return {
+            "why": f"it has {count:,} known periods, too few for {len(columns)} columns (10 periods for each)"
+        }
+    seasons = [s for s in (settings["season"], settings.get("second_season", 0)) if s > 1 and count >= 3 * s]
+    seasons = [] if params["season"] == "no" else seasons
+    drawn = len(seasons) > 1 or max(seasons, default=1) > LONGEST_SEASON
+    season = seasons[0] if seasons and not drawn else 1
+    numbers, orders = panel["first"] + at, read_orders(params["orders"])
+    if before:
+        waves, orders, season = before["waves"], before["orders"], before["season"]
+    else:
+        waves = _choose_waves(y, numbers, seasons) if drawn else []
+    outside = np.column_stack([*columns.values(), _waves(numbers, waves)])
+    if orders is None:
+        found = _find_orders(y, outside, season, params["season"] == "yes")
+    elif any(orders[3:]) and season < 2:
+        return {"why": "orders for the season need three whole seasons, of at most 24 periods"}
+    else:
+        found = _fit_orders(y, outside, orders, season, True, np.array(before["raw"]) if before else None)
+    if found is None:
+        return {"why": "it is too short"}
+    found.pop("score")
+    first = int(sum(found["orders"][k] for k in (1, 4)) < 2)  # the level or the slope comes first
+    weights = [
+        {"name": name, "weight": found["columns"][first + j], "sure": found["sure"][first + j]}
+        for j, name in enumerate(columns)
+    ]
+    found.pop("sure")
+    return found | {
+        "waves": waves,
+        "pooled": pooled,
+        "weights": weights,
+        "known": count,
+        "from": int(numbers[0]),
+        "until": int(numbers[-1]),
+    }
+
+
+def _learn_arima(panel: dict, spec: dict, on_series=None) -> dict:
+    """A model for each series. Those that cannot have one repeat their last season."""
+    learned = {k: v for k, v in read_known(panel).items() if v["use"] == "ahead"}
+    out, lines = {}, np.flatnonzero((~np.isnan(panel["y"])).any(axis=1))
+    for done, line in enumerate(lines, 1):
+        out[panel["names"][line]] = _learn_series(panel, learned, spec, line)
+        if on_series:
+            on_series(done, len(lines))
+    without = {k: v["why"] for k, v in out.items() if "why" in v}
+    if len(without) == len(out):
+        name, why = next(iter(without.items()), ("", "nothing is known"))
+        raise PipelineError(
+            f"ARIMA cannot learn from the history before the first window: {why}"
+            + (f" ({name})" if spec["split"].get("group") else "")
+            + ". Use exponential smoothing, fewer windows or fewer columns.",
+            "too_few",
+        )
+    notes = []
+    if without:
+        name, why = next(iter(without.items()))
+        notes.append(
+            f"{len(without):,} of {len(out):,} series have no ARIMA model and repeat their last season. For {name}, {why}."
+        )
+    if any(m.get("pooled") for m in out.values()):
+        notes.append(
+            "Some series are too short for a weight per holiday, so there all listed days share one."
+        )
+    return {"kind": "arima", "notes": notes, "series": out} | ({"known": learned} if learned else {})
+
+
+def _arima(fitted: dict, panel: dict, lines: np.ndarray, simple: np.ndarray, steps: int):
+    """The next `steps` periods of these series, and which model each of them used.
+
+    On a longer or newer history the orders stay and the numbers are learned again. A shorter one is not enough to
+    learn from, so the saved numbers are used. A series that training did not know gets orders of its own."""
+    spec, model = fitted["spec"], fitted["model"]
+    settings, learned = spec["split"], model.get("known", {})
+    out, forms = simple.copy(), []
+    for place, line in enumerate(lines):
+        name, y = panel["names"][line], panel["y"][line]
+        known = np.flatnonzero(~np.isnan(y))
+        until, saved = panel["first"] + int(known[-1]), model["series"].get(name)
+        how, mine = "saved", saved
+        if saved is None or "why" in saved:
+            how, mine = "new", _learn_series(panel, learned, spec, line)
+        elif len(known) < saved["known"]:
+            how = "shorter"
+        elif until != saved["until"]:
+            again = _learn_series(panel, learned, spec, line, before=saved)
+            how, mine = ("again", again) if "why" not in again else ("shorter", saved)
+        forms.append({"series": name, "how": "none" if "why" in mine else how, **mine})
+        if "why" in mine:
+            continue
+        begin = max(int(known[0]), mine["from"] - panel["first"], known[-1] + 1 - MOST_HISTORY)
+        at = np.arange(begin, known[-1] + 1)
+        ahead = np.arange(known[-1] + 1, len(y) + steps)
+        _, d, _, _, D, _ = mine["orders"]
+        if len(at) <= d + D * mine["season"]:
+            continue
+        columns = _outside(panel, learned, settings, line, np.r_[at, ahead], mine["pooled"])
+        table = np.column_stack(
+            [
+                *(columns[w["name"]] for w in mine["weights"]),
+                _waves(panel["first"] + np.r_[at, ahead], mine["waves"]),
+            ]
+        )
+        found = arima_ahead(mine, y[at], table[: len(at)], table[len(at) :])[-steps:]
+        if np.isfinite(found).all():
+            out[place] = found
+    return out, forms
+
+
 # ---------------------------------------------------------------- the whole pipeline
 
 
@@ -927,20 +1449,47 @@ def _to_log(panel: dict, spec: dict) -> dict:
     return {**panel, "y": np.log1p(panel["y"])}
 
 
-def fit_forecaster(panel: dict, spec: dict) -> dict:
-    """Learn from the panel. Models that treat each series on its own learn from the history they are given
-    when they forecast, so for them only the settings are stored."""
+def fit_forecaster(panel: dict, spec: dict, on_series=None) -> dict:
+    """Learn from the panel. Smoothing and the simple guesses learn from the history they are given when they forecast,
+    so for them only the settings are stored. `on_series` hears how many series are done, where that takes time."""
     if spec["model"] in LEARNERS:
         model = _learn(_to_log(panel, spec), spec)
+    elif spec["model"] == "arima":
+        model = _learn_arima(_to_log(panel, spec), spec, on_series)
+    elif spec["model"] == "average":
+        parts = members_of(spec)
+        return average_of([fit_forecaster(panel, one, on_series) for one in parts], spec)
     else:
         model = {"kind": "history", "notes": []}
     return {"format": core.FORMAT, "spec": spec, "prep": [], "model": model}
+
+
+def average_of(fitted: list[dict], spec: dict) -> dict:
+    """Several fitted models as one. Each has the same share, because learned shares were not better in trials."""
+    members = [{"name": f["spec"]["model"], "share": 1 / len(fitted), "model": f["model"]} for f in fitted]
+    notes = list(dict.fromkeys(note for f in fitted for note in f["model"]["notes"]))
+    device = next(({"device": f["model"]["device"]} for f in fitted if "device" in f["model"]), {})
+    model = {"kind": "average", "members": members, "notes": notes, **device}
+    return {"format": core.FORMAT, "spec": spec, "prep": [], "model": model}
+
+
+def fitted_members(fitted: dict) -> list[dict]:
+    """The fitted models inside an average, or the one model itself."""
+    if fitted["model"]["kind"] != "average":
+        return [fitted]
+    parts = zip(members_of(fitted["spec"]), fitted["model"]["members"], strict=True)
+    return [{**fitted, "spec": spec, "model": member["model"]} for spec, member in parts]
 
 
 def forecast(fitted: dict, panel: dict) -> tuple[np.ndarray, list[dict] | None]:
     """The next `horizon` periods, one line per series. NaN: nothing is known. They begin right after the end of the
     panel, or as many periods later as the data arrives late (`delay`)."""
     spec = fitted["spec"]
+    if spec["model"] == "average":
+        found = [forecast(one, panel) for one in fitted_members(fitted)]
+        shares = [member["share"] for member in fitted["model"]["members"]]
+        total = sum(share * values for share, (values, _) in zip(shares, found, strict=True))
+        return total, [form for _, forms in found for form in forms or []]
     settings, horizon = spec["split"], int(spec["split"]["horizon"])
     delay, reach, season = delay_of(settings), reach_of(settings), settings["season"]
     y = _to_log(panel, spec)["y"]
@@ -960,7 +1509,9 @@ def forecast(fitted: dict, panel: dict) -> tuple[np.ndarray, list[dict] | None]:
             found, forms = _smoothing(part, params, season, reach)
             found = found[:, delay:]
             forms = [{"series": panel["names"][i], **f} for i, f in zip(alive, forms, strict=True)]
-        else:
+        elif spec["model"] == "arima":
+            found, forms = _arima(fitted, {**panel, "y": y}, alive, simple, horizon)
+        else:  # one of LEARNERS
             here = some({**panel, "y": y}, alive)
             where = np.arange(len(part)), np.full(len(part), part.shape[1] - 1)
             x, _, at, unit = past_features(
@@ -1057,7 +1608,21 @@ def forecast_metrics(
     return out | {name: value for name, value in found.items() if value is not None}
 
 
-def backtest(panel: dict, spec: dict, on_fold=None, own: dict | None = None) -> dict:
+def average_tests(tests: list[dict], spec: dict, own: dict | None = None) -> dict:
+    """The backtest of an average from those of its members, without learning anything again."""
+    own = core.own_scores(spec) if own is None else own
+    first = tests[0]
+    predicted = sum(t["predicted"] / len(tests) for t in tests)
+    scores = [
+        forecast_metrics(a, p, u[:, 0], own)
+        for a, p, u in zip(first["actual"], predicted, first["unit"], strict=True)
+    ]
+    out = {**first, "scores": scores, "predicted": predicted}
+    out["errors"] = (predicted - first["actual"]) / first["unit"]
+    return out | {"last": average_of([t["last"] for t in tests], spec)}
+
+
+def backtest(panel: dict, spec: dict, on_fold=None, own: dict | None = None, on_series=None) -> dict:
     """Forecast every validation window from the periods before it, as it would have been done then.
 
     Returns the scores per window, and arrays of (window, series, step): actual, predicted and unit errors.
@@ -1068,7 +1633,7 @@ def backtest(panel: dict, spec: dict, on_fold=None, own: dict | None = None) -> 
     origins = window_origins(settings)
     for number, origin in enumerate(origins, 1):
         history = cut(panel, origin)
-        fitted = fit_forecaster(history, spec)
+        fitted = fit_forecaster(history, spec, on_series and partial(on_series, number - 1, len(origins)))
         predicted, _ = forecast(fitted, history)
         start = origin - panel["first"] + 1 + delay
         actual = np.full_like(predicted, np.nan)
@@ -1086,12 +1651,12 @@ def backtest(panel: dict, spec: dict, on_fold=None, own: dict | None = None) -> 
     return {"scores": scores, "origins": origins, "last": fitted, **arrays}
 
 
-def fit_final(panel: dict, spec: dict, tested: dict) -> dict:
+def fit_final(panel: dict, spec: dict, tested: dict, on_series=None) -> dict:
     """Fit on all development periods, with ranges from the validation windows. When data arrives late, the periods
     right before the test were not known yet at its start, so they are left out."""
     settings = spec["split"]
     known = cut(panel, last_period(panel) - delay_of(settings)) if settings["test_size"] else panel
-    fitted = fit_forecaster(known, spec)
+    fitted = fit_forecaster(known, spec, on_series)
     errors = tested["errors"]
     fitted["range"] = range_widths(errors.reshape(-1, errors.shape[-1]), settings.get("level", LEVEL))
     return fitted
@@ -1106,7 +1671,7 @@ def prepare_history(lf: pl.LazyFrame, spec: dict, code: Any = None) -> pl.DataFr
 
 def used_ahead(spec: dict) -> list[str]:
     """The columns whose values this model needs for the periods to forecast."""
-    can = "ahead" in READS.get(spec["model"], ())
+    can = "ahead" in reads(spec)
     return [c for c, use in spec["split"].get("known", {}).items() if use == "ahead" and can]
 
 
@@ -1191,7 +1756,7 @@ def plan_checksum(panel: dict, spec: dict) -> str | None:
 def _known_notes(panel: dict, fitted: dict) -> list[str]:
     """What the model can't know about the plan: labels it never met, and a list of holidays that has ended."""
     spec, notes = fitted["spec"], []
-    learned = fitted["model"].get("known") or {}
+    learned = {k: v for one in fitted_members(fitted) for k, v in (one["model"].get("known") or {}).items()}
     for name, values in _plan(panel, spec).items():
         if (labels := panel["known"][name]["labels"]) is None or learned.get(name, {}).get("more", True):
             continue
@@ -1203,7 +1768,7 @@ def _known_notes(panel: dict, fitted: dict) -> list[str]:
                 f"The plan has values of '{name}' that the model never met: {listed}. It treats them as nothing."
             )
     events = spec["split"].get("events")
-    if events and spec["model"] in READS and spec["split"]["every"] != "number":
+    if events and reads(spec) and spec["split"]["every"] != "number":
         ends = last_period(panel) + reach_of(spec["split"])
         end = period_dates(np.array([ends]), spec["split"]).cast(pl.Date)[0]
         latest = max(day for day, _ in events["days"])
@@ -1212,6 +1777,27 @@ def _known_notes(panel: dict, fitted: dict) -> list[str]:
                 f"The list of holidays and events ends on {latest}. Later ones are not known to the model. Train "
                 "again with a longer list."
             )
+    return notes
+
+
+def _used_notes(forms: list[dict], several: bool) -> list[str]:
+    """When ARIMA did not simply learn again from a longer history."""
+    notes = []
+    for how, words in (
+        ("shorter", "has a shorter history than in training, so ARIMA uses the numbers learned then"),
+        ("new", "was not in training, so ARIMA looked for its orders now, untested"),
+        ("none", "has no ARIMA model and repeats its last season"),
+    ):
+        if names := [str(f["series"]) for f in forms if f.get("how") == how]:
+            who = "This series" if not several else names[0]
+            if len(names) > 1:
+                who, words = (
+                    f"{len(names):,} series",
+                    words.replace("has", "have", 1).replace("was", "were", 1),
+                )
+                words = words.replace("its", "their").replace("repeats", "repeat")
+            listed = f": {', '.join(names[:5])}" if len(names) > 1 else ""
+            notes.append(f"{who} {words}{listed}.")
     return notes
 
 
@@ -1241,8 +1827,8 @@ def forecast_rows(
         check_plan(panel, spec)
     notes += _known_notes(panel, fitted)
     notes += _history_notes(panel, settings)
-    values, _ = forecast(fitted, panel)
-    notes += far_values(panel, values)
+    values, forms = forecast(fitted, panel)
+    notes += _used_notes(forms or [], bool(settings.get("group"))) + far_values(panel, values)
     low, high = with_range(fitted, panel, values)
     count = len(panel["names"])
     ahead = np.arange(1, horizon + 1) + last_period(panel) + delay_of(settings)

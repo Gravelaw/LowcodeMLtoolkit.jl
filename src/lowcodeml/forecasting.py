@@ -5,6 +5,7 @@ The calculations of a run are in portable_forecast.py. This file connects them t
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import tempfile
@@ -626,9 +627,11 @@ def train(
     progress("Loading rows", None)
     panel = _panel(store, split)
     k, enough = settings["folds"], _enough(progress)
+    guess, base = best_guess(panel, spec, own)
+    aim = core.mean_loss(metric, core.summarize(base["scores"]), spec)
 
     with PeakMemory() as memory:
-        log, best, tests = [], None, {}
+        log, best, tests, leaders = [], None, {}, {}
         several = plan or len(trials) > 1
         words = score_words(metric, spec)
         keep = kept.Kept(store, getattr(progress, "trials", None), metric, words) if several else None
@@ -636,16 +639,54 @@ def train(
         def test(number: int, trial: dict, stage: str, share: Callable[[float], float]) -> float:
             """Test one setting on every window. Returns its loss."""
             nonlocal best
-            begun = time.perf_counter()
-            tested = pf.backtest(
-                panel,
-                trial,
-                lambda done, of: progress(f"{stage}window {done} of {of}", share(done / of)),
-                own,
-            )
+            begun, said = time.perf_counter(), []
+
+            def tested_alone(one: dict, stage: str = stage, part: float = 1.0, before: float = 0.0) -> dict:
+                """One model on every window, and its loss."""
+                key = json.dumps(one["params"], sort_keys=True)
+                if (had := leaders.get(one["model"])) and had["key"] == key:
+                    return had
+                tested = pf.backtest(
+                    panel,
+                    one,
+                    lambda done, of: progress(
+                        f"{stage}window {done} of {of}", share(before + part * done / of)
+                    ),
+                    own,
+                    lambda window, of, done, series: _say_series(
+                        lambda text, _: progress(text, share(before + part * (window + done / series) / of)),
+                        f"{stage}window {window + 1} of {of}",
+                        done,
+                        series,
+                    ),
+                )
+                summary = core.summarize(tested["scores"])
+                if metric not in summary:
+                    raise PipelineError(scores.missing_words(metric, spec).replace("fold", "window"))
+                loss = core.mean_loss(metric, summary, spec)
+                found = {"key": key, "tested": tested, "loss": loss}
+                if "average" in (model, *(["average"] if plan and plan.stack else [])) and (
+                    had is None or loss < had["loss"]
+                ):
+                    leaders[one["model"]] = found
+                return found
+
+            if trial["model"] == "average":
+                members = pf.members_of(trial)
+                each = [
+                    tested_alone(one, f"{stage}{_short(one['model'])}, ", 1 / len(members), i / len(members))
+                    for i, one in enumerate(members)
+                ]
+                trial, said = _members_worth(trial, [e["loss"] for e in each], aim, guess, metric)
+                stay = set(trial["params"]["models"])
+                tested = pf.average_tests(
+                    [e["tested"] for e, one in zip(each, members, strict=True) if one["model"] in stay],
+                    trial,
+                    own,
+                )
+            else:
+                tested = tested_alone(trial)["tested"]
             summary = core.summarize(tested["scores"])
-            if metric not in summary:
-                raise PipelineError(scores.missing_words(metric, spec).replace("fold", "window"))
             mean, sd = summary[metric]["mean"], summary[metric]["sd"]
             entry = {"trial": number, "params": trial["params"], "mean": mean, "sd": sd}
             entry |= {k: summary[metric][k] for k in ("size",) if k in summary[metric]}
@@ -654,6 +695,7 @@ def train(
             loss, tests[number] = core.mean_loss(metric, summary, spec), tested["scores"]
             if best is None or loss < best["loss"]:
                 best = {"number": number, "spec": trial, "tested": tested, "summary": summary, "loss": loss}
+                best["notes"] = said
             if keep:
                 keep.add(entry, trial["model"], loss)
             return loss
@@ -693,6 +735,21 @@ def train(
                         search.tell(trial, loss)
             if best is None:
                 raise problem
+            settled = lambda t: pf.check_forecaster(t.model, standards[t.model] | t.params)  # noqa: E731
+            if together := search.stack(
+                settled, "average", {m: pf.FORECASTERS[m]["params"] for m in plan.models}
+            ):
+                try:
+                    params = pf.check_forecaster("average", together.params)
+                    stage = "The best models averaged, "
+                    test(
+                        together.number + 1,
+                        {**spec, "model": "average", "params": params},
+                        stage,
+                        lambda _: 0.95,
+                    )
+                except PipelineError as error:
+                    notes.append(str(error))
             if said := search.words():
                 notes.append(said)
             if failed := sum("problem" in t for t in log):
@@ -713,16 +770,20 @@ def train(
                     break
         total, model = len(log), best["spec"]["model"]
         spec, tested, summary = best["spec"], best["tested"], best["summary"]
+        notes += best["notes"]
         progress("Explaining on the last window", None)
         explanation = _explain(panel, tested["last"])
         progress("Learning from all development periods", None)
-        fitted = pf.fit_final(panel, spec, tested)
-        guess, base = best_guess(panel, spec, own)
+        fitted = pf.fit_final(
+            panel,
+            spec,
+            tested,
+            lambda done, of: _say_series(progress, "Learning from all development periods", done, of),
+        )
         if spec["steps"]:
             progress("Checking that raw rows give the same history", None)
             _check_history(store, split, spec, panel, code)
-        if model == "ets":
-            explanation["forms"] = pf.forecast(fitted, panel)[1][:500]
+        explanation |= _found(fitted, panel)
 
     baseline = core.summarize(base["scores"])
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
@@ -756,7 +817,7 @@ def train(
         notes.append(f"{zero_words(settings)} By {score_words(metric, spec)}, a forecast of 0 would do well.")
     if fitted["range"] is None:
         notes.append("There are too few errors to give a range around the forecast. Use more windows.")
-    notes += _not_read(store, split, model)
+    notes += _not_read(store, split, spec)
 
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
@@ -773,7 +834,7 @@ def train(
             work / "run.json",
             {
                 "created": started,
-                "label": label or pf.FORECASTERS[model]["label"],
+                "label": label or pf.named(spec),
                 "task": "forecasting",
                 "model": model,
                 "metric": metric,
@@ -813,7 +874,105 @@ def train(
     return trained(store, "model trained")
 
 
-def _not_read(store: Store, split: dict, model: str) -> list[str]:
+def _short(model: str) -> str:
+    return pf.FORECASTERS[model]["label"].partition(" (")[0]
+
+
+def _say_series(progress, stage: str, done: int, of: int) -> None:
+    """Models that learn series by series can take minutes for one window."""
+    if of >= 20 and done % max(of // 50, 1) == 0:
+        progress(f"{stage}, series {done:,} of {of:,}", None)
+
+
+def _members_worth(
+    trial: dict, losses: list[float], aim: float, guess: dict, metric: str
+) -> tuple[dict, list[str]]:
+    """An average without the members that are worse than the simple guess. One weak member spoils it."""
+    names = trial["params"]["models"]
+    stay = [n for n, loss in zip(names, losses, strict=True) if loss <= aim]
+    if len(stay) == len(names):
+        return trial, []
+    away = [_short(n) for n in names if n not in stay]
+    why = f"{' and '.join(away)} {'is' if len(away) == 1 else 'are'} worse than {guess['label']}"
+    if len(stay) < 2:
+        rest = f"Train {_short(stay[0])} alone" if stay else "Use the simple guess, or try other models"
+        raise PipelineError(f"There is nothing to average, because {why}. {rest}.", "nothing_to_average")
+    params = {k: v for k, v in trial["params"].items() if k.partition(".")[0] in stay} | {"models": stay}
+    return {**trial, "params": params}, [f"Left out of the average: {why}."]
+
+
+def _found(fitted: dict, panel: dict) -> dict:
+    """What the models that treat each series on its own found out about it: the form of smoothing, the orders and
+    weights of ARIMA."""
+    out: dict = {}
+    for one in pf.fitted_members(fitted):
+        spec, model = one["spec"], one["model"]
+        if spec["model"] == "ets":
+            out["forms"] = pf.forecast(one, panel)[1][:500]
+        elif spec["model"] == "arima":
+            chosen = list(model["series"].items())[:500]
+            out["orders"] = [
+                {"series": name, "why": m["why"]}
+                if "why" in m
+                else {
+                    "series": name,
+                    "orders": m["orders"],
+                    "season": m["season"],
+                    "waves": sorted({season for season, _ in m["waves"]}),
+                    "periods": m["known"],
+                }
+                for name, m in chosen
+            ]
+            out["effects"] = [
+                {"series": name, **effect} for name, m in chosen for effect in _effects(m, model, spec)
+            ]
+    return out
+
+
+def _effects(mine: dict, model: dict, spec: dict) -> list[dict]:
+    """What each column known in advance does to the target, with the range that holds the true value in 95 of 100
+    cases if the model is right."""
+    target, out = spec["target"], []
+    for w in mine.get("weights", []):
+        column, _, label = w["name"].partition(" = ")
+        known = model.get("known", {}).get(w["name"]) or model.get("known", {}).get(column)
+        number = w["name"] in model.get("known", {}) and "middle" in known
+        size = 1 / known["spread"] if number else 1.0
+        middle, half = w["weight"] * size, 1.96 * w["sure"] * size
+        ends = [middle, middle - half, middle + half]
+        if spec["log_target"]:
+            ends = [float(np.expm1(np.clip(e, -50, 50))) for e in ends]
+        middle, low, high = ends
+        rows = f"Each {spec['split']['every'] if spec['split']['every'] != 'number' else 'step'} with"
+        if number:
+            m = known["middle"]
+            only_0_and_1 = abs(known["spread"] ** 2 - m * (1 - m)) < 1e-9
+            who = f"{rows} {column}" if only_0_and_1 else f"Each 1 more of {column}"
+        elif known and column != w["name"]:
+            usual = known["labels"][0] or "blank"
+            who = f"{rows} {column} = {label}, instead of {usual},"
+        elif w["name"].startswith("days "):
+            who = f"Each of the {w['name']}"
+        else:
+            who = f"Each {w['name'].removeprefix('any ')}"
+        clear = low > 0 or high < 0
+        far = sorted((abs(low), abs(high)))
+        size_of = (
+            (lambda v: f"{v:.1%}")
+            if spec["log_target"]
+            else (lambda v: f"{v:,.3g}" if v < 1000 else f"{v:,.0f}")
+        )
+        way = "raises" if middle > 0 else "lowers"
+        said = (
+            f"{who} {way} {target} by {size_of(abs(middle))} ({size_of(far[0])} to {size_of(far[1])})."
+            if clear
+            else f"{who} may change nothing: from {'-' if low < 0 else ''}{size_of(abs(low))} to {size_of(abs(high))}."
+        )
+        out.append({"name": w["name"], "effect": middle, "low": low, "high": high, "said": said})
+    return out
+
+
+def _not_read(store: Store, split: dict, spec: dict) -> list[str]:
     """Which columns a forecast leaves out: those nobody said when they are known, and those this model cannot use."""
     settings, notes = split["settings"], []
     roles = store.table_entry(split["table"])["roles"]
@@ -822,15 +981,24 @@ def _not_read(store: Store, split: dict, model: str) -> list[str]:
             f"Not used: {', '.join(unused)}. To use {'it' if len(unused) == 1 else 'them'}, say when "
             f"{'its value is' if len(unused) == 1 else 'their values are'} known: in advance, or only afterwards."
         )
-    can = pf.READS.get(model, ())
+    can, kinds = pf.reads(spec), [one["model"] for one in pf.members_of(spec)]
     left = [c for c, use in settings.get("known", {}).items() if use not in can]
     left += ["the holidays and events"] if settings.get("events") and not can else []
-    if model == "ets" and (longer := settings.get("second_season")):
+    if "ets" in kinds and (longer := settings.get("second_season")):
         notes.append(
             f"Exponential smoothing keeps one season, of {settings['season']} periods. It does not know the one of {longer}."
         )
     if left:
-        notes.append(f"This model does not use {', '.join(left)}. Ridge and boosted trees do.")
+        why = (
+            " It learns each series alone, from its past and from what is known in advance."
+            if "ahead" in can
+            else ""
+        )
+        notes.append(f"This model does not use {', '.join(left)}.{why} Ridge and boosted trees do.")
+    if len(kinds) > 1 and can and (alone := [pf.SHORT[m] for m in kinds if not pf.READS.get(m)]):
+        notes.append(
+            f"In this average, {' and '.join(alone)} {'uses' if len(alone) == 1 else 'use'} no other column."
+        )
     if "ahead" in can and (said := _weather(settings)):
         notes.append(said)
     return notes

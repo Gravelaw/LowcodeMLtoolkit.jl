@@ -1,5 +1,5 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
-import { aged, button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
+import { aged, button, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { fillsNote } from "./pages-target.js";
@@ -45,6 +45,7 @@ export function forecastSplitForm(app, name, info, done) {
 const WORDS = { cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", ...GOAL };
 const WHY = {
   baseline: "The same day last week, or month last year.", last_value: "Tomorrow is like today.", season_average: "The usual value for this day or hour. Often hard to beat.", ets: "Follows level, trend and season. A good first model.",
+  arima: "Learns how each value follows from the last ones, and what a holiday or a price adds, in words.", average: "Two or three kinds, each with the same share. Often steadier than one alone.",
   ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.",
 };
 
@@ -56,12 +57,53 @@ export function forecastTrainForm(app, now, old) {
     use: (aim) => { for (const [p, v] of Object.entries(aim)) { boxes[p].value = v; boxes[p].dispatchEvent(new Event("change", { bubbles: true })); } },
   }) });
   const name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" }), log = checkbox(spec?.log_target);
-  const words = { ...SETTINGS, trend: "Trend", season: "Season", lags: "Past values to use (0: automatic)", seasons: "Seasons to average", periods: "Periods in that season (0: as in the split)", objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)" };
+  const words = { ...SETTINGS, trend: "Trend", season: "Season", lags: "Past values to use (0: automatic)", orders: "Orders (auto, or six numbers such as 1,1,1,0,1,1)", seasons: "Seasons to average", periods: "Periods in that season (0: as in the split)", objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)" };
   let read = () => ({}), recount = () => {};
   const [few, of] = now.settings.rare ?? [0, 1], zeros = h("div"), warnZeros = () => zeros.replaceChildren(...(few > of / 2 && ["mae", "wape", "mase", "smape"].includes(metric.value) ? [notice("warn", `${of > 1 ? "Most series are 0 in more than half of their periods" : "More than half of the values are 0"}. By ${metricName(metric.value)}, a forecast of 0 would win. Choose by RMSE, or give your costs.`)] : []));
   metric.node.addEventListener("change", warnZeros);
   warnZeros();
   const { settings } = now, leaves = h("small", { role: "status" });
+  /** What the models leave out, and how long they take where that is long. */
+  const says = (keys) => {
+    const reads = new Set(keys.flatMap((k) => all[k].reads)), cannot = Object.keys(settings.known ?? {}).filter((c) => !reads.has(settings.known[c]));
+    if (settings.events && !reads.size) cannot.push("holidays and events");
+    const minutes = (of * (settings.folds + 1) * 0.25) / 60;
+    leaves.textContent = [cannot.length && `This model does not use ${cannot.join(", ")}. Ridge and boosted trees do.`, keys.includes("arima") && of > 200 && `ARIMA learns each of the ${num(of)} series alone, at every start. That can take about ${num(minutes, 2)} minutes.`].filter(Boolean).join(" ");
+  };
+  /** The boxes for the settings of one model: [name, box, whether it holds words]. */
+  const settingsOf = (key, front = "") => {
+    const choices = all[key].choices ?? {}, old = front ? spec?.model === "average" : key === spec?.model;
+    return Object.entries(all[key].params).map(([p, standard]) => {
+      const value = (old && spec.params[front + p]) ?? standard;
+      return [p, choices[p] ? select(choices[p].map((c) => [c, WORDS[c] ?? c]), value) : p === "orders" ? input(value) : typeof standard === "string" ? select(AUTO, value) : input(value), typeof standard === "string"];
+    });
+  };
+  const average = () => {
+    boxes = {};
+    metric.say();
+    const kinds = Object.keys(all).filter((k) => k !== "average"), chosen = spec?.model === "average" ? spec.params.models : all.average.params.models;
+    const mix = checks("Models to average", kinds.map((k) => [k, all[k].label]), chosen, "Two or three. One that is worse than the simple guess is left out.");
+    const members = kinds.filter((k) => Object.keys(all[k].params).length).map((k) => {
+      const rows = settingsOf(k, `${k}.`);
+      return { key: k, rows, box: fold(`Settings: ${all[k].label}`, h("div", { class: "two" }, rows.map(([p, box]) => field(words[p] ?? p, box)))) };
+    });
+    const update = () => {
+      members.forEach((m) => (m.box.hidden = !mix.chosen.includes(m.key)));
+      says(mix.chosen);
+    };
+    mix.addEventListener("change", update);
+    update();
+    read = () => {
+      if (mix.chosen.length < 2 || mix.chosen.length > 3) throw new Error("Choose two or three models to average.");
+      const params = { models: mix.chosen };
+      for (const m of members) if (mix.chosen.includes(m.key)) for (const [p, box, inWords] of m.rows) {
+        if (!inWords && (box.value.trim() === "" || Number.isNaN(Number(box.value)))) throw Object.assign(new Error(`"${box.value}" is not a number.`), { control: box });
+        params[`${m.key}.${p}`] = inWords ? box.value : Number(box.value);
+      }
+      return { params, grid: null };
+    };
+    holder.replaceChildren(mix, ...members.map((m) => m.box));
+  };
   const show = (key) => {
     leaves.textContent = "";
     queueMicrotask(() => recount());
@@ -73,18 +115,13 @@ export function forecastTrainForm(app, now, old) {
       holder.replaceChildren(part.node);
       return;
     }
-    const cannot = Object.keys(settings.known ?? {}).filter((c) => !all[key].reads.includes(settings.known[c]));
-    if (settings.events && !all[key].reads.length) cannot.push("holidays and events");
-    leaves.textContent = cannot.length ? `This model does not use ${cannot.join(", ")}. Ridge and boosted trees do.` : "";
-    const list = Object.entries(all[key].params), choices = all[key].choices ?? {};
-    const rows = list.map(([p, standard]) => {
-      const value = key === spec?.model ? spec.params[p] ?? standard : standard;
-      return [p, choices[p] ? select(choices[p].map((c) => [c, WORDS[c] ?? c]), value) : typeof standard === "string" ? select(AUTO, value) : input(value), typeof standard === "string"];
-    });
+    if (key === "average") return average();
+    const rows = settingsOf(key);
+    says([key]);
     read = () => {
       const params = {}, grid = {};
       for (const [p, box, words_] of rows) {
-        const values = box.value.split(",").map((v) => (words_ ? v : v.trim() === "" ? NaN : Number(v)));
+        const values = p === "orders" ? [box.value.trim() || "auto"] : box.value.split(",").map((v) => (words_ ? v : v.trim() === "" ? NaN : Number(v)));
         if (values.some((v) => Number.isNaN(v))) throw new Error(`"${box.value}" is not a number.`);
         if (values.length > 1) grid[p] = values;
         else params[p] = values[0];
@@ -179,7 +216,16 @@ export function forecastDetail(app, run, metric) {
   }
   if (why.forms) {
     const fades = { steady: "goes on", fading: "fading out", no: "none", "too short": "too short to tell" };
-    parts.push(["What it found", [table([{ key: "series", label: "Series" }, { key: "trend", label: "Trend", render: (f) => fades[f.trend] }, { key: "season", label: "Season" }, T("level", "Weight of the newest value", { render: (f) => num(f.level, 2) })], why.forms.slice(0, 50), { label: "Form per series" }), h("p", null, h("small", null, "Chosen for each series with the corrected AIC. A high weight means that the forecast follows the latest values closely."))]]);
+    parts.push([why.orders ? "What smoothing found" : "What it found", [table([{ key: "series", label: "Series" }, { key: "trend", label: "Trend", render: (f) => fades[f.trend] }, { key: "season", label: "Season" }, T("level", "Weight of the newest value", { render: (f) => num(f.level, 2) })], why.forms.slice(0, 50), { label: "Form per series" }), h("p", null, h("small", null, "Chosen for each series with the corrected AIC. A high weight means that the forecast follows the latest values closely."))]]);
+  }
+  if (why.effects?.length) {
+    const first = why.effects[0].series, one = why.effects.filter((e) => e.series === first), several = why.effects.some((e) => e.series !== first), named = settings.group && first;
+    parts.push([`What each column does${several ? `, ${named}` : ""}`, [list(one.slice(0, 8).map((e) => e.said)), h("p", null, h("small", null, "In brackets the range that holds the true value in 95 of 100 cases, if the model is right. Other things may change at the same time, so this is no proof of a cause.")),
+      (several || one.length > 8) && fold("All series and columns", table([settings.group && { key: "series", label: "Series" }, { key: "said", label: "Effect", wrap: true }].filter(Boolean), why.effects.slice(0, 200), { label: "Effects per series" }))].filter(Boolean)]);
+  }
+  if (why.orders) {
+    const orders = (r) => (r.why ? `none: ${r.why}` : `(${r.orders.slice(0, 3).join(", ")})${r.season > 1 ? ` (${r.orders.slice(3).join(", ")}) every ${r.season}` : ""}${r.waves.length ? `, waves of ${r.waves.join(" and ")}` : ""}`);
+    parts.push(["Orders of ARIMA", [table([{ key: "series", label: "Series" }, { key: "orders", label: "Orders", render: orders }, T("periods", "Periods learned from")], why.orders.slice(0, 50), { label: "Orders per series" }), h("p", null, h("small", null, "How many past values, differences and past errors are used, then the same for the season. On newer data the orders stay, and the weights are learned again."))]]);
   }
   if (curves.series_total > 1) {
     const title = "Which series are hard", hard = curves.series.toSorted((a, b) => b.mase - a.mase);

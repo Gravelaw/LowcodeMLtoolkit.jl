@@ -1650,7 +1650,8 @@ def against(
     out = search.record(winner)
     if winner == "stack":
         single = search.ranked()[0].best
-        other, name = single.number + 1, core.MODELS[single.model]["label"].partition(" (")[0]
+        known = forecasting.pf.FORECASTERS if strategy == "horizon" else core.MODELS
+        other, name = single.number + 1, known[single.model]["label"].partition(" (")[0]
     else:
         usual = next(k for k in search.kinds if k.model == winner).trials[0]
         other, name = usual.number + 1, "the usual settings"

@@ -183,11 +183,7 @@ def _forecast_facts(spec: dict) -> dict:
     facts = {k: settings[k] for k in ("horizon", "every", "time", "group")}
     if settings.get("delay"):
         facts["delay"] = settings["delay"]
-    if known := {
-        c: use
-        for c, use in settings.get("known", {}).items()
-        if use in forecasting.pf.READS.get(spec["model"], ())
-    }:
+    if known := {c: use for c, use in settings.get("known", {}).items() if use in forecasting.pf.reads(spec)}:
         facts["known"] = known
     return facts
 

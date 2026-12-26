@@ -487,6 +487,35 @@ def test_columns_known_in_advance_and_another_plan(page, workbench, tmp_path):
     assert not problems
 
 
+def test_arima_says_what_a_column_does_and_joins_an_average(page, workbench, tmp_path):
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    p = start_forecast(
+        tmp_path / "projects", promotions(1, 150, 7), sales="target", day="time", shop="group", promo="ahead"
+    )
+    p.split("sales", horizon=7, folds=3)
+    run = p.train("arima", params={"orders": "0,1,1,0,1,1"})
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name=run["id"]).first.click()
+    expect(page.get_by_text("Each day with promo raises sales by")).to_be_visible()
+    expect(page.get_by_text("(0, 1, 1) (0, 1, 1) every 7")).to_be_visible()
+
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.locator("form button", has_text="Exponential smoothing").first.click()
+    page.get_by_text("Average of several models").first.click()
+    expect(page.get_by_role("checkbox", name="ARIMA (past values and errors)")).to_be_checked()
+    page.get_by_role("checkbox", name="Exponential smoothing").uncheck()
+    page.get_by_role("checkbox", name="Ridge regression on past values").check()
+    page.get_by_text("Settings: ARIMA (past values and errors)").click()
+    page.get_by_label("Orders (auto, or six numbers").fill("0,1,1,0,1,1")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Average of ARIMA and ridge regression")).to_be_visible()
+    assert not problems
+
+
 def test_a_pattern_in_bursts_offers_a_longer_period(page, workbench, tmp_path):
     problems = []
     page.on("pageerror", lambda e: problems.append(str(e)))
