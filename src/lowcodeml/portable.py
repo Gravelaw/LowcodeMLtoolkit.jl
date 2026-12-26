@@ -911,7 +911,9 @@ COLUMN_PREP = (
     "categories",
     "text",
 )
-FAR_OUT = 10  # a highest value this many quartile distances above the others decides the whole scale
+FAR_OUT = (
+    10  # quartile distances beyond the quartiles; a value further out can decide the scale of all others
+)
 OTHER, MISSING = "(other)", "(missing)"
 NETWORKS = {"neural_network", "custom_network"}  # where trees keep a blank, these get its place in a column
 TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes and need no scaling
@@ -1620,15 +1622,22 @@ def _fit_number(
         "spread": spread,
         "plain": plain,
         **({"scale": scale} if scale in ("robust", "minmax") else {}),
-        **({"alone": True} if scale == "minmax" and plain and _stands_alone(full) else {}),
+        **({"alone": far} if plain and (far := _far_out(full, scale)) else {}),
     }
 
 
-def _stands_alone(values: np.ndarray) -> bool:
-    """Whether the lowest or the highest value is so far out that it decides the scale of all others."""
+def _far_out(values: np.ndarray, scale: str) -> int:
+    """How many values decide the scale of all others because they are so far out: one is enough for the lowest or
+    highest, and for the spread they must make up more than half of it. The quartiles do not move."""
+    if scale not in ("standard", "minmax"):
+        return 0
     lower, upper = np.quantile(values, [0.25, 0.75])
     reach = FAR_OUT * (upper - lower)
-    return bool(reach > 0 and (values.max() > upper + reach or values.min() < lower - reach))
+    far = (values > upper + reach) | (values < lower - reach)
+    if not reach or not far.any():
+        return 0
+    away = (values - values.mean()) ** 2
+    return int(far.sum()) if scale == "minmax" or away[far].sum() > away.sum() / 2 else 0
 
 
 def _most_common(values: np.ndarray) -> float:
@@ -4226,10 +4235,10 @@ def _fit_part(
         and scale_of({**DEFAULT_PREP, **spec["prep"]}) == "off"
     ):
         model["notes"].append("The numbers were not scaled. This kind of model usually needs scaling.")
-    if alone := [s["name"] for s in state if s.get("alone")]:
+    if alone := {s["name"]: s["alone"] for s in state if s.get("alone")}:
+        few = "One value decides" if max(alone.values()) == 1 else "A few extreme values decide"
         model.setdefault("notes", []).append(
-            f"One value decides the scale of {', '.join(alone[:5])}. Scale by the middle and the quartiles (robust), or "
-            "set limits for extreme numbers."
+            f"{few} the scale of {', '.join(list(alone)[:5])}. Set limits for extreme numbers."
         )
     return {"prep": state, "model": model}
 
@@ -4529,7 +4538,7 @@ def _correct_chances(
     if name == "baseline" or not x.shape[1]:
         return
     warning = (
-        "Some outcomes counted more while the model learned, so its chances are not real shares: those of a rare outcome are "
+        "Some outcomes counted more, or were filled up with made-up rows, while the model learned, so its chances are not real shares: those of a rare outcome are "
         "too high. Use them to rank and to decide, not as probabilities."
     )
     if not corrects(spec, classes):
@@ -4631,7 +4640,7 @@ def _correct_chances(
 
 
 _CORRECTED = (
-    "Some outcomes counted more while the model learned. Its chances were corrected afterwards, so they are real "
+    "Some outcomes counted more, or were filled up with made-up rows, while the model learned. Its chances were corrected afterwards, so they are real "
     "shares again. A rare outcome then seldom reaches 50%."
 )
 

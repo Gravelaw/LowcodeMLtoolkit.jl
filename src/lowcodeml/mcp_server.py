@@ -1606,7 +1606,8 @@ def _models(app: Server) -> None:
             list[str] | None,
             Field(
                 description='What to compare with on the same rows, trained first if needed: "tree" (a boosted tree '
-                'with usual settings, good beside every custom_network), a run such as "0003", or a network such as '
+                'with usual settings, good beside every custom_network), "weights" (the same model with weights per '
+                'outcome, good beside smote), a run such as "0003", or a network such as '
                 '"churn@1"'
             ),
         ] = None,

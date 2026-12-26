@@ -302,7 +302,6 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 368 | A run can learn without the weights, but its scores always use them. The scores with every row counted the same are shown beside them | Only then can the two runs be compared | Switching both off at once | Same work |
 | 369 | In a random forest with uneven weights, a leaf must also hold as much weight as its smallest number of average rows | Leaves with a few rows of little weight gave chances four times too high (15% where 3.6% was true). Still the roughest model for uneven weights | Drawing rows by their weight, which LightGBM does not offer | Same work |
 | 370 | An own score in Python without an argument `weight` is shown, but cannot decide in a project with weights | It would silently choose by the wrong thing | Repeating its rows by weight | Same work |
-| 371 | Numbers can be scaled by average and spread, by the middle and the quartiles, or from the lowest to the highest value, for all columns or one. Average and spread stay usual. True and false from older runs keep their meaning | Robust scaling helps with a few extreme values that are real, and some readers expect 0 to 1. Later values outside are not cut but counted | A scaler from another package; cutting at 0 and 1 | Akshay: "Yes to first", 2026-12-26 (DP-33) |
 
 ## Dropped from the old project
 

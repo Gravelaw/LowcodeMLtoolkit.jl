@@ -305,7 +305,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | Setting | Values | What it does |
 | --- | --- | --- |
 | `outliers` | `keep`, `iqr`, `far`, `percentile` | pulls extreme numbers in to a limit: 1.5 or 3 times the middle range, or the outer 1%. The limit also holds for new rows |
-| `scale` | `standard`, `robust`, `minmax`, `off` | what models other than trees see: distance from the average in standard deviations, from the middle in quartile distances (for a few extreme values that are real), or 0 for the lowest and 1 for the highest value |
+| `scale` | `standard`, `robust`, `minmax`, `off` | what models other than trees see: distance from the average in standard deviations, from the middle in quartile distances (a few extreme values then do not change the unit, but stay extreme; `outliers` tames them), or 0 for the lowest and 1 for the highest value |
 | `transform` | `none`, `auto`, `power` | pulls in a long tail (Yeo-Johnson); `auto` only for skewed columns; trees ignore it |
 | `bins` | 0, or 2 to 20 | puts a number in groups of about equal size |
 | `categories` | `labels`, `target`, `auto` | one column per label, or the average target per label; `auto` averages above 20 labels |
@@ -547,6 +547,15 @@ p.train("logistic", metric="recall", params={"class_weight": "balanced"})  # a r
 ```
 
 **Chances after weights.** With `class_weight`, a model learns as if the rare outcome were common, and its chances come out far too high. They are corrected afterwards, so 30% again means 30 of 100 cases. The answer is then yes from where the weights balance: with 6% yes and balanced weights, from 6%. The run says from which chance. `calibrate="no"` leaves the chances as they are, and `"yes"` also corrects models without weights and those with three or more outcomes. Training takes up to six times as long. In the browser it is "Correct the chances" under More.
+
+**Made-up rows (SMOTE).** Instead of weights, a model can learn from invented rows of the rare outcome, each between a real one and one of its nearest neighbours:
+
+```python
+p.train("lightgbm", smote=True, beside=["weights"])  # as many as of the most common outcome, and once with weights
+p.train("lightgbm", smote={"neighbours": 5, "share": 0.5})  # half as many
+```
+
+It is off, and weights stay the advice: in studies made-up rows seldom ranked cases better, and they bend the chances, which are then corrected as above. The rows are made from the training part of each fold alone. Validation and test rows are always real, and so are the rows that say when to stop and how to correct the chances. Whole numbers stay whole, labels take the most frequent one among the neighbours, and with the use Group a neighbour is always somebody else. The run says how many rows were made up. It cannot be combined with `class_weight` or with a stack. In the browser it is an answer to "How much outcomes count", and on the command line `ithax-ml train lightgbm --smote 50% --beside weights`.
 
 **Choose where yes begins.** With `threshold="best"`, the model says yes from the chance where the chosen score is best on validation rows. The run shows the score for every threshold.
 

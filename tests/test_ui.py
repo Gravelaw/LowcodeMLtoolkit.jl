@@ -3338,6 +3338,26 @@ def test_made_up_rows_from_the_form_to_the_comparison(page, workbench, tmp_path)
     assert not problems, problems
 
 
+def test_extreme_values_are_limited_from_the_note(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "far", task="regression")
+    rng = np.random.default_rng(0)
+    amount = np.append(rng.normal(10, 2, 299), 5000.0)
+    pl.DataFrame({"amount": amount, "calm": rng.normal(size=300), "y": rng.normal(size=300)}).write_csv(
+        tmp_path / "t.csv"
+    )
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=2, test_size=0)
+    p.train("ridge")
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/far/model?run=0001'")
+    expect(page.get_by_text("One value decides the scale of amount.")).to_be_visible()
+    page.get_by_role("button", name="Limit far outliers…").click()
+    form = page.locator("#main form").first
+    form.get_by_text("Preparation", exact=True).click()
+    expect(form.get_by_label("Extreme numbers").first).to_have_value("far")
+
+
 def test_weights_of_the_rows_from_the_dialog_to_the_run(page, workbench, tmp_path):
     problems = []
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)

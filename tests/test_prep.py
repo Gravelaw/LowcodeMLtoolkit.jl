@@ -478,7 +478,9 @@ def test_a_value_that_decides_the_scale_is_named(tmp_path):
     run = p.train("ridge", prep={"scale": "minmax"})
     said = " ".join(run["notes"])
     assert "One value decides the scale of amount." in said and run["explanation"]["scaled"] == "minmax"
-    assert "decides the scale" not in " ".join(p.train("ridge", prep={"scale": "robust"})["notes"])
+    assert "One value decides the scale of amount." in " ".join(p.train("ridge")["notes"])
+    for calm in ({"scale": "robust"}, {"outliers": "far"}, {"scale": "minmax", "outliers": "far"}):
+        assert "decides the scale" not in " ".join(p.train("ridge", prep=calm)["notes"])
     assert "decides the scale" not in " ".join(p.train("lightgbm", prep={"scale": "minmax"})["notes"])
     # A later value outside is not cut, and it is counted. A file and single records get the same answers.
     pl.DataFrame({"amount": [9.0, 9000.0], "calm": [0.0, 0.5]}).write_csv(tmp_path / "new.csv")

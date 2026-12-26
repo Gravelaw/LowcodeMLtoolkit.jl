@@ -289,7 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="WHAT",
-        help="compare with this on the same rows, trained first if needed: tree (a boosted tree), a run, or network@1",
+        help="compare with this on the same rows, trained first if needed: tree (a boosted tree), weights (with --smote), a run, or network@1",
     )
     hunt = p.add_argument_group("search", "try settings that the app picks, and learn from each trial")
     hunt.add_argument("--search", action="store_true", help="search; the options below and `auto` do so too")
