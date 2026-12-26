@@ -18,7 +18,7 @@ const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Path
 const FIELDS = {
   columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
   slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
-  loss: "Loss, what it learns to get right", level: "Level, 0.9: 9 in 10 stay below", extreme_from: "Extreme from this distance, in usual spreads", focus: "Focus on the hard rows",
+  loss: "Loss, what it learns to get right", level: "Level, 0.9: 9 in 10 stay below", extreme_from: "Extreme from this distance, in usual spreads", focus: "Focus on the hard rows", members: "Members, networks that learn side by side",
   momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift", learns: "Learns",
 };
 const FIELD_HINTS = {
@@ -27,6 +27,7 @@ const FIELD_HINTS = {
   bias: "One learned number per unit that is added. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
   penalty: "Multiplies the penalty of the training for this block. 0: none. Known as weight decay.", speed: "Multiplies the size of a step for this block. Known as learning rate.", learns: "No keeps the weights as they begin.",
   loss: "The network makes this small while it learns. The score that compares runs is chosen with each run, and can be another one.", focus: "0.1 is almost cross-entropy. Larger lets the rows it already gets right count less. Known as gamma.",
+  members: "The answer is the average of all. They share most weights, so the network hardly grows, but 8 can take 8 times as long. Try 8 on a processor and 32 on a graphics card. Known as an ensemble.",
   momentum: "The share that each step adds to the averages that predictions use.", epsilon: "Keeps columns that hardly vary from being blown up.", learned: "Lets the network undo the common scale where that helps.",
 };
 // What the settings are called in PyTorch, for people who look them up there.
@@ -108,7 +109,7 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
       shut();
       app.reload();
       toast(`${n.name} is deleted.`);
-    }, "main"), closer("Cancel")]);
+    }, "delete"), closer("Cancel")]);
     return close;
   };
   const forget = (b) => dialog(`Delete the block ${b.name}?`, h("p", null, "Networks that use it keep their own copy and go on working. You can no longer put it into new ones, in any project."), [(shut) => button("Delete", async () => {
@@ -116,7 +117,7 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
     shut();
     app.reload();
     toast(`${b.name} is deleted.`);
-  }, "main"), closer("Cancel")]);
+  }, "delete"), closer("Cancel")]);
   return {
     title: "Networks", heading: "Build a neural network", about: "Put blocks together, connect them with arrows, and train the result like every other model.",
     actions: [h("a", { href: app.address("model") }, "Back to the models")],
@@ -777,7 +778,7 @@ export function networkSection(app, run) {
     if (!networks.some((n) => n.name === plain)) await app.act("save_network", { name: plain, graph, note: `From run ${run.id}` });
     app.go("model", { view: "network", name: plain, ...(networks.some((n) => n.name === plain && n.versions.includes(Number(version)) && n.version !== Number(version)) ? { version } : {}) });
   }, "text")), h("p", null, `${num(weights)} weights. The drawing is kept with the run, so it stays as it was when the network learned.`),
-  run.network.loss && h("p", null, `It learned with this loss: ${lossWords(run.network.loss)}.`),
+  run.network.loss && h("p", null, `It learned with this loss: ${lossWords(run.network.loss)}.${run.network.members > 1 ? ` Its answer is the average of ${run.network.members} members.` : ""}`),
   run.network.ranges && fold(`Ranges of the numbers, ${plural(Object.keys(run.network.ranges).length, "column")}`, rangeTable(run.network.ranges)),
   picture(graph, parts, { height: 420, label: plain, sizes: Object.fromEntries(layers.map((l) => [l.node, l.out])) }), fold(`Step by step, ${plural(layers.length, "step")}`, layerTable(layers, graph, parts)));
 }

@@ -95,9 +95,11 @@
   z-index: 4;
   max-width: 300px;
   padding: var(--space-6) var(--space-10);
-  background: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--control);
   border-radius: var(--radius-8);
-  color: var(--bg);
+  box-shadow: var(--shadow-float);
+  color: var(--ink);
   font-size: var(--text-tiny);
   overflow-wrap: anywhere;
   white-space: pre-line;
