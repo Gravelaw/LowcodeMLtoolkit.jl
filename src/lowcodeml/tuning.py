@@ -28,7 +28,6 @@ STACK_OF = 3  # kinds of models that go into the stack at the end
 ENOUGH_TO_WEIGH = 10  # finished trials from which it can be said which settings mattered
 
 _BOOSTED = {
-    "n_estimators": (50, 1000, "log"),
     "learning_rate": (0.005, 0.2, "log"),
     "subsample": (0.5, 1.0, "even"),
     "colsample_bytree": (0.3, 1.0, "even"),
@@ -66,6 +65,8 @@ SPACES: dict[str, dict[str, Any]] = {
     },
     "xgboost": {**_BOOSTED, "max_depth": (2, 10, "even"), "reg_lambda": (0.01, 100.0, "log")},
 }
+# Boosted trees stop by themselves, see `portable._trees`. Where they do not, their number is tried too.
+_NUMBER_OF_TREES = {"n_estimators": (50, 1000, "log")}
 AUTO = {
     "regression": ["ridge", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "classification": ["logistic", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
@@ -78,18 +79,19 @@ AUTO_ROWS = {
 }  # with more rows these take too long to be tried unasked
 
 
-def usual_space(model: str, params: dict | None = None) -> dict[str, Any]:
+def usual_space(model: str, task: str, params: dict | None = None) -> dict[str, Any]:
     """Where the settings of a model are looked for. For a stack, those of its members with their names in front."""
     if model != "stack":
-        return dict(SPACES.get(model, {}))
+        counted = model in ("lightgbm", "xgboost") and task in ("survival", "forecasting")
+        return {**(_NUMBER_OF_TREES if counted else {}), **SPACES.get(model, {})}
     names = (params or {}).get("models") or []
-    return {f"{n}.{k}": v for n in names for k, v in SPACES.get(n, {}).items()}
+    return {f"{n}.{k}": v for n in names for k, v in usual_space(n, task).items()}
 
 
 def spaces_shown(task: str) -> dict[str, dict]:
     """The usual ranges for the pages and for assistants: {model: {setting: {from, to} or a list}}."""
     known = pf.FORECASTERS if task == "forecasting" else core.MODELS
-    return {m: {k: shown(v) for k, v in s.items()} for m, s in SPACES.items() if m in known}
+    return {m: {k: shown(v) for k, v in usual_space(m, task).items()} for m in SPACES if m in known}
 
 
 def shown(place: Any) -> Any:
@@ -162,7 +164,7 @@ def plan(
         if search.get("models") or search.get("stack"):
             raise PipelineError('Choosing models and a stack at the end need the model "auto".', "usage")
         checked = _checked(model, task, params)["params"]
-        usual = usual_space(model, checked) if usual is None else usual
+        usual = usual_space(model, task, checked) if usual is None else usual
         # Naming the settings to try means only those. Otherwise all usual ones that were not given a value.
         chosen = own if "space" in search else {k: v for k, v in usual.items() if k not in params}
         space = {k: _place(model, k, v, usual.get(k)) for k, v in chosen.items()}
@@ -200,7 +202,7 @@ def plan(
         raise PipelineError(
             f"Trying {len(names)} kinds of models takes at least {len(names)} trials.", "usage"
         )
-    space = {m: usual_space(m) | ways for m in names}
+    space = {m: usual_space(m, task) | ways for m in names}
     return Plan(names, int(trials), minutes, space, {}, bool(search.get("stack")), True)
 
 

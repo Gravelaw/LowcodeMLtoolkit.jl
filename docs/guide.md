@@ -526,9 +526,11 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 | `random_forest` | a sturdy model that needs little tuning | averages many trees, so it cannot go beyond the values it saw |
 | `svm` | smooth curves with a few thousand rows | at most 20,000 training rows; `kernel=linear` has no limit |
 | `neural_network` | smooth curves and combinations with many rows | stops by itself when left-out rows stop improving; another machine can give slightly different numbers |
-| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model, once tuned |
+| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model; the number of trees is found by itself |
 | `stack` | the last bit of accuracy | slow, and harder to explain |
 | `custom_network` | a neural network that you draw yourself | needs PyTorch to train, see [Draw a neural network](#draw-a-neural-network) |
+
+**Trees that stop by themselves.** Too many trees learn the rows by heart, and small tables suffer most. So `n_estimators` is `auto`: a fifth of the training rows is left out, trees are added until those rows get no better for 50 rounds, and the model learns again from all training rows with the best number. The run says "Stopped at 48 trees" and draws the curve. The rows that give the score take no part. `max_trees` (2,000) and `patience` (50) are under "When the trees stop", and a number such as `n_estimators=200` works as before.
 
 **Combine models.** A stack trains the models you choose and averages their answers. How much each one counts is learned from training rows that the models had not seen.
 
@@ -580,6 +582,8 @@ p.shap_values(a)  # one line per row and one column per input, as a polars table
 The measures answer different questions. *Shuffled* is what the validation score loses without the column. *Push* is how far the column moves predictions, right or wrong. *Gain* is what the trees used while learning, and it favours columns with many different values. Two columns that say much the same hide each other when one is shuffled alone, so they are also shuffled together (`groups`). On the Model page, "Rows with the same reasons" is a clustermap of SHAP values. On the command line: `ithax-ml importance 1`, `ithax-ml explain 1`, and `ithax-ml explain 1 --out shap.csv` for all rows. In all of these, `churn@2` instead of a run number explains a registered model.
 
 **Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second look at rows from the same file gets a warning, also after a new split.
+
+**Read the test score with its range.** The result says for example "RMSE on the test rows: 21.4, between 19.8 and 23 (95% range). The average: 35.2. Clearly better." The range shows how much chance is in the score. With few test rows it is wide. The same is done for the lead over the simple guess, and `range["verdict"]` is `passed` when the whole range is better, `failed` when it is worse, and `unclear` in between. Only `passed` meets the check before a promotion. There is no range for fewer than 30 test rows or 20 groups, for the median or largest error, or for a forecast, which is tested on one stretch of time. When the score is further from validation than chance explains, the result says so: the test rows differ from the others, or an input knows the answer.
 
 **More than two classes.** Nothing extra to set: a target with 3 to 100 labels trains the same models, and each class gets its own probability. The most likely class is the answer, so there is no threshold.
 
@@ -694,7 +698,29 @@ p.train(
 p.train("logistic", metric="recall", params={"class_weight": "balanced"})  # a rare outcome counts more
 ```
 
+**Chances after weights.** With `class_weight`, a model learns as if the rare outcome were common, and its chances come out far too high. They are corrected afterwards, so 30% again means 30 of 100 cases. The answer is then yes from where the weights balance: with 6% yes and balanced weights, from 6%. The run says from which chance. `calibrate="no"` leaves the chances as they are, and `"yes"` also corrects models without weights and those with three or more outcomes. Training takes up to six times as long. In the browser it is "Correct the chances" under More.
+
 **Choose where yes begins.** With `threshold="best"`, the model says yes from the chance where the chosen score is best on validation rows. The run shows the score for every threshold.
+
+**When yes is rare.** Below 5% yes, the app says so, because a model that always says no then looks good by accuracy. Say how many rows you can handle, such as 20 calls for every 1,000 customers:
+
+```python
+run = p.train("lightgbm", metric="pr_auc", handle="20/1000")  # yes for the 2% with the highest chances
+p.limit(run, handle="50/1000")  # what 5% would find, without training again
+```
+
+The run says what that brings: "You would handle 80 of 4,000 rows, find 5 of the 50 with "yes", and 75 would be false alarms." On its page, "Rows you can handle" tries other numbers, and the table and two curves follow: how much is found for the work, and how pure the top of the list is. "Use this limit…" fills in the form for a new run, because a finished run never changes. The numbers come from validation rows, so new rows vary, more so when fewer than 50 rows have a yes. In use, "Models in use" compares how often the model said yes with what you planned. On the command line: `ithax-ml train lightgbm --handle 20/1000` and `ithax-ml limit 3 --handle 50/1000`.
+
+**Rows that stand for more than one.** In a survey a row can stand for 10 people and another for 200. Say so with the role `weight`, or in the browser in the second step of "Change target or columns…":
+
+```python
+p.roles("people", bought="target", survey_weight="weight")
+p.split("people")
+run = p.train("logistic")
+p.train("logistic", learn_weight=False)  # learn without, to compare: the scores still use the weights
+```
+
+The model then answers for the population and not for the sample, and the run says what the weights change: "Log loss 0.12 with the weights in 'survey_weight'; 1.08 if every row counts the same. 2,009 rows, about as precise as 1,259 equal ones." Only proportions matter, so 1 and 20 are the same as 0.1 and 2. New rows need no weight; if a file has the column, drift and live use count by it. Weights are for how many cases a row stands for, not for how important it is. Trees and above all random forests hold on to uneven weights less well than a logistic regression, so compare the average chance with what you know. An own score in Python gets the weights as an argument `weight`; without one it cannot decide. Weights do not say how a survey chose its areas: give rows of one household or area the role `group`. Forecasts and time until something happens refuse weights, and tests on Explore ignore them and say so. On the command line: `ithax-ml roles people survey_weight=weight` and `ithax-ml train logistic --no-weight`.
 
 **Make your own score.** There are three ways, and you pick one. In the browser: "Make your own score…" on the Model page. It shows what your latest run would get before you keep it.
 
@@ -828,7 +854,7 @@ ithax-ml model check survival@1
 ithax-ml model promote survival@1 --by you --reason "first release"
 ```
 
-`check` shows what must hold: files intact, one final evaluation on untouched rows, no input that may give the answer away, better than the average in validation and on the test rows, and not worse than production. A failed check stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
+`check` shows what must hold: files intact, one final evaluation on untouched rows, no input that may give the answer away, better than the average in validation and, by more than chance, on the test rows, and not worse than production. A failed check stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
 
 A name stands for one question: a run that predicts something else needs a new name.
 

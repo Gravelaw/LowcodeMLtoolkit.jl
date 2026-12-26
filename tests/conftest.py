@@ -54,9 +54,15 @@ def torch():
 
 
 @pytest.fixture
-def csv(tmp_path):
+def how_many():
+    """How many people there are. A lead on the test rows is only clear with more of them."""
+    return 400
+
+
+@pytest.fixture
+def csv(tmp_path, how_many):
     path = tmp_path / "people.csv"
-    people().write_csv(path)
+    people(how_many).write_csv(path)
     return path
 
 

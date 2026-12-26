@@ -61,6 +61,7 @@ def test_usage_and_data_errors(cli, tmp_path):
     assert (code, said["code"], said["details"][0]["row"]) == (3, "type_mismatch", 1)
 
 
+@pytest.mark.parametrize("how_many", [2000])
 def test_gate_integrity_and_busy(cli, split, monkeypatch):
     cli("train", "logistic")
     cli("model", "register", "1", "m")

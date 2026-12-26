@@ -32,7 +32,7 @@ def home(tmp_path):
     """A workspace, a second folder that may be read, and a file outside both."""
     (tmp_path / "work").mkdir()
     (tmp_path / "shared").mkdir()
-    people().write_csv(tmp_path / "shared" / "people.csv")
+    people(2000).write_csv(tmp_path / "shared" / "people.csv")
     people(50, seed=1).write_csv(tmp_path / "secret.csv")
     return tmp_path
 
@@ -128,7 +128,7 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         kept = await call("set_preparation", project="demo", table="people", prep={"outliers": "iqr"})
         assert kept["prep"] == {"outliers": "iqr"}
         split = await call("split_data", project="demo", table="people")
-        assert split["rows"]["test"] == 80
+        assert split["rows"]["test"] == 400
         first = await call("train_model", project="demo", model="logistic")
         assert first["summary"]["roc_auc"]["mean"] > 0.6
         assert first["settings"]["prep"]["outliers"] == "iqr"
@@ -167,16 +167,16 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         scored = await call(
             "score_table", project="demo", table="people", out="p.csv", model="churn@production"
         )
-        assert scored["rows"] == 400
+        assert scored["rows"] == 2000
         assert (home / "work" / "demo" / "exports" / "p.csv").is_file()
         again = {"project": "demo", "table": "people", "out": "p.csv", "run": first["id"]}
         assert "already exists" in await call.refused("score_table", **again)
         drift = await call("check_drift", project="demo", model="churn@1", table="people")
-        assert drift["rows"] == 400
+        assert drift["rows"] == 2000
         await call("score_table", project="demo", table="people", out="live.csv", model="churn@1", live=True)
         added = await call("add_outcomes", project="demo", model="churn@1", table="people")
-        assert added["added"] == 400
-        assert (await call("model_in_use", project="demo", model="churn@1"))["accuracy"]["known"] == 400
+        assert added["added"] == 2000
+        assert (await call("model_in_use", project="demo", model="churn@1"))["accuracy"]["known"] == 2000
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 3
@@ -335,7 +335,7 @@ async def test_questions_and_the_report(home):
         await load(call)
         at = {"project": "demo", "table": "people"}
         found = await call("query", project="demo", sql="SELECT city, count(*) AS n FROM people GROUP BY ALL")
-        assert sum(row[1] for row in found["rows"]) == 400
+        assert sum(row[1] for row in found["rows"]) == 2000
         months = await call("month_filters", **at)
         change = {
             "value": "income",

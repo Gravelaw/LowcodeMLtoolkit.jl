@@ -788,7 +788,7 @@ requires-dist = [
     { name = "optuna", specifier = ">=5.0" },
     { name = "polars", specifier = ">=1.30" },
     { name = "psutil", specifier = ">=6.0" },
-    { name = "scikit-learn", specifier = ">=1.6" },
+    { name = "scikit-learn", specifier = ">=1.7" },
     { name = "scipy", specifier = ">=1.14" },
     { name = "statsmodels", specifier = ">=0.14.4" },
     { name = "tomli-w", specifier = ">=1.1" },
