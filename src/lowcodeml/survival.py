@@ -15,12 +15,14 @@ import polars as pl
 import scipy
 
 from . import data as tables
+from . import lifetimes
 from . import portable as core
 from .explore import filtered
 from .portable import PipelineError
 from .project import Store
 from .stats import (
     LEVEL,
+    PART_OF_ANOTHER,
     _check,
     _code_checks,
     _doubt,
@@ -536,6 +538,7 @@ def survival_curves(
     after: float | None = None,
     ended_by: str | list[str] | None = None,
     upto: float | None = None,
+    smooth: str | None = None,
     where: str | None = None,
     family: str = "",
 ) -> dict:
@@ -548,7 +551,8 @@ def survival_curves(
     begin; they count only from then on. `after` begins the curves at a later moment, for the rows that got that far.
     `ended_by` names the values of the event column after which it cannot happen any more, such as death before a
     relapse. Then there is a curve per outcome, and this is remembered for the table. `upto` is the moment up to which
-    the average time is counted; usually the last one that all groups reach.
+    the average time is counted; usually the last one that all groups reach. `smooth` adds a smooth curve: "weibull",
+    "lognormal", or "best" for the one of the two that fits better. With it, `at` may lie beyond the time watched.
     """
     apart = core.as_names(within)
     more = [*([group] if group else []), *apart]
@@ -563,6 +567,11 @@ def survival_curves(
     several = [found["value"], *found["ended_by"]] if (codes > 1).any() else []
     if several:
         _refuse_late(entry, after)
+        if smooth:
+            raise PipelineError(
+                "A smooth curve is for one outcome. Here something else ends some rows first, so read the shares.",
+                "usage",
+            )
         n["ended_otherwise"] = int((codes > 1).sum())
     far = np.ones(len(length), bool)
     if after:
@@ -579,9 +588,11 @@ def survival_curves(
     ticks, shown = _ticks(float(length.max())), _shown(df, event, found)
     if at is None:
         at = float(f"{np.median(length[status == 1]):.2g}")
-    elif not (after or 0) < at <= length.max():
+    elif not (after or 0) < at <= length.max() * (lifetimes.MOST_AHEAD if smooth else 1):
+        far = float(length.max()) * (lifetimes.MOST_AHEAD if smooth else 1)
         raise PipelineError(
-            f"Choose a moment above {show(after or 0)} and up to {show(float(length.max()))}."
+            f"Choose a moment above {show(after or 0)} and up to {show(far)}."
+            + ("" if smooth or at <= (after or 0) else " A smooth curve can say more, as a guess (smooth).")
         )
     base = {
         "method": "Kaplan-Meier curve with Greenwood's errors, 95% ranges by log(-log)",
@@ -600,6 +611,7 @@ def survival_curves(
         "within": ", ".join(apart),
         "entry": entry,
         "after": after,
+        "smooth": smooth,
         "where": where,
     }
     base["usual_watch"] = usual_watch(length, status, came)
@@ -620,9 +632,11 @@ def survival_curves(
             )
 
     def curve_of(name: str | None, rows: np.ndarray) -> dict:
+        since = None if came is None else came[rows]
+        watch = {"usual_watch": usual_watch(length[rows], (codes[rows] > 0).astype(int), since)}
         if several:
-            return _shares(name, length[rows], codes[rows], several, ticks, at)
-        return _curve(name, length[rows], status[rows], ticks, at, None if came is None else came[rows])
+            return _shares(name, length[rows], codes[rows], several, ticks, at) | watch
+        return _curve(name, length[rows], status[rows], ticks, at, since) | watch
 
     def averages(curves: list[dict], parts: list[np.ndarray]) -> None:
         """The average time up to one moment, for each curve."""
@@ -645,11 +659,23 @@ def survival_curves(
             one["average"] = {"value": value, "se": error, "asked": upto is not None}
             one["average"]["interval"] = [value - 1.96 * error, value + 1.96 * error]
 
+    def smoothed(curves: list[dict], parts: list[np.ndarray]) -> str:
+        """A smooth curve for each group. Gives what it says in words."""
+        if not smooth:
+            return ""
+        rows = [(length[some], status[some], None if came is None else came[some]) for some in parts]
+        base["smooth"], known = lifetimes.smooth(smooth, curves, rows, at, float(after or 0))
+        base["method"] += f". Smooth curve: {base['smooth']['label']}, by maximum likelihood"
+        code["smooth"] = base["smooth"]["kind"]
+        checks.extend(known)
+        return f" {lifetimes.in_words(base['smooth'])}"
+
     if not group:
         checks += _watched_checks(store, table, time, used, where, None, everyone)
         one = curve_of(None, np.ones(len(length), bool))
         averages([one], [np.ones(len(length), bool)])
         checks += _curve_checks([one], time, at)
+        lasts = smoothed([one], [np.ones(len(length), bool)])
         result = base | {
             "question": f"How long until {event} is {shown}?",
             "estimand": f"The time by which it has happened for half of the rows, in the unit of {time}",
@@ -664,7 +690,8 @@ def survival_curves(
                 f" Up to {show(base['upto'])}, it takes {one['average']['value']:.3g} on average."
                 if one["average"]["asked"]
                 else ""
-            ),
+            )
+            + lasts,
             "code": _curve_code(store, table, time, event, found["value"], None, None, [], where, **code),
         }
         return _record(store, table, result, variables, family)
@@ -691,6 +718,7 @@ def survival_curves(
         names.sort(key=_in_order)
     curves = [curve_of(g, side == g) for g in names]
     averages(curves, [side == g for g in names])
+    lasts = smoothed(curves, [side == g for g in names])
     checks += _curve_checks(curves, time, at)
     checks += [_check("known at the start", False, note) for note in group_notes([group, *names])]
     if not after:
@@ -782,8 +810,149 @@ def survival_curves(
             f" ({_p_text(p)})."
         )
         checks.append(_check("how fast, not how many", False, HOW_FAST))
-    if cut:
-        result["sentence"] += f" {cut}"
+    result["sentence"] += lasts + (f" {cut}" if cut else "")
+    return _record(store, table, result, variables, family)
+
+
+MOST_MOMENTS = 3
+
+
+def survival_table(
+    store: Store,
+    table: str,
+    time: str,
+    event: str,
+    group: str,
+    *,
+    moments: list[float] | None = None,
+    adjust: list[str] | None = None,
+    happened: str | None = None,
+    groups: list[str] | None = None,
+    within: str | list[str] | None = None,
+    entry: str | None = None,
+    ended_by: str | list[str] | None = None,
+    where: str | None = None,
+    family: str = "",
+) -> dict:
+    """The table that papers show: a row per group with its rows, events, how long it was watched, the time by which it
+    has happened for half, the share by up to three `moments`, and the hazard ratio against the first group, alone and
+    with the columns of `adjust` held equal. Every figure is the one that `survival_curves` and `survival_factors` give."""
+    moments = sorted(dict.fromkeys(float(m) for m in moments or []))
+    if len(moments) > MOST_MOMENTS:
+        raise PipelineError(f"Choose at most {MOST_MOMENTS} moments.", "usage")
+    adjust, apart = list(dict.fromkeys(adjust or [])), core.as_names(within)
+    if clash := [c for c in adjust if c in (time, event, group, entry, *apart)]:
+        raise PipelineError(f"'{clash[0]}' has another part in this table, so it cannot be held equal too.")
+    shared = {"happened": happened, "within": within, "entry": entry, "ended_by": ended_by, "where": where}
+    part = PART_OF_ANOTHER.set(True)
+    try:
+        answers = [
+            survival_curves(store, table, time, event, group=group, groups=groups, at=m, **shared)
+            for m in moments or [None]
+        ]
+    finally:
+        PART_OF_ANOTHER.reset(part)
+    first = answers[0]
+    names = [c["group"] for c in first["curves"]]
+    moments = moments or [first["curves"][0]["at"]["time"]] if first["curves"][0]["at"] else moments
+    checks, seen = [], set()
+    for check in (c for a in answers for c in a["checks"]):
+        if check["detail"] not in seen:
+            seen.add(check["detail"])
+            checks.append(check)
+
+    def ratios(more: list[str]) -> tuple[dict[str, dict], int, dict[str, str]]:
+        """Hazard ratios of the groups against the first one, with `more` held equal."""
+        df, _, _, _, _, length, status, came, _ = _load_rows(
+            store, table, time, event, happened, [group, *apart, *more], where, entry, ended_by
+        )
+        side = _by_group(df[group])[0]
+        keep = side.is_in(names).to_numpy()
+        x = np.column_stack([(side == g).to_numpy().astype(float) for g in names[1:]])
+        compared: dict[str, str] = {}
+        if more:
+            _, others, compared = factor_matrix(df, more, None)
+            x = np.column_stack([x, others])
+        strata = core.alike(df, apart).to_numpy()[keep] if apart else None
+        x, there = x[keep], None if came is None else came[keep]
+        if np.linalg.matrix_rank(np.column_stack([np.ones(len(x)), x])) <= x.shape[1]:
+            raise PipelineError(
+                "Some of these columns repeat each other or the groups exactly, so their effects cannot be separated. "
+                "Hold fewer of them equal.",
+                "collinear",
+            )
+        terms = [*names[1:], *(f"{i}" for i in range(x.shape[1] - len(names) + 1))]
+        found = _cox(length[keep], status[keep], x, strata, terms, there)["terms"]
+        return dict(zip(names[1:], found, strict=False)), int(keep.sum()), compared
+
+    alone, _, _ = ratios([])
+    held, complete, compared = ratios(adjust) if adjust else ({}, None, {})
+    if adjust and complete < first["n"]["used"]:
+        text = (
+            f"The adjusted ratios use the {complete:,} rows without blanks in {', '.join(adjust)}, the others all "
+            f"{first['n']['used']:,}."
+        )
+        checks.append(_check("blanks", False, text))
+    slim = lambda t: t and {"value": t["hazard_ratio"], "interval": t["hazard_interval"], "p": t["p"]}  # noqa: E731
+    rows = []
+    for i, one in enumerate(first["curves"]):
+        by = []
+        for m, answer in zip(moments, answers, strict=False):
+            at = answer["curves"][i]["at"]
+            by.append(
+                {"time": m, "share": 1 - at["share"], "low": 1 - at["high"], "high": 1 - at["low"]}
+                if at
+                else {"time": m, "share": None}
+            )
+        rows.append(
+            {
+                "group": one["group"],
+                **{k: one[k] for k in ("rows", "events", "usual_watch", "median", "median_interval")},
+                "by": by,
+                "ratio": slim(alone.get(one["group"])),
+                "adjusted": slim(held.get(one["group"])),
+            }
+        )
+    code = first["code"]
+    if adjust:
+        asked = {k: v for k, v in {**shared, "moments": moments, "adjust": adjust}.items() if v}
+        more = "".join(f", {k}={v!r}" for k, v in asked.items())
+        code += (
+            f"\nproject = lowcodeml.open({store.path.name!r})\n"
+            f"for row in project.survival_table({table!r}, {time!r}, {event!r}, {group!r}{more})['rows']:\n"
+            "    print(row['group'], row['ratio'], row['adjusted'])\n"
+        )
+    many = len(rows) > 2
+    result = {
+        **{k: first[k] for k in ("happened", "usual_watch", "n", "scope", "statistic", "df", "p")},
+        "question": f"How long until {event} is {first['happened']}, by {group}: a table for a paper",
+        "method": f"{first['method'].partition('. Log-rank')[0]}. Hazard ratios from Cox models, ties by Efron"
+        + (f", stratified by {', '.join(apart)}" if apart else "")
+        + (f"; adjusted for {', '.join(adjust)}" if adjust else "")
+        + (". Log-rank test for all groups" if many else ". Log-rank test")
+        + ". Rows where it had not happened count until they were last seen",
+        "estimand": f"Hazard ratio against {names[0]}: how many times as often it happens at any moment",
+        "estimate": None if many else rows[1]["ratio"]["value"],
+        "interval": None if many else rows[1]["ratio"]["interval"],
+        "reference": names[0],
+        "moments": moments,
+        "adjust": adjust,
+        "references": compared,
+        "complete": complete,
+        "rows": rows,
+        "checks": checks,
+        "sentence": first["sentence"],
+        "code": code,
+    }
+    variables = {
+        "time": time,
+        "event": f"{event} = {first['happened']}",
+        "group": group,
+        "adjust": adjust,
+        "within": ", ".join(apart),
+        "entry": entry,
+        "where": where,
+    }
     return _record(store, table, result, variables, family)
 
 
@@ -1170,6 +1339,7 @@ def _curve_code(
     after=None,
     several=None,
     upto=None,
+    smooth=None,
 ) -> str:
     more = [*([group] if group else []), *apart]
     head = _start_code(store, table, time, event, happened, more, where, entry, after)
@@ -1201,12 +1371,21 @@ def _curve_code(
             "    return (times[0] if len(times) else upto) - begin + parts.sum(), error\n"
         )
         head = head.replace("from statsmodels", "import numpy as np\nfrom statsmodels", 1)
+    if smooth:
+        for line in ("import numpy as np", "from scipy import optimize, stats"):
+            head = (
+                head
+                if line in head
+                else head.replace("import polars as pl\n", f"import polars as pl\n{line}\n", 1)
+            )
+        head += lifetimes.code(smooth, bool(came))
     if not group:
         return head + (
             f"curve = SurvfuncRight(time, happened{', entry=came' if came else ''})\n"
             "print(curve.summary())\n"
             "print('half by', curve.quantile(0.5), curve.quantile_ci(0.5))\n"
             + (f"print('average', average(curve, {upto!r}, {after or 0!r}))\n" if upto is not None else "")
+            + (f"print('smooth curve', smooth(time, happened{', came' if came else ''}))\n" if smooth else "")
         )
     column = f"df[{group!r}]"
     if cut:
@@ -1232,6 +1411,12 @@ def _curve_code(
             + (
                 f"    print(name, 'average', average(curve, {upto!r}, {after or 0!r}))\n"
                 if upto is not None
+                else ""
+            )
+            + (
+                "    print(name, 'smooth curve', smooth(time[group == name], happened[group == name]"
+                f"{', came[group == name]' if came else ''}))\n"
+                if smooth
                 else ""
             )
         )

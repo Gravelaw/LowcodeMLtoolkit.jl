@@ -5490,3 +5490,77 @@ def test_the_pretrained_model_is_fetched_after_a_yes(page, workbench, tmp_path, 
     page.goto(f"{page.url.partition('#')[0]}#/p/model?run={run['id']}")
     expect(page.get_by_text("It learned nothing from your data.")).to_be_visible()
     assert not problems, problems
+
+
+def test_a_smooth_curve_goes_on_where_nobody_was_watched(page, workbench, tmp_path):
+    rng, problems = np.random.default_rng(0), []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    lasts = np.concatenate([rng.weibull(1.8, 200) * 40, rng.weibull(1.8, 200) * 60])
+    rows = {
+        "months": np.minimum(lasts, 36).round(1),
+        "failed": np.where(lasts <= 36, "yes", "no"),
+        "supplier": ["North"] * 200 + ["South"] * 200,
+    }
+    pl.DataFrame(rows).write_csv(tmp_path / "pumps.csv")
+    p = lc.create(tmp_path / "projects" / "wear", task="analysis")
+    p.add(tmp_path / "pumps.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="wear", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="How long until it happens?").click()
+    page.get_by_label("How long each row was watched").select_option("months")
+    page.get_by_label("Column that says if it had happened").select_option("failed")
+    page.get_by_label("Compare groups of").select_option("supplier")
+    page.get_by_text("Options", exact=True).last.click()
+    page.get_by_label("With a smooth curve").select_option("best")
+    page.get_by_label("Read the curve at").fill("48")
+    page.get_by_role("button", name="Show curves").click()
+    expect(page.get_by_text("happens more and more often as time goes on").first).to_be_visible()
+    expect(page.get_by_text("Nobody was watched up to 48").first).to_be_visible()
+    curves = page.get_by_role("figure", name="How long until failed is yes")
+    expect(
+        page.get_by_text("It is dashed where nobody was watched any more, which is a guess.")
+    ).to_be_visible()
+    assert curves.locator("path[stroke-dasharray]").count() >= 2
+    fits = page.get_by_role("figure", name="Does the smooth curve fit?")
+    expect(fits).to_be_visible()
+    assert not problems, problems
+
+
+def test_a_table_for_a_paper_goes_into_the_report(page, workbench, tmp_path):
+    rng, problems = np.random.default_rng(0), []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    arm, stage = rng.integers(0, 2, 400), rng.integers(0, 2, 400)
+    lasts, stop = rng.weibull(1.2, 400) * 20 * np.exp(0.5 * arm - 0.4 * stage), rng.uniform(10, 40, 400)
+    rows = {
+        "months": np.minimum(lasts, stop).round(1),
+        "worse": np.where(lasts <= stop, "yes", "no"),
+        "arm": np.array(["standard", "new"])[arm],
+        "stage": np.array(["I", "II"])[stage],
+    }
+    pl.DataFrame(rows).write_csv(tmp_path / "patients.csv")
+    p = lc.create(tmp_path / "projects" / "trial", task="analysis")
+    p.add(tmp_path / "patients.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="trial", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="How long, as a table for a paper?").click()
+    page.get_by_label("How long each row was watched").select_option("months")
+    page.get_by_label("Column that says if it had happened").select_option("worse")
+    page.get_by_label("A row for each").select_option("arm")
+    page.get_by_label("Shares by these moments").fill("12, soon")
+    page.get_by_role("button", name="Make the table").click()
+    expect(page.get_by_text("Write the moments as numbers, such as 12, 24, 36.")).to_be_visible()
+    page.get_by_label("Shares by these moments").fill("12, 24")
+    page.get_by_role("group", name="Held equal in a second ratio").get_by_label("stage").check()
+    page.get_by_role("button", name="Make the table").click()
+    made = page.get_by_role("region", name="Table for a paper")
+    expect(made).to_contain_text("By 24 (95% range)")
+    expect(made).to_contain_text("Adjusted (95% range)")
+    page.locator("#main").get_by_role("button", name="Add to report").first.click()
+    expect(page.get_by_text("Added to the report").first).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Report").click()
+    expect(page.locator("#main")).to_contain_text("Adjusted (95% range)")
+    assert not problems, problems

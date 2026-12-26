@@ -486,6 +486,14 @@ class Project:
 
         return survival_curves(self.store, table, time, event, **options)
 
+    def survival_table(self, table: str, time: str, event: str, group: str, **options: Any) -> dict:
+        """The table that papers show: a row per group with events, time watched, half by, the share by up to three
+        `moments`, and hazard ratios, alone and with the columns of `adjust` held equal. Options: happened, groups,
+        within, entry, ended_by, where."""
+        from .survival import survival_table
+
+        return survival_table(self.store, table, time, event, group, **options)
+
     def survival_factors(self, table: str, time: str, event: str, factors: list[str], **options: Any) -> dict:
         """Hazard ratios from a Cox model: how much sooner it happens with each factor, the others held equal.
         Options: happened, within, references, entry, where."""

@@ -457,6 +457,7 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
 | How long until something happens? | `p.survival_curves("patients", "days", "died", group="arm")` | Kaplan-Meier curves, log-rank test, hazard ratio for two groups |
+| The same as a table for a paper | `p.survival_table("patients", "days", "died", "arm")` | one row per group, with hazard ratios from Cox models |
 | What makes it happen sooner, others held equal? | `p.survival_factors("patients", "days", "died", ["age", "arm"])` | Cox regression with Efron's ties. Add `within="hospital"` to compare only inside each hospital |
 | Rows come in clusters? | add `cluster="ward"`, or several columns, to `regression` | cluster-robust errors |
 
@@ -1091,6 +1092,10 @@ A hazard ratio then says how fast it happens among those still going, not how ma
 
 **How much longer, on average?** With groups, the answer also says how much longer it takes in one group, up to a moment that all groups reach (choose another with `upto=24`). When the effect changes over time, this comes first, because one hazard ratio does not describe it. With three to ten groups, every pair is compared, and p is adjusted for the number of pairs.
 
+**A smooth curve.** `p.survival_curves("pumps", "hours", "failed", smooth="best")` lays a smooth curve over the steps: Weibull or log-normal, whichever fits better. It says when 10% have failed, and with Weibull if failures become more frequent with age (a shape above 1) or are early faults that die out (below 1). Two pictures show if it fits: the curve over the steps, and points that should lie on a straight line. Where it leaves the range of the steps, the answer warns you not to read figures from it. With a smooth curve, `at` may lie beyond the time watched, up to ten times as far. There the line is dashed and is a guess: the answer says what the other of the two curves gives, and they can lie far apart. Each group gets a curve of its own. On the page: "With a smooth curve" under Options. On the command line: `--smooth`.
+
+**A table for a paper.** `p.survival_table("patients", "days", "worse", "arm", moments=[365, 730], adjust=["age", "stage"])` makes one row per group: rows, events, how long they were watched, the time by which half had it, the share by up to three moments, and hazard ratios against the first group, alone and with the columns of `adjust` held equal. All have 95% ranges, and each figure is the one that the other two questions give. On Explore it is "How long, as a table for a paper?", and "Add to report" keeps it. `ithax-ml survival patients days worse --by arm --table --moments 365,730 --factors age,stage` prints it to paste.
+
 **Who left before the end?** A curve is only right when those who were lost are like those who stayed. The app compares the groups and tells you when one lost more rows than the others. It cannot see whether the ones at high risk leave. If rows are only seen at visits, say how many days lie between two of them, such as `visits=90`. A row then counts as lost only when a whole visit is missing.
 
 ```python
@@ -1136,7 +1141,7 @@ The answer is in the unit of the time column. Give the other columns as they wer
 - A column that is only known later, such as the number of visits, gives the answer away. The app asks about columns that go with the outcome too well.
 - When something else can make the event impossible, such as death before a relapse, say so (`ended_by`). Otherwise the chances come out too high.
 - A hazard ratio is an average over time. When the check says that an effect changes, look at the curves.
-- Not here: columns that change over time, random survival forests and parametric models.
+- Not here: columns that change over time, and random survival forests.
 
 On the command line: `ithax-ml survival patients days worse --by arm`, `ithax-ml survival patients days end --happened relapse --ended-by died`, `ithax-ml survival patients days worse --by arm --upto 24`, `ithax-ml survival patients days worse --factors age,arm`, `ithax-ml watched customers --start joined --end left --until 2025-01-01`, `ithax-ml score --run 1 --in now.csv --out next.csv --since age --ahead 2`, `ithax-ml split patients --positive yes` and `ithax-ml train cox --at 365 --within study`.
 

@@ -436,7 +436,7 @@ async function resume(id) {
 /** Words people look for, and where the answer is. The last one names the purpose a project needs for it. */
 const FEATURES = [
   ["Clean a table (blanks, wrong values, spellings)", "data", { view: "clean" }], ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
-  ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }], ["Survival curves (Kaplan-Meier, log-rank test)", "explore", { q: "howlong" }], ["Hazard ratios (Cox)", "explore", { q: "sooner" }],
+  ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }], ["Survival curves (Kaplan-Meier, log-rank test)", "explore", { q: "howlong" }], ["Lifetime curves (Weibull, log-normal)", "explore", { q: "howlong" }], ["Survival table for a paper", "explore", { q: "paper" }], ["Hazard ratios (Cox)", "explore", { q: "sooner" }],
   ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Find the best model and settings (tuning, AutoML)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Survival model (Cox, boosted trees)", "model", {}, "survival"], ["Drift", "deploy", {}],
 ];
 function jump() {

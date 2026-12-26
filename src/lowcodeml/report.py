@@ -366,6 +366,7 @@ REPORTED = {
     "regression": "regression",
     "survival_curves": "survival_curves",
     "survival_factors": "survival_factors",
+    "survival_table": "survival_table",
     "compare_runs": "compare",
     "importance": "importance",
     "find_groups": "show_run",
@@ -475,6 +476,8 @@ def title_of(tool: str, asked: dict, found: dict) -> str:
     if tool == "survival_curves":
         by = f" by {asked['group']}" if asked.get("group") else ""
         return f"Time until {asked['event']}{by}{of}"
+    if tool == "survival_table":
+        return f"Time until {asked['event']} by {asked['group']}{of}"
     if tool == "survival_factors":
         return f"Time until {asked['event']}, explained by {listed(asked['factors'])}{of}"
     if tool == "compare_runs":

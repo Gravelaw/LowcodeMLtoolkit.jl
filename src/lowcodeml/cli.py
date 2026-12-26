@@ -540,11 +540,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--at", type=float, help="a moment to read the curves at")
     p.add_argument(
+        "--table",
+        dest="paper",
+        action="store_true",
+        help="one row per group of --by, as papers show it; --factors are then held equal",
+    )
+    p.add_argument(
+        "--moments",
+        type=lambda text: [float(v) for v in text.split(",")],
+        metavar="a,b,c",
+        help="with --table: the share by up to three moments",
+    )
+    p.add_argument(
         "--entry",
         metavar="COLUMN",
         help="the time at which each row came into view, for rows that were there before the records begin",
     )
     p.add_argument("--upto", type=float, help="count the average time up to this moment")
+    p.add_argument(
+        "--smooth",
+        nargs="?",
+        const="best",
+        choices=["best", "weibull", "lognormal"],
+        help="add a smooth curve; with it, --at may lie beyond the time watched",
+    )
     p.add_argument("--after", type=float, help="begin the curves at this moment, for rows that got that far")
     p.add_argument("--where", help="only rows where this formula holds")
 
@@ -1552,11 +1571,27 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "survival":
         shared = {k: getattr(args, k) for k in ("happened", "within", "where", "entry", "ended_by")}
         asked = (args.table, args.time, args.event)
+        if args.paper:
+            if not args.by or any(v is not None for v in (args.at, args.after, args.upto, args.smooth)):
+                raise PipelineError("--table needs --by, and no --at, --upto, --smooth or --after.", "usage")
+            more = {"moments": args.moments, "adjust": args.factors}
+            found = project.survival_table(*asked, args.by, **shared, **more)
+            return found if args.json else _paper_lines(found), 0
+        if args.moments:
+            raise PipelineError("--moments goes with --table.", "usage")
         if args.factors:
-            if args.by or any(v is not None for v in (args.at, args.after, args.upto)):
-                raise PipelineError("With --factors, leave --by, --at, --upto and --after out.", "usage")
+            if args.by or any(v is not None for v in (args.at, args.after, args.upto, args.smooth)):
+                raise PipelineError(
+                    "With --factors, leave --by, --at, --upto, --smooth and --after out.", "usage"
+                )
             return project.survival_factors(*asked, args.factors, **shared), 0
-        shared |= {"group": args.by, "at": args.at, "after": args.after, "upto": args.upto}
+        shared |= {
+            "group": args.by,
+            "at": args.at,
+            "after": args.after,
+            "upto": args.upto,
+            "smooth": args.smooth,
+        }
         return project.survival_curves(*asked, **shared), 0
     if name == "importance":
         return project.importance(args.run), 0
@@ -1639,6 +1674,32 @@ def _drift_of_bundle(path: Path, args: argparse.Namespace) -> dict:
         lf, _ = open_source(Path(args.source), Path(work), _file_options(args))
         lf = as_learned(lf, dict(args.rename), core.read_inputs(bundle.scorer.spec))
         return drift(bundle.scorer, bundle.baseline, lf, **_drift_limits(args))
+
+
+def _paper_lines(found: dict) -> str:
+    """The table of a paper as Markdown, to paste."""
+    ends = lambda pair: " to ".join("?" if v is None else f"{v:.3g}" for v in pair)  # noqa: E731
+    ratio = lambda r: f"{r['value']:.2f} ({r['interval'][0]:.2f} to {r['interval'][1]:.2f})" if r else "1"  # noqa: E731
+    head = ["Group", "Rows", "Events", "Watched for", "Half by (95% range)"]
+    head += [f"By {m:g} (95% range)" for m in found["moments"]] + ["Hazard ratio (95% range)"]
+    head += [f"Adjusted for {', '.join(found['adjust'])}"] if found["adjust"] else []
+    lines = [head, ["---"] * len(head)]
+    for r in found["rows"]:
+        half = (
+            "not by the end" if r["median"] is None else f"{r['median']:.3g} ({ends(r['median_interval'])})"
+        )
+        line = [r["group"], str(r["rows"]), str(r["events"])]
+        line += ["" if r["usual_watch"] is None else f"{r['usual_watch']:.3g}", half]
+        line += [
+            "not watched so long"
+            if b["share"] is None
+            else f"{b['share']:.0%} ({b['low']:.0%} to {b['high']:.0%})"
+            for b in r["by"]
+        ]
+        line += [ratio(r["ratio"])] + ([ratio(r["adjusted"])] if found["adjust"] else [])
+        lines.append(line)
+    text = "\n".join(f"| {' | '.join(line)} |" for line in lines)
+    return f"{text}\n\n{found['method']}."
 
 
 def _run_pretrained(args: argparse.Namespace) -> Any:

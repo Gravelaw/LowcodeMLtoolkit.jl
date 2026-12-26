@@ -2,7 +2,7 @@
 import { ApiError, chain, field, fold, form, h, input, num, pct, pText, range, section, select, table } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { datesLink, madeOf } from "./pages-watched.js";
-import { bars, chart, curve, intervals, legendOf, lines, padded, steps } from "./charts.js";
+import { bars, chart, curve, intervals, legendOf, lines, padded, scatterPlot, steps } from "./charts.js";
 
 const TONES = ["--c1", "--c2", "--c3"], REST = "--c-rest";
 const NOT_YET = "Share not yet happened";
@@ -73,38 +73,61 @@ const inside = (options, start, hint) => chain("Compare", options, start, { none
 
 /** How long until it happens? Curves, by group if asked. `answer` is the shared layout of Explore. */
 export function curvesForm(context, answer) {
-  const { app, columns } = context, asked = timeFields(context), group = select([["", "All rows together"], ...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], ""), within = inside(columns.labels, [], "When groups are mixed differently over places or studies, compare inside each one."), at = input("", { type: "number", min: 0, step: "any", placeholder: "Halfway" }), after = input("", { type: "number", min: 0, step: "any", placeholder: "The start" }), upto = input("", { type: "number", min: 0, step: "any", placeholder: "As far as all groups go" });
+  const { app, columns } = context, asked = timeFields(context), group = select([["", "All rows together"], ...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], ""), within = inside(columns.labels, [], "When groups are mixed differently over places or studies, compare inside each one."), at = input("", { type: "number", min: 0, step: "any", placeholder: "Halfway" }), after = input("", { type: "number", min: 0, step: "any", placeholder: "The start" }), upto = input("", { type: "number", min: 0, step: "any", placeholder: "As far as all groups go" }), smooth = select([["", "No"], ["best", "The one that fits better"], ["weibull", "Weibull"], ["lognormal", "Log-normal"]], "");
   const [where, whereBox] = whereField();
   const show = () => (within.node.hidden = !group.value);
   group.addEventListener("change", show);
   show();
   return form("Show curves", async () => {
-    const r = await app.act("survival_curves", { ...asked.read(), group: group.value || null, within: group.value && within.chosen.length ? within.chosen : null, at: at.value ? Number(at.value) : null, after: after.value ? Number(after.value) : null, upto: upto.value ? Number(upto.value) : null, where: where() });
-    const unit = asked.time.value, moment = r.curves.find((c) => c.at)?.at.time, title = `How long until ${asked.event.value} is ${r.happened}`;
+    const r = await app.act("survival_curves", { ...asked.read(), group: group.value || null, within: group.value && within.chosen.length ? within.chosen : null, at: at.value ? Number(at.value) : null, after: after.value ? Number(after.value) : null, upto: upto.value ? Number(upto.value) : null, smooth: smooth.value || null, where: where() });
+    const unit = asked.time.value, moment = r.smooth?.at ?? r.curves.find((c) => c.at)?.at.time, title = `How long until ${asked.event.value} is ${r.happened}`;
     // One group that can end in several ways: a line for each way, and one for "nothing yet". They add up to 100%.
     const one = r.outcomes && !group.value ? r.curves[0] : null, moments = one && [0, ...one.times];
     const perOutcome = (c) => [...c.outcomes.map((o) => ({ name: o.outcome, until: c.until, points: moments.map((x, i) => (i ? { x, y: o.share[i - 1], low: o.low[i - 1], high: o.high[i - 1] } : { x, y: 0, low: 0, high: 0 })) })), { name: "Nothing yet", until: c.until, points: moments.map((x, i) => ({ x, y: i ? c.nothing_yet[i - 1] : 1 })) }];
-    const begins = Number(after.value) || 0, list = toned(one ? perOutcome(one) : r.curves.map((c) => ({ name: c.group ?? "All rows", until: c.until, points: [{ x: begins, y: 1, low: 1, high: 1 }, ...c.times.map((x, i) => ({ x, y: c.share[i], low: c.low[i], high: c.high[i] }))] })));
+    const begins = Number(after.value) || 0, list = toned(one ? perOutcome(one) : r.curves.map((c, k) => ({ name: c.group ?? "All rows", until: c.until, points: [{ x: begins, y: 1, low: 1, high: 1 }, ...c.times.map((x, i) => ({ x, y: c.share[i], low: c.low[i], high: c.high[i] }))], ...(r.smooth?.groups[k] ? { fitted: r.smooth.groups[k].times.map((x, i) => ({ x, y: r.smooth.groups[k].share[i] })) } : {}) })));
     // Ranges of many lines would cover each other.
     if (list.length > 3) for (const one of list) for (const p of one.points) delete p.low;
     const half = (c) => (c.median == null ? "not by the end" : `${num(c.median)}${c.median_interval[0] != null ? ` (${num(c.median_interval[0])} to ${c.median_interval[1] == null ? "?" : num(c.median_interval[1])})` : ""}`);
     const data = { columns: [{ key: "group", label: group.value || "Rows", head: true }, { key: "rows", label: "Rows", num: true }, { key: "events", label: "Happened", num: true }, { key: "half", label: "Half by (95% range)" }, { key: "by", label: `Happened by ${num(moment)} (95% range)` }, ...(r.curves[0].average ? [{ key: "average", label: `Average up to ${num(r.upto)} (95% range)` }] : [])],
       rows: r.curves.map((c) => ({ group: c.group ?? "All rows", rows: c.rows, events: c.events, half: half(c), average: c.average && `${num(c.average.value)} (${range(c.average.interval)})`, by: c.at ? `${pct(1 - c.at.share)} (${pct(1 - c.at.high, 0)} to ${pct(1 - c.at.low, 0)})` : "not watched so long" })) };
     const watched = table([{ key: "group", label: group.value || "Rows", head: true }, ...r.moments.map((m, i) => ({ key: `m${i}`, label: num(m), num: true }))], r.curves.map((c) => ({ group: c.group ?? "All rows", ...Object.fromEntries(c.watched.map((n, i) => [`m${i}`, n])) })), { label: "Rows still watched" });
+    const smoothed = (r.smooth?.groups ?? []).map((g, i) => g && { ...g, tone: list[i].tone, name: g.group ?? "All rows" }).filter(Boolean);
+    const fits = smoothed.length > 0 && { title: "Does the smooth curve fit?", legend: group.value ? legend(list) : null, svg: scatterPlot("Does the smooth curve fit?", smoothed.flatMap((g) => g.fits.said.map((x, i) => ({ x, y: g.fits.observed[i], tone: g.tone, tip: `${g.name}\nsmooth ${num(x)}\nreally ${num(g.fits.observed[i])}` }))), { x: `${unit} by the smooth curve`, y: `${unit}, really` }, { diagonal: true }),
+      data: { columns: [{ key: "group", label: group.value || "Rows", head: true }, r.smooth.kind === "weibull" ? { key: "shape", label: "Shape (95% range)" } : { key: "width", label: "Width of the logarithm" }, ...(r.smooth.kind === "weibull" ? [{ key: "scale", label: "Scale (95% range)" }] : []), { key: "tenth", label: "10% by (95% range)" }, { key: "halfway", label: "Half by (95% range)" }, { key: "at", label: `Happened by ${num(moment)}` }, { key: "other", label: `By ${num(moment)}, ${r.smooth.kind === "weibull" ? "log-normal" : "Weibull"}` }], rows: smoothed.map((g) => ({ group: g.name, shape: g.shape && figure(g.shape), scale: g.scale && figure(g.scale), width: num(g.width), tenth: figure(g.by[0]), halfway: figure(g.by[1]), at: pct(g.at), other: pct(g.other) })) },
+      note: "Each point is a moment at which it happened. The closer the points are to the line, the better the smooth curve fits." };
     answer(context, r, [{ title, data, legend: group.value || one ? legend(list) : null, svg: steps(title, list, { x: unit, y: one ? "Share of all rows" : NOT_YET }, { at: moment != null ? { x: moment, text: num(moment) } : null, named: list.length > 4 }),
-      note: one ? `At every moment the lines add up to 100%. Rows that were only watched for a while count until then. The shade is the 95% range.` : `${r.outcomes ? `Rows that ended otherwise (${r.outcomes.slice(1).join(", ")}) stay in the count: there, ${r.outcomes[0]} can no longer happen. ` : ""}Each line starts at 100% and drops when it happens. Rows that were only watched for a while count until then.${r.entry ? " Rows count only from the moment they came into view." : ""}${list.length <= 3 ? " The shade is the 95% range." : ""}` }], data,
+      note: one ? `At every moment the lines add up to 100%. Rows that were only watched for a while count until then. The shade is the 95% range.` : `${r.outcomes ? `Rows that ended otherwise (${r.outcomes.slice(1).join(", ")}) stay in the count: there, ${r.outcomes[0]} can no longer happen. ` : ""}Each line starts at 100% and drops when it happens. Rows that were only watched for a while count until then.${r.entry ? " Rows count only from the moment they came into view." : ""}${list.length <= 3 ? " The shade is the 95% range." : ""}${r.smooth ? ` The smooth line is the ${r.smooth.label} curve. It is dashed where nobody was watched any more, which is a guess.` : ""}` }, ...(fits ? [fits] : [])], data,
     ...(r.outcomes ? [section("How it ended", null, outcomeTable(r, group.value, moment), h("small", null, `By ${num(moment)}, as shares of all rows, with 95% ranges.`))] : []),
     section("Rows still watched", null, r.usual_watch != null && h("p", null, `Watched for ${num(r.usual_watch)} (${unit}) in the middle case.`), watched, h("small", null, `From left to right: after so many ${unit}. Where few rows are left, a curve says little.`)),
     section("In numbers", null, table(data.columns, data.rows, { label: "In numbers" }), r.upto != null && h("small", null, `The average time counts every row as if nobody was watched beyond ${num(r.upto)}, because later few are left.`)),
     ...(r.pairs ? [section("Which groups differ", null, table([{ key: "pair", label: "Groups", head: true }, { key: "longer", label: `The second takes longer by, up to ${num(r.upto)} (95% range)` }, { key: "p", label: "p, for all pairs", num: true }], r.pairs.map((q) => ({ pair: `${q.first} and ${q.second}`, longer: q.value == null ? "" : `${num(q.value)} (${range(q.interval)})`, p: pText(q.adjusted) })), { label: "Which groups differ" }), h("small", null, "Among many pairs one seems to differ by chance alone, so p is adjusted for how many there are (Holm)."))] : []));
-  }, asked.nodes, field("Compare groups of", group), within.node, fold("Options", field("Read the curve at", at, `In the unit of the time column.`), field("Count the average time up to", upto, "The last moment that every group reaches, unless you choose one."), field("Begin the curves at", after, "Later when few rows were watched at the beginning. The curves are then about rows that got that far."), asked.late, whereBox));
+  }, asked.nodes, field("Compare groups of", group), within.node, fold("Options", field("Read the curve at", at, `In the unit of the time column.`), field("With a smooth curve", smooth, "To read off when 10% have failed, or to look a little beyond the time watched."), field("Count the average time up to", upto, "The last moment that every group reaches, unless you choose one."), field("Begin the curves at", after, "Later when few rows were watched at the beginning. The curves are then about rows that got that far."), asked.late, whereBox));
 }
+
+const figure = (f) => `${num(f.value, 3)} (${f.interval.map((v) => num(v, 3)).join(" to ")})`;
 
 /** The share of each outcome by one moment, for each group. */
 function outcomeTable(r, group, moment) {
   const columns = [{ key: "group", label: group || "Rows", head: true }, ...r.outcomes.map((o, i) => ({ key: `o${i}`, label: o })), { key: "left", label: "Nothing yet", num: true }];
   const cell = (o) => `${pct(o.at.share)} (${pct(o.at.low, 0)} to ${pct(o.at.high, 0)})`;
   return table(columns, r.curves.map((c) => ({ group: c.group ?? "All rows", ...Object.fromEntries(c.outcomes.map((o, i) => [`o${i}`, o.at ? cell(o) : "not watched so long"])), left: c.at ? pct(Math.max(0, 1 - c.outcomes.reduce((sum, o) => sum + o.at.share, 0))) : "" })), { label: `How it ended by ${num(moment)}` });
+}
+
+/** One row per group with what papers show. Every figure is the one of the two other questions. */
+export function paperForm(context, answer) {
+  const { app, columns } = context, asked = timeFields(context), group = select([...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], columns.labels.find((c) => c !== asked.event.value) ?? ""), moments = input("", { placeholder: "12, 24, 36" }), adjust = columnPicker("Held equal in a second ratio", columns.all, []), within = inside(columns.labels, [], "Each kind of row then has a curve of its own."), [where, whereBox] = whereField();
+  const without = () => adjust.leaveOut(asked.time.value, asked.event.value, group.value);
+  for (const box of [asked.time, asked.event, group]) box.addEventListener("change", without);
+  without();
+  return form("Make the table", async () => {
+    const times = moments.value.split(",").map((v) => v.trim()).filter(Boolean).map(Number);
+    if (times.some(Number.isNaN)) throw new ApiError({ title: "Write the moments as numbers, such as 12, 24, 36.", control: moments });
+    const r = await app.act("survival_table", { ...asked.read(), group: group.value, moments: times.length ? times : null, adjust: adjust.chosen, within: within.chosen.length ? within.chosen : null, where: where() });
+    const unit = asked.time.value, against = (f) => (f ? `${ratio(f.value)} (${f.interval.map(ratio).join(" to ")})` : "1");
+    const data = { columns: [{ key: "group", label: group.value, head: true }, { key: "rows", label: "Rows", num: true }, { key: "events", label: "Happened", num: true }, { key: "watched", label: `Watched for (${unit})`, num: true }, { key: "half", label: "Half by (95% range)" }, ...r.moments.map((m, i) => ({ key: `by${i}`, label: `By ${num(m)} (95% range)` })), { key: "ratio", label: "Hazard ratio (95% range)" }, ...(r.adjust.length ? [{ key: "adjusted", label: "Adjusted (95% range)" }] : [])],
+      rows: r.rows.map((g) => ({ group: g.group, rows: g.rows, events: g.events, watched: g.usual_watch == null ? "" : num(g.usual_watch), half: g.median == null ? "not by the end" : `${num(g.median)} (${g.median_interval.map((v) => (v == null ? "?" : num(v))).join(" to ")})`, ratio: against(g.ratio), adjusted: against(g.adjusted), ...Object.fromEntries(g.by.map((b, i) => [`by${i}`, b.share == null ? "not watched so long" : `${pct(b.share)} (${pct(b.low, 0)} to ${pct(b.high, 0)})`])) })) };
+    answer(context, r, [], data, section("The table", null, table(data.columns, data.rows, { label: "Table for a paper" }), h("small", null, `Hazard ratios are against ${r.reference}: 2 means twice as often at any moment.${r.adjust.length ? ` Adjusted for ${r.adjust.join(", ")}.` : ""} "Watched for" is the middle case.${r.p == null ? "" : ` Log-rank test: p ${r.p < 0.0001 ? "" : "= "}${pText(r.p)}.`}`)));
+  }, asked.nodes, field("A row for each", group), field("Shares by these moments", moments, "Up to three, in the unit of the time column. Empty: one, halfway."), adjust, fold("Options", within.node, asked.late, whereBox));
 }
 
 /** What makes it happen sooner, all else equal? Hazard ratios from a Cox model. */

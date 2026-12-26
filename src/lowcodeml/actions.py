@@ -420,6 +420,7 @@ IMMEDIATE: dict[str, Callable] = {
     "watched": watched.watched,
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
+    "survival_table": survival.survival_table,
     "test_log": stats.test_log,
     "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
     "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
@@ -492,6 +493,7 @@ _STATISTICS = {
     "regression",
     "survival_curves",
     "survival_factors",
+    "survival_table",
     "test_log",
     "time_pattern",
 }

@@ -340,6 +340,9 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
         "curves.*.outcomes.*.share",
         "curves.*.outcomes.*.low",
         "curves.*.outcomes.*.high",
+        "smooth.groups.*.times",
+        "smooth.groups.*.share",
+        "smooth.groups.*.fits",
     ),
     "explain_rows": lambda r: prune(
         {**r, "rows": len(r["rows"])},
@@ -1752,6 +1755,12 @@ def _questions(app: Server) -> None:
                 description="Count the average time up to this moment; left out: the last one all groups reach"
             ),
         ] = None,
+        smooth: Annotated[
+            Literal["best", "weibull", "lognormal"] | None,
+            Field(
+                description="Add a smooth curve. With it, `at` may lie beyond the time watched, which is a guess"
+            ),
+        ] = None,
         entry: Entry = None,
         after: Annotated[
             float | None, Field(description="Begin the curves at this moment, for rows that got that far")
@@ -1767,6 +1776,7 @@ def _questions(app: Server) -> None:
         options |= {
             "entry": entry,
             "after": after,
+            "smooth": smooth,
             "upto": upto,
             "ended_by": ended_by,
             "where": where,
@@ -1801,6 +1811,38 @@ def _questions(app: Server) -> None:
         options = {"happened": happened, "within": within, "references": references, "entry": entry}
         options |= {"factors": factors, "ended_by": ended_by, "where": where, "family": family}
         return app.act(project, "survival_factors", table=table, time=time, event=event, **options)
+
+    @app.tool("Make the table of a paper on time until something happens")
+    def survival_table(
+        project: Project,
+        table: Table,
+        time: Annotated[str, Field(description="Column with how long each row was watched")],
+        event: Annotated[str, Field(description="Column that says if it had happened by then")],
+        group: Annotated[str, Field(description="A row for each value of this column")],
+        moments: Annotated[
+            list[float] | None, Field(description="Up to three moments for the share by then")
+        ] = None,
+        adjust: Annotated[
+            list[str] | None, Field(description="Columns held equal in a second hazard ratio")
+        ] = None,
+        happened: Annotated[
+            str | None, Field(description="Value of the event column that means it happened")
+        ] = None,
+        ended_by: EndedBy = None,
+        within: Annotated[
+            str | list[str] | None,
+            Field(description="Compare only rows that share a value of this column, or of all these"),
+        ] = None,
+        entry: Entry = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """One row per group: rows, events, time watched, half by, share by each moment, and hazard ratios against the
+        first group, alone and adjusted, all with 95% ranges. The figures of survival_curves and survival_factors in
+        one table, for a report. It is logged once."""
+        options = {"group": group, "moments": moments, "adjust": adjust, "happened": happened}
+        options |= {"ended_by": ended_by, "within": within, "entry": entry, "where": where, "family": family}
+        return app.act(project, "survival_table", table=table, time=time, event=event, **options)
 
     @app.tool("List the tests done", reads=True)
     def test_log(project: Project, family: str | None = None) -> list:

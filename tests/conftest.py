@@ -13,7 +13,7 @@ import lowcodeml as lc
 # How long a test waits for something that goes on by itself: a job, a saved table, words on a page. Waiting ends
 # as soon as it is there, so only a test that fails takes this long. The checks run on slow, busy computers, so
 # give no single wait a limit of its own.
-PATIENCE = 120  # seconds
+PATIENCE = 25  # seconds
 # How long a stopped process may still be there. Short on purpose: one that was not stopped also ends, only later.
 GONE = 30
 
