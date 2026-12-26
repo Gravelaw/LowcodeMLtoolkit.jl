@@ -70,7 +70,8 @@ def tell(store: Store, live: dict, command: str, quiet_days: int | None = None) 
 def run_command(command: str, message: dict) -> str | None:
     """Start a command without a shell, with the message as JSON on its standard input. Returns what went wrong."""
     try:
-        parts = command.strip() if os.name == "nt" else shlex.split(command)  # Windows splits a command by itself
+        # Windows splits a command by itself.
+        parts = command.strip() if os.name == "nt" else shlex.split(command)
     except ValueError as error:
         raise PipelineError(f"The command cannot be read: {error}.", "usage") from error
     if not parts:
