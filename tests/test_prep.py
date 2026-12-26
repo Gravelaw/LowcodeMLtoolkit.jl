@@ -16,6 +16,7 @@ import lowcodeml as lc
 from lowcodeml import portable as core
 from lowcodeml.answers import _Part
 from lowcodeml.cli import main
+from lowcodeml.scoring import Scorer
 
 EVERYTHING = {**core.AUTO_PREP, "categories": "target", "pca": 0.9, "columns": {"income": {"bins": 4}}}
 
@@ -182,7 +183,7 @@ def test_automatic_finds_the_product_and_drops_noise(model):
         ({"bins": 1}, "bins must be 0, or 2 to 20"),
         ({"pca": 1.5}, "pca must be"),
         ({"select": "some"}, "select must be"),
-        ({"scale": "yes"}, "true or false"),
+        ({"scale": "yes"}, "standard, robust, minmax, off"),
         ({"columns": {"nope": {}}}, "not an input"),
         ({"columns": {"age": {"pca": 2}}}, "for 'age'"),
         ("best", '"auto"'),
@@ -416,3 +417,75 @@ def test_an_estimate_follows_when_its_source_changes():
         again = x.copy()
         again[:, places] = core.apply_prep(table, entries)[0]
         assert np.array_equal(again, core.apply_prep(df.with_columns(other["height"]), prep)[0])
+
+
+# ---- how numbers are scaled
+
+
+def uneven(rows=400, seed=0):
+    """Blanks, one constant column, one where more than half is the same, and a long tail."""
+    rng = np.random.default_rng(seed)
+    a = np.where(rng.random(rows) < 0.1, np.nan, rng.normal(50, 9, rows))
+    tail = np.exp(rng.normal(0, 1, rows))
+    return pl.DataFrame(
+        {"a": pl.Series(a).fill_nan(None), "same": 3.0, "mostly": np.where(rng.random(rows) < 0.8, 1.0, tail), "tail": tail}
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["standard", "robust", "minmax", "off"])
+def test_scaling_agrees_with_scikit_learn(how):
+    from sklearn.preprocessing import MinMaxScaler, RobustScaler, StandardScaler
+
+    df = uneven()
+    state = fit(df, df.columns, {"scale": how, "missing_flag": False}, model="svm")
+    x, _ = core.apply_prep(df, state)
+    filled = df.with_columns(pl.col("a").fill_null(pl.col("a").median())).to_numpy()
+    theirs = {"standard": StandardScaler, "robust": RobustScaler, "minmax": MinMaxScaler}
+    wanted = filled if how == "off" else theirs[how]().fit_transform(filled)
+    if how == "robust":  # their quartiles are equal here, so scikit-learn leaves the size as it is
+        assert np.ptp(np.quantile(filled[:, 2], [0.25, 0.75])) == 0
+        wanted[:, 2] /= filled[:, 2].std()
+    assert x == pytest.approx(wanted, abs=1e-9)
+
+
+def test_true_and_false_mean_what_they_did():
+    df = uneven()
+    for old, new in ((True, "standard"), (False, "off")):
+        assert core.check_prep({"scale": old})["scale"] == new
+        assert fit(df, df.columns, {"scale": old}) == fit(df, df.columns, {"scale": new})
+        # Old runs hold the words themselves, and an exported script gives them to the engine as they are.
+        kept = {**core.DEFAULT_PREP, "scale": old}
+        assert core.fit_prep(df, df.columns, kept, "ridge") == fit(df, df.columns, {"scale": new})
+
+
+def test_one_column_can_be_scaled_in_another_way():
+    df = uneven()
+    prep = {"scale": "minmax", "columns": {"tail": {"scale": "robust"}, "a": {"scale": False}}}
+    by_name = {s["name"]: s for s in fit(df, df.columns, prep)}
+    assert by_name["mostly"]["scale"] == "minmax" and by_name["tail"]["scale"] == "robust"
+    assert (by_name["a"]["center"], by_name["a"]["spread"]) == (0.0, 1.0)
+
+
+def test_a_value_that_decides_the_scale_is_named(tmp_path):
+    rng = np.random.default_rng(0)
+    amount = np.append(rng.normal(10, 2, 299), 5000.0)
+    df = pl.DataFrame({"amount": amount, "calm": rng.normal(size=300), "y": rng.normal(size=300)})
+    df.write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=2, test_size=0)
+    run = p.train("ridge", prep={"scale": "minmax"})
+    said = " ".join(run["notes"])
+    assert "One value decides the scale of amount." in said and run["explanation"]["scaled"] == "minmax"
+    assert "One value decides the scale of amount." in " ".join(p.train("ridge")["notes"])
+    for calm in ({"scale": "robust"}, {"outliers": "far"}, {"scale": "minmax", "outliers": "far"}):
+        assert "decides the scale" not in " ".join(p.train("ridge", prep=calm)["notes"])
+    assert "decides the scale" not in " ".join(p.train("lightgbm", prep={"scale": "minmax"})["notes"])
+    # A later value outside is not cut, and it is counted. A file and single records get the same answers.
+    pl.DataFrame({"amount": [9.0, 9000.0], "calm": [0.0, 0.5]}).write_csv(tmp_path / "new.csv")
+    done = p.predict(run, tmp_path / "new.csv", tmp_path / "said.csv")
+    assert any("amount: 1 value(s) lie outside of the lowest to highest" in n for n in done["notes"])
+    scorer = Scorer(p.store.path / "runs" / run["id"], "run")
+    records = scorer.records([{"amount": 9.0, "calm": 0.0}, {"amount": 9000.0, "calm": 0.5}])[0]
+    assert [r["y"] for r in records] == pytest.approx(pl.read_csv(tmp_path / "said.csv")["y"].to_list())

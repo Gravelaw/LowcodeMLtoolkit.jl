@@ -18,9 +18,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, kept, notes, summary, training
+from . import Project, __version__, kept, notes, outcomes, summary, training
 from .data import table_name
-from .portable import AUTO_PREP, CALIBRATE, MODELS, PATTERNS, STRATEGIES, PipelineError
+from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
 
@@ -61,7 +61,12 @@ def _search(args: argparse.Namespace) -> dict | None:
         space[name] = (
             {"from": _value(low), "to": _value(high)} if dots else [_value(v) for v in text.split(",")]
         )
-    wanted = {"trials": args.trials, "minutes": args.minutes, "models": args.models}
+    wanted = {
+        "trials": args.trials,
+        "minutes": args.minutes,
+        "trial_seconds": args.trial_seconds,
+        "models": args.models,
+    }
     wanted |= {"space": space or None, "stack": args.stack or None}
     wanted = {k: v for k, v in wanted.items() if v is not None}
     return wanted if wanted or args.search or args.model == "auto" else None
@@ -299,6 +304,30 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--not-known-before", action="append", metavar="COLUMN", help="take that answer back, so ask again"
     )
+    p.add_argument(
+        "--each-id-once",
+        action=argparse.BooleanOptionalAction,
+        help="each ID of the group column counts once in models and scores, however many rows it has",
+    )
+
+    p = command("outcomes", "Show the outcomes of the target, and rename or join them before the split")
+    p.add_argument("table")
+    p.add_argument(
+        "--name",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="old=new",
+        help="call an outcome otherwise; two with the same new name are joined",
+    )
+    p.add_argument(
+        "--unknown",
+        action="append",
+        default=[],
+        metavar="OUTCOME",
+        help="treat it as a blank: its rows are not used",
+    )
+    p.add_argument("--reset", action="store_true", help="take earlier names back first")
 
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
@@ -418,6 +447,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--feature", action="append", default=None, dest="features")
 
+    command("target", "Show a target of numbers as it is and on other scales, and whether one may help")
+
     p = command("train", "Train a model, or find good settings with --search or --grid")
     p.add_argument("model", choices=list(dict.fromkeys([*MODELS, *FORECASTERS, "auto"])))
     p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
@@ -440,12 +471,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="WHAT",
-        help="compare with this on the same rows, trained first if needed: tree (a boosted tree), a run, or network@1",
+        help="compare with this on the same rows, trained first if needed: tree (a boosted tree), weights (with --smote), a run, or network@1",
     )
     hunt = p.add_argument_group("search", "try settings that the app picks, and learn from each trial")
     hunt.add_argument("--search", action="store_true", help="search; the options below and `auto` do so too")
     hunt.add_argument("--trials", type=int, help="at most this many (default: 40, or 60 with auto)")
-    hunt.add_argument("--minutes", type=float, help="start no new trial after this time")
+    hunt.add_argument(
+        "--minutes", type=float, help="when the model has to be ready; trials that still run are stopped"
+    )
+    hunt.add_argument(
+        "--trial-seconds", type=float, help="stop a trial whose folds together take longer than this"
+    )
     hunt.add_argument(
         "--range",
         action="append",
@@ -464,7 +500,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--feature", action="append", default=None, dest="features")
     p.add_argument("--metric", help="the score to choose by; `metric list` shows them all")
-    p.add_argument("--log-target", action="store_true")
+    p.add_argument(
+        "--target-scale",
+        choices=SCALES,
+        help="learn a target of numbers on another scale: log for a long tail above 0, both_sides with zeros or values "
+        "below 0, share between 0 and 1. --grid target.scale=none,log tries both",
+    )
+    p.add_argument(
+        "--answer",
+        choices=ANSWERS,
+        help="what the answers stand for: average (sums are right; usual for rmse and r2) or middle",
+    )
+    p.add_argument(
+        "--log-target", action="store_true", help="for forecasts: learn the logarithm of 1 + the value"
+    )
     p.add_argument(
         "--threshold",
         type=_value,
@@ -483,9 +532,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="make chances real shares again; auto: when outcomes were weighted",
     )
     p.add_argument(
+        "--direction",
+        action="append",
+        default=[],
+        metavar="COLUMN=WAY",
+        help="a column that may push the answer only `up` or only `down`, such as price=down; may be repeated",
+    )
+    p.add_argument(
+        "--smote",
+        nargs="?",
+        const="100%",
+        metavar="SHARE",
+        help="add made-up rows of a rare outcome while learning, up to this share of the most common one (default: 100%%)",
+    )
+    p.add_argument(
+        "--neighbours", type=int, default=5, help="with --smote: how many neighbours a row looks at"
+    )
+    p.add_argument(
         "--no-weight",
         action="store_true",
         help="learn as if every row counted the same; the scores still use the column with the role weight",
+    )
+    p.add_argument(
+        "--seeds",
+        type=int,
+        default=1,
+        metavar="N",
+        help="LightGBM and XGBoost: average N models with other seeds (2 to 20); takes N times as long",
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
@@ -999,7 +1072,17 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             data.set_known_before(store, args.table, args.known_before)
         if args.not_known_before:
             data.set_known_before(store, args.table, args.not_known_before, known=False)
+        if args.each_id_once is not None:
+            data.set_counts_once(store, args.table, args.each_id_once)
         return store.table_entry(args.table)["roles"], 0
+    if name == "outcomes":
+        given = {**dict(args.name), **dict.fromkeys(args.unknown)}
+        if args.reset or given:
+            kept = (
+                {} if args.reset else {k: v or None for k, v in outcomes.names_of(store, args.table).items()}
+            )
+            return outcomes.rename(store, args.table, {**kept, **given}), 0
+        return outcomes.look(store, args.table), 0
     if name == "steps":
         if args.file:
             return data.set_steps(
@@ -1034,6 +1117,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.split(args.table, args.strategy, **options), 0
     if name == "prepare":
         return project.preview_prep(args.model, _prep(args), features=args.features), 0
+    if name == "target":
+        return project.look_at_target(), 0
     if name == "train":
         grid = {k: [_value(v) for v in text.split(",")] for k, text in args.grid}
         result = training.train(
@@ -1045,10 +1130,14 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             features=args.features,
             metric=args.metric,
             log_target=args.log_target,
+            target_scale=_target_scale(args),
             threshold=args.threshold,
             handle=args.handle,
             calibrate=args.calibrate,
             learn_weight=not args.no_weight,
+            smote=_smote(args),
+            directions=_directions(args.direction),
+            seeds=args.seeds,
             seed=args.seed,
             threads=args.threads,
             label=args.label,
@@ -1190,6 +1279,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             told = {"key": args.key, "actual": args.actual, "options": _file_options(args)}
             added = project.add_outcomes(args.model, args.outcomes, **told)
             print(f"{added['added']:,} outcomes added.", file=sys.stderr)
+            if "note" in added:
+                print(f"warning: {added['note']}", file=sys.stderr)
         result = project.live_use(args.model, every=args.every, **_drift_limits(args))
         found = [result[k]["status"] for k in ("drift", "accuracy") if result[k]]
         return result, 5 if "alert" in found else 0
@@ -1510,6 +1601,31 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     return added
 
 
+def _target_scale(args: argparse.Namespace) -> dict | None:
+    asked = {"scale": args.target_scale, "answer": args.answer}
+    return {k: v for k, v in asked.items() if v} or None
+
+
+def _directions(asked: list[str]) -> dict[str, str]:
+    out = {}
+    for one in asked:
+        name, _, way = one.rpartition("=")
+        if not name or way not in ("up", "down"):
+            raise PipelineError(f"'{one}' is not a direction. Write price=down or age=up.")
+        out[name] = way
+    return out
+
+
+def _smote(args: argparse.Namespace) -> dict | None:
+    if args.smote is None:
+        return None
+    try:
+        share = float(args.smote[:-1]) / 100 if args.smote.endswith("%") else float(args.smote)
+    except ValueError as error:
+        raise PipelineError(f"'{args.smote}' is not a share. Write 50% or 0.5.") from error
+    return {"neighbours": args.neighbours, "share": share}
+
+
 def _run_chart(store: Store, args: argparse.Namespace) -> Any:
     from . import chartmaker
 
@@ -1601,6 +1717,10 @@ def show(result: Any) -> str:
         scores = ", ".join(f"{k} {v:.4g}" for k, v in result["scores"].items())
         said = [result["range"]["words"], f"{result['rows']:,} test rows: {scores}"]
         return "\n".join([*said, *([f"warning: {result['warning']}"] if "warning" in result else [])])
+    if "alike" in result and "after" in result:
+        return show_outcomes(result)
+    if "scales" in result and "suggested" in result:
+        return show_target(result)
     if "about" in result and "summary" not in result:
         return show_note(result)
     if "saved" in result and "cautions" in result:
@@ -1770,6 +1890,9 @@ def show(result: Any) -> str:
             for c in result["components"]
         ]
         head = f"{len(result['columns'])} inputs become {result['matrix_columns']} columns for the model"
+        for one in result.get("suggested", []):
+            [(key, value)] = one["prep"].items()
+            lines.append(f"{one['text']} Say yes with --prep '{one['column']}:{key}={value}'")
         return "\n".join([head, *lines, *(f"note: {n}" for n in result["notes"])])
     if "columns" in result and "warnings" in result and "total" in result:
         lines = [f"{result['note']}"]
@@ -2008,6 +2131,41 @@ def show_rows(result: dict) -> str:
     )
 
 
+def show_outcomes(result: dict) -> str:
+    lines = [
+        f"{result['target']}: {result['different']:,} different outcomes, {result['blank']:,} rows without one"
+    ]
+    for one in result["outcomes"]:
+        now_ = (
+            "" if one["becomes"] == one["name"] else f"  becomes {one['becomes'] or 'unknown, so not used'}"
+        )
+        lines.append(f"  {one['rows']:>9,}  {one['name']}{now_}")
+    for pair in result["alike"]:
+        how = "looks like" if pair["kind"] == "the same" else "may be a typing error of"
+        lines.append(
+            f"{pair['from']} ({pair['rows']:,}) {how} {pair['to']} ({pair['to_rows']:,}). "
+            f'To join them: ithax-ml outcomes {result["table"]} --name "{pair["from"]}={pair["to"]}"'
+        )
+    if result["names"]:
+        lines.append(f"Models will learn {len(result['after']):,} outcomes. New names need a new split.")
+    return "\n".join(lines)
+
+
+def show_target(result: dict) -> str:
+    lines = [
+        f"{result['target']}: {result['rows']:,} rows, middle {result['middle']:,.4g}, average {result['average']:,.4g}, "
+        f"skewness {result['skewness']:.2f}"
+    ]
+    for name, one in result["scales"].items():
+        said = f"skewness {one['skewness']:.2f}" if one["fits"] else one["why"]
+        lines.append(f"  {name:10} {said}")
+    if result["words"]:
+        lines.append(result["words"])
+    if result["suggested"]:
+        lines.append(f"Try both: ithax-ml train MODEL --grid target.scale=none,{result['suggested']}")
+    return "\n".join(lines)
+
+
 def show_live(result: dict) -> str:
     """One line per period, and a verdict for the newest one that can be judged."""
     if not result["periods"]:
@@ -2023,6 +2181,8 @@ def show_live(result: dict) -> str:
         ]
     elif result["task"] != "forecasting":
         lines.append(f"No verdict on drift yet: no {result['every']} has {limits['rows']:,} rows.")
+    if result.get("unit"):
+        lines.append(f"warning: {result['unit']}")
     if accuracy := result["accuracy"]:
         lines.append(
             f"Accuracy {accuracy['status'].upper()}: {metric} {accuracy['score']:.4g} "
@@ -2067,7 +2227,12 @@ def show_space(result: dict) -> str:
 
 
 def _units(result: dict) -> str:
-    return "logarithms of the risk" if result["scale"] == "risk" else f"{result['scale']} units"
+    known = {
+        "risk": "logarithms of the risk",
+        "both_sides": "steps on the scale for both sides of 0",
+        "share": "log-odds of the share",
+    }
+    return known.get(result["scale"], f"{result['scale']} units")
 
 
 def _said(result: dict) -> str:
@@ -2123,7 +2288,10 @@ def _tell_unfinished(folder: str) -> None:
     """Tunings that were cut off, on the way that notes take, so that the output stays the same."""
     for one in kept.unfinished(Store(folder)):
         best = one["best"]
-        shown_ = json.dumps({"model": best["model"], "params": best["params"], "prep": best["prep"]})
+        shown_ = json.dumps(
+            {"model": best["model"], "params": best["params"], "prep": best["prep"]}
+            | {k: best[k] for k in ("target_scale",) if k in best}
+        )
         print(
             f"A tuning was cut off. {one['said']}\n  Its settings: {shown_}\n  All of them: {one['file']} "
             "(delete this file when you do not need it)",

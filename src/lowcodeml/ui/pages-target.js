@@ -1,5 +1,5 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { busy, button, chain, dialog, field, h, madeDates, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
+import { busy, button, chain, dialog, field, fold, h, input, madeDates, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { rareWords } from "./limit.js";
 import { likelyEvent } from "./pages-survival.js";
@@ -40,6 +40,7 @@ export function leakQuestions(goal, found, yes, no) {
 /** What was answered with "Yes, I know it before", with the way back, or null. `change` gets the columns. */
 export const vouched = (goal, columns, change) => (columns.length ? h("p", null, `You said that you know ${brief(columns)} before ${goal}. `, button("Change", () => change(columns), "text", { "aria-label": `Change the answer about ${brief(columns)}` })) : null);
 /** The columns of a table of which somebody said that they are known before `goal`. */
+const ONCE = " once"; // beside the columns with weights: each ID counts once
 const knownFor = (app, name, goal) => (app.view.known_before[name]?.target === goal ? app.view.known_before[name].columns : []);
 
 /** What setting test rows aside does to blanks that were filled from rows a model may not know, or nothing. */
@@ -187,6 +188,8 @@ export function targetDialog(app, name, at = "target") {
     body.replaceChildren(stage);
     let facts = new Map(), doubts = [], codes = [], leaks = [], known = knownFor(app, name, goal);
     const seen = await factsOf(app, name, say);
+    // Whether a few IDs have most of the rows, so that a model would learn mostly from them.
+    const spread = survival || ahead ? null : await app.act("rows_per_id", { table: name }).catch(() => null), counted = app.view.once[name] ? ONCE : weighed;
     if (!here()) return;
     say("");
     if (seen) {
@@ -200,19 +203,24 @@ export function targetDialog(app, name, at = "target") {
     const doubt = new Map(doubts.toReversed().flatMap(([kind, columns]) => columns.map((c) => [c, DOUBTS[kind][0]])));
     // Only a number can say how many cases a row stands for. A file with a survey often says so in the name of the column.
     const counts = usable.filter((c) => !["category", "text", "boolean"].includes(info.types[c]) && !info.types[c]?.startsWith("date")), hint = counts.find((c) => /(^|_)(weight|wt|wgt|pweight)$/i.test(c));
-    const weight = !survival && select([["", "No, every row counts the same"], ...[weighed, ...counts].filter(Boolean).map((c) => [c, `Yes, ${c} says how many`])], weighed, () => show(), { "data-does": "weight" });
+    const weight = !survival && select([["", "No, every row counts the same"], ...(spread ? [[ONCE, `Each ${spread.column} counts once`]] : []), ...[weighed, ...counts].filter(Boolean).map((c) => [c, `Yes, ${c} says how many`])], counted, () => show(), { "data-does": "weight" });
     const note = (c) => {
       const f = facts.get(c);
       return [known.includes(c) && doubt.get(c) === DOUBTS.answer[0] ? "" : doubt.get(c), LEFT_OUT[info.left_out[c]], info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
     };
     const now = new Set(inputsOf(info)), count = h("b", null), found = h("ul", { class: "found" });
     const picker = picking("Columns to learn from", usable, usable.filter((c) => now.has(c)), note, () => show());
+    const named = app.view.task === "classification" && !["boolean"].includes(info.types[goal]) ? await outcomeNames(app, name) : null;
+    if (!here()) return;
     const store = async () => {
       if (!picker.chosen.some((c) => c !== weight?.value)) throw new Error("Tick at least one column to learn from.");
       await roles(change());
+      if (weight && (weight.value === ONCE) !== (counted === ONCE)) await save("count_once", { on: weight.value === ONCE });
+      const names = named?.changed();
+      if (names) await save("rename_outcomes", { names });
     };
     keep = store;
-    pending = () => (Object.keys(change()).length ? "Your choice of columns is" : "");
+    pending = () => (Object.keys(change()).length || (weight && weight.value !== counted) ? "Your choice of columns is" : named?.changed() ? "The names of the outcomes are" : "");
     const { next, node } = onward("Next", async () => {
       await store();
       go("rows");
@@ -221,7 +229,7 @@ export function targetDialog(app, name, at = "target") {
     const change = () => {
       const chosen = new Set(picker.chosen);
       return { ...Object.fromEntries(usable.filter((c) => chosen.has(c) !== now.has(c)).map((c) => [c, !chosen.has(c) ? "ignore" : info.types[c] === "text" || info.left_out[c] ? "feature" : null])),
-        ...(weight && weight.value !== weighed ? { ...(weighed ? { [weighed]: "ignore" } : {}), ...(weight.value ? { [weight.value]: "weight" } : {}) } : {}) };
+        ...(weight && weight.value !== counted ? { ...(weighed ? { [weighed]: "ignore" } : {}), ...(weight.value && weight.value !== ONCE ? { [weight.value]: "weight" } : {}) } : {}) };
     };
     const line = (text, why, tool) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tool));
     function show() {
@@ -237,11 +245,15 @@ export function targetDialog(app, name, at = "target") {
       const without = (columns) => picker.set(picker.chosen.filter((c) => !columns.includes(c)));
       const left = doubts.filter(([kind]) => kind !== "answer").map(([kind, columns]) => [kind, columns.filter((c) => chosen.has(c))]).filter(([, columns]) => columns.length);
       found.replaceChildren(...leakQuestions(goal, asked, (columns) => answer(columns, true), without), ...(said ? [h("li", null, said)] : []), ...(apart.length ? [line(`${brief(apart)}: not ticked`, `Worked out from the same rows as ${goal}. For a new row you will have neither.`)] : []), ...left.map(([kind, columns]) => line(`${brief(columns)}: ${DOUBTS[kind][0]}`, DOUBTS[kind][1], button(columns.length > 1 ? `Leave these ${columns.length} out` : "Leave it out", () => without(columns), "", { "aria-label": `Leave out ${brief(columns)}` }))),
+        ...(spread?.uneven && !weight.value ? [line(`A few values of ${spread.column} have most of the rows: up to ${num(spread.most)}, where ${num(spread.usual)} is usual`, `A model then learns mostly from those few. Or let each of the ${num(spread.ids)} count once, however many rows it has.`, button("Count each once", () => {
+          weight.value = ONCE;
+          show();
+        }))] : []),
         ...(codes.length ? [line(`${plural(codes.length, "column")} may hold codes: ${brief(codes)}`, "Whole numbers with few different values. A model reads them as amounts, so 3 is more than 2. That is wrong when 1, 2 and 3 stand for names.", button("Choose which are codes…", () => labels(body, codes, facts, async () => roles(change()))))] : []));
       found.hidden = !found.children.length;
     }
-    body.replaceChildren(h("p", null, "A model learns ", h("b", null, survival ? `how long until ${jobs.find((c) => info.roles[c] === "event") ?? "it happens"}` : goal), " from the columns you tick. Keep those you will also have for new rows."), found, picker.node,
-      ...(weight ? [field("Does each row stand for a different number of people or cases?", weight, `Such as a survey weight. Models and scores then count the rows by it, and it is no input.${hint && !weighed ? ` ${hint} may be one.` : ""} A column for how important a row is does not fit here.`)] : []),
+    body.replaceChildren(h("p", null, "A model learns ", h("b", null, survival ? `how long until ${jobs.find((c) => info.roles[c] === "event") ?? "it happens"}` : goal), " from the columns you tick. Keep those you will also have for new rows."), named?.node ?? "", found, picker.node,
+      ...(weight ? [field("Does each row stand for a different number of people or cases?", weight, `Such as a survey weight. Models and scores then count the rows by it, and it is no input.${spread ? "" : " To let each ID count once, give the column with the IDs the use Group first."}${hint && !weighed ? ` ${hint} may be one.` : ""} A column for how important a row is does not fit here.`)] : []),
       ...(jobs.length ? [h("small", null, `Not in the list: ${jobs.map((c) => `${c} (${OTHER_JOBS[info.roles[c]]})`).join(", ")}.`)] : []), node(count), outdates());
     show();
     tell(count.textContent); // it took a moment
@@ -342,6 +354,49 @@ export function targetDialog(app, name, at = "target") {
       aside);
   }
   go(at !== "target" && targetOf(table()) ? at : "target");
+}
+
+/**
+ * The outcomes of the target, to rename, join or treat as unknown. `changed()`: the whole list of old and new names,
+ * or null when it is as it was saved. Null instead of all this where a project has no such names, or far too many.
+ */
+async function outcomeNames(app, name) {
+  const seen = await app.act("look_at_outcomes", { table: name }).catch(() => null);
+  if (!seen || seen.different < 2 || seen.different > 300) return null;
+  const now = new Map(seen.outcomes.map((o) => [o.name, o.becomes])), rows = new Map(seen.outcomes.map((o) => [o.name, o.rows]));
+  const list = h("div", { class: "form" }), asked = h("ul", { class: "found" }), sum = h("small", { "aria-live": "polite" }), boxes = new Map(), kept = new Set();
+  const names = () => Object.fromEntries([...now].filter(([old, to]) => to !== old).map(([old, to]) => [old, to || null]));
+  const start = JSON.stringify(names());
+  const say = () => {
+    const after = new Set([...now.values()].filter(Boolean)), unknown = [...now].filter(([, to]) => !to).reduce((n, [old]) => n + rows.get(old), 0);
+    sum.textContent = `Models learn ${plural(after.size, "outcome")}.${unknown ? ` ${plural(unknown, "row")} with an unknown outcome are not used.` : ""}${after.size < 2 ? " At least two must stay." : ""}`;
+    const open = seen.alike.filter((a) => !kept.has(a.from) && now.get(a.from) === a.from);
+    asked.replaceChildren(...open.slice(0, 5).map((a) => h("li", null, h("div", null, h("b", null, `${a.from} (${num(a.rows)}) ${a.kind === "the same" ? "looks like" : "may be a typing error of"} ${a.to} (${num(a.to_rows)}). Join them?`)),
+      h("div", { class: "tools" }, button("Join", () => set(a.from, a.to), "", { "aria-label": `Join ${a.from} with ${a.to}` }), button("Keep apart", () => {
+        kept.add(a.from);
+        say();
+      }, "text", { "aria-label": `Keep ${a.from} apart from ${a.to}` })))),
+    ...(open.length > 5 ? [h("li", null, h("small", null, `${open.length - 5} more after these.`))] : []));
+    asked.hidden = !open.length;
+  };
+  const set = (old, to) => {
+    now.set(old, to);
+    boxes.get(old).value = to;
+    say();
+    list.dispatchEvent(new Event("input", { bubbles: true })); // the dialog asks before it forgets this
+  };
+  for (const { name: old, rows: count, becomes } of seen.outcomes) {
+    const box = input(becomes, { maxlength: 200, placeholder: "Unknown" });
+    box.addEventListener("input", () => {
+      now.set(old, box.value.trim());
+      say();
+    });
+    boxes.set(old, box);
+    list.append(field(`${old} (${plural(count, "row")})`, box));
+  }
+  say();
+  const node = h("div", { class: "form" }, asked, fold(`Names of the ${num(seen.different)} outcomes`, h("small", null, "Give two the same name to join them. Leave a name empty when the outcome is unknown: its rows are then not used. The table itself stays as it is."), list, sum));
+  return { node, changed: () => (JSON.stringify(names()) === start ? null : names()) };
 }
 
 /** The shared picker, which can also be told what to choose. A new choice keeps what was searched for. */
