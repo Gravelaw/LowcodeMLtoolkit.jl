@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
-from . import codes, ranks
+from . import codes, ranks, renames
 from . import data as tables
 from . import portable as core
 from .explore import doubts, filtered
@@ -129,7 +129,7 @@ def _copied_check(store: Store, table: str, columns: list[str], where: str | Non
     """One lab result that "Combine tables" wrote to every second of its product is one answer, not thousands."""
     lf, _ = filtered(store, table, where)
     there = lf.collect_schema().names()
-    for link in tables.table_meta(store, table)["options"].get("copied", []):
+    for link in renames.copied(store, table):
         copied = [c for c in columns if c in link["columns"]]
         if not copied:
             continue

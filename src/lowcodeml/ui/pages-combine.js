@@ -450,7 +450,7 @@ export function combinePage(app) {
       usual != null && button(`Use ${usual}`, () => set({ back: usual }), "text"),
       ["latest", "summary"].includes(now.repeats) && fold("More about the time",
         long("delay", "Known this much later", `Such as 2 hours, if ${now.dated} says when a sample was taken.`, "at once"),
-        facts?.by_day && tick("A day counts on the day itself", checkbox(now.same_day, { onchange: (e) => set({ same_day: e.target.checked }) })),
+        (before || facts?.by_day) && tick(facts?.by_day ? "The same day counts too" : "The same moment counts too", checkbox(now.same_day, { onchange: (e) => set({ same_day: e.target.checked }) })),
         !before && h("div", { class: "form" }, h("small", null, "A limit for one column, where values stay true for longer or shorter:"),
           limits.map(([c, v]) => field(c, input(v, { onchange: (e) => limit(c, span(e.target.value)) }), facts?.gaps_of?.[c] && `Usually ${facts.gaps_of[c].words[0]} apart.`)),
           rest.length > 0 && select([["", "Add a column…"], ...rest], "", (c) => c && limit(c, facts?.gaps_of?.[c]?.suggest ?? now.back ?? usual ?? (facts?.dates ? "1 day" : 1)), { "aria-label": "Add a limit for a column" }))),

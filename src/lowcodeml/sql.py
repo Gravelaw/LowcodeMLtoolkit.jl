@@ -28,6 +28,7 @@ import psutil
 
 from . import data as tables
 from . import portable as core
+from . import renames
 from .portable import PipelineError
 from .project import Store, check_name
 from .sql_words import explained, unreadable
@@ -247,11 +248,33 @@ def keep_result(
         meta["notes"] += later or []  # also without models: the project can get another purpose
         return result, meta
 
-    options = {"sql": sql.strip(), **(options or {})}
+    options, names = dict(options or {}), {}
+    kind = next((k for k in ("combine", "reshape") if k in options), None)
+    if kind and made:
+        stored, names = renames.pass_on(store, name, kind, made, options)
+        if stored:
+            chosen = ", ".join(f"{quoted(c)} AS {quoted(stored[c])}" for c in made)
+            sql = f"SELECT {chosen}\nFROM (\n{_bare(sql).strip()}\n)"
+            made = {stored[c]: m | ({"called": c} if stored[c] != c else {}) for c, m in made.items()}
+            came_from = {stored[c]: o for c, o in (came_from or {}).items()}
+            defaults = defaults and {k: {stored[c]: v for c, v in d.items()} for k, d in defaults.items()}
+            if "rules" in options:
+                options["rules"] = {stored.get(c, c): r for c, r in options["rules"].items()}
+            if "copied" in options:
+                options["copied"] = [
+                    link | {k: [stored.get(c, c) for c in link[k]] for k in ("by", "columns")}
+                    for link in options["copied"]
+                ]
+    options = {"sql": sql.strip(), **options}
     with tables.made_again(name):
-        return tables.add_table(
+        result = tables.add_table(
             store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
         )
+    if names:
+        tables.set_steps(store, name, [*store.table_entry(name)["steps"], {"op": "rename", "names": names}])
+        said = ", ".join(f"{a} is now {b}" for a, b in names.items())
+        result["notes"] = [*result.get("notes", []), f"New names from the tables behind it: {said}."]
+    return result
 
 
 def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) -> Path | None:
