@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import hmac
 import threading
 import time
@@ -10,6 +11,7 @@ import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import polars as pl
 from fastapi import FastAPI, Request
@@ -17,11 +19,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from .described import with_columns
 from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError
-from .scoring import FAR, NO_ANSWER
-from .watch import NO_OUTCOMES, outcomes_of, strange_words, write_outcomes
+from .scoring import FAR, NO_ANSWER, NOT_KNOWN, OUTSIDE
+from .watch import NO_OUTCOMES, Answered, outcomes_of, strange_words, write_outcomes
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
@@ -35,7 +38,16 @@ SECONDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
 
 class PredictRequest(BaseModel):
     rows: list[dict] = Field(min_length=1, description="One object per row, with column names as keys.")
-    strict: bool = Field(False, description="Refuse rows with columns the model does not use.")
+    strict: bool = Field(
+        False,
+        description="Refuse rows with columns the model does not use, labels it never met, or numbers far outside the "
+        "training rows.",
+    )
+    on_error: Literal["refuse", "skip"] = Field(
+        "refuse",
+        description="What one bad row does: refuse all of them, or skip it. Then `errors` says what was wrong with each "
+        "skipped row, and `rows` which rows the predictions belong to.",
+    )
     fill_from_rows: bool = Field(
         False,
         description="Fill blanks from the other rows of this request, where the model's table did so. Only for rows "
@@ -78,6 +90,7 @@ def create_app(
     follower = Follower(path, follow=follow, allow_code=allow_code, watch=watch)
     name, first, lock = follower.now.names["name"], follower.now.scorer, threading.Lock()
     counts: Counter = Counter()
+    answered, reading = Answered(), threading.Lock()
 
     @asynccontextmanager
     async def life(_: FastAPI):
@@ -140,23 +153,47 @@ def create_app(
         asked: list = []
         strange: Counter = Counter()
         with follower.use() as live:
-            rows, notes = live.scorer.records(
-                body.rows,
-                unseen_total=strange,
-                seen=lambda *found: asked.extend(found),
-                from_rows=body.fill_from_rows,
-            )
-            if body.strict and any(n.startswith("Ignored") for n in notes):
-                raise PipelineError(notes[0], "extra_columns")
-            ids = {}
-            if live.recorder:
+            ids, skipped = {}, 0
+            if body.on_error == "skip" or body.strict:
+                asked = []
+                done = live.scorer.each_record(
+                    body.rows,
+                    unseen_total=strange,
+                    seen=lambda *found: asked.append(found),
+                    from_rows=body.fill_from_rows,
+                    strict=body.strict,
+                )
+                if done.errors and body.on_error == "refuse":
+                    raise PipelineError(
+                        f"{len(done.errors):,} of {len(body.rows):,} rows were refused, so none was scored.",
+                        "refused",
+                        done.errors,
+                    )
+                rows, notes, skipped = done.answers, done.notes, len(done.errors)
+                if body.strict and live.scorer.learned is None and not live.scorer.forecasts:
+                    notes = [*notes, NOT_KNOWN]
+                if body.on_error == "skip":
+                    ids = {"rows": [i + 1 for i in done.places], "errors": done.errors}
+                asked = _together(asked)
+            else:
+                rows, notes = live.scorer.records(
+                    body.rows,
+                    unseen_total=strange,
+                    seen=lambda *found: asked.extend(found),
+                    from_rows=body.fill_from_rows,
+                )
+            if live.recorder and rows:
                 if live.recorder.needs_keys:
                     call = uuid.uuid4().hex
                     ids["prediction_ids"] = [f"{call}-{i}" for i in range(len(rows))]
                 live.recorder.add(*asked, ids.get("prediction_ids"))
         with lock:
             counts["rows_total"] += len(rows)
+            counts["rows_skipped_total"] += skipped
             for key, count in strange.items():
+                if key.endswith(f", {OUTSIDE}"):
+                    counts["values_far_outside_total"] += count
+                    continue
                 answer = key in (f"{live.scorer.spec['target']}, {k}" for k in (NO_ANSWER, FAR))
                 counts["answers_out_of_reach_total" if answer else "unknown_values_total"] += count
                 counts["unknown_value_warnings_total"] += not answer
@@ -164,7 +201,9 @@ def create_app(
 
     @app.post("/v1/outcomes")
     def outcomes(body: OutcomesRequest) -> dict:
-        """What really happened to rows that were answered before, for the accuracy over time."""
+        """What really happened to rows that were answered before, for the accuracy over time.
+
+        `matched` counts the outcomes that belong to a recorded answer, `unknown` those that belong to none."""
         if not watch:
             raise PipelineError(
                 "This service keeps no record of its answers. Start it with --watch.", "usage"
@@ -186,10 +225,22 @@ def create_app(
         with follower.use() as live:
             lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {})
             write_outcomes(live.recorder.folder, lines)
+            live.recorder.flush()  # an outcome can follow its answer at once
+            keys = set(lines["k"])
+            with reading:
+                found = answered.among(live.recorder.folder, keys)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
-                write_outcomes(folder, outcomes_of(scorer, sent.lazy(), "id", "actual", {}))
-        return {"received": lines.height, **({"warnings": [strange_words(strange)]} if strange else {})}
+                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {})
+                write_outcomes(folder, earlier)
+                with reading:
+                    found |= answered.among(folder, earlier["k"])
+        return {
+            "received": len(keys),
+            "matched": len(found),
+            "unknown": len(keys - found),
+            **({"warnings": [strange_words(strange)]} if strange else {}),
+        }
 
     @app.post("/v1/explain")
     def explain(body: ExplainRequest) -> dict:
@@ -211,7 +262,10 @@ def create_app(
         keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
         # What is checked for every row, and which rules of the table one row alone cannot be checked with.
         rules = {k: live.scorer.spec[k] for k in ("rules", "rules_not_checked") if live.scorer.spec.get(k)}
-        return {"model": live.names, **{k: live.manifest[k] for k in keys}, **rules}
+        about = {"model": live.names, **{k: live.manifest[k] for k in keys}, **rules}
+        if not live.scorer.forecasts:
+            about["learned_from"] = live.scorer.learned or "not known"  # lowest and highest number by column
+        return about
 
     @app.get("/health")
     def health() -> dict:
@@ -234,7 +288,28 @@ def create_app(
         lines.append(f'lowcodeml_model_info{{name="{name}",sha256="{live.scorer.sha256[:16]}"}} 1')
         return "\n".join(lines) + "\n"
 
+    general, described = app.openapi, threading.Lock()
+    kept: dict[str, dict] = {}
+
+    def openapi() -> dict:
+        """The description of the version that answers now. It changes when a service follows production."""
+        with described, follower.use() as live:
+            if live.scorer.sha256 not in kept:
+                filled = with_columns(copy.deepcopy(general()), live.scorer, live.manifest)
+                kept.clear()
+                kept[live.scorer.sha256] = filled
+            return kept[live.scorer.sha256]
+
+    app.openapi = openapi
     return app
+
+
+def _together(parts: list[tuple[pl.DataFrame, pl.DataFrame, list[int]]]) -> list[pl.DataFrame]:
+    """Rows that were scored in several parts, in the order in which they came."""
+    if len(parts) < 2:
+        return list(parts[0][:2]) if parts else []
+    order = pl.Series([at for *_, places in parts for at in places]).arg_sort()
+    return [pl.concat([p[i] for p in parts])[order] for i in (0, 1)]
 
 
 def serve(

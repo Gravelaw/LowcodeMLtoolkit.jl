@@ -25,7 +25,7 @@ function state(p) {
 }
 export function stateLine(p) {
   const [word, kind, time] = state(p);
-  return h("p", { class: "state-line", title: p.last ? when(p.last.started) : null }, h("b", { class: kind }, `${word[0].toUpperCase()}${word.slice(1)}`), time && h("span", null, time));
+  return h("p", { class: "state-line", title: p.last ? when(p.last.started) : null }, h("b", { class: kind }, `${word[0].toUpperCase()}${word.slice(1)}`), time && h("small", null, time));
 }
 
 // ---- the page

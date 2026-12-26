@@ -450,7 +450,7 @@ def test_a_file_that_grows_is_not_replaced(tmp_path):
         assert len(source.poll(10, 0)) == 1
 
 
-def started(model, folder, *more):
+def started(model, folder, *more, **options):
     order = [
         sys.executable,
         "-m",
@@ -462,7 +462,31 @@ def started(model, folder, *more):
         "m@1",
     ]
     order += ["--in", str(folder / "in.jsonl"), "--out", str(folder / "out.jsonl"), *more]
-    return subprocess.Popen(order, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.Popen(order, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **options)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no nohup")
+@pytest.mark.parametrize("nohup", [True, False])
+def test_a_stream_started_with_nohup_goes_on_when_its_terminal_closes(model, tmp_path, nohup):
+    write(tmp_path, "in.jsonl", lines([0.1, 0.2]))
+    out = tmp_path / "out.jsonl"
+    # What nohup does: the program starts with this signal ignored.
+    ignore = (lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN)) if nohup else None
+    stream = started(model, tmp_path, preexec_fn=ignore)
+    try:
+        until(lambda: stream.poll() is not None or (out.exists() and len(out.read_text().splitlines()) == 2))
+        stream.send_signal(signal.SIGHUP)
+        if not nohup:
+            assert stream.wait(PATIENCE) == 0
+            return
+        with open(tmp_path / "in.jsonl", "ab") as handle:
+            handle.write(lines([0.3]).encode() if isinstance(lines([0.3]), str) else lines([0.3]))
+        until(lambda: stream.poll() is not None or len(out.read_text().splitlines()) == 3)
+        assert stream.poll() is None, stream.stderr.read()
+        stream.send_signal(signal.SIGTERM)
+        assert stream.wait(PATIENCE) == 0
+    finally:
+        stream.kill()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no stop signal that a program can answer")
@@ -603,7 +627,7 @@ def test_a_file_that_is_written_over_while_it_is_followed_loses_no_row(tmp_path,
 @pytest.mark.parametrize(
     ("model", "prep"), [("ridge", {}), ("lightgbm", {}), ("ridge", {"max_categories": 1})]
 )
-def test_a_new_label_is_counted_where_rare_ones_share_a_place(tmp_path, model, prep):
+def test_a_new_label_is_counted_where_rare_ones_share_a_place(tmp_path, monkeypatch, model, prep):
     rng = np.random.default_rng(0)
     label = [f"L{i}" for i in np.repeat(np.arange(70), np.r_[[30] * 50, [2] * 20])]
     p = lc.create(tmp_path / "p", task="regression")
@@ -619,6 +643,10 @@ def test_a_new_label_is_counted_where_rare_ones_share_a_place(tmp_path, model, p
     rows = [{"kind": k} for k in ("L0", "L69", "brandnew", "brandnew", None)]
     _, notes = fitted.records(rows, unseen_total=unseen)
     assert unseen["kind"] == 2 and any("kind: 2 value(s) never seen" in n for n in notes)
+    assert not any("labels are rare" in n for n in run["notes"])
+    # Too many to keep: then new ones cannot be told apart, and the run says so.
+    monkeypatch.setattr(core, "MOST_RARE", 5)
+    assert any("More than 5 labels are rare in kind" in n for n in p.train(model, prep=prep)["notes"])
 
 
 def test_a_column_without_values_is_no_input(tmp_path):
@@ -632,7 +660,7 @@ def test_a_column_without_values_is_no_input(tmp_path):
     p.split("t")
     run = p.train("ridge")
     assert set(run["spec"]["features"]) == {"x", "late"}
-    assert any("'note' was left out: it has no value in any row" in n for n in run["notes"])
+    assert "'note' was left out: it has no value in any row." in run["notes"]  # and no advice to use it
     p.register(run, "m")
     assert Scorer(p.store.path / "models" / "m" / "0001").records([{"x": 1.0, "late": 5}])[0]
     p.steps(
