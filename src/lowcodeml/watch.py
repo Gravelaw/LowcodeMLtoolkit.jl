@@ -653,6 +653,7 @@ def live_use(
         "drift": None,
         "accuracy": None,
         "columns": [],
+        "collected": 0,
         "last_day": max(days, default=None),
         "checked": now(),
     }
@@ -662,6 +663,7 @@ def live_use(
     if out["arrival"] and answers.height:
         answers, out["question"] = _hear_silence(answers, out["arrival"], scorer.spec)
         out["silent"] = int(answers["silent"].sum())
+        out["collected"] = int(answers["real"].is_not_null().sum())
     out["every"] = every = every or _usual_period(sizes, 1 if forecasts else min_rows)
     starts = sorted({_start(day, every) for day in sizes})
     out["left_out"] = max(0, len(starts) - MOST_PERIODS)
@@ -780,6 +782,12 @@ def _lines(folder: Path, kind: str) -> pl.DataFrame:
 def _matched(folder: Path) -> pl.DataFrame:
     real = _lines(folder, "outcomes").select("k", real="a", told="t")
     return _lines(folder, "answers").join(real, on="k", how="left")
+
+
+def with_silence(store: Store, model: str, path: Path) -> pl.DataFrame:
+    """The answers of one version with what happened, where silence counts as "it did not happen" if somebody said so."""
+    scorer = Scorer(path, model)
+    return _hear_silence(_matched(live_folder(path)), arrival(store, model), scorer.spec)[0]
 
 
 def _start(day: str, every: str) -> str:

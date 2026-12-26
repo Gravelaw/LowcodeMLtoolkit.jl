@@ -52,6 +52,17 @@ def test_the_new_version_is_compared_on_its_test_rows_and_the_check_follows(shop
     assert back["verdict"] in ("worse", "unknown")
 
 
+def test_test_rows_stay_closed_when_too_few_would_remain(shop, tmp_path):
+    people(120, 2000, 3).write_csv(tmp_path / "small.csv")
+    shop.add(tmp_path / "small.csv")
+    shop.roles("small", id="id", y="target")
+    shop.split("small")
+    shop.register(shop.train("logistic"), "churn")
+    found = shop.compare_versions("churn@3")
+    assert found["verdict"] == "unknown" and "Only 24 rows remain" in found["words"]
+    assert "test rows opened" not in [e["event"] for e in shop.store.audit_log()]
+
+
 def test_the_same_model_twice_is_no_different(shop):
     found = shop.compare_versions("churn@2", "churn@2")
     assert (found["lead"], found["low"], found["high"], found["verdict"]) == (0, 0, 0, "same")

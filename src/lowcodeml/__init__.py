@@ -996,6 +996,24 @@ class Project:
 
         return list_models(self.store)
 
+    def renew(
+        self,
+        model: str,
+        source: str | Path,
+        *,
+        key: str | None = None,
+        actual: str | None = None,
+        options: dict | None = None,
+        save: str | None = None,
+        by: str = "",
+    ) -> dict:
+        """Train a registered model again with the rows whose outcome is known by now, and register the next version. It
+        does not go live. `source` is a table or a file with the ids and the inputs. The outcomes come from the record of
+        use, or from the column `actual` of the source."""
+        from .collected import train_again
+
+        return train_again(self.store, model, str(source), key, actual, options, save, by)
+
     def compare_versions(
         self,
         first: str,

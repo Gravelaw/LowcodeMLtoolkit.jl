@@ -64,8 +64,8 @@ def compare_versions(
         "time": now(),
     }
     if source is None:
-        progress("Scoring the test rows", None)
-        rows = _test_rows(store, new, by)
+        progress("Reading the test rows", None)
+        rows = _test_rows(store, new)
     else:
         progress(f"Reading {source}", None)
         with registry.open_rows(store, source, options, _wanted(new, key, actual)) as lf:
@@ -88,6 +88,8 @@ def compare_versions(
             "note": f"Only {plural(out['rows'], 'row')} remain that neither version learned from. It needs {core.LEAST_ROWS}.",
         }
     else:
+        if source is None:  # its own score there comes first, and that records the look
+            training.final_evaluation(store, new.run, by)
         progress("Comparing the answers", None)
         said = _answers(store, new, old, rows, source, options)
         out |= difference(
@@ -101,7 +103,7 @@ def compare_versions(
         version=new.version,
         against=old.version,
         rows=out["rows"],
-        test_rows=source is None,
+        test_rows=source is None and out["verdict"] != "unknown",
         by=by,
         verdict=VERDICTS[out["verdict"]],
     )
@@ -148,15 +150,14 @@ def _split(store: Store, scorer: Scorer) -> dict | None:
 # ---- the rows
 
 
-def _test_rows(store: Store, new: Scorer, by: str) -> pl.DataFrame:
-    """The locked test rows of the new version. Its own score there is worked out first, which records the look."""
+def _test_rows(store: Store, new: Scorer) -> pl.DataFrame:
+    """The locked test rows of the new version. Nothing is scored yet."""
     split = _split(store, new)
     if split is None or not split["rows"]["test"]:
         raise PipelineError(
             f"{new.name} has no test rows in this project. Compare the versions on a table with outcomes.",
             "no_test",
         )
-    training.final_evaluation(store, new.run, by)
     test = pl.read_parquet(data.split_file(store, split["id"], "test"), glob=False)
     return (
         test.rename({c: f"in {c}" for c in test.columns if c != ROW})

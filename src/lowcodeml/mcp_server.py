@@ -2875,6 +2875,24 @@ def _operations(app: Server) -> None:
         )
         return ask(ctx, question, f'run: ithax-ml model compare {first} -p "{store.path}"')
 
+    @app.tool("Train a live model again")
+    async def train_again(
+        project: Project,
+        model: Annotated[str, Field(description="Registered model, such as churn@production")],
+        table: Annotated[str, Field(description="Table with the ids and the inputs of the new rows")],
+        ctx: Context,
+        key: Annotated[str | None, Field(description="Id column; the one of the model if left out")] = None,
+        actual: Annotated[
+            str | None,
+            Field(description="Column with the outcome, for rows that are not in the record of use"),
+        ] = None,
+    ) -> dict:
+        """Trains with the same settings on the old rows and those whose outcome is known by now, and registers the
+        next version. It does not go live. Then use compare_versions. Report `words` and `notes`."""
+        return await app.job(
+            ctx, project, "train_again", model=model, source=table, key=key, actual=actual, by="an assistant"
+        )
+
     @app.tool("Compare two versions", risky=True)
     async def compare_versions(
         project: Project,

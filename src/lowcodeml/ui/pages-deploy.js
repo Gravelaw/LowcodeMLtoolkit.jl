@@ -324,6 +324,10 @@ function elsewhere(app, model, ahead) {
       ...(ahead ? {} : { stream: ["On a stream", `ithax-ml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl --watch${own}`, `Reads JSON lines as they arrive. A row that cannot be scored goes to scored.jsonl.rejects.jsonl. After a restart, a row can be scored twice but never skipped.${follows}${watched}`] }),
       alert: ["As a message when something is wrong", `ithax-ml live ${inside} --model "${model}" --on-alert "python tell.py"`, "Run it every night. It starts your command once per alert and gives it the verdict as JSON on its standard input. Your command can send an e-mail or a message; the app itself sends nothing."],
       package: ["On another computer", `ithax-ml model package ${inside} "${model}" --out model.lcml\nithax-ml model verify model.lcml${own}`, "One file with the model, checksums and known answers. The other side checks that it predicts the same."],
+      ...(ahead || !compares(app.view.models.find((m) => m.name === model.split("@")[0])) ? {} : { month: ["Every month, with training", [
+        `ithax-ml score ${inside} --model "${model}" --in new.csv --out predictions.csv --watch`, `ithax-ml live ${inside} --model "${model}" --outcomes outcomes.csv`,
+        `ithax-ml drift ${inside} --model "${model}" --in new.csv`, `ithax-ml model renew ${inside} "${model}" --rows new.csv --compare`].join("\n"),
+      "Put these lines into monthly.sh on Linux or a Mac, and into monthly.cmd on Windows. They score the new rows, add what happened, look for drift, train again and compare the new version with this one. Then let the computer start the file, on Linux with cron (0 2 1 * * sh /path/monthly.sh), on Windows with the Task Scheduler (schtasks /Create /TN monthly /SC MONTHLY /D 1 /ST 02:00 /TR C:\\path\\monthly.cmd). A person promotes the new version."] }),
       drift: [ahead ? "As a regular accuracy check" : "As a nightly drift check", `ithax-ml drift ${inside} --model "${model}" --in new.csv`, ahead ? "Ends with code 5 when the forecast became much less accurate." : "Ends with code 5 when the rows clearly changed."],
     }),
   };

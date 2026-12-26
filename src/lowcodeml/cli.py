@@ -1063,6 +1063,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--actual", help="column with what happened (default: the target)")
     p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
     file_options(p)
+    p = command("renew", "Train a model again with the rows whose outcome is known by now", actions)
+    p.add_argument("model", help="name, or name@version (default: the one in production)")
+    p.add_argument("--rows", dest="source", required=True, help="table or file with the ids and the inputs")
+    p.add_argument("--key", help="column with the id of each row (default: as in training)")
+    p.add_argument("--actual", help="column with what happened, for rows that are not in the record of use")
+    p.add_argument("--save", help="name of the table with the old and the new rows")
+    p.add_argument(
+        "--compare",
+        action="store_true",
+        help="then compare it with the live version on its locked test rows, which opens them",
+    )
+    p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
+    file_options(p)
     p = command("promote", "Make a version the production version", actions)
     p.add_argument("model", help="name@version")
     p.add_argument("--by", required=True)
@@ -1799,6 +1812,17 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
     if action == "check":
         gates = registry.gates(store, *_name_version(args.model))
         return gates, 0 if all(g["passed"] for g in gates) else 4
+    if action == "renew":
+        from .collected import train_again
+
+        asked = {"key": args.key, "actual": args.actual, "options": _file_options(args), "save": args.save}
+        made = train_again(store, args.model, args.source, **asked, by=args.by)
+        if not args.compare:
+            return made, 0
+        from .against import compare_versions
+
+        made["beside"] = compare_versions(store, made["model"], made["like"], by=args.by)
+        return made, 0 if made["beside"]["verdict"] in ("better", "same") else 4
     if action == "compare":
         from .against import compare_versions
 
@@ -2308,7 +2332,8 @@ def show(result: Any) -> str:
     if "audit_log_intact" in result:
         return show_origin(result)
     if "words" in result and "left_out" in result:
-        return result["words"]
+        lines = [result["words"], *result.get("notes", [])]
+        return "\n".join(lines + ([result["beside"]["words"]] if "beside" in result else []))
     if "groups_tried" in result:
         return "\n".join(weak.lines(result))
     if "groups" in result and "all" in result:

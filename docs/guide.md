@@ -1083,6 +1083,34 @@ ithax-ml live --model survival@production --outcomes what_happened.csv
 
 The record holds counts, the answers, the outcomes and checksums of ids, not the values of new rows. "Free up disk space" can delete it. `ithax-ml live` ends with code 5 on an alert.
 
+**Is a new version better than the live one?** Two scores from different rows cannot say it, and neither can a tiny gap on the same rows. So both versions answer the same rows, and the difference comes with its 95% range:
+
+```
+ithax-ml model compare survival@3
+ithax-ml model compare survival@3 survival@production --in march.csv
+```
+
+It answers "clearly better", "clearly worse", "no clear difference" or "not known", such as "survival@3 is clearly better than survival@production: log loss lower by 0.021, between 0.008 and 0.034, on 1,800 rows". Without `--in` the locked test rows of the new version are opened for both, which the log records. With `--in`, give rows with their outcome. Rows that one of the versions learned from are left out and counted, by the id or by a date. Without an id or a date nobody can tell, and the answer is "not known". So is it with fewer than 30 rows. The check "not worse than production" before a promotion uses the same comparison. On Deploy, choose "Compare" beside the version; in Python, `p.compare_versions("survival@3")`.
+
+**Train again with collected outcomes.** Once the record of use knows what happened to many rows, the live model can learn from them. The record keeps no values, so give the table or file with the rows that were asked about:
+
+```
+ithax-ml model renew survival --rows march.csv
+```
+
+The outcomes find their rows by the id. The new rows go under those that the live version learned from, in a table of their own, and rows that it knows already are not added twice. New test rows are set aside, a run with the same settings follows, and it becomes the next version. It does not go live. If the outcome is known mostly for rows where the model said yes, a warning says so: such a sample was picked by the model. This needs an id column, and it is for models that predict a class or a number. A network that you drew needs PyTorch here, as in its first training. On Deploy, this is under Watch; in Python, `p.renew("survival", "march.csv")`.
+
+**All of it every month.** Put these lines into a file, `monthly.sh` on Linux or a Mac, `monthly.cmd` on Windows:
+
+```
+ithax-ml score -p shop --model survival --in new.csv --out predictions.csv --watch
+ithax-ml live -p shop --model survival --outcomes outcomes.csv
+ithax-ml drift -p shop --model survival --in new.csv
+ithax-ml model renew -p shop survival --rows new.csv --compare
+```
+
+Give full paths, also for `ithax-ml` itself, because a schedule starts in another folder. On Linux, `crontab -e` and the line `0 2 1 * * sh /path/monthly.sh` start it on the first of each month at two. On Windows: `schtasks /Create /TN monthly /SC MONTHLY /D 1 /ST 02:00 /TR C:\path\monthly.cmd`. The last line opens the test rows that were just set aside, and ends with code 4 when the new version is clearly worse or nothing can be said. Whether it goes live is decided by a person.
+
 **Follow a stream.** `ithax-ml stream` ends with its totals. `unseen_values` counts, per column, the labels that the model never saw in training, and blanks where training had none: a rising number means that the source changed. The HTTP service counts the same under `/metrics`.
 
 **Rows unlike the training rows.** The model still answers, and a note tells you how many there are, in every way of scoring:
