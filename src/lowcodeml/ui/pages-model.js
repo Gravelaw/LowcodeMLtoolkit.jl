@@ -987,11 +987,11 @@ export function scoreTest(app, run, rows) {
 export function register(app, run) {
   const name = input(app.view.models[0]?.name ?? app.id.replace(/[^A-Za-z0-9 _-]/g, ""), { required: true });
   const { close } = dialog(`Register run ${run.id}`, form("Register", async (say) => {
-    const made = await app.run("register", { run_id: run.id, name: name.value }, `Register ${name.value}`, { say, at: app.address("deploy") });
+    const made = await app.run("register", { run_id: run.id, name: name.value }, `Register ${name.value}`, { say, at: app.address("deploy", { tab: "versions" }) });
     close();
     if (!made) return;
     toast(`Registered ${made.name}, version ${made.version}.`);
-    app.go("deploy", { model: `${made.name}@${made.version}` });
+    app.go("deploy", { tab: "versions", model: `${made.name}@${made.version}` });
   }, h("p", null, "Makes a numbered version that never changes, with checksums, known answers and a model card."), run.suspects?.length > 0 && h("p", { class: "warn" }, `This run learned from ${brief(run.suspects.map((s) => s.column))}, which may give ${run.spec.target} away. Its scores may be too good.`), field("Model name", name)), [closer("Cancel")]);
 }
 

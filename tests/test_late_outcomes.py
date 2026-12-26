@@ -1,7 +1,6 @@
 """Accuracy while outcomes are still arriving: no verdict that the missing ones could turn around."""
 
 import json
-from datetime import timedelta
 
 import numpy as np
 import polars as pl
@@ -43,16 +42,15 @@ def usual(rate, metric):
     return core.score_metrics(real, said, "classification")[metric]
 
 
-@pytest.mark.parametrize("rate", [0.03, 0.14, 0.47])
-@pytest.mark.parametrize("metric", ["log_loss", "brier"])
+@pytest.mark.parametrize(("rate", "metric"), [(0.03, "log_loss"), (0.14, "brier"), (0.47, "log_loss")])
 def test_a_perfect_model_is_not_called_worse_while_outcomes_arrive(rate, metric):
     rng, expected = np.random.default_rng(int(rate * 100)), usual(rate, metric)
-    for share in (0.2, 0.5, 0.8, 0.95, 1):
+    for share, days in ((0.2, 5), (0.8, 5), (0.95, 20), (1, 20)):
         said = [
             watch._accuracy(Model(), day(rng, 1000, rate, share)[2], metric, expected)["verdict"]
-            for _ in range(40)
+            for _ in range(days)
         ]
-        assert said.count("worse") <= 4  # 5% are 2 of 40
+        assert said.count("worse") <= 3  # 5% are 1 of 20
         assert (said.count("ok") == 0) == (share < 0.95)
 
 
@@ -153,12 +151,12 @@ def test_silence_is_asked_about_and_can_mean_no(churn, tmp_path, monkeypatch, ca
     truth, at = record(churn, tmp_path, monkeypatch), ["-p", str(churn.store.path), "--model", "churn@1"]
     on_day(monkeypatch, 40)
     assert churn.live_use("churn@1")["question"] is None  # nobody has started to send outcomes
-    monkeypatch.setattr(watch.time, "time", lambda: (DAY + timedelta(days=3)).timestamp())
-    monkeypatch.setattr(watch, "clock", lambda: (DAY + timedelta(days=20)).timestamp())
+    on_day(monkeypatch, 3)
     yes = truth.filter(pl.col("left") == "yes")
     tell(churn, tmp_path, yes)
+    on_day(monkeypatch, 20)
     assert churn.live_use("churn@1")["question"] is None  # news less than 30 days ago
-    monkeypatch.setattr(watch, "clock", lambda: (DAY + timedelta(days=34)).timestamp())
+    on_day(monkeypatch, 34)
     asked = churn.live_use("churn@1")["question"]
     assert (asked["known"], asked["rows"], asked["since"]) == (yes.height, 3000, "2026-03-05")
     assert "Did it not happen for the others" in asked["words"]

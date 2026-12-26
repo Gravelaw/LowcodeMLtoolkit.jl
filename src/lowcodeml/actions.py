@@ -180,6 +180,13 @@ def score(
             recorder.close()
 
 
+def describe_model(store: Store, model: str) -> dict:
+    """The description for programmers (OpenAPI) that a service with this version shows."""
+    from .serve import create_app
+
+    return create_app(registry.resolve(store, model)).openapi()
+
+
 def missing_columns(store: Store, table: str, inputs: list[str]) -> dict:
     """The columns of a model that a table lacks, and those of the table that may be the same ones under another
     name."""
@@ -366,6 +373,7 @@ IMMEDIATE: dict[str, Callable] = {
     "forecast_view": forecasting.forecast_view,
     "live_use": watch.live_use,
     "outcomes_arrive": watch.set_arrival,
+    "describe_model": describe_model,
     "gates": registry.gates,
     "promote": registry.promote,
     "rollback": registry.rollback,

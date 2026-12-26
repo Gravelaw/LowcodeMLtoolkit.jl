@@ -335,11 +335,12 @@ def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:
 
 
 def _outcome_lines(keys: pl.Series, actual: pl.Series) -> pl.DataFrame:
+    moment = clock()
     return pl.DataFrame(
         {
             "k": pl.Series(_digests(keys), dtype=pl.String),
-            "at": pl.Series([now()[:10]] * len(keys), dtype=pl.String),
-            "t": pl.Series([time.time()] * len(keys), dtype=pl.Float64),
+            "at": pl.Series([_day(moment)] * len(keys), dtype=pl.String),
+            "t": pl.Series([moment] * len(keys), dtype=pl.Float64),
             "a": actual.cast(pl.String),
         }
     ).unique("k", keep="last", maintain_order=True)

@@ -840,7 +840,7 @@ A name stands for one question: a run that predicts something else needs a new n
 ithax-ml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
 ```
 
-A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. `--with-ids` puts columns that name the rows, such as `customer_id`, in front; the workbench always does. A note says when the model has learned from these very rows, and when a column is blank that never was in training: the answer there is a guess. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
+A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. `--with-ids` puts columns that name the rows, such as `customer_id`, in front; the workbench always does. A note says when the model has learned from these very rows, and when a column is blank that never was in training: the answer there is a guess. Repeating the same `--run-key` does no work twice. One value that does not fit its type refuses the file. With `--rejects rejected.csv` such rows go there with their number and the reason, and the others are scored. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
 
 **Serve over HTTP.**
 
@@ -852,11 +852,15 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 
 `/v1/explain` takes the same rows and returns the push of every column, up to 1,000 rows at a time. Add `"outcome": "gold"` to choose a class. A model for unusual rows returns its reasons here; groups have none, because their profile is the explanation. A linear model registered before explanations existed must be registered again.
 
+**One bad row.** Without more, one row that cannot be scored refuses the request, and the errors name each row and column. Send `"on_error": "skip"` with the rows, and the good ones get their answers: `rows` says which row each prediction belongs to, and `errors` what was wrong with the others. With `"strict": true`, rows with unknown columns, labels the model never met or numbers far outside the training rows count as bad too.
+
+**A description for programs.** `/openapi.json` lists every column with its type and whether it was ever blank, the shape of the answers and errors, and made-up rows that can be sent as they are. Tools such as openapi-python-client make a client from it. `ithax-ml model describe survival@3` prints the same without a service.
+
 There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `ITHAX_ML_API_KEY`. `ithax-ml model dockerfile --model churn.lcml` prints a Dockerfile that installs what this model needs, such as XGBoost.
 
 **Check drift.** `ithax-ml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
 
-**Watch a model in use.** Add `--watch` to `serve`, `stream` or `score`. The model then keeps a record in its project, and Deploy shows it under "Record of use":
+**Watch a model in use.** Add `--watch` to `serve`, `stream` or `score`. The model then keeps a record in its project, and Deploy shows it on the tab Watch:
 
 ```
 ithax-ml serve --model survival@production --watch
@@ -865,6 +869,9 @@ ithax-ml live --model survival@production --outcomes what_happened.csv
 
 - *Drift.* Each day, week or month with 1,000 rows is compared with the training rows: the answers and every column.
 - *Accuracy.* Add what really happened when you know it: a table with the id of each row and the outcome, on Deploy, with `--outcomes`, or over HTTP as `{"outcomes": [{"id": 1, "actual": 1}]}` to `/v1/outcomes`. From 30 outcomes in a period you see the score with the range that chance allows, next to validation. One period clearly worse is a warning, two in a row are an alert.
+- *Outcomes that arrive late.* The first outcomes are often not like the rest: a customer who leaves is known at once, one who stays only later. So there is no verdict until 95% of the outcomes of a period are known, unless the missing ones cannot change it. Until then the page says how many are known, and the chart draws a ring. Under "How do outcomes arrive?" you can say that only rows picked at random are checked (then 30 are enough), or only some rows (then there is a score but no verdict). On the command line: `ithax-ml live --model survival --arrive random`.
+- *Silence.* Often nobody reports that nothing happened. When some outcomes came and nothing more for 30 days, the page asks once whether it did not happen for the others or whether you do not know. `--silence no --after 30` says it on the command line.
+- *Alerts.* The menu shows "Deploy (1 alert)", and so does the list of projects. For a message, run `ithax-ml live --model survival@production --on-alert "python tell.py"` every night. It starts your command with the verdict as JSON on its standard input, once per alert. An alert is told again only after it was over. A command that fails is started again the next time. With `--quiet-days 2` you also hear when nobody has asked the model for two days. The app itself sends nothing.
 - *No id column?* Each answer of the service and the stream comes with a prediction id. Send it back with the outcome, and name the columns with `--key` and `--actual`. A scored file needs an id column.
 - *Forecasts.* Add the history again once it holds the new periods. Each forecast is compared with what happened. There is no drift.
 - *After a change of version.* Each version has its own record, also when a running service changed. Outcomes sent to the service count for the version that gave the answer. With `--watch use/`, each further version writes to a folder inside, such as `use/0004`.
@@ -877,6 +884,7 @@ The record holds counts, the answers, the outcomes and checksums of ids, not the
 **Rows unlike the training rows.** The model still answers, and a note tells you how many there are, in every way of scoring:
 
 - A label the model never saw, or a blank where training had none, counts as the average row. Tree models give what their trees say.
+- A number far outside the training rows is named: "income: 1 value is far outside the training rows (7000, they reached 160)". Far means more than half the width of the training values beyond them. A tree answers as for its highest value; a network or a line goes on, so its answer can run away. Versions registered before the app kept these limits say that it is not known.
 - A predicted number too large to write stays blank. This happens with a logarithm of the target and inputs far from the training rows. An answer more than 10 times the largest value in training is kept, but look at its inputs first.
 
 **Trace a prediction file.** `ithax-ml lineage scored.csv` goes back to the model, the approval, the split and the training file.
