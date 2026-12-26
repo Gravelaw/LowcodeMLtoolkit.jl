@@ -5230,7 +5230,13 @@ def _fit_part(
     if spec["model"] == "custom_network" and x.shape[1]:
         model = network_engine().fit(spec, x, y, state, classes, inner, weight, rows, odds)
     else:
-        more = {"weight": weight, "fair": corrects(spec, classes), "rows": rows, "odds": odds, "ways": ways}
+        more = {
+            "weight": weight,
+            "fair": corrects(spec, classes, y, rows),
+            "rows": rows,
+            "odds": odds,
+            "ways": ways,
+        }
         model = _fit_seeds(spec.get("seeds", 1), None, *settings, classes, inner=inner, **more)
     if spec["task"] == "classification":
         _correct_chances(df, spec, mask, model, settings, classes, inner, outcome, rows, made)
@@ -5513,13 +5519,34 @@ CURVE_ROWS = 20  # of each outcome, at least, to learn how chances are corrected
 ONE_CHECK_ROWS = 100_000  # from here on, a fifth of the rows is enough for that
 
 
-def corrects(spec: dict, classes: int) -> bool:
+LOOSE = ("lightgbm", "xgboost", "random_forest", "neural_network", "custom_network")
+TIED = 1.1
+
+
+def corrects(
+    spec: dict, classes: int, codes: np.ndarray | None = None, rows: np.ndarray | None = None
+) -> bool:
     """Whether the chances of a model are made real shares again.
 
     With three or more outcomes the most likely one is the answer, and corrected chances would undo the weights there.
-    So that is only done when somebody asks for it. Runs from before this existed have no such setting."""
+    So that is only done when somebody asks for it. Runs from before this existed have no such setting.
+
+    `rows` are the weights that rows have by themselves, and `codes` the outcomes. When rows of one outcome weigh more
+    than those of another, trees and networks hold on to them too loosely: a weight of 20 is one row for them, and not
+    20 different ones. With weights of 1 and 20, the chances of a forest came out up to 17 points too high."""
     wanted = spec.get("calibrate", "no")
-    return wanted == "yes" or (wanted == "auto" and uneven(spec) and classes == 1)
+    if wanted != "auto" or uneven(spec):
+        return wanted == "yes" or (wanted == "auto" and classes == 1)
+    return spec["model"] in LOOSE and _tied(codes, rows)
+
+
+def _tied(codes: np.ndarray | None, rows: np.ndarray | None) -> bool:
+    """Whether the rows of one outcome weigh more on average than those of another."""
+    if codes is None or rows is None:
+        return False
+    count = np.bincount(codes.astype(int))
+    each = np.bincount(codes.astype(int), rows)[count > 0] / count[count > 0]
+    return bool(each.max() > TIED * each.min())
 
 
 def _correct_chances(
@@ -5547,7 +5574,7 @@ def _correct_chances(
         "Some outcomes counted more, or were filled up with made-up rows, while the model learned, so its chances are not real shares: those of a rare outcome are "
         "too high. Use them to rank and to decide, not as probabilities."
     )
-    if not corrects(spec, classes):
+    if not corrects(spec, classes, y, rows):
         if weight is not None or made:
             more = " calibrate=yes corrects them, and then the weights hardly change which outcome is the answer."
             model["notes"].append(warning + (more if spec.get("calibrate") == "auto" else ""))
@@ -5644,10 +5671,17 @@ def _correct_chances(
             "average chance. Try other inputs or another model."
         )
     elif weight is not None or made:
-        model["notes"].append(_CORRECTED)
+        model["notes"].append(_CORRECTED + (_FOREST if name == "random_forest" else ""))
+    elif _tied(codes, rows):
+        model["notes"].append(_TIED + (_FOREST if name == "random_forest" else ""))
     model["chances"] = curve
 
 
+_FOREST = " For a forest, the average chance can still be about one percentage point off."
+_TIED = (
+    "The rows of one outcome weigh more than those of another, and this kind of model follows such weights only in "
+    "part. Its chances were corrected afterwards, on training rows it had not seen."
+)
 _CORRECTED = (
     "Some outcomes counted more, or were filled up with made-up rows, while the model learned. Its chances were corrected afterwards, so they are real "
     "shares again. A rare outcome then seldom reaches 50%."

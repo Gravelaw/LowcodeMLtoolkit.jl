@@ -9,7 +9,7 @@ import numpy as np
 import polars as pl
 import pytest
 from test_swap import params_of
-from test_trust import project
+from test_trust import BOOSTED, project
 
 from lowcodeml import data as tables
 from lowcodeml import networks, registry, training, watch
@@ -47,16 +47,13 @@ def chances(p, run, frame=NEW):
     return core.predict_pipeline(fitted, frame)[0]
 
 
-# How far the average chance may be from the share in the population. Trees and networks hold on to rows more loosely,
-# because a weight of 20 is one row for them and not 20 different ones.
-FAR = {"logistic": 0.005, "svm": 0.007, "lightgbm": 0.02, "neural_network": 0.012, "random_forest": 0.04}
-
-
-@pytest.mark.parametrize("model", FAR)
+@pytest.mark.parametrize("model", ["logistic", "svm", "neural_network", "random_forest", *BOOSTED])
 def test_chances_are_those_of_the_population(survey, model):
     run = survey.train(model, params={"kernel": "linear"} if model == "svm" else {})
     real = (NEW["y"] == "yes").mean()
-    assert chances(survey, run).mean() == pytest.approx(real, abs=FAR[model])
+    assert chances(survey, run).mean() == pytest.approx(real, abs=0.005)
+    noted = any("follows such weights only in part" in n for n in run["notes"])
+    assert noted == (model not in ("logistic", "svm"))
     assert "w" not in run["spec"]["features"] and run["spec"]["weight"] == "w"
     without = survey.train(model, params=run["spec"]["params"], learn_weight=False)
     assert chances(survey, without).mean() > 3 * real
@@ -68,6 +65,39 @@ def test_chances_are_those_of_the_population(survey, model):
 def test_weights_per_outcome_come_on_top_and_are_taken_back(survey, model):
     run = survey.train(model, params={"class_weight": "balanced"})
     assert chances(survey, run).mean() == pytest.approx((NEW["y"] == "yes").mean(), abs=0.015)
+
+
+@pytest.mark.parametrize("model", ["logistic", "random_forest"])
+@pytest.mark.parametrize("learned", [True, False])
+def test_the_limit_fits_what_the_model_learned(survey, model, learned):
+    """The scores use the weights in any case, but a model that ignores them says 28% where 3% is right."""
+    run = survey.train(model, params={"class_weight": "balanced"}, learn_weight=learned)
+    said = chances(survey, run)
+    assert 0.1 < (said >= run["spec"]["threshold"]).mean() < 0.65
+    assert run["spec"]["threshold"] == pytest.approx(
+        0.035 if learned else 0.42, abs=0.1 if not learned else 0.015
+    )
+
+
+def test_three_outcomes_follow_the_weights_too(tmp_path):
+    def three(frame):
+        rng = np.random.default_rng(3)
+        calm = pl.Series(rng.random(frame.height) < 0.5)
+        return frame.with_columns(
+            y=pl.when((pl.col("y") == "no") & calm).then(pl.lit("maybe")).otherwise("y")
+        )
+
+    p = project(tmp_path, three(drawn()), uses={"w": "weight"})
+    said = chances(p, p.train("random_forest"))
+    assert said.mean(axis=0)[-1] == pytest.approx((NEW["y"] == "yes").mean(), abs=0.007)
+
+
+def test_weights_that_have_nothing_to_do_with_the_outcome_need_no_correction(tmp_path):
+    turns = 1.0 + 2.0 * (pl.int_range(pl.len()).over("chance") % 2)  # 1, 3, 1, 3 within each outcome
+    rows = survey_rows(3000).drop("number").with_columns(w=turns)
+    p = project(tmp_path, rows, target="chance", uses={"w": "weight"}, folds=2)
+    run = p.train("random_forest", params={"n_estimators": 20})
+    assert not any("corrected" in n for n in run["notes"])
 
 
 # ---- a weight of three is three rows

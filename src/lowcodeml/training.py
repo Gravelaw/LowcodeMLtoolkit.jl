@@ -784,7 +784,8 @@ def train(
     too, as in `{"C": [0.1, 1], "prep.groups": [0, 4]}`.
 
     `calibrate` corrects the chances of a model, so that 30% happens in 30 of 100 cases: "yes", "no", or "auto" for
-    two outcomes that were weighted while the model learned (`class_weight`).
+    two outcomes that were weighted while the model learned (`class_weight`), and for trees and networks when the
+    rows of one outcome weigh more than those of another.
 
     `smote` adds made-up rows of a rare outcome while the model learns (SMOTE): true, or settings such as
     `{"neighbours": 5, "share": 1.0}`. Scores and tests use real rows only.
@@ -1601,6 +1602,11 @@ class _Judge:
         self.truth: np.ndarray | None = None
         self.weight = core.row_weights(df, spec)
 
+    @staticmethod
+    def _limit(spec: dict, truth: np.ndarray, much: np.ndarray | None) -> float:
+        """The limit that fits what the model learned. Weights that only the scores use have no say in it."""
+        return core.weighted_limit(spec, truth, much if spec.get("learn_weight", True) else None)
+
     def _much(self, rows: np.ndarray) -> np.ndarray | None:
         return None if self.weight is None else self.weight[rows]
 
@@ -1616,7 +1622,7 @@ class _Judge:
             spec = {**spec, "threshold": self.pick(actual[used], oof[used], self._much(used))}
             found = _rescore(self.df, spec, actual, oof, self.own)
         elif self.unsaid and core.undoes_weights(spec):
-            spec = {**spec, "threshold": core.weighted_limit(spec, actual[used], self._much(used))}
+            spec = {**spec, "threshold": self._limit(spec, actual[used], self._much(used))}
             found = _rescore(self.df, spec, actual, oof, self.own)
         summary = core.summarize(found)
         if self.metric not in summary:
@@ -1664,7 +1670,7 @@ class _Judge:
         said, much = found["answers"], self.first_much
         at = self.pick(self.truth, said, much) if self.pick else spec["threshold"]
         if self.unsaid and not self.pick and core.undoes_weights(spec):
-            at = core.weighted_limit(spec, self.truth, much)
+            at = self._limit(spec, self.truth, much)
         asked = {"only": self.metric, "own": self.own, "times": spec.get("times"), "weight": much}
         value = core.score_metrics(self.truth, said, spec["task"], at, **asked)
         return value.get(self.metric)

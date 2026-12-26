@@ -753,6 +753,8 @@ p.train("logistic", metric="recall", params={"class_weight": "balanced"})  # a r
 
 **Chances after weights.** With `class_weight`, a model learns as if the rare outcome were common, and its chances come out far too high. They are corrected afterwards, so 30% again means 30 of 100 cases. The answer is then yes from where the weights balance: with 6% yes and balanced weights, from 6%. The run says from which chance. `calibrate="no"` leaves the chances as they are, and `"yes"` also corrects models without weights and those with three or more outcomes. Training takes up to six times as long. In the browser it is "Correct the chances" under More.
 
+With a column of weights, such as survey weights, trees and networks follow the weights only in part. When the rows of one outcome weigh more than those of another, their chances are corrected in the same way. Before, a random forest said 7% on average where 3.6% was right.
+
 **Made-up rows (SMOTE).** Instead of weights, a model can learn from invented rows of the rare outcome, each between a real one and one of its nearest neighbours:
 
 ```python
