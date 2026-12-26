@@ -156,6 +156,7 @@ def check_formula(
     try:
         used = core.formula_columns(formula)
         reads = [*(c for c in schema if c in used), *sorted(used - set(schema))]
+        core.check_kinds(formula, schema)
         if filters:
             core.filter_rows(lf.head(0).select(list(schema)), formula)
         else:

@@ -384,7 +384,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="how old the values of this column may be",
     )
     p.add_argument("--delay", metavar="LENGTH", help="how long after its moment a value was known")
-    p.add_argument("--same-day", action="store_true", help="days without a time count on the day itself")
+    p.add_argument(
+        "--same-day",
+        action="store_true",
+        help="a value of the same day counts too, and in a summary one of the same moment (never the target)",
+    )
     p.add_argument(
         "--fill", action="append", metavar="COLUMN", help="fill the blanks of a column that both tables have"
     )
@@ -2333,6 +2337,7 @@ def show(result: Any) -> str:
                 f"{result['status'].upper()}: {result['rows']:,} rows",
                 *(
                     f"  {c['status']:8} {c['column']:24} PSI {c['psi'] if c['psi'] is None else round(c['psi'], 3)}  missing {c['missing_now']:.1%}"
+                    + (f"  {c['note']}" if c.get("note") else "")
                     for c in rows
                 ),
             ]
