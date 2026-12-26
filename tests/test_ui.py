@@ -3279,3 +3279,15 @@ def test_compare_several_groups_by_rank(page, workbench, tmp_path):
     expect(page.locator(".notice", has_text="Shuffled groups give a fairer")).to_have_count(0)
     choice("Measured on").select_option("arm")
     expect(shuffle).to_be_hidden()
+
+
+def test_two_quick_clicks_do_not_leave_the_page_pale(page, workbench, tmp_path):
+    pl.DataFrame({"a": range(50)}).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "quick").add(tmp_path / "t.parquet")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/quick/data")
+    expect(page.get_by_role("heading", level=1)).to_be_visible()
+    page.evaluate("location.hash = '#/quick/explore'; setTimeout(() => location.hash = '#/quick/report', 5)")
+    expect(page.get_by_role("heading", level=1, name="Report")).to_be_visible()
+    page.wait_for_timeout(500)  # a page says that it is slow after 300 ms
+    expect(page.locator("#main")).not_to_have_attribute("aria-busy", "true")
