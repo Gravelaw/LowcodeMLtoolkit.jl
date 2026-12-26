@@ -7,6 +7,7 @@ scores/<run>.json scores that were added to a run after its training
 data/<id>/        imported data, never changed after import; space.py may delete the rows, not meta.json
 splits/<id>/      dev.parquet and test.parquet, so training can never open the test rows by accident
 runs/<id>/        one folder per training run, never changed
+networks/<name>/  drawn neural networks, one file per version, never changed
 models/<name>/    registered versions and which one is in production
 audit.jsonl       append-only record of imports, cleaning, splits, trainings, predictions, test unlocks and
                   promotions, chained by hash. It names columns and never holds values from the data

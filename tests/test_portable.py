@@ -12,23 +12,34 @@ import polars as pl
 import pytest
 
 from lowcodeml import portable as core
+from lowcodeml import portable_network
 
 ALLOWED = {"numpy", "polars", "scipy", "sklearn", "lightgbm", "xgboost", "threadpoolctl"}
 
 
-def imported_modules(path: str) -> set[str]:
+def imported_modules(path: str, neighbour: str) -> set[str]:
+    """`neighbour` is the one file that is copied along, so it may also be asked for as part of the package."""
     found = set()
     for node in ast.walk(ast.parse(Path(path).read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
             found |= {a.name.partition(".")[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom):
-            assert node.level == 0
+            if node.level:
+                assert node.module is None and [a.name for a in node.names] == [neighbour]
+                continue
             found.add(node.module.partition(".")[0])
     return found
 
 
 def test_only_allowed_packages_are_imported():
-    assert imported_modules(core.__file__) - set(sys.stdlib_module_names) <= ALLOWED
+    standard = set(sys.stdlib_module_names)
+    assert imported_modules(core.__file__, "portable_network") - standard <= ALLOWED | {"portable_network"}
+    assert imported_modules(portable_network.__file__, "portable") - standard <= {
+        "numpy",
+        "portable",
+        "threadpoolctl",
+        "torch",
+    }
 
 
 def test_no_name_is_defined_twice():

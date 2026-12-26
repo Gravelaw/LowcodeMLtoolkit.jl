@@ -713,7 +713,16 @@ def installed() -> str | None:
 
     if importlib.util.find_spec("torch"):
         return None
-    return "Training a network of your own needs PyTorch, which is not installed. Install it with: pip install torch"
+    return f"Training a network of your own needs PyTorch, which is not installed. {_how_to_install()}"
+
+
+def _how_to_install() -> str:
+    if not __package__:  # an export
+        return "Install it with: pip install torch"
+    return (
+        "Install the app once more with it, in the folder where you did that before: "
+        'uv tool install --torch-backend auto "./LowcodeMLtoolkit.jl[networks]"'
+    )
 
 
 def probe_card() -> str | None:
@@ -723,7 +732,7 @@ def probe_card() -> str | None:
     import torch
 
     if not torch.backends.cuda.is_built():
-        return "This PyTorch was installed without support for graphics cards."
+        return f"This PyTorch was installed without support for graphics cards. {_how_to_install()}"
     try:
         if not torch.cuda.is_available():
             return "No usable NVIDIA GPU was found."

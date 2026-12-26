@@ -360,7 +360,11 @@ export function choice(legend, options, value, onchange) {
     items[to]?.focus();
   });
   say();
-  return { node: h("div", { class: "field" }, h("div", { class: "of-many" }, h("span", null, legend), h("small", null, `${options.length} to choose from`)), opener, menu), get value() { return value; } };
+  return { node: h("div", { class: "field" }, h("div", { class: "of-many" }, h("span", null, legend), h("small", null, `${options.length} to choose from`)), opener, menu), get value() { return value; }, set value(key) {
+    value = key;
+    say();
+    onchange?.(key);
+  } };
 }
 let choices = 0;
 /** A model as a choice: [key, short name, why to take it]. What the engine writes in brackets goes to the second line. */

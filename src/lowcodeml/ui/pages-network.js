@@ -426,10 +426,10 @@ function builder(app, state) {
     side.scrollTop = place;
   };
   const ofNothing = () => [h("h2", null, "Nothing chosen"), h("p", null, "Click a block to change its settings, or a block at the left to add it. Drag from the dot below a block to draw an arrow."),
-    fold("Keys", h("dl", { class: "facts" }, [["Arrow keys", "go from block to block"], ["Shift and arrows", "take several"], ["Enter", "to the settings"], ["C", "begin an arrow, then choose where it goes"], ["Delete", "remove, and close the gap"], ["Alt and arrows", "move the block"], ["Ctrl+Z, Ctrl+Y", "take back, do again"], ["Ctrl+C, Ctrl+V", "copy"], ["Ctrl+D", "copy at once"], ["Ctrl+G", "save as one block"], ["Ctrl+S", "save the network"], ["Shift and drag", "a frame around several"], ["Ctrl and wheel", "smaller, larger"]].map(([k, v]) => [h("dt", null, k), h("dd", null, v)])))];
+    fold("Keys", h("dl", { class: "facts" }, [["Arrow keys", "go from block to block"], ["Shift and arrows", "take several"], ["Enter", "to the settings"], ["C", "begin an arrow, then choose where it goes"], ["Delete", "remove, and close the gap"], ["Alt and arrows", "move the block"], ["Ctrl+Z, Ctrl+Y", "take back, do again"], ["Ctrl+C, Ctrl+V", "copy"], ["Ctrl+D", "copy at once"], ["Ctrl+G", "make one block of several"], ["Ctrl+S", "save the network"], ["Shift and drag", "a frame around several"], ["Ctrl and wheel", "smaller, larger"]].map(([k, v]) => [h("dt", null, k), h("dd", null, v)])))];
   const ofEdge = () => [h("h2", null, "Arrow"), h("p", null, `${name(edge[1])} reads what ${name(edge[0])} gives on${sizesOf(found)[edge[0]] ? `: ${sizesOf(found)[edge[0]]}` : ""}.`), h("p", null, "Click a block at the left to put it here."), h("div", { class: "row" }, button("Remove the arrow", remove))];
   const ofSeveral = () => [h("h2", null, `${plural(picked.size, "block")} chosen`), list([...picked].map(name)),
-    h("div", { class: "form" }, button("Save as one block…", makeBlock, "", { "data-does": "make" }), h("small", null, "It takes their place here, and you can use it again in every network."), h("div", { class: "row" }, button("Copy", duplicate), button("Remove", remove)))];
+    h("div", { class: "form" }, button("Make one block…", makeBlock, "", { "data-does": "make" }), h("small", null, "It takes their place here, and you can use it again in every network."), h("div", { class: "row" }, button("Copy", duplicate), button("Remove", remove)))];
 
   function ofBlock(one) {
     const kind = parts[one.kind], title = input(one.label ?? "", { placeholder: nameOf({ ...one, label: "" }, state.graph, parts), maxlength: 60 }), mine = one.kind === "custom" && state.graph.blocks[one.block];
@@ -446,7 +446,7 @@ function builder(app, state) {
       h("div", { class: "form net-settings" }, fields, mine && ofOwn(one, mine), kind.takes[1] !== 0 && reads(one)),
       size.length > 0 && h("small", null, `Gives on ${size.at(-1).out}. ${plural(size.reduce((sum, l) => sum + l.weights, 0), "weight")}.`),
       fold("Name on the drawing", field("Name", title, "Leave it empty for the usual one.")),
-      h("div", { class: "row" }, one.kind !== "output" && button("Copy", duplicate), button("Remove", remove), one.kind !== "output" && kind.group !== "start" && button("Save as a block…", makeBlock, "text")),
+      h("div", { class: "row" }, one.kind !== "output" && button("Copy", duplicate), button("Remove", remove), one.kind !== "output" && kind.group !== "start" && button("Keep as a block…", makeBlock, "text")),
     ];
   }
   /** One setting as a field. What is typed counts when the field is left, or at once for a choice. */
@@ -524,7 +524,7 @@ function builder(app, state) {
     const ids = [...picked], one = ids.length === 1 && node(ids[0]), title = input(one?.kind === "custom" ? state.graph.blocks[one.block].name : "", { required: true, maxlength: 60 }), about = h("textarea", { rows: 2, maxlength: 300 });
     const mine = new Map((known?.blocks ?? []).filter((b) => !b.built_in).map((b) => [b.name.toLowerCase(), b])), again = h("small", { role: "status" });
     title.addEventListener("input", () => (again.textContent = mine.has(title.value.trim().toLowerCase()) ? `This becomes version ${mine.get(title.value.trim().toLowerCase()).version + 1} of ${title.value.trim()}. Networks keep the version they have.` : ""));
-    const { close } = dialog("Save as one block", form("Save block", async () => {
+    const { close } = dialog("Make one block", form("Save block", async () => {
       const made = await page.act("make_block", { graph: state.graph, nodes: ids, name: title.value.trim(), about: about.value.trim() });
       known = await page.act("networks", {});
       close();
@@ -566,7 +566,7 @@ function builder(app, state) {
       edit("The blocks are arranged", (g) => g.nodes.forEach((n) => ["x", "y"].forEach((k) => delete n[k])));
       board.fit(0.7);
     }, "", { title: "Put all blocks in rows again" }),
-    make: button("Save as one block…", makeBlock, "", { title: "Ctrl+G" }),
+    make: button("Make one block…", makeBlock, "", { title: "Ctrl+G" }),
   };
   function fillPalette() {
     const one = (label, hint, act, carry) => h("li", null, h("button", { type: "button", class: "net-part", onclick: act, onpointerdown: (e) => carry(e) }, h("b", null, label), h("small", null, hint)));
@@ -604,7 +604,7 @@ function builder(app, state) {
   async function train() {
     if (found && !found.ready && !found.error) return toast("Solve what is listed below the drawing first.", true);
     if ((changed() || !state.name) && !(await save())) return undefined;
-    return page.go("model", { network: state.name });
+    return page.go("model", { network: `${state.name}@${state.version}` });
   }
   const version = async (wanted) => {
     const old = await page.act("get_network", { network: `${state.name}@${wanted}` });
@@ -695,7 +695,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
   (async () => {
     const { networks, pytorch } = await app.act("networks", {}), sound = networks.filter((n) => !n.damaged);
     if (!sound.length) return spot.replaceChildren(empty("Draw a network first", h("p", null, "Begin with a ready-made one, and change it as you like. ", link({}, "Open the builder"))));
-    const first = [wanted, params.network?.split("@")[0]].find((n) => sound.some((s) => s.name === n)) ?? sound.toSorted((a, b) => (a.created < b.created ? 1 : -1))[0].name;
+    const [asked, askedVersion] = (wanted ?? "").split("@"), first = [asked, params.network?.split("@")[0]].find((n) => sound.some((s) => s.name === n)) ?? sound.toSorted((a, b) => (a.created < b.created ? 1 : -1))[0].name;
     const which = select(sound.map((n) => [n.name, n.name]), first, () => ask()), version = select([], ""), state = h("div", { class: "form" }), edit = h("a", { href: "#" }, "Open the drawing");
     const settings = h("div", { class: "form" });
     let mine = 0, latest = null;
@@ -710,7 +710,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       versionField.hidden = all.length < 2;
     };
     const versionField = field("Version", version);
-    versions(params.network?.startsWith(`${first}@`) && !wanted ? Number(params.network.split("@")[1]) : null);
+    versions(asked ? Number(askedVersion) : params.network?.startsWith(`${first}@`) ? Number(params.network.split("@")[1]) : null);
     ask = async () => {
       const turn = (mine += 1), form_ = now();
       state.replaceChildren(h("small", { role: "status" }, "Checking the network against the table…"));

@@ -67,7 +67,7 @@
 }
 .net-tools button {
   min-height: 34px;
-  padding: 4px 11px;
+  padding: 4px 9px;
 }
 .net-zoom {
   display: flex;
@@ -253,6 +253,9 @@
   background: none;
   border: 0;
   cursor: crosshair;
+}
+.net-node > .net-out {
+  min-height: 24px; /* also on a phone, where other buttons are larger */
 }
 .net-out::after {
   width: 11px;

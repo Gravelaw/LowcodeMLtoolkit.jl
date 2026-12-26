@@ -64,7 +64,7 @@ export async function modelPage(app) {
 /** The settings of a new run stay as they were left while somebody looks at other runs or pages. `old`: a run to copy them from. */
 function settingsForm(app, now, old) {
   const calmer = old && app.query.calmer ? old.calmer : null, wanted = old ? `${old.id}${calmer ? ", calmer" : ""}` : null;
-  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, calmer, (run) => (part.of = run.id))) });
+  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, network: app.query.network, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, calmer, (run) => (part.of = run.id))) });
   const key = ["train", app.id, now.id, app.view.task, info];
   let part = kept(key, make);
   if (old && part.of !== wanted) {
@@ -75,6 +75,9 @@ function settingsForm(app, now, old) {
   // The user's own scores can be made, changed and removed beside the form.
   part.node.querySelector(".choose")?.again(part.chose === app.query.choose ? null : app.query.choose);
   part.chose = app.query.choose;
+  // The builder leads here with a network. The rest of the form stays as it was.
+  if (app.query.network && part.network !== app.query.network) part.node.querySelector("form").network?.(app.query.network);
+  part.network = app.query.network ?? null;
   return part.node;
 }
 
@@ -151,7 +154,7 @@ function trainForm(app, now, info, old, calmer, done) {
     features.addEventListener("change", say);
     say();
   }
-  let read = () => ({}), setter = null, ask = () => {};
+  let read = () => ({}), setter = null, ask = () => {}, wantedNetwork = app.query.network;
   const value = (text, standard) => {
     const v = Number(text);
     if (text.trim() !== "" && !Number.isNaN(v)) return v;
@@ -200,7 +203,7 @@ function trainForm(app, now, info, old, calmer, done) {
     if (key === "custom_network") {
       setter = own.boxes;
       metric.say();
-      const part = networkPart(app, { own, tip, stops, old, wanted: app.query.network, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }) });
+      const part = networkPart(app, { own, tip, stops, old, wanted: wantedNetwork, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }) });
       read = part.read;
       ask = part.again;
       return holder.replaceChildren(part.node);
@@ -303,6 +306,10 @@ function trainForm(app, now, info, old, calmer, done) {
   }, model.node, holder, metric.node, chosenFor, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
   prep.node, tries.node,
   fold("More", field("Name of this run", name), several ? null : task === "classification" ? field("Say yes", threshold, "With two outcomes, the model gives a chance. This is where yes begins.") : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)));
+  asForm.network = (name) => {
+    wantedNetwork = name;
+    model.value = "custom_network";
+  };
   // Whether a network of one's own is ready depends on the inputs and the preparation.
   let soon = null;
   const later = () => {
@@ -519,7 +526,7 @@ function whatDiffers(run, other) {
   if (more.length) out.push(`with ${some(more)}`);
   if (run.model === other.model) {
     const keys = [...new Set([...Object.keys(a.params), ...Object.keys(b.params)])].filter((k) => !same(a.params[k], b.params[k]));
-    out.push(...keys.slice(0, 3).map((k) => `${(SETTINGS[k] ?? SETTING[k] ?? k).split(",")[0].toLowerCase()} ${CHOICE[a.params[k]] ?? String(a.params[k])}`), ...(keys.length > 3 ? [`${keys.length - 3} more settings`] : []));
+    out.push(...keys.slice(0, 3).map((k) => `${(SETTINGS[k] ?? SETTING[k] ?? k).split(",")[0].toLowerCase()} ${k in a.params ? CHOICE[a.params[k]] ?? a.params[k] : "as drawn"}`), ...(keys.length > 3 ? [`${keys.length - 3} more settings`] : []));
   }
   if (!same(a.prep, b.prep)) out.push("the preparation");
   if (a.log_target !== b.log_target) out.push(a.log_target ? "the logarithm" : "no logarithm");
