@@ -9,12 +9,12 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import time
 
 import numpy as np
 import openpyxl
 import polars as pl
 import pytest
+from conftest import PATIENCE, until
 
 import lowcodeml as lc
 from lowcodeml import PipelineError, combine, data, forecasting, registry, stream, survival
@@ -430,14 +430,12 @@ def test_the_stop_signal_keeps_the_record_and_a_second_stream_is_refused(model, 
     write(tmp_path, "in.jsonl", lines(np.linspace(-1, 1, 700)))
     first, out = started(model, tmp_path, "--watch", str(tmp_path / "use")), tmp_path / "out.jsonl"
     try:
-        deadline = time.monotonic() + 60
-        while not out.exists() or len(out.read_text().splitlines()) < 700:
-            assert time.monotonic() < deadline and first.poll() is None, first.stderr.read()
-            time.sleep(0.1)
+        until(lambda: first.poll() is not None or (out.exists() and len(out.read_text().splitlines()) >= 700))
+        assert first.poll() is None, first.stderr.read()
         second = started(model, tmp_path)
-        assert second.wait(60) == 8 and "Another stream writes to" in second.stderr.read()
+        assert second.wait(PATIENCE) == 8 and "Another stream writes to" in second.stderr.read()
         first.send_signal(signal.SIGTERM)
-        assert first.wait(60) == 0
+        assert first.wait(PATIENCE) == 0
     finally:
         first.kill()
     days = [json.loads(p.read_text()) for p in (tmp_path / "use").rglob("*.json") if p.name != "live.json"]
@@ -486,12 +484,9 @@ def test_the_workbench_stops_although_a_page_still_asks(tmp_path):
         with socket.create_connection(("127.0.0.1", int(port))) as page:
             page.sendall(head.encode())
             unfinished = tmp_path / "p" / "lab" / ".tmp"
-            deadline = time.monotonic() + 20
-            while not list(unfinished.glob("upload-*")) and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert list(unfinished.glob("upload-*"))
+            until(lambda: list(unfinished.glob("upload-*")), "the first bytes of the file")
             app.terminate()
-            app.wait(20)
+            app.wait(PATIENCE)
     finally:
         app.kill()
         app.communicate()

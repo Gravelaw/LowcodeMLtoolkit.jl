@@ -8,6 +8,7 @@ import sys
 import numpy as np
 import polars as pl
 import pytest
+from conftest import PATIENCE
 from sklearn import metrics as m
 
 import lowcodeml as lc
@@ -517,7 +518,9 @@ def test_an_export_works_out_the_same_scores(split, tmp_path):
     out = tmp_path / "exported"
     split.export(run, out)
     assert (out / "metrics.py").read_text() == LIFT
-    done = subprocess.run([sys.executable, "run.py"], cwd=out, capture_output=True, text=True, timeout=120)
+    done = subprocess.run(
+        [sys.executable, "run.py"], cwd=out, capture_output=True, text=True, timeout=PATIENCE
+    )
     assert done.returncode == 0, done.stderr
     assert "Lift" in done.stdout and "Cost 5:1" in done.stdout
 

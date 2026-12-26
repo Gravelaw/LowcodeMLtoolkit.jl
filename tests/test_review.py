@@ -11,6 +11,7 @@ from datetime import date, timedelta
 import numpy as np
 import polars as pl
 import pytest
+from conftest import PATIENCE
 
 import lowcodeml as lc
 from lowcodeml import PipelineError, actions, data, insight, registry
@@ -238,7 +239,11 @@ def test_a_stream_from_a_pipe_is_read_in_batches(split, tmp_path):
     command = [sys.executable, "-m", "lowcodeml.cli", "stream", "-p", str(split.store.path), "--model", "m@1"]
     out = tmp_path / "out.jsonl"
     done = subprocess.run(
-        [*command, "--in", "-", "--out", str(out)], input=text, capture_output=True, text=True, timeout=60
+        [*command, "--in", "-", "--out", str(out)],
+        input=text,
+        capture_output=True,
+        text=True,
+        timeout=PATIENCE,
     )
     assert done.returncode == 0, done.stderr
     assert len(out.read_text("utf-8").splitlines()) == 300
