@@ -30,6 +30,12 @@ KEPT = 5  # groups that are looked at in the second half
 LEARN = 100_000  # rows of a group are enough to learn a shift and a slope
 LABELS = 200  # different labels of a column that are looked at, the most common ones
 SURE = 0.05
+OFTEN, TRIES, DRAWN = (
+    0.8,
+    40,
+    4_000,
+)  # how often a mistake has to be found, tries for it, rows of a group in each
+GROWS, STEPS = 1.12, 32  # sizes of mistakes that are tried, each 12% larger
 _EDGE = 1e-4  # a chance of exactly 0 would make one row count more than all others
 
 
@@ -72,7 +78,9 @@ def weak_spots(
             f"Too few rows remain to look for weak spots: {rows.count:,} validation rows, and it needs {LEAST}."
         )
         return out
-    worst, out["groups_tried"] = _rank(rows, out["columns"], smallest, progress)
+    worst, tried = _rank(rows, out["columns"], smallest, progress)
+    out["groups_tried"] = len(tried)
+    bar = worst[-1]["first"] if len(worst) == KEPT else 0.0
     progress("Checking the worst groups on the other half", 0.95)
     _judge(rows, worst)
     whole = rows.relative(rows.second)
@@ -81,11 +89,14 @@ def weak_spots(
     out["relative"] = whole
     out["weak"] = [g for g in worst if g["weak"]]
     out["harder"] = [g for g in worst if g["harder"] and not g["weak"]]
+    progress("Working out how small a weak spot it could have found", 0.97)
+    out["findable"] = _findable(rows, tried, bar, seed)
     out["sentence"] = (
         f"{plural(len(out['weak']), 'group')} could be predicted better."
         if out["weak"]
         else "No group stands out from chance."
     )
+    out["findable_words"] = findable_words(out)
     out["made"] = now()
     (store.path / "weak").mkdir(exist_ok=True)
     write_json(_file(store, run["id"]), out)
@@ -282,9 +293,10 @@ def _between(moments: pl.Series, codes: np.ndarray, parts: int, kind: pl.DataTyp
 # ---- first half: which groups are worst
 
 
-def _rank(rows: _Rows, columns: list[str], smallest: int, progress: Progress) -> tuple[list[dict], int]:
-    """The five groups with the largest error beside a simple guess for the same group, from the first half."""
-    found, tried = [], 0
+def _rank(rows: _Rows, columns: list[str], smallest: int, progress: Progress) -> tuple[list[dict], list[int]]:
+    """The five groups with the largest error beside a simple guess for the same group, from the first half. And how
+    many rows each group has that was looked at."""
+    found, tried = [], []
     for i, column in enumerate(columns):
         progress(f"Looking at the groups of {column}", 0.9 * i / len(columns))
         codes, names = rows.codes(column)
@@ -299,7 +311,7 @@ def _rank(rows: _Rows, columns: list[str], smallest: int, progress: Progress) ->
             one = np.flatnonzero(member & rows.first)
             if not _enough_outcomes(rows, one, np.flatnonzero(member & rows.second)):
                 continue
-            tried += 1
+            tried.append(int(counts[0][code] + counts[1][code]))
             simple = rows.mean(rows.simple_error(one, rows.simple(one)), one)
             if not simple:
                 continue
@@ -323,6 +335,78 @@ def _enough_outcomes(rows: _Rows, *halves: np.ndarray) -> bool:
         if (held >= OUTCOMES).sum() < 2:
             return False
     return True
+
+
+# ---- how small a weak spot could have been found?
+
+
+def _findable(rows: _Rows, tried: list[int], bar: float, seed: int) -> dict | None:
+    """The smallest mistake that would mostly be found, for a group of usual size: all its answers off by the same
+    amount. Such a mistake is put into rows drawn from all, and the same two halves judge it. `bar` is what the
+    fifth-worst group reached in the first half."""
+    if not tried:
+        return None
+    size, here = sorted(tried)[len(tried) // 2], np.arange(rows.count)
+    rng, used = np.random.default_rng(seed), min(size, DRAWN)
+    everywhere = _correct(rows, np.flatnonzero(rows.first))
+    chance, wide = rows.kind == "chance", rows.x.ndim == 2
+    common = int(np.bincount(rows.actual[here]).argmax()) if wide else 0
+    most = 5.0 if chance else 5 * float(np.sqrt(np.mean((rows.actual[here] - rows.x[here]) ** 2)))
+    draws = [rng.choice(here, used, replace=False) for _ in range(TRIES)]
+
+    def found(shift: float) -> bool:
+        times = 0
+        for at in draws:
+            one, two = at[: used // 2], at[used // 2 :]
+            by = np.zeros(rows.x.shape[1]) if wide else shift
+            if wide:
+                by[common] = shift
+            part = by * size / rows.count  # one correction for all rows takes up some of it
+            before = rows.loss(rows.actual[one], rows.x[one] - by)
+            simple = rows.mean(rows.simple_error(one, rows.simple(one)), one)
+            if not simple or rows.mean(before, one) / simple < bar:
+                continue
+            actual, x = rows.actual[two], rows.x[two] - by
+            own = rows.loss(actual, _turned(x, _correct(rows, one, rows.x[one] - by)))
+            now_, general = (
+                rows.loss(actual, x),
+                rows.loss(actual, _turned(x, (everywhere[0] + part, everywhere[1]))),
+            )
+            p = max(_above_zero(rows, d, two) for d in (now_ - own, general - own))
+            times += p <= SURE / KEPT
+        return times >= OFTEN * TRIES
+
+    out: dict[str, Any] = {"rows": size}
+    # From small to large: a correction that is held back cannot follow a very large mistake in chances either.
+    sizes = [most * GROWS**-i for i in range(STEPS, -1, -1)]
+    smallest = next((s for s in sizes if s and found(s)), None)
+    if smallest is None:
+        return out | {"shift": None}
+    shift = smallest * float(np.sqrt(used / size))
+    if not chance:
+        return out | {"shift": shift}
+    share = float(np.mean(rows.actual[here] == (common if wide else 1)))
+    said = float(np.clip(share, 0.02, 0.98))
+    right = 1 / (1 + np.exp(-(np.log(said / (1 - said)) - shift)))
+    names = rows.spec.get("labels") or rows.spec["classes"]
+    return out | {"shift": shift, "outcome": names[common if wide else 1], "real": said, "said": float(right)}
+
+
+def findable_words(found: dict) -> str | None:
+    """How small a weak spot could have been found, in a sentence."""
+    one = found.get("findable")
+    if not one:
+        return None
+    size = f"In a group of usual size ({num(one['rows'])} rows)"
+    if one["shift"] is None:
+        return f"{size}, not even very large mistakes would be found with so few rows."
+    if "said" in one:
+        way = (
+            f"the model says {pct(one['said'], 0)} for {one['outcome']} where {pct(one['real'], 0)} is right"
+        )
+    else:
+        way = f"all answers are off by {num(one['shift'], 2)}"
+    return f"{size}, a mistake is found about 3 times in 4 when {way}. A smaller one is found less often."
 
 
 # ---- second half: could it be put right?
@@ -390,11 +474,13 @@ def _turned(x: np.ndarray, how: tuple[Any, float]) -> np.ndarray:
     return shift + slope * x
 
 
-def _correct(rows: _Rows, at: np.ndarray) -> tuple[Any, float]:
-    """The shift and the slope that lower the error of the answers of these rows most."""
+def _correct(rows: _Rows, at: np.ndarray, x: np.ndarray | None = None) -> tuple[Any, float]:
+    """The shift and the slope that lower the error of the answers of these rows most. `x`: other answers for them."""
+    x = rows.x[at] if x is None else x
     if len(at) > LEARN:
-        at = at[:: len(at) // LEARN + 1]
-    actual, x, weight = rows.actual[at], rows.x[at], rows.much(at)
+        step = len(at) // LEARN + 1
+        at, x = at[::step], x[::step]
+    actual, weight = rows.actual[at], rows.much(at)
     weight = np.ones(len(at)) if weight is None else weight
     if rows.kind == "mean":
         center, middle = float(weight @ x / weight.sum()), float(weight @ actual / weight.sum())
@@ -494,6 +580,8 @@ def lines(found: dict) -> list[str]:
             f"Looked at {plural(found['groups_tried'], 'group')} of {plural(len(found['columns']), 'column')}, with at "
             f"least {num(found['asked']['smallest'])} rows in each half of {num(found['rows'])} validation rows. {CAREFUL}"
         )
+        if words := findable_words(found):
+            out.append(words)
     return out
 
 

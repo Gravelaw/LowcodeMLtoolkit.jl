@@ -161,3 +161,23 @@ def test_every_door_tells_it(shop, capsys):
         json.dumps(kept)
     with pytest.raises(PipelineError):
         finding_of(shop.store, "score_by_group", {"run": run["id"]})
+
+
+def test_it_says_how_small_a_mistake_could_have_been_found():
+    """More rows find smaller mistakes, and a mistake of that size is mostly found."""
+    sizes = []
+    for n in (2_000, 8_000):
+        rng = np.random.default_rng(n)
+        rows = object.__new__(weak._Rows)
+        x = rng.normal(size=n)
+        rows.spec, rows.count, rows.weight, rows.cluster, rows.kind = {}, n, None, None, "mean"
+        rows.actual, rows.x = x + rng.normal(size=n), x
+        rows.first = rng.random(n) < 0.5
+        rows.error = rows.loss(rows.actual, rows.x)
+        found = weak._findable(rows, [n // 10] * 3, 0.0, 1)
+        assert found["rows"] == n // 10
+        sizes.append(found["shift"])
+    assert 0.2 < sizes[1] < sizes[0] < 1.2
+    said = weak.findable_words({"findable": {"rows": 200, "shift": 0.8}})
+    assert "(200 rows)" in said and "off by 0.8" in said and "A smaller one is found less often" in said
+    assert "not even very large" in weak.findable_words({"findable": {"rows": 60, "shift": None}})

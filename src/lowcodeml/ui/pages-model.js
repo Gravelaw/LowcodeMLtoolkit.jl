@@ -771,7 +771,7 @@ async function weakest(app, run, holder, wanted) {
     const keep = button("Add to report", async () => app.keep(await app.act("as_finding", { tool: "find_weak_spots", arguments: { run: run.id, ...r.asked } })), "text");
     holder.replaceChildren(h("div", { class: "form", "data-does": "weak" }, h("p", { class: "lead" }, r.sentence), r.weak.length > 0 && lines(r.weak),
       r.harder.length > 0 && h("div", { class: "form" }, h("h4", null, "Only harder to predict"), lines(r.harder)),
-      r.made && h("p", null, h("small", null, `Looked at ${plural(r.groups_tried, "group")} of ${plural(r.columns.length, "column")} on ${num(r.rows)} validation rows. One half picks the worst groups, the other half says whether a correction helps. That none is found does not mean that there is none, and a group that is harder to predict proves neither a mistake nor unfairness.`)),
+      r.made && h("p", null, h("small", null, `Looked at ${plural(r.groups_tried, "group")} of ${plural(r.columns.length, "column")} on ${num(r.rows)} validation rows. One half picks the worst groups, the other half says whether a correction helps. That none is found does not mean that there is none, and a group that is harder to predict proves neither a mistake nor unfairness.${r.findable_words ? ` ${r.findable_words}` : ""}`)),
       r.made && fold("Look with other settings", form("Look again", () => look(false), field("Smallest group", least, "Rows in each half of the validation rows."))), r.made && h("div", { class: "tools" }, keep)));
   };
   const before = await app.act("kept_weak_spots", { run_id: run.id });
