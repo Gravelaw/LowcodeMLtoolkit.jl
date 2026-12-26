@@ -35,6 +35,7 @@ MAX_WEIGHTS = 20_000_000
 MAX_DEPTH = 5  # a block in a block in a block …
 REFIT_ROWS = 50_000  # with fewer rows, the left-out ones are worth learning from as well
 CARD_WORK = 50_000_000  # weights times rows in one step, from which a graphics card is worth its overhead
+MANY_LINES = 100
 WAVES = 8  # sine waves per number, for `numbers: waves`
 
 _COLUMNS = {"standard": "all", "columns": True}
@@ -685,6 +686,14 @@ def _advice(graph: dict, steps: list[dict], total: int, rows: int | None) -> lis
                 step["node"],
                 "Two straight layers in a row can do no more than one. Give the first an activation.",
             )
+        if step["kind"] == "attention" and before and before[0]["out"][0] > MANY_LINES:
+            wide = before[0]["out"][0]
+            if not any("compares" in p["text"] for p in found):
+                say(
+                    step["node"],
+                    f"Attention compares {wide} lines with each other, which takes long. Choose fewer columns, or let "
+                    "One line per column read only the most important ones.",
+                )
     calms = any(s["kind"] == "dropout" and s["settings"]["rate"] > 0 for s in steps)
     if rows and total > 10 * rows:
         more = "" if calms else ", or add Dropout"

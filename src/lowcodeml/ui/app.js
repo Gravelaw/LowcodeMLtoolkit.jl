@@ -405,7 +405,7 @@ async function projectPage() {
   const gpu = h("span", null, button("Check", async () => {
     gpu.textContent = "Checking…";
     const found = await get("gpu");
-    gpu.textContent = found.usable ? "NVIDIA GPU works" : found.reason;
+    gpu.textContent = `XGBoost: ${found.usable ? "the NVIDIA GPU works" : found.reason} Networks of your own: ${found.networks ?? "the NVIDIA GPU works."}`;
   }, "text"));
   const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k.replaceAll("_", " ")}: ${Array.isArray(v) ? v.join("; ") : v}`).join(", ") }));
   return {

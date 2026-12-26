@@ -488,6 +488,17 @@ def templates() -> list[dict]:
     ]
 
 
+def options(store: Store) -> dict:
+    """What the builder can begin with: the networks of the project, ready-made ones, and blocks."""
+    return {
+        "networks": list_networks(store),
+        "templates": templates(),
+        "blocks": list_blocks(),
+        "parts": pn.BLOCKS,
+        "pytorch": pn.installed(),
+    }
+
+
 def template(name: str) -> dict:
     if name not in TEMPLATES:
         raise PipelineError(f"There is no template '{name}'. Use one of: {', '.join(TEMPLATES)}.", "usage")
@@ -528,7 +539,7 @@ def get_network(store: Store, network: str) -> dict:
 def save_network(store: Store, name: str, graph: dict, note: str = "") -> dict:
     """Keep a drawing as the next version of a network. An unfinished one can be saved too, but not trained."""
     name = check_name(name, "name for a network")
-    graph = _plain(graph)
+    graph = plain(graph)
     saved = _append(_home(store), name, {"note": str(note).strip()[:300], "graph": graph}, ("graph",))
     if not saved.get("unchanged"):
         store.audit("network saved", network=name, version=saved["version"])
@@ -543,13 +554,13 @@ def delete_network(store: Store, name: str) -> dict:
     return {"deleted": name}
 
 
-def _plain(graph: Any) -> dict:
+def plain(graph: Any) -> dict:
     """The drawing with nothing in it that does not belong there."""
     if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list):
         raise PipelineError('A network needs {"nodes": [...], "edges": [...]}.', "network")
     if len(json.dumps(graph, default=str)) > 2_000_000:
         raise PipelineError("This drawing is too large.", "network")
-    nodes = []
+    nodes, blocks = [], dict(graph.get("blocks") or {})
     for node in graph["nodes"]:
         if (
             not isinstance(node, dict)
@@ -567,10 +578,13 @@ def _plain(graph: Any) -> dict:
             kept["label"] = str(kept["label"]).strip()[:60]
             if not kept["label"]:
                 del kept["label"]
+        if kept["kind"] == "custom" and kept.get("block") not in blocks:  # it can be named, as in the library
+            found, kept["block"] = with_block({"blocks": blocks}, get_block(str(kept.get("block"))))
+            blocks = found["blocks"]
         nodes.append(kept)
     edges = [list(e) for e in graph.get("edges") or []]
     return {"format": graph.get("format", pn.FORMAT), "nodes": nodes, "edges": edges} | {
-        "blocks": _used({"nodes": nodes}, graph.get("blocks") or {})
+        "blocks": _used({"nodes": nodes}, blocks)
     }
 
 
@@ -759,7 +773,7 @@ def check_network(
 ) -> dict:
     """What there is to say about a network before it is trained: the size of every step, the number of weights, problems
     with a change that solves them, and what the preparation of the table should do for it."""
-    graph = get_network(store, network)["graph"] if graph is None else _plain(graph)
+    graph = get_network(store, network)["graph"] if graph is None else plain(graph)
     table = look(store, features, prep, log_target)
     said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"])
     said["problems"] += [p for p in table["advice"] if not p.get("log_target")]
@@ -853,7 +867,7 @@ _TORCH = {
 
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> str:
     """The network as a PyTorch module that can be read, changed and used without Ithax-ML."""
-    graph = get_network(store, network)["graph"] if graph is None else _plain(graph)
+    graph = get_network(store, network)["graph"] if graph is None else plain(graph)
     table = look(store)
     with pn.plainly():
         steps = pn.measure(pn.take_apart(graph), table["inputs"], table["outputs"])

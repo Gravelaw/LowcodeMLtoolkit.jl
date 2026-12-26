@@ -23,6 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gpu = ["xgboost>=3.0"]
+networks = ["torch>=2.6"]  # only to train a network of the user's own; it answers without
 mcp = ["mcp>=2.4,<3"]
 
 [project.scripts]

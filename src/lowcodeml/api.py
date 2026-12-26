@@ -224,9 +224,10 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.get("/api/gpu")
     def gpu() -> dict:
         from .portable import probe_cuda
+        from .portable_network import probe_card
 
-        reason = probe_cuda()
-        return {"usable": reason is None, "reason": reason}
+        reason, networks = probe_cuda(), probe_card()
+        return {"usable": reason is None, "reason": reason, "networks": networks}
 
     @app.post("/api/projects", status_code=201)
     def create_project(name: str = Body(), task: str = Body("analysis")) -> dict:
