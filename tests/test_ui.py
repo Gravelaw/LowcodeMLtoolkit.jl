@@ -988,6 +988,17 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
     expect(chart).to_be_visible()
     drawn()
     assert abs(height(".chart-box .plot") - before - 150) <= 3
+    # The sentence about the chart comes along to the full screen, where the rest of the page is not.
+    said = page.locator(".says .lead").first.inner_text()
+    page.locator(".chart-box").first.get_by_role("button", name="Full screen").click()
+    expect(page.locator(".chart-box:fullscreen .lead")).to_have_text(said)
+    page.locator(".chart-box").first.get_by_role("button", name="Leave full screen").click()
+    expect(page.locator(".chart-box .lead:visible")).to_have_count(0)
+
+    # The query starts at its lowest height, so the arrow up leaves it there.
+    page.goto(f"{base}#/tall/data?view=sql")
+    edge("Height of the query").press("ArrowUp")
+    assert height(".pad-text") == 160
 
     page.goto(f"{base}#/tall/data?view=combine")
     page.get_by_role("checkbox", name=re.compile("^other")).check()
@@ -2134,6 +2145,37 @@ def test_the_menu_says_what_uses_each_table(page, workbench, csv, tmp_path):
     page.get_by_role("navigation", name="Pages").get_by_role("link", name="Report").click()
     expect(menu.locator("[aria-current]")).to_have_count(0)
     assert not problems
+
+
+def test_many_tables_can_be_searched_in_the_menu(page, workbench, csv, tmp_path):
+    p = lc.create(tmp_path / "projects" / "many")
+    for n in range(14):
+        p.add(csv, name=f"people {n}")
+    page.goto(workbench)
+    page.goto(f"{workbench.split('#')[0]}#/many/report")
+    menu = page.get_by_role("navigation", name="Tables")
+    expect(menu.get_by_role("link", name="people 13")).to_be_visible()
+    expect(menu.get_by_role("searchbox")).to_have_count(0)
+    p.save_copy("people 3", "orders")
+    page.reload()
+    field = menu.get_by_role("searchbox", name="Search tables")
+    field.press_sequentially(" ORD")
+    expect(menu.get_by_role("status")).to_have_text("1 of 15 tables")
+    expect(menu.locator("[data-table]:visible")).to_have_count(1)
+    menu.get_by_role("link", name="orders").click()
+    expect(page.get_by_role("heading", name="orders", level=1)).to_be_visible()
+    expect(field).to_have_value(" ORD")  # the menu was drawn again
+    expect(menu.locator("[data-table]:visible")).to_have_count(1)
+    field.fill("")
+    expect(menu.locator("[data-table]:visible")).to_have_count(15)
+
+    page.get_by_role("button", name="Fold the menu").click()
+    page.get_by_role("button", name="Tables", exact=True).press("Enter")
+    page.get_by_role("searchbox", name="Search tables").fill("people 1")
+    expect(page.locator(".rail [data-table]:visible")).to_have_count(5)
+    page.keyboard.press("Escape")
+    page.set_viewport_size({"width": 360, "height": 760})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 def test_the_menu_says_which_table_is_being_worked_on(page, workbench, csv, tmp_path):

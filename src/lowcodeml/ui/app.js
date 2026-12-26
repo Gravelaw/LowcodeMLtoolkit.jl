@@ -287,6 +287,7 @@ document.getElementById("top").after(edge("Width of the menu", "menu", { pane: (
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
+  const typing = document.activeElement?.matches(".tables .table-search input") ? document.activeElement.selectionStart : null;
   const dark = document.documentElement.dataset.theme === "dark", { id, view } = app, shut = document.documentElement.dataset.menu === "folded";
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
@@ -321,6 +322,11 @@ function bar() {
   ].filter(Boolean));
   const list = top.querySelector(".tables ul");
   if (list) list.scrollTop = scrolled;
+  if (typing !== null) {
+    const search = top.querySelector(".tables .table-search input");
+    search?.focus();
+    search?.setSelectionRange(typing, typing);
+  }
   working(); // first, because its line takes room from the list
   showTable();
 }
