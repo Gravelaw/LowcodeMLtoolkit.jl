@@ -179,9 +179,6 @@ The second command prints what to paste into Claude Code, Claude Desktop or anot
 ## More
 
 - [Guide by role](docs/guide.md)
-- [Specification and status](docs/spec.md)
-- [Design decisions](docs/decisions.md)
-- [State of the old issues](docs/issues.md)
 - [Contributing](CONTRIBUTING.md)
 
 Licence: GPL-3.0. See [LICENSE](LICENSE). The font of the workbench, Hanken Grotesk, has the [Open Font License](src/lowcodeml/ui/fonts/OFL.txt).

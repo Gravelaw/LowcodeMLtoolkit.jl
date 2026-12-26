@@ -85,10 +85,7 @@ def test_an_overview_makes_way_when_memory_is_short(split, monkeypatch):
     wait(split.store, training, {"running"})
     table = next(iter(split.store.manifest()["tables"]))
     small = runner.submit(split.store, "overview", {"table": table})
-    deadline = time.monotonic() + 30
-    while "memory" not in get_job(split.store, small["id"])["stage"]:
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+    until(lambda: "memory" in get_job(split.store, small["id"])["stage"])
     second = runner.submit(split.store, "overview", {"table": table})
     assert runner.cancel(split.store, second["id"])["state"] == "cancelled"
     assert get_job(split.store, small["id"])["state"] == "queued"

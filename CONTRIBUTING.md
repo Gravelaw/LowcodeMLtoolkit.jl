@@ -14,7 +14,7 @@ uv run ruff check
 uv run pytest
 ```
 
-CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: the package is built and `tests/test_design.py` reads the design system. A new test that reads a document belongs in that job too, in `.github/workflows/ci.yml`.
+CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: the package is built. A test that reads a document belongs in that job, in `.github/workflows/ci.yml`.
 
 ## Rules that protect the results
 
@@ -34,13 +34,12 @@ The app is **Ithax-ML** and its command is `ithax-ml`. The Python package is sti
 
 ## Pages and dialogs
 
-The rules for the screens, and where they come from, are in [docs/design.md](docs/design.md). In short: nothing typed is lost, nothing jumps, one main action, plain words first.
+In short: nothing typed is lost, nothing jumps, one main action, plain words first.
 
-How a screen looks is decided by the design system. Read [docs/design-system/README.md](docs/design-system/README.md) before you add or change one; each part has its rules and an example in `docs/design-system/components/`. The same system can be [looked at in Claude](https://claude.ai/artifact/AQKSErgM32CB7xFBmpJij4).
+How a screen looks is decided by the design system, which the owner keeps outside this repository together with the specification and the decisions. What the code needs of it is here:
 
 - `ui/tokens.css` is the only style sheet with colours, text sizes, distances, corners and shadows. The others use its names, and `tests/test_design.py` checks it.
-- Use a part that exists. A new part needs an example, rules, and a word on what it replaces.
-- After a change of a token or a part, run `python scripts/design_system.py build/design-system` and publish the folder to the design system in Claude.
+- Use a part that exists. A new part needs an example, rules, and a word on what it replaces, in the design system.
 
 ## Where things are
 
@@ -95,7 +94,6 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
 | `ui/tokens.css` | the design tokens: every colour, text size, distance, corner and shadow, with what it is for |
-| `scripts/design_system.py` | writes the files of the design system in Claude from the style sheets and `docs/design-system/` |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
@@ -123,4 +121,4 @@ Raise `PipelineError` for a problem the user can fix. Say what is wrong and what
 
 Add one only if it replaces a real amount of code. Run `uv lock` and commit `uv.lock`. Measure speed with `uv run scripts/benchmark.py --help`.
 
-Write commits in plain English and say why. Record a change of direction in [docs/decisions.md](docs/decisions.md).
+Write commits in plain English and say why.

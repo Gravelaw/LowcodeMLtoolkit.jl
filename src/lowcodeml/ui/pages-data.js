@@ -186,6 +186,7 @@ export function removeTable(app, name) {
   }, h("p", null, `Its ${plural(tables[name].rows, "row")} disappear from the project, with its column types, uses and steps. ${tables[name].source.inputs ? "The tables it was made from stay. To get it back, make it again." : "Your original file is not touched. To get the table back, add the file again."}`),
   effects.length > 0 && notice("warn", "This table is in use.", list(effects)),
   h("p", null, h("small", null, "The project's own copy stays on the disk until you delete it under Disk space."))), [closer("Cancel")]);
+  box.querySelector(".go > .main").classList.add("delete");
   box.querySelector(".go > button:not(.main)").focus(); // so that pressing Enter twice removes nothing
 }
 
