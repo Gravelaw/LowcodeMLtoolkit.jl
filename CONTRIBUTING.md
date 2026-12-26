@@ -14,7 +14,7 @@ uv run ruff check
 uv run pytest
 ```
 
-CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
+CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: the package is built and `tests/test_design.py` reads the design system. A new test that reads a document belongs in that job too, in `.github/workflows/ci.yml`.
 
 ## Rules that protect the results
 
