@@ -224,6 +224,9 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 225 | With the Huber goal, the target is scaled by its middle and the distance between its quartiles | An extreme value would otherwise stretch the scale until it no longer counts as extreme | The average and the standard deviation, as for the other goals | Same work |
 | 226 | After a training, one sentence and at most one setting to change. The rules and their limits come from about 50 trainings on made-up tables. The button fills in the form and does not train | Curves say little to people who have not seen many. One change at a time shows what it did | Several hints at once; changing the settings while it learns | Same work |
 | 227 | Against learning by heart, the advice is a larger penalty, not a smaller network | On four kinds of made-up tables, four of each, it was a little better on unseen rows on average, and a smaller network was worse | Fewer units; more Dropout, which not every drawing has | Same work |
+| 228 | A boosted tree with usual settings is trained beside each network, unless one was trained in the same way before. In Python, on the command line and for assistants it is asked for | On tables a tree is often as good, and people should see that without having to think of it | Only advice to train one | Akshay's approval of the spec, 2026-12-26 |
+| 229 | The version before is trained as it was drawn, with the present settings of the training | The change of the drawing is then all that differs | Taking its latest run, whatever its settings were | Same work |
+| 230 | A run that won a search is never called clearly better on the folds that chose it, for all kinds of models | The best of many tries is partly luck, and the range does not know that | A wider range; a second set of folds, which small tables cannot spare | Same work |
 
 ## Dropped from the old project
 

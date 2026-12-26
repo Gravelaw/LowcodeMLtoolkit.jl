@@ -439,6 +439,15 @@ Everything works without a mouse too: the list "Keys" at the right names the key
 
 **Follow its advice.** Under "How the network learned", one sentence says how the training went: the steps were too large, the error was still falling at the last round, it learned its rows by heart, or it looks normal. Where one setting should help, a button copies the run with that setting changed. The form shows the old and the new value, and "Put the old value back" undoes it. Nothing is trained until you press "Train". "Step size and gradient" shows how large the steps were in each round and how strongly the errors pulled.
 
+**See whether it is better.** Under "Compare with", a boosted tree with its usual settings is chosen, and the run that you change next, or the version of the drawing before this one. They learn from the same rows, folds and inputs, with the same preparation. What was trained in the same way before is not trained again. The run then says for each of them "Clearly better", "Clearly worse" or "No clear difference", with the difference, its 95% range, what was changed and the time. A run that won a search is never called clearly better, because it was chosen for its scores on these same rows. In Python and on the command line, name them yourself:
+
+```python
+run = p.train("custom_network", params={"network": "churn"}, beside=["tree", "churn@1", "0003"])
+p.beside(run)  # how it does against each of them
+```
+
+`ithax-ml train custom_network --param network=churn --beside tree --beside 3` does the same. `tree` and the number of a run work beside every kind of model.
+
 **Change how it learns.** These are under "Settings of the training". The usual size of a step follows the way of learning: 0.001 for AdamW and 0.05 for SGD. SGD also has its momentum. A gradient longer than 1 is shortened, and you can change that limit or take it off with 0. When a few values of the target are extreme, choose "The average, extreme values count less" under "What to aim for" (`objective=huber`). An error then counts squared up to a distance of 1 usual spread (`extreme_from`), and only in proportion beyond it.
 
 "Search for good ones" also tries the settings of the blocks, and a grid can compare several networks.

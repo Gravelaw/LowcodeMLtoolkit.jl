@@ -116,12 +116,12 @@ def test_a_network_is_drawn_with_the_mouse_and_trained(builder, page, torch):  #
     page.get_by_text("Settings of the training", exact=True).click()
     page.get_by_label(re.compile("^Rounds, at most")).fill("8")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001, Network churn, version 1")).to_be_visible(
+    expect(page.get_by_role("heading", name="Run 0002, Network churn, version 1")).to_be_visible(
         timeout=90_000
     )
     expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
     expect(page.locator("[data-run] .net-picture")).to_contain_text("Join 1")
-    run = builder.runs()[0]
+    run = builder.runs()[1]  # the boosted tree beside it came first
     assert run["spec"]["params"]["network"] == "churn@1" and run["spec"]["params"]["max_epochs"] == 8
     graph = builder.network("churn")
     assert ["input_1", "join_1"] in graph["edges"] and all("x" not in n for n in graph["nodes"])
@@ -285,9 +285,9 @@ def test_the_settings_of_blocks_are_searched_from_the_model_page(builder, page, 
     page.get_by_label("Dense 1: units: from").fill("4")
     page.get_by_label("Dense 1: units: to").fill("8")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=120_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=120_000)
     expect(page.get_by_role("heading", name="What the search found in 2 trials")).to_be_visible()
-    run = builder.runs()[0]
+    run = builder.runs()[1]  # the boosted tree beside it came first
     assert run["tuning"]["space"]["custom_network"]["dense_1.units"] == {"from": 4, "to": 8}
 
 
@@ -322,3 +322,29 @@ def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # n
     way.select_option("sgd")
     expect(step).to_have_value("0.05")
     expect(form.get_by_label(re.compile("^Share of the last step"))).to_have_value("0.9")
+
+
+def test_a_network_is_compared_with_a_tree_and_the_version_before(builder, page):  # noqa: F811
+    graph = builder.network("simple")
+    builder.save_network("small", graph)
+    next(n for n in graph["nodes"] if n["id"] == "dense_1")["settings"]["units"] = 8
+    builder.save_network("small", graph)
+    page.reload()
+    page.get_by_role("link", name="Train it").click()
+    form = page.locator(".panel")
+    beside = form.get_by_role("group", name="Compare with")
+    expect(beside.get_by_label("A boosted tree with its usual settings")).to_be_checked()
+    expect(beside.get_by_label("Version 1, the one before, as it was drawn")).to_be_checked()
+    form.get_by_text("Settings of the training", exact=True).click()
+    form.get_by_label(re.compile("^Rounds, at most")).fill("4")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0003, Network small, version 2")).to_be_visible(
+        timeout=90_000
+    )
+    found = page.get_by_role("region", name="Compared with the runs beside it")
+    expect(found.get_by_role("row")).to_have_count(3)
+    expect(found).to_contain_text("another kind of model")
+    expect(found).to_contain_text("Dense 1: units 8 instead of 64")
+    # The next change is compared with this run.
+    expect(beside.get_by_label("Run 0003, which these settings come from")).to_be_checked()
+    expect(beside.get_by_label("Version 1, the one before, as it was drawn")).not_to_be_checked()

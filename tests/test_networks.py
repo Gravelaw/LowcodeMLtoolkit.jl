@@ -720,3 +720,59 @@ def test_the_limit_on_the_gradient_can_be_taken_off(torch):
     _, free = tried(400, 0.3, 0, max_epochs=3, gradient_limit=0)
     _, tight = tried(400, 0.3, 0, max_epochs=3, gradient_limit=0.01)
     assert free["learning"]["limited"] == 0 and tight["learning"]["limited"] == 1
+
+
+def test_a_network_is_trained_beside_a_tree_and_the_version_before(torch, drawn):
+    graph = drawn.network("first")
+    next(n for n in graph["nodes"] if n["id"] == "dense_1")["settings"]["units"] = 16
+    graph["nodes"].append(node("dropout_9", "dropout"))
+    graph["edges"] = [e for e in graph["edges"] if e != ["dense_2", "output"]]
+    graph["edges"] += [["dense_2", "dropout_9"], ["dropout_9", "output"]]
+    drawn.save_network("first", graph)
+    few = {"network": "first", "max_epochs": 3}
+    run = drawn.train("custom_network", params=few, beside=["tree", "first@1"])
+    tree, before = (training.get_run(drawn.store, link["run"]) for link in run["beside"])
+    assert tree["model"] == "lightgbm" and tree["spec"]["params"]["n_estimators"] == 200
+    assert before["spec"]["params"]["network"] == "first@1" and before["spec"]["params"]["max_epochs"] == 3
+    for other in (tree, before):  # the same rows, folds, inputs and preparation
+        assert other["split_checksum"] == run["split_checksum"]
+        assert all(other["spec"][k] == run["spec"][k] for k in ("features", "prep", "seed", "metric"))
+
+    shown = drawn.beside(run)["beside"]
+    assert [s["as"] for s in shown] == ["tree", "network"] and shown[0]["drawing"] is None
+    changes = shown[1]["drawing"]
+    assert changes["settings"] == [{"setting": "dense_1.units", "now": 16, "before": 64}]
+    assert changes["new"] == ["dropout_9"] and changes["gone"] == []
+
+    # What was trained in the same way is not trained again. A run can be named by its number.
+    count = len(drawn.runs())
+    again = drawn.train("custom_network", params=few, beside=["tree", run["id"]])
+    assert len(drawn.runs()) == count + 1 and again["beside"][0]["run"] == tree["id"]
+    same = drawn.beside(again)["beside"][1]
+    assert same["difference"] == 0 and "clear" not in same and not same["drawing"]["settings"]
+
+    for wrong in (["first@9"], ["0099"], [True]):
+        with pytest.raises(core.PipelineError):
+            drawn.train("custom_network", params=few, beside=wrong)
+    with pytest.raises(core.PipelineError, match="neither tree"):
+        drawn.train("logistic", beside=["first@1"])
+    assert len(drawn.runs()) == count + 1
+
+
+def test_a_run_from_an_older_split_is_trained_again_on_the_present_rows(drawn):
+    old = drawn.train("logistic", params={"C": 0.5})
+    drawn.split("games", folds=4)
+    run = drawn.train("logistic", beside=[old["id"]])
+    [link] = run["beside"]
+    again = training.get_run(drawn.store, link["run"])
+    assert again["id"] != old["id"] and again["split"] == run["split"] and again["spec"]["params"]["C"] == 0.5
+
+
+def test_the_winner_of_a_search_is_never_clearly_better(drawn, monkeypatch):
+    plain, won = drawn.train("logistic"), drawn.tune("logistic", grid={"C": [0.1, 1.0]})
+    gap = {"difference": -1.0, "better_folds": "3 of 3", "interval": [-1.1, -0.9], "clear": True}
+    monkeypatch.setattr(training, "_apart", lambda *_: dict(gap))
+    ahead = training.compare(drawn.store, [plain["id"], won["id"]], "log_loss")["runs"][1]
+    assert ahead["clear"] is False and ahead["chosen_here"]
+    behind = training.compare(drawn.store, [won["id"], plain["id"]], "log_loss")["runs"][1]
+    assert behind["clear"] is True

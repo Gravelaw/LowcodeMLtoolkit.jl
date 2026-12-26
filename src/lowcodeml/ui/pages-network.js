@@ -714,6 +714,16 @@ function layerTable(layers, graph, parts) {
   return table([{ key: "node", label: "Block", head: true, render: words }, { key: "in", label: "Comes in", render: (l) => l.in || "–" }, { key: "out", label: "Goes out" }, { key: "weights", label: "Weights", num: true }], layers, { label: "Layers" });
 }
 
+/** What differs between the drawing of `run` and an earlier one, in words. */
+export function drawingDiffers(app, graph, { settings, gone, arrows, before, ...found }) {
+  const { parts } = app.info.networks, names = (ids, of) => ids.map((id) => nameOf(of.nodes.find((n) => n.id === id), of, parts)).join(", ");
+  const shown = (v) => (typeof v === "string" ? (VALUES[v] ?? v).split(",")[0] : String(v)), few = settings.slice(0, 4);
+  return [
+    ...few.map((s) => `${networkSetting(app, graph, s.setting)} ${shown(s.now)} instead of ${shown(s.before)}`), settings.length > 4 && `${settings.length - 4} more settings`,
+    found.new.length > 0 && `with ${names(found.new, graph)}`, gone.length > 0 && `without ${names(gone, before)}`, arrows && !found.new.length && !gone.length && "other arrows",
+  ].filter(Boolean);
+}
+
 /** The network that a run learned with. */
 export function networkSection(app, run) {
   const { name, graph, weights, layers } = run.network, { parts } = app.info.networks, [plain, version] = name.split("@");
@@ -744,6 +754,18 @@ export function networkSetting(app, graph, key) {
 export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve }) {
   const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? old.spec.params : {};
   let read = () => { throw new Error("Draw a network first."); }, ask = () => {}, opened = false;
+  // What a network is compared with. A run that was trained in the same way before is used again.
+  const tree = checkbox(true), again = checkbox(true), before = checkbox(!old), againWords = h("span"), beforeWords = h("span"), latestRun = tick(againWords, again), earlier = tick(beforeWords, before);
+  /** The run that the settings come from: what is changed next is compared with it. */
+  const from = (id) => {
+    latestRun.hidden = !id;
+    again.value = id ?? "";
+    againWords.textContent = `Run ${id}, which these settings come from`;
+  };
+  from(old?.id);
+  const compared = () => [tree.checked && "tree", !latestRun.hidden && again.checked && again.value, !earlier.hidden && before.checked && before.value].filter(Boolean);
+  const compareWith = h("fieldset", null, h("legend", null, "Compare with"), tick("A boosted tree with its usual settings", tree), latestRun, earlier,
+    h("small", null, "On the same rows and folds. What has not been trained yet comes first, so the first time takes longer."));
   const link = (query, words) => h("a", { href: app.address("model", { view: "network", ...query }) }, words);
   (async () => {
     const { networks, pytorch } = await app.act("networks", {}), sound = networks.filter((n) => !n.damaged);
@@ -766,7 +788,15 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       version.value = String(wish && all.includes(wish) ? wish : all[0]);
       edit.href = app.address("model", { view: "network", name: which.value, ...(version.value === String(all[0]) ? {} : { version: version.value }) });
       versionField.hidden = all.length < 2;
+      previous();
     };
+    const previous = () => {
+      const all = sound.find((n) => n.name === which.value).versions, last = all.filter((v) => v < Number(version.value)).at(-1);
+      earlier.hidden = !last;
+      before.value = `${which.value}@${last}`;
+      beforeWords.textContent = `Version ${last}, the one before, as it was drawn`;
+    };
+    version.addEventListener("change", previous);
     const versionField = field("Version", version);
     versions(asked ? Number(askedVersion) : params.network?.startsWith(`${first}@`) ? Number(params.network.split("@")[1]) : null);
     ask = async () => {
@@ -845,10 +875,10 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       };
       read = () => {
         const asked = plain();
-        if (way.value === "own") return asked;
+        if (way.value === "own") return { ...asked, beside: compared() };
         const search = usual.read(), all = { ...asked.grid, ...search.space };
         for (const k of Object.keys(all)) delete asked.params[k];
-        return { params: asked.params, grid: null, search: { ...search, space: all } };
+        return { params: asked.params, grid: null, search: { ...search, space: all }, beside: compared() };
       };
       for (const one of [...Object.values(own.fields), ...boxes.map((b) => b.node)]) one.hidden = false; // the search hid those it would try
       own.tidy();
@@ -860,7 +890,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       if (others) others.open = rare.some((b) => b.box.value !== b.standard);
       const training = fold("Settings of the training", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip);
       training.open = opened;
-      settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "");
+      settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "", compareWith);
     }
     spot.replaceChildren(...[
       pytorch && notice("bad", pytorch),
@@ -869,5 +899,8 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
     ask();
     return undefined;
   })().catch((error) => spot.replaceChildren(problem(error)));
-  return { node: spot, read: () => read(), again: () => ask(), open: () => (opened = true) };
+  return { node: spot, read: () => read(), again: () => ask(), open: () => (opened = true), ran(id) {
+    from(id);
+    [again.checked, before.checked] = [true, false];
+  } };
 }

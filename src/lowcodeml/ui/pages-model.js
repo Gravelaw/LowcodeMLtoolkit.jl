@@ -6,7 +6,7 @@ import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, ra
 import { inputsOf, leakQuestions, vouched } from "./pages-target.js";
 import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts, survivalWords } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
-import { TRAINING, TRAINING_CHOICE, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
+import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, searchResult, withAuto } from "./tuning.js";
@@ -160,7 +160,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     features.addEventListener("change", say);
     say();
   }
-  let read = () => ({}), setter = null, ask = () => {}, wantedNetwork = app.query.network;
+  let read = () => ({}), setter = null, ask = () => {}, ran = () => {}, wantedNetwork = app.query.network;
   const value = (text, standard) => {
     const v = Number(text);
     if (text.trim() !== "" && !Number.isNaN(v)) return v;
@@ -207,6 +207,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const tip = h("div", { class: "form" }, h("small", null, "Several values, such as 0.03, 0.1, try every combination."), tick("Save time: only the best third of the combinations goes on after the first fold (from 10,000 rows)", stopWeak));
   const show = (key) => {
     ask = () => {};
+    ran = () => {};
     if (key === "auto") {
       setter = null;
       metric.say();
@@ -224,6 +225,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       const part = networkPart(app, { own, tip, stops, old, wanted: wantedNetwork, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }) });
       read = part.read;
       ask = part.again;
+      ran = part.ran;
       if (advised) part.open();
       return holder.replaceChildren(part.node);
     }
@@ -324,12 +326,13 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const home = app.id, chosen = prep.read(), asked = read(), ways = model.value === "baseline" ? {} : tries.grid(chosen), grid = asked.search ? {} : { ...asked.grid, ...ways };
     const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
     const run = await app.run("train", {
-      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(asked.beside?.length ? { beside: asked.beside } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen,
       ...(survival ? survival.read() : several ? {} : task === "classification" ? { threshold: threshold.value === "0.5" ? 0.5 : threshold.value } : { log_target: logTarget.checked }),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
     if (!run) return;
     done(run);
+    ran(run.id);
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, metric.node, chosenFor, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
@@ -412,6 +415,7 @@ async function ranking(app, runs, now, chosen) {
   const change = (query) => app.go("model", { run: app.query.run, by: app.query.by, against: app.query.against, ...query });
   const verdict = (c) => {
     if (!c.interval) return "";
+    if (c.chosen_here) return "it won a search here, may be luck";
     if (!c.clear) return "could be chance";
     return (c.difference > 0) === (sign > 0) ? "clearly worse" : "clearly better";
   };
@@ -496,6 +500,7 @@ function detail(app, run) {
     notesOf(run),
     mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
+    run.beside?.length > 0 && besideParts(app, run),
     allScores(run, run.task === "survival" ? "The same curve for all" : "Always the average"),
     jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
     found, net, figures, fair,
@@ -506,6 +511,34 @@ function detail(app, run) {
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, why.coefficients[0]?.class != null && { key: "class", label: "Class" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients, { label: "Coefficients" }), h("small", null, why.coefficients[0]?.class != null && "Compared with the average of all classes. ", why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
     run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, trialResult(run, keep)),
     fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], run.spec.event && ["It happened when", eventWords(run.spec.event)], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], run.learning?.batch_size && ["Rows per step", num(run.learning.batch_size)], ["Device", `${run.device.name ?? run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
+}
+
+/** How a run does against those trained beside it, on the same rows and folds. */
+function besideParts(app, run) {
+  const spot = h("div", { class: "form", role: "status" }, h("small", null, "Comparing with the runs beside it…")), up = higher(run.metric, run.spec.metrics?.[run.metric]);
+  const verdict = (c) => {
+    if (!c.difference) return "No difference";
+    const better = c.difference > 0 === up;
+    if (c.chosen_here) return `${better ? "Better" : "Worse"}, but the ${better ? "" : "other "}run won a search on these rows, so it may be luck`;
+    if (c.clear) return better ? "Clearly better" : "Clearly worse";
+    return c.interval ? "No clear difference" : `Better in ${c.better_folds} folds`;
+  };
+  const changed = (c) => {
+    const other = app.view.runs.find((r) => r.id === c.run), mine = app.view.runs.find((r) => r.id === run.id), words = other && mine ? whatDiffers(mine, other, c.drawing ? ["network", ...Object.keys(mine.settings.params), ...Object.keys(other.settings.params)].filter((k) => k === "network" || k.includes(".")) : []) : "";
+    return [...(c.drawing ? drawingDiffers(app, run.network.graph, c.drawing) : []), words].filter(Boolean).join(", ") || (c.as === "tree" ? "another kind of model" : "nothing");
+  };
+  app.act("beside", { run_id: run.id }).then(({ beside }) => {
+    if (!beside.length) return spot.remove();
+    const found = beside.filter((c) => c.interval), ends = found.reduce(([low, high], c) => [Math.min(low, c.interval[0]), Math.max(high, c.interval[1])], [0, 0]);
+    return spot.replaceChildren(h("h3", null, "Is it better?"), table([
+      { key: "run", label: "Compared with", head: true, wrap: true, render: (c) => [h("a", { href: app.address("model", { ...app.query, reuse: null, run: c.run }) }, `Run ${c.run}`), ` ${c.label}`, h("small", { class: "differs" }, `What was changed: ${changed(c)}`)] },
+      { key: "verdict", label: "Verdict", wrap: true, render: verdict },
+      { key: "difference", label: "Difference and 95% range", render: (c) => (c.interval ? h("span", { class: "row" }, rangeMark(c.difference, c.interval, ends), h("span", null, `${num(c.difference, 3)} (${range(c.interval)})`)) : num(c.difference, 3)) },
+      { key: "scores", label: metricName(run.metric), render: (c) => `${scoreText(run.metric, c.score.mean)} instead of ${scoreText(run.metric, c.their_score.mean)}` },
+      { key: "time", label: "Time", render: (c) => (Math.max(c.seconds, c.their_seconds) < 10 ? "a few seconds each" : `${num(c.seconds, 3)} s instead of ${num(c.their_seconds, 3)} s`) },
+    ], beside, { label: "Compared with the runs beside it" }), h("small", null, `${metricName(run.metric)}, ${up ? "higher" : "lower"} is better, on the same validation rows. Without a clear difference, prefer the simpler or quicker one.`));
+  }).catch((error) => spot.replaceChildren(problem(error)));
+  return spot;
 }
 
 /** What a run is worth, in units of the answer, and whether it may have seen the answer. */
@@ -555,13 +588,13 @@ export function inPlainWords(run) {
 }
 
 /** What one run did otherwise than another, in a few words. */
-function whatDiffers(run, other) {
+function whatDiffers(run, other, except = []) {
   const a = run.settings, b = other.settings, same = (x, y) => JSON.stringify(x) === JSON.stringify(y), out = [];
   const less = b.features.filter((f) => !a.features.includes(f)), more = a.features.filter((f) => !b.features.includes(f)), some = (names) => (names.length > 2 ? plural(names.length, "column") : names.join(" and "));
   if (less.length) out.push(`without ${some(less)}`);
   if (more.length) out.push(`with ${some(more)}`);
   if (run.model === other.model) {
-    const keys = [...new Set([...Object.keys(a.params), ...Object.keys(b.params)])].filter((k) => !same(a.params[k], b.params[k]));
+    const keys = [...new Set([...Object.keys(a.params), ...Object.keys(b.params)])].filter((k) => !except.includes(k) && !same(a.params[k], b.params[k]));
     out.push(...keys.slice(0, 3).map((k) => `${(SETTINGS[k] ?? SETTING[k] ?? k).split(",")[0].toLowerCase()} ${k in a.params ? CHOICE[a.params[k]] ?? a.params[k] : "as drawn"}`), ...(keys.length > 3 ? [`${keys.length - 3} more settings`] : []));
   }
   if (!same(a.prep, b.prep)) out.push("the preparation");
