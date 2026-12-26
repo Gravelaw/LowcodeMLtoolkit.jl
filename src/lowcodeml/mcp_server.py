@@ -157,6 +157,8 @@ _RUN_PARTS = [
     "result",
     "test_exposed",
     "device",
+    "training_advice",
+    "beside",
     "seconds",
     "notes",
     "left_out",
@@ -1220,7 +1222,7 @@ def _model(entry: dict, task: str) -> dict:
     also = entry.get("also", {}).get(task, {})
     choices = {k: v for k, v in entry.get("choices", {}).items() if k in entry["params"] or k in also}
     out = {"label": entry["label"], "params": {**entry["params"], **also}}
-    return out | ({"choices": choices} if choices else {})
+    return out | ({"choices": choices} if choices else {}) | {k: entry[k] for k in ("usual",) if k in entry}
 
 
 def _models(app: Server) -> None:
@@ -1485,6 +1487,14 @@ def _models(app: Server) -> None:
                 description="Survival: compare rows only within the groups of this column (concordance_within)"
             ),
         ] = None,
+        beside: Annotated[
+            list[str] | None,
+            Field(
+                description='What to compare with on the same rows, trained first if needed: "tree" (a boosted tree '
+                'with usual settings, good beside every custom_network), a run such as "0003", or a network such as '
+                '"churn@1"'
+            ),
+        ] = None,
         seed: int | None = None,
         label: str | None = None,
     ) -> dict:
@@ -1492,7 +1502,7 @@ def _models(app: Server) -> None:
         a simple model. Test rows are not touched."""
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
         more = {"log_target": log_target, "threshold": threshold, "seed": seed, "label": label}
-        more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within}
+        more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within, "beside": beside}
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
     @app.tool("Show a run", reads=True)

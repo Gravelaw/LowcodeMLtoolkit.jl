@@ -284,6 +284,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="stop weak trials after the first fold; a search does so by itself from 10,000 rows",
     )
+    p.add_argument(
+        "--beside",
+        action="append",
+        default=[],
+        metavar="WHAT",
+        help="compare with this on the same rows, trained first if needed: tree (a boosted tree), a run, or network@1",
+    )
     hunt = p.add_argument_group("search", "try settings that the app picks, and learn from each trial")
     hunt.add_argument("--search", action="store_true", help="search; the options below and `auto` do so too")
     hunt.add_argument("--trials", type=int, help="at most this many (default: 40, or 60 with auto)")
@@ -600,7 +607,7 @@ CMD ["ithax-ml", "serve", "--model", "/model.lcml", "--host", "0.0.0.0"]
 
 def run(args: argparse.Namespace) -> tuple[Any, int]:
     """Do what was asked. Returns the result and the exit code."""
-    from . import data, registry, training
+    from . import beside, data, registry, training
 
     name = args.command
     if name == "ui":
@@ -750,8 +757,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             search=_search(args),
             at=args.at,
             within=args.within,
+            beside=args.beside,
             progress=lambda stage, share=None: print(stage, file=sys.stderr),
         )
+        if result.get("beside"):
+            result["compared"] = beside.show(store, result["id"])
         return result, 0
     if name in ("groups", "unusual"):
         options = {k: getattr(args, k) for k in ("method", "features", "seed", "threads", "label")}
@@ -933,6 +943,7 @@ def _run_network(store: Store, args: argparse.Namespace) -> Any:
             "networks": found["networks"],
             "ready-made": {t["name"]: f"{t['label']}. {t['about']}" for t in found["templates"]},
             "blocks": {b["name"]: b["about"] for b in found["blocks"]},
+            "settings": networks.settings_in_words(),
             "pytorch": found["pytorch"] or "installed",
         }
     if args.action == "start":
@@ -1151,6 +1162,23 @@ def show(result: Any) -> str:
             f"question: is {s['column']} known before {result['spec']['target']}? {s['evidence']}"
             for s in result.get("suspects") or []
         ]
+        for other in result.get("compared", {}).get("beside", []):
+            margin = (
+                f" ({other['interval'][0]:.4g} to {other['interval'][1]:.4g})" if "interval" in other else ""
+            )
+            verdict = "a clear difference" if other.get("clear") else "no clear difference"
+            verdict = (
+                "it won a search on these rows, so the lead may be luck"
+                if "chosen_here" in other
+                else verdict
+            )
+            notes.append(
+                f"beside run {other['run']}, {other['label']}: {result['compared']['metric']} {other['their_score']['mean']:.4g}, "
+                f"difference {other['difference']:+.4g}{margin}, {verdict}, {other['their_seconds']} s"
+            )
+        if (advice := result.get("training_advice")) and advice["case"]:
+            tries = [f" Try {k}={v:g} instead of {advice['now'][k]:g}." for k, v in advice["change"].items()]
+            notes.append(f"training: {advice['said']}{''.join(tries)}")
         return "\n".join([f"Run {result['id']} · {result['label']} · {result['seconds']} s", scores, *notes])
     if "result" in result and "summary" in result:
         return show_pattern(result)
@@ -1283,7 +1311,8 @@ def show(result: Any) -> str:
                 else ""
             )
             if "clear" in r:
-                extra += ", clear" if r["clear"] else ", within noise"
+                extra += ", clear" if r["clear"] else ", within noise" if "chosen_here" not in r else ""
+                extra += ", but one of them won a search on these rows" if "chosen_here" in r else ""
             lines.append(f"{r['run']}  {r['label']:36} {result['metric']} {score}{extra}")
         return "\n".join(lines)
     if "more" in result:

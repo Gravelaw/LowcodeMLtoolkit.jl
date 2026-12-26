@@ -182,6 +182,27 @@
   white-space: nowrap;
 }
 /* The stripe tells the kinds apart for people who see it; the words say the same. */
+.net-box > b {
+  display: flex;
+  gap: var(--space-8);
+  justify-content: space-between;
+}
+.net-box > b > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.net-box > b > i {
+  flex: none;
+  font-size: var(--text-tiny);
+  font-style: normal;
+  font-weight: 400;
+}
+.net-usual {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-10);
+  align-items: baseline;
+}
 .net-box::before {
   position: absolute;
   inset: 7px auto 7px 6px;

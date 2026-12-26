@@ -253,7 +253,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "score_functions": sorted(SCORE_FUNCTIONS),
             "models": {
                 name: {"choices": {}}
-                | {k: m[k] for k in ("label", "tasks", "params", "choices", "also") if k in m}
+                | {k: m[k] for k in ("label", "tasks", "params", "choices", "also", "usual") if k in m}
                 for name, m in MODELS.items()
             },
             "forecasters": FORECASTERS,

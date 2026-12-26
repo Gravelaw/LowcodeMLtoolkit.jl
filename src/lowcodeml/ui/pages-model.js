@@ -6,7 +6,7 @@ import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, ra
 import { inputsOf, leakQuestions, vouched } from "./pages-target.js";
 import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts, survivalWords } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
-import { TRAINING, TRAINING_CHOICE, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
+import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, searchResult, withAuto } from "./tuning.js";
@@ -31,7 +31,7 @@ export const bestOf = (runs) => {
   const m = runs.at(-1).metric, cost = (r) => (r.summary[m] ? costOf(m, r.summary[m], r.own[m]) : Infinity);
   return runs.reduce((best, r) => (cost(r) < cost(best) ? r : best));
 };
-const SETTING = { objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)", class_weight: "How much outcomes count", family: "The target holds" };
+const SETTING = { objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)", extreme_from: "Extreme from this distance, in usual spreads", class_weight: "How much outcomes count", family: "The target holds" };
 export { metricName };
 export const person = () => input(localStorage.getItem("person") ?? "", { required: true });
 export const remember = (box) => localStorage.setItem("person", box.value);
@@ -63,8 +63,9 @@ export async function modelPage(app) {
 
 /** The settings of a new run stay as they were left while somebody looks at other runs or pages. `old`: a run to copy them from. */
 function settingsForm(app, now, old) {
-  const calmer = old && app.query.calmer ? old.calmer : null, wanted = old ? `${old.id}${calmer ? ", calmer" : ""}` : null;
-  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, network: app.query.network, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, calmer, (run) => (part.of = run.id))) });
+  const calmer = old && app.query.calmer ? old.calmer : null, advised = old && app.query.advised && Object.keys(old.training_advice?.change ?? {}).length ? old.training_advice : null;
+  const wanted = old ? `${old.id}${calmer ? ", calmer" : advised ? ", advised" : ""}` : null;
+  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, network: app.query.network, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, { calmer, advised }, (run) => (part.of = run.id))) });
   const key = ["train", app.id, now.id, app.view.task, info];
   let part = kept(key, make);
   if (old && part.of !== wanted) {
@@ -134,8 +135,8 @@ const WHY = {
   random_forest: "Many small trees that vote.", svm: "For smaller tables with curved patterns.", neural_network: "For many rows and curved patterns.", custom_network: "You put the layers together, or begin with a ready-made one.", lightgbm: "Often the strongest on tables.", glm: "For counts and amounts that are never below 0.", quantile: "Predicts a low or high level instead of the average.", stack: "Combines the models you pick.",
 };
 
-/** `calmer`: values to try instead of those of `old`, whose chances are too bold. */
-function trainForm(app, now, info, old, calmer, done) {
+/** `calmer`: values to try instead of those of `old`, whose chances are too bold. `advised`: what the curves of its training speak for. */
+function trainForm(app, now, info, old, { calmer, advised }, done) {
   const { task } = app.view, several = now.classes?.length > 2, survival = task === "survival" && survivalChoices(app, now, info, old?.spec);
   const models = Object.entries(app.info.models).filter(([, m]) => m.tasks.includes(task));
   const usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== now.target && c !== now.event?.column);
@@ -159,7 +160,7 @@ function trainForm(app, now, info, old, calmer, done) {
     features.addEventListener("change", say);
     say();
   }
-  let read = () => ({}), setter = null, ask = () => {}, wantedNetwork = app.query.network;
+  let read = () => ({}), setter = null, ask = () => {}, ran = () => {}, wantedNetwork = app.query.network;
   const value = (text, standard) => {
     const v = Number(text);
     if (text.trim() !== "" && !Number.isNaN(v)) return v;
@@ -170,12 +171,24 @@ function trainForm(app, now, info, old, calmer, done) {
   const settings = (key, front = "") => {
     const { choices } = app.info.models[key], all = front ? app.info.models[key].params : paramsOf(app.info.models[key], task), old = spec?.model === (front ? "stack" : key) ? spec.params : {};
     const boxes = Object.entries(all).filter(([p]) => p !== "models" && p !== "network").map(([p, standard]) => {
-      const now = calmer?.[p]?.join(", ") ?? old[front + p] ?? standard;
+      const now = calmer?.[p]?.join(", ") ?? (front ? null : advised?.change[p]) ?? old[front + p] ?? standard;
       return [p, choices[p] ? select(choices[p].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
     const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box]) => [p, field(SETTINGS[p] ?? p, box, h("span", { class: "mono" }, p))]));
+    const of = Object.fromEntries(boxes), tidy = () => { if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd"; };
+    // A usual value that follows another setting changes with it, unless somebody chose a value.
+    for (const [p, follows] of Object.entries(app.info.models[key].usual ?? {})) for (const [other, values] of Object.entries(follows)) {
+      let before = of[other].value;
+      of[other].addEventListener("change", () => {
+        if (Number(of[p].value) === values[before]) of[p].value = values[of[other].value];
+        before = of[other].value;
+      });
+    }
+    of.optimizer?.addEventListener("change", tidy);
+    tidy();
     return {
       fields,
+      tidy,
       boxes: Object.fromEntries(boxes),
       goals: boxes.some(([p]) => SETTING[p]) ? h("div", { class: "form" }, goals(boxes.filter(([p]) => SETTING[p]))) : "",
       nodes: boxes.length ? [h("div", { class: boxes.length > 1 ? "two" : null }, Object.values(fields))] : [h("small", null, "Nothing to set.")],
@@ -194,6 +207,7 @@ function trainForm(app, now, info, old, calmer, done) {
   const tip = h("div", { class: "form" }, h("small", null, "Several values, such as 0.03, 0.1, try every combination."), tick("Save time: only the best third of the combinations goes on after the first fold (from 10,000 rows)", stopWeak));
   const show = (key) => {
     ask = () => {};
+    ran = () => {};
     if (key === "auto") {
       setter = null;
       metric.say();
@@ -211,6 +225,8 @@ function trainForm(app, now, info, old, calmer, done) {
       const part = networkPart(app, { own, tip, stops, old, wanted: wantedNetwork, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }) });
       read = part.read;
       ask = part.again;
+      ran = part.ran;
+      if (advised) part.open();
       return holder.replaceChildren(part.node);
     }
     setter = key === "stack" ? null : own.boxes;
@@ -310,12 +326,13 @@ function trainForm(app, now, info, old, calmer, done) {
     const home = app.id, chosen = prep.read(), asked = read(), ways = model.value === "baseline" ? {} : tries.grid(chosen), grid = asked.search ? {} : { ...asked.grid, ...ways };
     const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
     const run = await app.run("train", {
-      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(asked.beside?.length ? { beside: asked.beside } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen,
       ...(survival ? survival.read() : several ? {} : task === "classification" ? { threshold: threshold.value === "0.5" ? 0.5 : threshold.value } : { log_target: logTarget.checked }),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
     if (!run) return;
     done(run);
+    ran(run.id);
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, metric.node, chosenFor, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
@@ -333,6 +350,8 @@ function trainForm(app, now, info, old, calmer, done) {
   };
   for (const part of [features, prep.node, logTarget]) part.addEventListener("change", later);
   recount = countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : tries.grid(prep.read())) }), () => read().search?.trials);
+  const change = advised && Object.entries(advised.change).map(([p, v]) => `${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advised.now[p])}`).join(", ");
+  if (change) return [h("h2", null, "New run"), h("small", { class: "advised" }, `Settings copied from run ${old.id}, with ${change}. `, button("Put the old value back", () => app.go("model", { ...app.query, advised: null }), "text")), asForm];
   return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`), asForm];
 }
 
@@ -362,7 +381,10 @@ const settable = (boxes, aim) => Boolean(boxes) && Object.entries(aim).every(([p
 /** Settings about what a model learns for, each on a line of its own. The level only matters when it aims for one. */
 function goals(boxes) {
   const fields = Object.fromEntries(boxes.map(([p, box]) => [p, field(SETTING[p], box)])), aim = boxes.find(([p]) => p === "objective")?.[1];
-  const update = () => { if (aim && fields.quantile) fields.quantile.hidden = aim.value !== "quantile"; };
+  const update = () => {
+    if (aim && fields.quantile) fields.quantile.hidden = aim.value !== "quantile";
+    if (aim && fields.extreme_from) fields.extreme_from.hidden = aim.value !== "huber";
+  };
   aim?.addEventListener("change", update);
   update();
   return Object.values(fields);
@@ -393,6 +415,7 @@ async function ranking(app, runs, now, chosen) {
   const change = (query) => app.go("model", { run: app.query.run, by: app.query.by, against: app.query.against, ...query });
   const verdict = (c) => {
     if (!c.interval) return "";
+    if (c.chosen_here) return "it won a search here, may be luck";
     if (!c.clear) return "could be chance";
     return (c.difference > 0) === (sign > 0) ? "clearly worse" : "clearly better";
   };
@@ -441,7 +464,7 @@ function detail(app, run) {
     data: { columns: [{ key: "feature" }, { key: "importance", num: true }, { key: "sd", num: true }], rows: why.permutation }, note: `How much worse ${metricName(why.metric)} gets when a column is shuffled. Columns that say the same thing share their importance.`,
   }]];
   if (run.members) parts.push(...stackParts(run, keep));
-  for (const one of [run, ...(run.members ?? [])]) if (one.learning) parts.push(learningPart(one.learning, keep));
+  for (const one of [run, ...(run.members ?? [])]) if (one.learning && !run.network) parts.push(learningPart(one.learning, keep));
   if (run.task === "survival") parts.push(...survivalParts(run, keep), hazardPart(run, keep));
   else if (curves.calibration) {
     const c = curves.calibration, yes = (run.spec.labels ?? run.spec.classes)[1], x = curves.confusion;
@@ -467,7 +490,7 @@ function detail(app, run) {
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
   const fair = names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups);
-  const found = searchFound(app, run, keep), net = run.network && networkSection(app, run);
+  const found = searchFound(app, run, keep), net = run.network && h("div", { class: "pair" }, networkSection(app, run), howItLearned(app, run, keep));
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict new rows"),
@@ -477,6 +500,7 @@ function detail(app, run) {
     notesOf(run),
     mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
+    run.beside?.length > 0 && besideParts(app, run),
     allScores(run, run.task === "survival" ? "The same curve for all" : "Always the average"),
     jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
     found, net, figures, fair,
@@ -486,7 +510,35 @@ function detail(app, run) {
     run.preparation && fold("How the columns were prepared", prepResult(run.preparation, run.spec.target, keepPrep(app, run.table, `${run.label}, run ${run.id}`, "All rows the final model learned from", run.id))),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, why.coefficients[0]?.class != null && { key: "class", label: "Class" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients, { label: "Coefficients" }), h("small", null, why.coefficients[0]?.class != null && "Compared with the average of all classes. ", why.scaled ? "Numbers were scaled first, so sizes can be compared. For ranges and p-values, use Explore." : "In the units of each column. For ranges and p-values, use Explore.")),
     run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, trialResult(run, keep)),
-    fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], run.spec.event && ["It happened when", eventWords(run.spec.event)], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
+    fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], run.spec.event && ["It happened when", eventWords(run.spec.event)], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], run.learning?.batch_size && ["Rows per step", num(run.learning.batch_size)], ["Device", `${run.device.name ?? run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
+}
+
+/** How a run does against those trained beside it, on the same rows and folds. */
+function besideParts(app, run) {
+  const spot = h("div", { class: "form", role: "status" }, h("small", null, "Comparing with the runs beside it…")), up = higher(run.metric, run.spec.metrics?.[run.metric]);
+  const verdict = (c) => {
+    if (!c.difference) return "No difference";
+    const better = c.difference > 0 === up;
+    if (c.chosen_here) return `${better ? "Better" : "Worse"}, but the ${better ? "" : "other "}run won a search on these rows, so it may be luck`;
+    if (c.clear) return better ? "Clearly better" : "Clearly worse";
+    return c.interval ? "No clear difference" : `Better in ${c.better_folds} folds`;
+  };
+  const changed = (c) => {
+    const other = app.view.runs.find((r) => r.id === c.run), mine = app.view.runs.find((r) => r.id === run.id), words = other && mine ? whatDiffers(mine, other, c.drawing ? ["network", ...Object.keys(mine.settings.params), ...Object.keys(other.settings.params)].filter((k) => k === "network" || k.includes(".")) : []) : "";
+    return [...(c.drawing ? drawingDiffers(app, run.network.graph, c.drawing) : []), words].filter(Boolean).join(", ") || (c.as === "tree" ? "another kind of model" : "nothing");
+  };
+  app.act("beside", { run_id: run.id }).then(({ beside }) => {
+    if (!beside.length) return spot.remove();
+    const found = beside.filter((c) => c.interval), ends = found.reduce(([low, high], c) => [Math.min(low, c.interval[0]), Math.max(high, c.interval[1])], [0, 0]);
+    return spot.replaceChildren(h("h3", null, "Is it better?"), table([
+      { key: "run", label: "Compared with", head: true, wrap: true, render: (c) => [h("a", { href: app.address("model", { ...app.query, reuse: null, run: c.run }) }, `Run ${c.run}`), ` ${c.label}`, h("small", { class: "differs" }, `What was changed: ${changed(c)}`)] },
+      { key: "verdict", label: "Verdict", wrap: true, render: verdict },
+      { key: "difference", label: "Difference and 95% range", render: (c) => (c.interval ? h("span", { class: "row" }, rangeMark(c.difference, c.interval, ends), h("span", null, `${num(c.difference, 3)} (${range(c.interval)})`)) : num(c.difference, 3)) },
+      { key: "scores", label: metricName(run.metric), render: (c) => `${scoreText(run.metric, c.score.mean)} instead of ${scoreText(run.metric, c.their_score.mean)}` },
+      { key: "time", label: "Time", render: (c) => (Math.max(c.seconds, c.their_seconds) < 10 ? "a few seconds each" : `${num(c.seconds, 3)} s instead of ${num(c.their_seconds, 3)} s`) },
+    ], beside, { label: "Compared with the runs beside it" }), h("small", null, `${metricName(run.metric)}, ${up ? "higher" : "lower"} is better, on the same validation rows. Without a clear difference, prefer the simpler or quicker one.`));
+  }).catch((error) => spot.replaceChildren(problem(error)));
+  return spot;
 }
 
 /** What a run is worth, in units of the answer, and whether it may have seen the answer. */
@@ -536,13 +588,13 @@ export function inPlainWords(run) {
 }
 
 /** What one run did otherwise than another, in a few words. */
-function whatDiffers(run, other) {
+function whatDiffers(run, other, except = []) {
   const a = run.settings, b = other.settings, same = (x, y) => JSON.stringify(x) === JSON.stringify(y), out = [];
   const less = b.features.filter((f) => !a.features.includes(f)), more = a.features.filter((f) => !b.features.includes(f)), some = (names) => (names.length > 2 ? plural(names.length, "column") : names.join(" and "));
   if (less.length) out.push(`without ${some(less)}`);
   if (more.length) out.push(`with ${some(more)}`);
   if (run.model === other.model) {
-    const keys = [...new Set([...Object.keys(a.params), ...Object.keys(b.params)])].filter((k) => !same(a.params[k], b.params[k]));
+    const keys = [...new Set([...Object.keys(a.params), ...Object.keys(b.params)])].filter((k) => !except.includes(k) && !same(a.params[k], b.params[k]));
     out.push(...keys.slice(0, 3).map((k) => `${(SETTINGS[k] ?? SETTING[k] ?? k).split(",")[0].toLowerCase()} ${k in a.params ? CHOICE[a.params[k]] ?? a.params[k] : "as drawn"}`), ...(keys.length > 3 ? [`${keys.length - 3} more settings`] : []));
   }
   if (!same(a.prep, b.prep)) out.push("the preparation");
@@ -604,12 +656,33 @@ function stackParts(run, keep) {
   ];
 }
 
+const plain = (v) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumSignificantDigits: 6 }) : String(v));
+
+/** How the training of a drawn network went: a verdict, one thing to try next, and its curves. Runs from before the verdict have only the first curve. */
+function howItLearned(app, run, keep) {
+  const { learning, training_advice: advice } = run, [title, what] = learningPart(learning, keep), change = Object.entries(advice?.change ?? {});
+  const detail = (name, key, y, about) => {
+    const points = learning[key].map((v, i) => ({ x: i + 1, y: v, tip: `round ${i + 1}: ${num(v, 3)}` }));
+    return chart({ title: name, keep: keep(name, about), svg: lines(name, [{ name, tone: "--c1", points }], { x: "Rounds through the training rows", y }), data: { columns: [{ key: "round", label: "Round", num: true }, { key: "value", label: y, num: true }], rows: points.map((p) => ({ round: p.x, value: p.y })) }, note: about });
+  };
+  return h("div", { class: "form" }, h("h3", null, title),
+    advice && h("p", null, advice.said),
+    change.length > 0 && h("p", null, button(`Try ${change.map(([p, v]) => `${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advice.now[p])}`).join(", ")}`, () => {
+      app.go("model", { run: run.id, reuse: 1, advised: 1 });
+      openPanel();
+    })),
+    chart({ title, ...what }),
+    learning.step_size && fold("Step size and gradient",
+      detail("Size of a step", "step_size", "Size of a step", "How far the weights move at each step. It is called the learning rate."),
+      detail("Length of the gradient", "gradient", "Length, average of the round", `How strongly the errors pull on the weights. ${Number(run.spec.params.gradient_limit ?? 1) ? `${pct(learning.limited, 0)} of the steps were longer than the limit of ${plain(run.spec.params.gradient_limit ?? 1)} and were shortened.` : "It had no limit."}`)));
+}
+
 /** The error of a neural network, round by round. */
 function learningPart({ training, validation, best, error, refitted }, keep) {
-  const title = "How the network learned", y = { log_loss: "Log loss", absolute_error: "Absolute error (scaled target)", quantile_error: "Error of the level (scaled target)" }[error] ?? "Squared error (scaled target)";
+  const title = "How the network learned", y = { log_loss: "Log loss", absolute_error: "Absolute error (scaled target)", huber_error: "Error, extreme ones count less (scaled target)", quantile_error: "Error of the level (scaled target)" }[error] ?? "Squared error (scaled target)";
   const line = (name, tone, values) => ({ name, tone, points: values.map((v, i) => ({ x: i + 1, y: v, tip: `round ${i + 1}: ${num(v, 3)}` })) });
   const series = [line("Rows it learned from", "--c1", training), line("Rows left out", "--c2", validation)];
-  const text = `The network stops learning after round ${best}, where the error on left-out rows is lowest. After that it only learns its own rows by heart. A wide gap between the lines means too few rows, or too large a network.${refitted ? " At the end it learned once more from all rows, for as many rounds." : ""}`;
+  const text = `${best < training.length ? `The network stops learning after round ${best}, where the error on left-out rows is lowest. After that it only learns its own rows by heart.` : "The error on left-out rows is lowest in the last round."} A wide gap between the lines means too few rows, or too large a network.${refitted ? " At the end it learned once more from all rows, for as many rounds." : ""}`;
   return [title, { keep: keep(title, text, "Part of the training rows was left out to watch the error"), svg: lines(title, series, { x: "Rounds through the training rows", y }, { x: best, text: `stopped at ${best}` }), legend: legendOf(series.map((one) => [one.name, one.tone])),
     data: { columns: [{ key: "round", label: "Round", num: true }, { key: "training", label: "Rows it learned from", num: true }, { key: "validation", label: "Rows left out", num: true }], rows: training.map((v, i) => ({ round: i + 1, training: v, validation: validation[i] })) }, note: text }];
 }
