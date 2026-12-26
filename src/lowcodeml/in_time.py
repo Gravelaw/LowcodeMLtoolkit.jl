@@ -468,6 +468,10 @@ class InTime:
         _, self.facts["older"], self.facts["ahead"] = counts.get("matched", [0, 0, 0])
         lost = f"count(*) - count({quoted(self.recipe['dated'])})"
         self.facts["undated"] = db.execute(f"SELECT {lost} FROM {link.from_other()}").fetchall()[0][0]
+        if self.how in ("latest", "summary"):
+            right = link.facts["right"]
+            right["undated"], right["early"] = self._not_used()
+            right["matched"] -= right["undated"] + right["early"]
         if self.how == "period":
             self.facts["overlaps"] = self._overlaps()
         if self.how == "latest":
@@ -476,6 +480,38 @@ class InTime:
                 for c in [c for c in link.taken() if c in self.gappy][:30]
                 if (gaps := self.gaps(link.other, self.recipe["dated"], link.keys(1), c))
             }
+
+    def _not_used(self) -> tuple[int, int]:
+        """Rows of the other table whose match is there, but without a date, or never at the right time: they were
+        known after the last row that could use them, or were too old for the next one."""
+        link, dated = self.link, f"r.{quoted(self.recipe['dated'])}"
+        limits = (
+            [self.back, *(self._limit(c) for c in self.own_back)] if self.how == "latest" else [self.back]
+        )
+        there, here = link.keys(1, "r."), link.keys(0, "l.")
+        ks = [f"k{i}" for i in range(len(here))]
+        rows, moments = (
+            f"SELECT {', '.join(f'{k} AS {n}' for k, n in zip(keys, ks, strict=True))}, {more} FROM {source}"
+            for keys, more, source in (
+                (
+                    there,
+                    f"{self._known(dated)} AS known, {self._then(dated)} AS dated",
+                    f"{link.from_other()} r",
+                ),
+                (here, f"{self._now('l')} AS now", f"{link.table.source} l"),
+            )
+        )
+        late = "l.now IS NULL"
+        if None not in limits:
+            apart = ">" if self.how == "latest" or (self.by_day and not self.recipe["same_day"]) else ">="
+            late += f" OR l.now {apart} r.dated + {self._span(max(limits))}"
+        same = " AND ".join(f"r.{k} = l.{k}" for k in ks)
+        return self.link.db.execute(
+            f"WITH r AS ({rows}), l AS ({moments}) SELECT count(*) FILTER (r.known IS NULL), "
+            f"count(*) FILTER (r.known IS NOT NULL AND ({late})) "
+            f"FROM (FROM r SEMI JOIN (SELECT DISTINCT {', '.join(ks)} FROM l) USING ({', '.join(ks)})) r "
+            f"ASOF LEFT JOIN (FROM l WHERE now IS NOT NULL) l ON {same} AND r.known <= l.now"
+        ).fetchall()[0]
 
     def _overlaps(self) -> int:
         by, dated = ", ".join(self.link.keys(1)), quoted(self.recipe["dated"])
@@ -542,6 +578,13 @@ class InTime:
         if why := [f"{n:,} {text}" for n, text in why if n]:
             out += (
                 f" {'These stay blank' if recipe['keep'] == 'all' else 'These are left out'}: {listed(why)}."
+            )
+        right = self.link.facts["right"]
+        if n := right.get("early"):
+            out += (
+                f" {n:,} of the {counted(right['rows'])} of {other} {'is' if n == 1 else 'are'} not used, because "
+                f"{'it comes' if n == 1 else 'they come'} after{f', or more than {within} before,' if within else ''} the "
+                f"rows of {self.link.base}{self._same()}."
             )
         return out
 

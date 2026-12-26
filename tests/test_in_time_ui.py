@@ -81,6 +81,7 @@ def test_results_are_matched_in_time_by_choices_alone(page, workbench, line):  #
     page.wait_for_url(re.compile("log_lab"))
     step(page, "Combined tables")
     expect(page.get_by_role("link", name="Change the combination")).to_be_visible()
+    expect(page.locator("main")).to_contain_text("that was known by then. These stay blank:")
     rows = line.query("SELECT moisture, grade FROM log_lab").rows()
     assert (rows[15], rows[16], rows[399]) == ((None, None), (11.2, "a"), (None, None))
 
@@ -88,5 +89,7 @@ def test_results_are_matched_in_time_by_choices_alone(page, workbench, line):  #
     page.get_by_label("Start from").select_option("lab")
     page.get_by_role("checkbox", name=re.compile(r"^log \d")).check()
     expect(lead).to_contain_text("get a summary of the rows of log with the same sku in the")
+    expect(lead).to_contain_text(re.compile("[0-9]+ of the 400 rows of log are not used, because they come after"))
+    expect(page.get_by_text("Not at that time").first).to_be_visible()
     expect(page.get_by_label("How much time before")).to_have_value(re.compile("hours"))
     assert not [p for p in problems if "400" not in p]

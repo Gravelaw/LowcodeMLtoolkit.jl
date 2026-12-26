@@ -195,16 +195,19 @@ def save(store: Store, name: str, progress: Progress | None = None, **recipe) ->
     parts = [n for tables in _added_tables(recipe) for n in tables]
     label = f"{recipe['base']} with {_and(parts)}" if recipe["base"] else f"{_and(parts)}, under each other"
     summary = any(s["repeats"] == "summary" for s in recipe.get("links", [recipe]))
-    return sql.keep_result(
+    # What the time left out would otherwise not be seen again: a blank does not say why it is one.
+    timed = {"in_time": found["sentence"]} if any(x.get("time") for x in found.get("links", [])) else {}
+    saved = sql.keep_result(
         store,
         found["sql"],
         name,
         label=label,
-        options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)},
+        options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)} | timed,
         warnings=[sql.TOTALS] if summary else [],
         defaults=_defaults(store, found),
         came_from=found["came_from"],
     )
+    return saved | ({"sentence": found["sentence"]} if timed else {})
 
 
 def again(store: Store, like: str, base: str, tables: list[str]) -> dict:

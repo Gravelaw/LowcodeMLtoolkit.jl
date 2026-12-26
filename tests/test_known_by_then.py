@@ -440,6 +440,7 @@ def test_the_command_line_matches_by_time(line, monkeypatch, capsys):
     assert main(["combine", "log", "lab", "--like", "wide", "--save", "next"]) == 0
     assert read(line, "next").equals(read(line, "wide"))
     assert main(["combine", "lab", "log", "--in-time", "before", "--back", "a while"]) == 3
+    capsys.readouterr()
     assert main(["combine", "log", "lab", "--time-only"]) == 0
     assert "with the same sku" not in capsys.readouterr().out
     assert main(["combine", "log", "lab", "--like", "wide", "--back", "1 day"]) == 2
@@ -470,3 +471,42 @@ def test_one_result_per_product_is_not_given_to_the_time_before_it(tmp_path):
     assert text in " ".join(found["warnings"])
     p.roles("t", y="target", sku="group")
     assert text in " ".join(p.split("t", folds=2)["warnings"])
+
+
+def fits(then, now, how, back):
+    """Whether a row at `now` can use what was known `then`."""
+    if then > now or back is None:
+        return then <= now
+    return now - then < back if how == "summary" else now - then <= back
+
+
+def test_rows_that_no_row_can_use_are_counted(tmp_path):
+    """Against plain loops, for the last one known by then and for the time before, with and without a limit."""
+    rng = random.Random(4)
+    visits = [(f"P{rng.randrange(7)}", rng.randrange(60)) for _ in range(150)] + [("P0", None)]
+    rows = [(f"P{rng.randrange(6)}", rng.randrange(40)) for _ in range(12)]
+    vis = {"patient": [k for k, _ in visits], "seen_at": [None if t is None else at(t) for _, t in visits]}
+    vis["pulse"] = [float(i) for i in range(len(visits))]
+    pat = {
+        "patient": [k for k, _ in rows],
+        "admitted_at": [at(t) for _, t in rows],
+        "row": list(range(len(rows))),
+    }
+    p = project(tmp_path, pat=pat, vis=vis)
+    own = {k for k, _ in rows}
+    for how, back in (("summary", None), ("summary", 6), ("latest", None), ("latest", 6)):
+        found = p.combine(
+            "pat", "vis", repeats=how, on=["patient"], known_by="admitted_at", dated="seen_at",
+            back=back and f"{back} hours",
+        )  # fmt: skip
+        lost = sum(
+            k in own and t is not None and not any(k == a and fits(t, now, how, back) for a, now in rows)
+            for k, t in visits
+        )
+        right = found["right"]
+        assert (right["early"], right["undated"]) == (lost, 1), (how, back)
+        assert sum(right[k] for k in ("matched", "early", "undated", "alone", "blank")) == right["rows"]
+        assert f"{lost} of the {len(visits)} rows of vis are not used" in found["sentence"]
+    saved = p.combine("pat", "vis", repeats="summary", known_by="admitted_at", dated="seen_at", save="wide")
+    assert "are not used, because they come after the rows of pat with the same patient" in saved["sentence"]
+    assert data.table_meta(p.store, "wide")["options"]["in_time"] == saved["sentence"]

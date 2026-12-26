@@ -113,6 +113,7 @@ function made(app, name, info, things, inShort) {
   const steps = [
     { title: said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : from.name, gold: info.outdated.length > 0 || Boolean(from.without), body: [
       h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
+      info.options.in_time && h("p", null, info.options.in_time),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
       from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, said ? "Change the combination" : "Open the query"), button("Details…", where, "text")] },
