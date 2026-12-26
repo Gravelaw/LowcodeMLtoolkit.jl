@@ -959,19 +959,14 @@ def _learn(panel: dict, spec: dict) -> dict:
         answer = ((ahead[series[:, None], origins[:, None] + steps] - at[:, None]) / unit[:, None]).ravel()
         # A quiet first day, then a machine starts: seen from that day the jump is 80 units, and learned as such it
         # would later make forecasts of ten times the largest value ever.
-<<<<<<< HEAD
         # A jump on a listed day, or when a plan changes, has a reason that the model can see, so more of it is kept.
         most = np.where(_planned(x, names, known, event_periods(settings)), 3 * FARTHEST, FARTHEST)
         use = np.abs(answer) <= most
-        far, answers = int((np.abs(answer) > most).sum()), int(np.isfinite(answer).sum())
-=======
-        use = np.abs(answer) <= FARTHEST
         if jumps := int((np.isfinite(answer) & ~use).sum()):
             notes.append(
                 f"{jumps:,} of {int(np.isfinite(answer).sum()):,} changes in the history were over {FARTHEST} times the "
                 "usual spread, and the model did not learn from them. So it does not expect jumps that large."
             )
->>>>>>> 49f9cd2852112bf2efdc8ca68cd02486d7950f3b
         x, answer = x[use], answer[use]
     if changes[:, :-1].max(initial=0) < CHANGES:
         raise PipelineError(
@@ -988,19 +983,9 @@ def _learn(panel: dict, spec: dict) -> dict:
     if spec["model"] == "ridge":
         x = np.nan_to_num(x)
     model = core.fit_model(spec["model"], "regression", params, x, answer, [], spec["seed"], spec["threads"])
-<<<<<<< HEAD
-    if far:
-        model["notes"] = [
-            *model["notes"],
-            f"{far:,} of {answers:,} values to learn from lay more than {FARTHEST} times the usual spread away from the "
-            "level before them, and were not learned. If such jumps are real, this model does not know them.",
-        ]
+    model["notes"] = [*model["notes"], *notes]
     model |= {"lags": lags, "columns": names, "rows": len(answer), "calm": True}
     return {**model, **({"known": known} if known else {})}
-=======
-    model["notes"] = [*model["notes"], *notes]
-    return {**model, "lags": lags, "columns": names, "rows": len(answer), "calm": True}
->>>>>>> 49f9cd2852112bf2efdc8ca68cd02486d7950f3b
 
 
 def _answer(fitted: dict, x: np.ndarray) -> np.ndarray:
