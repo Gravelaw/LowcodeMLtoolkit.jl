@@ -31,7 +31,8 @@ import polars as pl
 import psutil
 from polars.io.plugins import register_io_source
 
-from .project import Store, patiently
+from .portable import PipelineError
+from .project import Store, file_lock, patiently
 
 FORMS = {"duckdb": ".duckdb", "parquet": ".parquet"}
 BLOCK = 122_880  # rows that DuckDB keeps together
@@ -238,6 +239,40 @@ def take(store: Store, file: Path, place: Path) -> Path:
         if not _is_duckdb(file):
             return _keep(file, place, work, form(store))
         return _name_it(file, place, "duckdb") if form(store) == "duckdb" else write(store, scan(file), place)
+
+
+def change(store: Store, file: Path) -> Path:
+    """Put the rows of a stored file into the form that the project uses, and remove the old file. Gives the file that
+    holds the rows afterwards: still the old one, when a DuckDB file cannot hold them.
+
+    At every moment one complete file lies at the place. On Windows an old file that somebody reads stays beside the
+    new one, and the next call removes it."""
+    wanted = file.with_suffix(FORMS[form(store)])
+    if file == wanted:
+        return file
+    with _work(store) as work:
+        made = work / f"rows{wanted.suffix}"
+        if not wanted.exists():
+            if wanted.suffix == FORMS["parquet"]:
+                scan(file).sink_parquet(made, row_group_size=_together(len(schema(file))))
+            elif found := _to_duckdb(file, work):
+                made = found
+            else:
+                return file
+            if rows_sha256(made) != rows_sha256(file):
+                raise PipelineError(
+                    "The rows did not come back as they were, so the old file stays.", "storage"
+                )
+            with open(made, "r+b") as handle:  # on the disk before the old file goes, in case the power fails
+                os.fsync(handle.fileno())
+        with file_lock(store.path / ".lock"):  # nobody frees disk space meanwhile
+            if not file.exists():
+                raise FileNotFoundError(file)
+            if not wanted.exists():
+                give_name(made, wanted)
+            with contextlib.suppress(PermissionError):
+                file.unlink()
+    return wanted
 
 
 @contextlib.contextmanager
