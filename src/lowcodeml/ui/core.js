@@ -490,7 +490,7 @@ export function choice(legend, options, value, onchange) {
 let choices = 0;
 /**
  * The actions of a part that are seldom needed, behind one button "More". A head shows three buttons at most, and the
- * others stand in here (docs/design-system). Use buttons and links as for `section`.
+ * others stand in here. Use buttons and links as for `section`.
  */
 export function more(...items) {
   const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, h("span", { class: "word" }, "More"), h("span", { class: "arrow", "aria-hidden": "true" }));
