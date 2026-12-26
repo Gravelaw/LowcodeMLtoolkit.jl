@@ -55,6 +55,8 @@ SPACES: dict[str, dict[str, Any]] = {
         "alpha": (1e-6, 0.1, "log"),
         "learning_rate": (0.0001, 0.01, "log"),
     },
+    # The ranges for its blocks follow from the drawing, see `networks.ranges`.
+    "custom_network": {"learning_rate": (0.0001, 0.01, "log"), "weight_decay": (1e-6, 0.3, "log")},
     "lightgbm": {
         **_BOOSTED,
         "num_leaves": (4, 256, "log"),
@@ -120,8 +122,11 @@ class Plan:
         return [k.removeprefix("prep.") for k in self.space[self.models[0]] if k.startswith("prep.")]
 
 
-def plan(model: str, task: str, params: dict | None, search: Any, rows: int) -> Plan:
-    """Check a request such as {"trials": 40, "minutes": 10, "space": {"num_leaves": {"from": 8, "to": 128}}}."""
+def plan(
+    model: str, task: str, params: dict | None, search: Any, rows: int, usual: dict[str, Any] | None = None
+) -> Plan:
+    """Check a request such as {"trials": 40, "minutes": 10, "space": {"num_leaves": {"from": 8, "to": 128}}}.
+    `usual` replaces the usual ranges, for a network whose settings follow from its drawing."""
     search = {} if search in (None, True) else search
     if not isinstance(search, dict):
         raise PipelineError(
@@ -154,7 +159,8 @@ def plan(model: str, task: str, params: dict | None, search: Any, rows: int) -> 
     if not auto:
         if search.get("models") or search.get("stack"):
             raise PipelineError('Choosing models and a stack at the end need the model "auto".', "usage")
-        usual = usual_space(model, _checked(model, task, params)["params"])
+        checked = _checked(model, task, params)["params"]
+        usual = usual_space(model, checked) if usual is None else usual
         # Naming the settings to try means only those. Otherwise all usual ones that were not given a value.
         chosen = own if "space" in search else {k: v for k, v in usual.items() if k not in params}
         space = {k: _place(model, k, v, usual.get(k)) for k, v in chosen.items()}
@@ -177,8 +183,8 @@ def plan(model: str, task: str, params: dict | None, search: Any, rows: int) -> 
     allowed = pf.FORECASTERS if task == "forecasting" else core.MODELS
     names = list(dict.fromkeys(names)) if isinstance(names, list) else [names]
     for name in names:
-        if name in ("baseline", "stack") or name not in allowed:
-            fitting = [m for m in allowed if m not in ("baseline", "stack")]
+        if name in core.ALONE or name not in allowed:
+            fitting = [m for m in allowed if m not in core.ALONE]
             raise PipelineError(f"Cannot try '{name}'. Choose from: {', '.join(fitting)}.", "usage")
         _checked(name, task, {})
     if search.get("stack") and (task == "forecasting" or len(names) < 2):

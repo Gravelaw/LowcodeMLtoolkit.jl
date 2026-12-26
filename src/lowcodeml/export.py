@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import data as tables
 from . import portable as core
+from . import portable_network as pn
 from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
@@ -291,6 +292,8 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
 
     forecasts = run["task"] == "forecasting"
     engine = ["portable.py", *([Path(pf.__file__).name] if forecasts else [])]
+    if run["model"] == "custom_network":
+        engine.append(Path(pn.__file__).name)
     for name in (*engine, "steps.py", "metrics.py"):
         if name in engine or (source / name).is_file():
             shutil.copyfile(source / name, out / name)
@@ -348,9 +351,14 @@ def _pyproject(run: dict) -> str:
     needed = set(core.packages(run["spec"])) | (
         {"lightgbm"} if chooses else set()
     )  # it also ranks the columns
+    if run["model"] == "custom_network":  # the export trains it again
+        needed.add("torch")
     wanted += sorted(needed)
     packages = run["environment"]["packages"]
-    pins = "".join(f'  "{name}=={packages[name]}",\n' for name in wanted if name in packages)
+    # What follows a plus, as in 2.6.0+cu126, says where a package came from. PyPI does not know it.
+    pins = "".join(
+        f'  "{name}=={packages[name].partition("+")[0]}",\n' for name in wanted if name in packages
+    )
     python = ".".join(run["environment"]["python"].split(".")[:2])
     return (
         f'[project]\nname = "run-{run["id"]}"\nversion = "1.0.0"\nrequires-python = "=={python}.*"\n'
