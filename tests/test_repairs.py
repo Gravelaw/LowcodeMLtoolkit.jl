@@ -413,11 +413,12 @@ def test_the_browser_offers_the_best_settings_of_a_stopped_tuning(page, workbenc
     p.add(csv)
     p.roles("people", left="target", id="id", branch="ignore", day="ignore")
     p.split("people")
-    job = JobRunner().submit(p.store, "train", {"model": "lightgbm", "search": {"trials": 200}}, "My tuning")
+    runner = JobRunner()  # one, because each writes how the job ended
+    job = runner.submit(p.store, "train", {"model": "lightgbm", "search": {"trials": 200}}, "My tuning")
     path = p.store.path / "jobs" / job["id"] / kept.TRIALS
     while (kept.read(path) or {"trials": 0})["trials"] < 3:
         time.sleep(0.05)
-    status = JobRunner().cancel(p.store, job["id"])
+    status = runner.cancel(p.store, job["id"])
     file_ = p.store.path / "jobs" / job["id"] / "status.json"
     write_json(file_, {**read_json(file_), "state": "interrupted"})
     page.goto(workbench)
