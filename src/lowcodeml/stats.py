@@ -59,6 +59,7 @@ def _rows(
             )
             checks.append(_check("made from the same values", False, text))
     if independent:
+        checks += _copied_check(store, table, columns, where)
         if id_column:
             repeats = (
                 lf.select(pl.col(id_column).count() - pl.col(id_column).drop_nulls().n_unique())
@@ -122,6 +123,33 @@ def _groups(df: pl.DataFrame, value: str, group: str, only: list[str] | None) ->
     if len(out) < 2:
         raise PipelineError(f"'{group}' has only one value, so there is nothing to compare.")
     return out
+
+
+def _copied_check(store: Store, table: str, columns: list[str], where: str | None) -> list[dict]:
+    """One lab result that "Combine tables" wrote to every second of its product is one answer, not thousands."""
+    lf, _ = filtered(store, table, where)
+    there = lf.collect_schema().names()
+    for link in tables.table_meta(store, table)["options"].get("copied", []):
+        copied = [c for c in columns if c in link["columns"]]
+        if not copied:
+            continue
+        what = pl.struct([c for c in link["by"] if c in there] + copied)
+        rows, different = (
+            lf.drop_nulls(columns)
+            .select(pl.len(), what.n_unique().alias("different"))
+            .collect(engine="streaming")
+            .row(0)
+        )
+        if rows and different < 0.95 * rows:
+            one = len(copied) == 1
+            text = (
+                f"{' and '.join(copied)} {'was' if one else 'were'} copied from {link['table']} to many rows: "
+                f"{rows:,} rows hold about {different:,} different results. The test counts each row as a separate "
+                f"answer, so its p-value is far too small. Test {link['table']} itself, with a summary of the other "
+                "table for each of its rows."
+            )
+            return [_check("repeated values", False, text)]
+    return []
 
 
 def _repeated_check(store: Store, table: str, value: str, group: str, where: str | None) -> list[dict]:

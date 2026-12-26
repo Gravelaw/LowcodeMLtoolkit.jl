@@ -81,6 +81,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "label": run["label"],
             "task": run["task"],
             "inputs": scorer.spec["inputs"],
+            "made_by": _made_by(store, run["snapshot"], scorer.spec["inputs"]),
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
@@ -111,6 +112,12 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     version = int(store.last_folder)
     store.audit("model registered", model=name, version=version, run=run["id"])
     return {"version": version, **manifest}
+
+
+def _made_by(store: Store, snapshot: str, inputs: dict) -> dict[str, str]:
+    """How "Combine tables" made some of the inputs, so that new rows can be prepared in the same way."""
+    rules = tables.read_json(store.path / "data" / snapshot / "meta.json")["options"].get("rules", {})
+    return {c: rules[c] for c in inputs if c in rules}
 
 
 def _event(spec: dict) -> dict | None:
@@ -225,6 +232,7 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
             f"- Trained on `{lineage['source']['name']}` (SHA-256 `{lineage['source']['sha256'][:16]}…`), {run['rows']:,} rows",
             *facts,
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
+            *(f"  - {c}: {text}" for c, text in manifest["made_by"].items()),
             "",
             "## Known limits",
             "",

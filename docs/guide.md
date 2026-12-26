@@ -22,6 +22,10 @@ The strip on top shows the rows to learn from and the locked test rows. Its "Nex
 
 Add `--json` to any command to get the full result for a script.
 
+**Which table is which.** The menu lists the tables of the project. The table that the page is about is highlighted, on Data, Explore and Model. Below a name stands what uses the table: "Explore" opens it, "model" and "test rows" mean that new models learn from it, and "live model" that a model in use has learned from it. Press these words for the details and links. A table made from another one stands below it, and "from" names the source where the place in the list does not show it. While a job works on a table, a word such as "Training" takes the place of its number of rows.
+
+**Room for what you look at.** Drag the edge of the menu, of the settings, or of the side panes of the network builder to make them wider or narrower. Large tables, diagrams, charts and the query have a short bar at their lower edge: drag it to make them higher or lower. With the Tab key on an edge, the arrow keys do the same. A double click, or Enter, brings back the usual size, and this browser remembers yours. "Full screen" gives the whole screen to one table, diagram, chart or network, and Escape leads back.
+
 **What stays and what is saved.** Changes in the list of columns are saved with "Save" or Ctrl+S. Until then they stay while you visit other pages, and Data has a dot in the menu. A form for a new model, a chart, a query or a combination of tables also stays as you left it until you reload the page. The browser asks before you close or reload the tab if changes, a query you have not run, a combination you have begun or a comment you are typing would be lost. Every query you run is listed under "Saved and recent". Escape closes a dialog, and going back leaves its page; if you filled something in, do it twice.
 
 **The report.** "Add to report" keeps a result with its notes and cautions, and a zoomed chart with its range. Under each result you can read which table it came from, how many rows that table had and which cleaning steps it had been through. If the table has changed since, a line says so. The title, the summary and your comments are saved when you leave the box. "Remove" can be undone. "Save as HTML" makes one file that opens in any browser without the internet, and prints to PDF.
@@ -83,23 +87,43 @@ p.profile("passengers")
 
 **Add several files.** "Add data…" in the browser takes any number of files, by choosing, dropping or ticking them in an approved folder. You can change each table name before you import. A file that cannot be read says why in its own line, and the others still go in. The folders say how many data files they hold. Those without any are put away until you ask for them. On the command line, name the files after each other: `ithax-ml add a.csv b.csv`. There the first file that cannot be read stops the rest.
 
-**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month. The Explore page opens on the number of rows, by month, or by week or day when the dates span less than about eight months. It draws a date from its first to its last period, with a gap where there are no rows, and hollow points where the first or last period is not complete. A date and a label together make one line per label: the largest three, with the others named below. Codes such as 999 and different spellings of one label are named above the chart.
+**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month, and as `signup:weekday` or `signup:hour` to put the same weekdays or hours of all dates together. The Explore page opens on the number of rows, by month, or by week or day when the dates span less than about eight months. It draws a date from its first to its last period, with a gap where there are no rows, and hollow points where the first or last period is not complete. A date and a label together make one line per label: the largest three, with the others named below. Codes such as 999 and different spellings of one label are named above the chart.
 
 ```python
 p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
 ```
 
-**See how values are spread and how groups compare.** On Explore, under "Show":
+**Make a chart.** Explore opens on "Make a chart". Choose what goes across, and if you like what goes up, a summary and a colour. The chart that fits is drawn at once, and "Kind of chart" lists the others that the same columns can be.
 
-| Choose | You get | In Python |
+| Chosen | You get | Also |
 | --- | --- | --- |
-| How a number is spread | A histogram, for all rows or for up to three groups. Zoom in for finer bars | `p.histogram("passengers", "Age", by="Sex")` |
-| A number in each group | A box plot: the middle half, the middle value and unusual values, for up to 30 groups | `p.boxes("passengers", "Fare", "Pclass")`; `steps=True` for large groups |
-| An average with its range | How sure each average or share is (95% range), or how far the rows spread, per group or over time | `p.averages("passengers", "Fare", "Pclass")`; `shows="spread"` |
-| Two labels together | Bars beside each other, stacked, or as shares of 100% | `p.grouped_bars("passengers", "Pclass", "Sex", form="share")` |
-| Where most rows lie | A grid that counts all rows of a large table. Zoom in for finer fields | `p.density("passengers", "Age", "Fare")`; `form="hexagons"` |
+| A date | A line of the number of rows | Bars |
+| A date and a number | A line of the average | Bars; averages with their range |
+| A number | A histogram. Zoom in for finer bars | Box plot |
+| A label | Bars | |
+| A label and a number | A box plot. With a summary: bars | Box with many steps; averages with their range |
+| Two numbers | Points; from 20,000 rows a density grid | Hexagons |
+| Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100% |
 
-A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up. "One number per group" with two labels draws the same bars, with both names on the chart.
+A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together" and "Groups compared on many columns" take a list of columns instead, under Options.
+
+If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.strip and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
+
+"Save this chart" keeps your choices under a name, in `charts.json` in the project. No numbers are saved, so a saved chart always shows the table as it is now, after cleaning too.
+
+```python
+c = p.chart("passengers", "Pclass", "Fare")          # c["kind"] is "box", c["kinds"] lists what else fits
+p.chart("trips", "start:weekday", colour="start:hour")
+p.chart("passengers", "Pclass", colour="Sex", kind="share", options={"order": "name"})
+p.save_chart("Fares by class", c)
+p.open_chart("Fares by class")["result"]["sentence"]
+```
+
+`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, and `method` of a clustermap. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
+
+Each kind can also be called by itself: `p.histogram`, `p.boxes`, `p.averages`, `p.grouped_bars`, `p.density` and `p.summarize`.
+
+A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up.
 
 **Explain why a number changed.** Give two filters. The change is split into *mix* (more rows in a group that differs from the average) and *rate* (the group itself changed). The parts add up to the total.
 
@@ -112,7 +136,7 @@ print(r["sentence"])
 
 This shows where a change happened. It does not prove the cause.
 
-**See everything at once.** A clustermap colours a table of numbers and puts alike rows and columns side by side. On the Explore page, choose it under "Show".
+**See everything at once.** A clustermap colours a table of numbers and puts alike rows and columns side by side. On the Explore page, choose it under "Kind of chart".
 
 ```python
 p.clustermap("passengers")  # which numbers move together
@@ -224,6 +248,7 @@ p.steps(
 ```
 
 - Do this in the table that has a row per visit, before you combine it with others. In a table with one row per patient, the row before is somebody else.
+- If the value is in another table, such as laboratory results for a log, see [Match by time](#match-by-time).
 - A row without a patient or a day has no place among the others, so its blank stays. So does a blank before the first known value.
 - A model repeats the fill when it predicts, from the rows that come with it. A single new row has no neighbours, so the preparation fills its blank.
 - A forecast only offers `forward`, because it cannot know later rows.
@@ -380,7 +405,7 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 
 **Left out unless you say so.** Columns that name the rows, such as `customer_id`, and columns that were summarised from the same rows as the target are no inputs by default. Tick them, or give them the role `feature`, to use them.
 
-**Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same query, so import them and run it on those tables.
+**Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same: `p.combine(..., like="the training table")` does it for new tables, and a query has to be run on them.
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 
@@ -779,6 +804,48 @@ p.combine(
 ```
 
 The query behind it is under "For experts: the SQL behind this". Use it as a start for your own.
+
+### Match by time
+
+A machine logs its speed every second, and the laboratory measures one sample of a product now and then. A patient has a visit every week and a blood test every few months. Both tables name the product or the patient, but not at the same moments. Link them by that ID, and the page asks which rows of the other table count:
+
+| Your data | Choose | Looks ahead |
+| --- | --- | --- |
+| a result stays true until the next one: laboratory values, prices, a stage, a setting | The last one known by then | no |
+| the other table is recorded much more often: a log per second beside one result per hour | A summary of the time before | no |
+| two records of the same moment whose clocks differ a little, or visits planned for a certain day | The nearest in time | yes |
+| the other table has a start and an end: batches, shifts, treatments | The period around the row | if the values were only known at the end |
+
+The app suggests one of the first two if both tables have dates and several rows for an ID. If each product has one result that came in the middle of its log, the app suggests the first, so the time before it stays blank. If you keep the result on all rows, the app says how many got it too early. It does not matter if the records are seconds, weeks or uneven times apart.
+
+- **Values never come from another ID.** A product without a sample stays blank, and so does the time before its first result. The page counts both, and draws them.
+- **When.** Choose the date on which the result was there, not the one on which the sample was taken. If only the time of the sample is known, type how much later the result came under "More about the time". Days without a time count from the next day, unless you tick "A day counts on the day itself".
+- **How old a value may be.** Without a limit, a result from last year still counts. The page says how far apart results usually are and suggests a limit. Columns that change at different speeds can have limits of their own. "Add a column with its age" shows a model, and you, how old each value is.
+- **Only the time in common.** Tick "They only share the time" if the other table has no ID, such as the weather or one sensor for the whole hall.
+
+```python
+p.combine("log", "lab", repeats="latest", back="8 hours", save="log_with_lab")
+p.combine("log", "lab", dated="sampled_at", delay="2 hours", back_of={"ph": "1 hour"})
+p.combine("lab", "log", repeats="summary", known_by="sampled_at", back="1 hour")
+p.combine("log", "weather", on=[], repeats="latest")
+```
+
+On the command line: `ithax-ml combine log lab --in-time latest --back "8 hours"`. The other choices are `nearest`, `period --until ended_at` and `before`, and `--time-only` leaves the ID out.
+
+**Fill blanks from the other table.** If both tables have the column, tick it under "Fill their blanks, and add no second column". Only blanks get a value, from the same ID. A value that is there is never changed, and the page says how many differ. In Python: `fill=["sex", "birth_year"]`. If the value is in another row of the same table, fill it there with the cleaning step "Fill blanks from other rows". An average over all patients or products is a guess about somebody else, so use it last.
+
+**If a model learns from the result:**
+
+- **To predict from laboratory values**, start from the log and take the last result known by then. At the moment of a prediction, the model has the same.
+- **To predict the laboratory value itself**, start from the laboratory table, one row per result, and add a summary of the log before the *sample* was taken. If you start from the log, one result stands on thousands of rows. The app warns you, because the model then finds its answers again among the test rows.
+- **Give the ID the use "Group"** when you set test rows aside, so all rows of one product or patient are on one side. If tables only share the time, use "Time". The app says so if you forget it. An ID with many rows still counts more in the training and in the scores than one with few.
+- **New rows** have to be combined in the same way: `p.combine("log_may", "lab_may", like="log_with_lab", save="may")`, or `--like log_with_lab`. A saved model names the rule for each such column in its card, in its manifest and under `/v1/schema`. A single row that is sent over HTTP or a stream must already hold the last known value.
+- **Statistics** count rows. Ten thousand rows with one result are still one result, so compare results in the laboratory table.
+- **Forecasts** learn from the series and the calendar only. They do not use laboratory values, because nobody knows the future ones.
+
+**What is left out, and why.** Straight lines between two results use a later one, so a model would know the future. Gaussian processes and state-space models give a value with a range for every moment. They need many results for each ID and assumptions about how the value moves, and they too lean on later rows unless they are fitted again for each moment. If you need them, make the column elsewhere and import it. For a picture, "Fill from the row before or after" draws a straight line between two values.
+
+Further reading: [tables as of a moment](https://docs.databricks.com/aws/en/machine-learning/feature-store/time-series), [`merge_asof` in pandas](https://pandas.pydata.org/docs/reference/api/pandas.merge_asof.html), [pitfalls with laboratory and process data](https://arxiv.org/pdf/2211.06440), [visit windows in clinical studies](https://onbiostatistics.blogspot.com/2018/12/visit-window-for-longitudinal-studies.html?m=1), [Gaussian processes and simpler ways compared](https://pmc.ncbi.nlm.nih.gov/articles/PMC6561479).
 
 ## Data engineer
 

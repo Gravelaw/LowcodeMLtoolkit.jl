@@ -1,6 +1,6 @@
 // Tables as boxes with lines between the columns that hold the same thing. A line is drawn with the mouse, or by
 // choosing one column and then the other, which also works with the keyboard and on a touch screen.
-import { button, h, namesRows, num, plural, s } from "./core.js";
+import { button, h, namesRows, num, plural, s, sizable } from "./core.js";
 
 const FEW = 4; // columns of a box before "Show all"
 
@@ -145,5 +145,5 @@ export function diagram(on) {
   }
   board.addEventListener("keydown", (e) => e.key === "Escape" && hold());
   new ResizeObserver(connect).observe(lanes);
-  return { node: h("div", null, says, h("div", { class: "scroll sideways-board" }, board)), draw };
+  return { node: h("div", null, says, sizable(h("div", { class: "scroll sideways-board", role: "region", "aria-label": "Diagram of the tables" }, board), "the diagram", undefined, true)), draw };
 }

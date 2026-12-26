@@ -267,53 +267,117 @@ function setFolded(title, on) {
   localStorage.setItem("folds", JSON.stringify(folds));
 }
 /**
- * The edge of a pane, which makes it wider or narrower: by dragging, with the arrow keys, and back to the usual width with
- * a double click. The width is remembered in this browser and stands in --menu-width or --panel-width, which `theme.js` sets
- * before the first paint. `pane` finds the pane, `most` says how wide it may get. `shut` and `fold` are for a pane that also
- * folds when it is made very narrow.
+ * What can be held to make something larger or smaller: by dragging, with the arrow keys, and back to the usual size with
+ * a double click or Enter. `upright` is an edge between left and right. `turned` is for a pane that lies on the other side of it.
+ * `say` is called when the size changes in another way. now(), least() and most() are in pixels, `set` takes the wanted size, or null for the usual one.
  */
-export function edge(label, key, { pane, least, usual, most, shut = () => false, fold }) {
-  const width = () => Math.round(pane().getBoundingClientRect().width);
+function holdable(kind, label, { upright, turned = false, folds = false, now, least, most, set, says = (size) => `${size} pixels` }) {
+  const [less, larger] = upright ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"], way = turned ? -1 : 1;
+  const place = (e) => way * (upright ? e.clientX : e.clientY);
   const say = () => {
-    const now = shut() ? 0 : width();
-    for (const [name, value] of [["valuemin", fold ? 0 : least], ["valuemax", most()], ["valuenow", now], ["valuetext", now ? `${now} pixels` : "Folded"]]) node.setAttribute(`aria-${name}`, value);
+    for (const [name, value] of [["valuemin", folds ? 0 : least()], ["valuemax", most()], ["valuenow", now()], ["valuetext", says(now())]]) node.setAttribute(`aria-${name}`, value);
   };
-  const set = (wanted) => {
-    const folds = Boolean(fold) && wanted < least * 0.6;
-    if (folds !== shut()) fold?.();
-    if (!folds) {
-      const next = Math.round(Math.max(least, Math.min(most(), wanted)));
-      document.documentElement.style.setProperty(`--${key}-width`, `${next}px`);
-      localStorage.setItem(`${key}-width`, next);
-    }
+  const to = (wanted) => {
+    set(wanted);
     say();
   };
-  let from = null; // where the drag began, and how wide the pane was
+  let from = null; // where the drag began, and how large it was
   const end = () => {
     from = null;
     delete document.documentElement.dataset.sizing;
   };
-  const node = h("div", { class: `edge ${key}-edge`, role: "separator", tabindex: 0, "aria-orientation": "vertical", "aria-label": label, title: "Drag to change the width. Double-click for the usual width.",
+  const node = h("div", { class: `edge ${kind}`, role: "separator", tabindex: 0, "aria-orientation": upright ? "vertical" : "horizontal", "aria-label": label, title: `Drag to change the ${upright ? "width" : "height"}. Double-click or press Enter for the usual ${upright ? "width" : "height"}.`,
     onfocus: say,
     onpointerdown: (e) => {
       if (e.button) return;
       e.preventDefault(); // no text gets selected on the way
+      e.stopPropagation();
       node.setPointerCapture(e.pointerId);
-      from = { x: e.clientX, width: width() };
-      document.documentElement.dataset.sizing = "";
+      from = { at: place(e), size: now() };
+      document.documentElement.dataset.sizing = upright ? "width" : "height";
     },
-    onpointermove: (e) => from && e.clientX !== from.x && set(from.width + e.clientX - from.x),
+    onpointermove: (e) => from && place(e) !== from.at && to(from.size + place(e) - from.at),
     onpointerup: end, onpointercancel: end, onlostpointercapture: end,
-    ondblclick: () => set(usual),
+    ondblclick: () => to(null),
     onkeydown: (e) => {
-      const now = shut() ? 0 : width();
-      const wanted = { ArrowLeft: now <= least ? 0 : now - 16, ArrowRight: now ? now + 16 : least, Home: least, End: most() }[e.key];
+      if (e.key === "Enter") return to(null);
+      const size = now(), step = { [less]: -16 * way, [larger]: 16 * way }[e.key];
+      const wanted = step ? (step < 0 && size <= least() ? 0 : step > 0 && !size ? least() : size + step) : { Home: least(), End: most() }[e.key];
       if (wanted == null || e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
-      set(wanted);
+      e.stopPropagation();
+      to(wanted);
     } });
-  return node;
+  // Read out with its value also by those who only pass by it.
+  new ResizeObserver(() => node.isConnected && say()).observe(node);
+  return Object.assign(node, { say });
 }
+/**
+ * The edge of a pane, which makes it wider or narrower. The width is remembered in this browser and stands in --menu-width
+ * or --panel-width, which `theme.js` sets before the first paint. `pane` finds the pane, `most` says how wide it may get.
+ * `shut` and `fold` are for a pane that also folds when it is made very narrow.
+ */
+export function edge(label, key, { pane, least, usual, most, shut = () => false, fold, turned }) {
+  return holdable(`${key}-edge`, label, { upright: true, turned, folds: Boolean(fold), least: () => least, most,
+    now: () => (shut() ? 0 : Math.round(pane().getBoundingClientRect().width)), says: (size) => (size ? `${size} pixels` : "Folded"),
+    set: (wanted) => {
+      const size = wanted ?? usual, folds = Boolean(fold) && size < least * 0.6;
+      if (folds !== shut()) fold?.();
+      if (folds) return;
+      const next = Math.round(Math.max(least, Math.min(most(), size)));
+      document.documentElement.style.setProperty(`--${key}-width`, `${next}px`);
+      localStorage.setItem(`${key}-width`, next);
+    } });
+}
+/** How high the reader made a diagram, chart or table, by page and name: remembered in this browser. */
+const tall = JSON.parse(localStorage.getItem("heights") ?? "{}");
+export const heightOf = (name) => tall[place()]?.[name];
+function keepHeight(name, size) {
+  const { [name]: _, ...others } = tall[place()] ?? {};
+  tall[place()] = Object.fromEntries(Object.entries(size == null ? others : { ...others, [name]: size }).slice(-40));
+  localStorage.setItem("heights", JSON.stringify(tall));
+}
+const LOW = 160; // a heading and three lines
+/** Nothing gets higher than twice the window. */
+export const highest = () => 2 * innerHeight;
+/** The lower edge of a diagram, chart or table. `set` gets the height, or null for the usual one. */
+export function lowerEdge(label, { name, now, least = () => LOW, most, set }) {
+  return holdable("lower-edge", `Height of ${label}`, { least, now, most, set: (wanted) => {
+    const size = wanted == null ? null : Math.round(Math.max(least(), Math.min(most(), wanted)));
+    keepHeight(name(), size);
+    set(size);
+  } });
+}
+const OPENS = 320; // what is lower than this has nothing to gain from an edge or the full screen
+/**
+ * Give a box that scrolls a lower edge. It lies on the last pixels of the box, so it is always at its end. A `free` box can
+ * also be made higher than what is in it, as a sheet to work on.
+ */
+export function sizable(box, label, name = () => label, free = false) {
+  const show = (size) => (size ? box.style.setProperty("--pane-height", `${size}px`) : box.style.removeProperty("--pane-height"));
+  const node = lowerEdge(label, { name, now: () => box.offsetHeight, most: () => Math.max(LOW, Math.min(highest(), free ? Infinity : box.scrollHeight + box.offsetHeight - box.clientHeight)), set: show });
+  let first = true;
+  box.append(node);
+  new ResizeObserver(() => {
+    if (!box.isConnected) return;
+    if (first) show(heightOf(name()));
+    first = false;
+    node.say();
+    const high = free || box.scrollHeight > OPENS;
+    node.hidden = !high && !heightOf(name());
+    box.classList.toggle("large", high || box.scrollWidth > box.clientWidth + 24);
+  }).observe(box);
+  return box;
+}
+/**
+ * The button that opens a part of a page on the full screen. The styles show it only where the part has a large table
+ * or diagram; a chart has its own. A part that is drawn again on the way needs a parent with `data-whole`.
+ */
+export const fullScreen = () => button(document.fullscreenElement ? "Leave full screen" : "Full screen", (e) => (document.fullscreenElement ? document.exitFullscreen() : (e.currentTarget.closest("[data-whole]") ?? e.currentTarget.closest("section")).requestFullscreen()), "text whole");
+document.addEventListener("fullscreenchange", () => {
+  for (const node of document.querySelectorAll(".whole")) node.textContent = document.fullscreenElement ? "Leave full screen" : "Full screen";
+  if (!document.fullscreenElement && !messages.closest("dialog[open]")) document.body.append(messages);
+});
 const PANEL = "*panel"; // the whole left panel, next to the titles of the parts
 /**
  * The small button that folds a part and opens it again. The styles read its state and hide what belongs to it, so a
@@ -342,7 +406,7 @@ function openAnswers() {
 const STEPS = new Set();
 /** A part of the page: heading, tools on the right, content. */
 export const section = (title, tools, ...body) =>
-  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools), typeof title === "string" && folder(title)), body);
+  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools), fullScreen(), typeof title === "string" && folder(title)), body);
 /** Something is wrong or needs care. There is no "good" notice: success is the result itself. */
 export const notice = (kind, text, ...more) => h("div", { class: `notice ${kind}` }, h("p", null, text), more);
 /** The items by what `key` says of them, as a Map. */
@@ -661,7 +725,7 @@ export function toast(text, bad = false, link = null) {
   const node = h("div", { class: `toast ${bad ? "bad" : ""}` }, h("span", null, text, link && [" ", link.act ? button(link.words, () => { node.remove(); return link.act(); }, "text") : h("a", { href: link }, "Open")]),
     (bad || link) && h("button", { type: "button", class: "text", "aria-label": "Close this message", onclick: () => node.remove() }, "×"));
   // What lies behind an open dialog is dimmed and cannot be clicked.
-  const place = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body;
+  const place = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.fullscreenElement ?? document.body;
   if (messages.parentElement !== place) place.append(messages);
   messages.replaceChildren(node);
   if (!bad) setTimeout(() => node.remove(), link ? 10000 : 4000);
@@ -790,6 +854,7 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
   draw(first);
   const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, h("table", null, h("thead", null, h("tr", null, heads)), body));
   sizes.observe(box);
+  sizable(box, label ?? "the table", () => label ?? box.closest("section")?.querySelector("h2")?.textContent ?? "");
   box.addEventListener("scroll", () => beyond(box), { passive: true });
   return Object.assign(box, { listed: () => listed, again: (row) => {
     const [line, ...extra] = lines.get(row) ?? [];
@@ -852,14 +917,14 @@ export async function follow(project, job, title, say = () => {}) {
     ending = true;
     toast("Ending after the models that are being trained now. The best one is kept.");
   };
-  const entry = { title, stage: "Waiting", share: null, cancel, enough, kind: job.kind, quiet: QUIET.has(job.kind), project, queued: Date.parse(job.created) };
+  const entry = { title, stage: "Waiting", share: null, cancel, enough, kind: job.kind, params: job.params, quiet: QUIET.has(job.kind), running: false, since: Date.now(), project, queued: Date.parse(job.created) };
   jobs.going.set(job.id, entry);
   let state = job, missed = 0;
   try {
     while (!FINISHED.has(state.state)) {
       const first = state.state === "queued" && await ahead(project, job).catch(() => null);
       const words = first ? `Waits for: ${first}` : state.stage ?? "Waiting";
-      Object.assign(entry, { stage: words, share: state.share });
+      Object.assign(entry, { stage: words, share: state.share, running: state.state === "running" });
       entry.enough = ending || state.state !== "running" ? null : enough;
       say(words, cancel, state.share, entry.enough);
       jobs.changed();
