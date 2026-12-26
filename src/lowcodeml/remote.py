@@ -118,6 +118,11 @@ class _Helper:
             with contextlib.suppress(PipelineError):
                 self._write({"id": self.number, "do": "stop"})
 
+    def drop(self) -> None:
+        """End it at once, also while it still connects. Only for a test, which leaves nothing running there."""
+        self.stopping = True
+        kill_tree(self.process.pid)
+
     def close(self) -> None:
         with contextlib.suppress(Exception):
             self.process.stdin.close()  # it ends by itself, and first what runs on the server
@@ -181,6 +186,8 @@ def stop(name: str) -> dict:
     """Stop what is being asked of a connection right now."""
     if helper := _helpers.get(name):
         helper.stop()
+    if helper := _helpers.get(f"test {name}"):
+        helper.drop()
     return {"stopped": name}
 
 
@@ -200,7 +207,7 @@ def test(connection: dict | str, password: str | None = None) -> dict:
         key = f"test {connection['name']}"
         older, _helpers[key] = _helpers.get(key), helper
     if older:
-        older.stop()
+        older.drop()
     try:
         return connections.tested(connection["name"], helper.ask("about", 30))
     finally:
@@ -453,6 +460,29 @@ def copy_table(
         accept_blanks=accept_blanks,
         own_types=own_types,
         progress=progress,
+    )
+
+
+def update(
+    store: Store, table: str, *, large: bool = False, progress: Progress = silent, **fits: Any
+) -> dict:
+    """Copy a table once more, as it was asked for the first time, with the rows that the database has now.
+
+    Its fixes, types and uses stay. A period such as "the last 24 months" counts from today."""
+    recipe = tables.table_meta(store, table)["options"].get("remote")
+    if not recipe:
+        raise PipelineError(f"'{table}' does not come from a database.")
+    recipe = dict(recipe)
+    return copy_table(
+        store,
+        recipe.pop("connection"),
+        recipe.pop("table"),
+        table,
+        **{"columns": "all", **recipe},
+        large=large,
+        consent=False,
+        progress=progress,
+        **fits,
     )
 
 

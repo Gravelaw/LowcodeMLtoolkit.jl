@@ -533,7 +533,7 @@ function cleaning(app, name, mine) {
       level("Hardly blank", "Less than 5% is blank. Leaving it as it is does little harm.", 0, 0.05))];
   }
   const changesPane = () => [beforeAfter(live()), changesList(app, name, live(), changed, (step, at) => edit(step.op === "derive" ? "derive" : "where", { step, at })) ?? h("p", null, "Nothing yet."),
-    h("p", null, h("small", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `Your file ${info.source.name} never changes.`}`)),
+    h("p", null, h("small", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `${info.source.remote ? "The table" : "Your file"} ${info.source.name} never changes.`}`)),
     changesOf(info).count > 0 && h("p", null, h("a", { href: app.address("data", { table: name, view: "rows", as: "imported" }) }, "See it as imported"))].filter(Boolean);
 
   /** The next step at the top depends on what was found, and on whether somebody has seen it. */

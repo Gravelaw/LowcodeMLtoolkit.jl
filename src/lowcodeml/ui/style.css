@@ -745,6 +745,44 @@ details[open] > summary::before {
 .entry > .icon:first-child {
   fill: var(--tint);
 }
+/* "A database" in "Add data": one view at a time. Its lists scroll by themselves, as the list of files does. */
+.remote {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-14);
+}
+.remote .entries {
+  max-height: min(360px, 52vh);
+  margin: 0;
+  padding: var(--space-6) !important;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+  list-style: none;
+}
+.remote :empty:is(div) {
+  display: none;
+}
+.remote .two {
+  align-items: start;
+}
+.remote .crumbs {
+  align-items: baseline;
+  padding: 0;
+  list-style: none;
+}
+.remote li {
+  max-width: none;
+}
+.remote .group {
+  padding: var(--space-10) var(--space-10) var(--space-4);
+}
+.remote .entry > span > small {
+  display: block;
+  font-weight: 400;
+}
+.remote .address {
+  grid-template-columns: minmax(0, 1fr) 120px;
+}
 .nothing {
   padding: var(--space-20) var(--space-10);
   color: var(--soft);

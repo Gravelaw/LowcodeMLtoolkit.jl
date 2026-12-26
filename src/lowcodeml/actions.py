@@ -293,6 +293,7 @@ def drift_check(
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
     "copy_table": remote.copy_table,
+    "update_copy": remote.update,
     "query": sql.query,
     "save_query": sql.save_query,
     "combine": combine.check,
@@ -345,6 +346,7 @@ IMMEDIATE: dict[str, Callable] = {
     "remote_preview": lambda store, connection, table, columns=None, where=None, since=None: remote.preview(
         connection, table, columns, where, since
     ),
+    "allow_connection": connections.consent,
     "stop_remote": lambda store, connection: remote.stop(connection),
     "task": set_task,
     "types": set_types,
@@ -510,7 +512,7 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
         return answer[0]
 
 
-_NEW_ROWS = {"import", "copy_table", "save_query", "save_combine", "save_copy", "split"}
+_NEW_ROWS = {"import", "copy_table", "update_copy", "save_query", "save_combine", "save_copy", "split"}
 
 
 def _quick_look(store: Store, done: Any, progress: Progress) -> None:

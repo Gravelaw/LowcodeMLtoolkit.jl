@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -11,10 +12,12 @@ import ssl
 import stat
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
-from conftest import until
+from conftest import PATIENCE, until
 from standin import StandIn
 
 import lowcodeml as lc
@@ -233,6 +236,64 @@ def test_a_right_to_change_is_a_warning(server):
     assert remote.test(server.connection(), PASSWORD)["admin"]
 
 
+@contextlib.contextmanager
+def web_proxy():
+    """A web proxy that only passes bytes on. Gives its address and the first line of each connection."""
+    seen, listening = [], socket.create_server(("127.0.0.1", 0))
+
+    def pump(a, b):
+        with contextlib.suppress(OSError):
+            while data := a.recv(65536):
+                b.sendall(data)
+            b.shutdown(socket.SHUT_WR)
+
+    def serve():
+        with contextlib.suppress(OSError):
+            while True:
+                near, _ = listening.accept()
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    head += near.recv(4096)
+                seen.append(head.split(b"\r\n")[0].decode())
+                host, port = seen[-1].split()[1].split(":")
+                far = socket.create_connection((host, int(port)))
+                near.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                for pair in ((near, far), (far, near)):
+                    threading.Thread(target=pump, args=pair, daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{listening.getsockname()[1]}", seen
+    finally:
+        listening.close()
+
+
+def test_a_test_that_still_connects_can_be_stopped(home):
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        asked = {
+            "name": "shop",
+            "kind": "clickhouse",
+            "address": "127.0.0.1",
+            "port": silent.getsockname()[1],
+        }
+        asked |= {"database": None, "user": "reader", "encryption": "off", "keep": "ask"}
+        caught = []
+
+        def ask():
+            try:
+                remote.test(asked, PASSWORD)
+            except PipelineError as error:
+                caught.append(error)
+
+        asking = threading.Thread(target=ask)
+        asking.start()
+        silent.accept()
+        started = time.monotonic()
+        remote.stop("shop")
+        asking.join(PATIENCE)
+    assert caught[0].code == "stopped" and time.monotonic() - started < 10
+
+
 def certificates(folder: Path) -> ssl.SSLContext:
     """An authority of our own, and a server's certificate for db.test, made with openssl."""
     if not (openssl := shutil.which("openssl")):
@@ -267,6 +328,15 @@ def test_the_server_has_to_prove_who_it_is(tmp_path):
         assert "another address" in str(error.value) and server.asked == []
         assert remote.test({**ours, "certificate_name": "db.test"}, PASSWORD)["tables"] == 3
         assert remote.test(server.connection(encryption="unchecked"), PASSWORD)["tables"] == 3
+        with web_proxy() as (address, seen):
+            assert (
+                remote.test({**ours, "certificate_name": "db.test", "proxy": address}, PASSWORD)["tables"]
+                == 3
+            )
+            assert seen and all(line == f"CONNECT 127.0.0.1:{server.port} HTTP/1.1" for line in seen)
+        with refusal("source") as error:
+            remote.test({**ours, "certificate_name": "db.test", "proxy": address}, PASSWORD)
+        assert PASSWORD not in str(error.value)
     finally:
         server.close()
 
@@ -318,6 +388,24 @@ def test_a_copied_project_reads_nothing_before_the_yes(shop, project, tmp_path):
         remote.copy_table(lc.open(tmp_path / "copy").store, "shop", "shop.orders", consent=False)
     assert error.value.details == [{"connection": "shop", "table": "shop.orders"}]
     assert len(shop.asked) == asked
+
+
+def test_a_copy_is_made_once_more(shop, project, tmp_path):
+    since = {"column": "day", "from": "2024-02-01"}
+    first = project.add("shop:shop.orders", "o", since=since, columns=["id", "day", "email"])
+    project.roles("o", id="id")
+    shop.changed = lambda df: df.filter(df["id"] > 100)
+    then = project.update("o")
+    assert (first["rows"], then["rows"], then["replaced"]) == (369, 299, 369)
+    assert then["columns"] == ["id", "day", "email"] and project.store.table_entry("o")["roles"]["id"] == "id"
+    shutil.copytree(project.store.path, tmp_path / "copy")
+    given = ["update", "o", "-p", str(tmp_path / "copy")]
+    assert main(given) == 3
+    assert main([*given, "--allow"]) == main(given) == 0
+    project.query("select 1")
+    with pytest.raises(PipelineError, match="does not come from a database"):
+        project.save_query("select 1 as a", "typed")
+        project.update("typed")
 
 
 def test_a_job_gets_the_password_and_leaves_it_nowhere(shop, project, home):

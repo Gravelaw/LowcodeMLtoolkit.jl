@@ -57,6 +57,12 @@ class Project:
                 return remote.copy_table(self.store, *found, name, **options)
         return import_table(self.store, path, name, **options)
 
+    def update(self, table: str, **options: Any) -> dict:
+        """Copy a table of a database once more, with the rows it has now. Options: large, accept_blanks, own_types."""
+        from .remote import update
+
+        return update(self.store, table, **options)
+
     def query(self, sql: str) -> pl.DataFrame:
         """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""
         from .sql import frame

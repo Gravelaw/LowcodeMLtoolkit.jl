@@ -54,6 +54,11 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
 | `sql.py` | SQL over the project's tables, and what a query may do |
+| `connections.py` | connections to databases, kept per computer: their fields, what an account may do, the yes per project |
+| `passwords.py` | where passwords are looked for, and how they stay out of everything else |
+| `sources.py` | the SQL for each kind of database, and how each of its types arrives here |
+| `source_helper.py` | the process of its own that talks to a database. It gets the password over standard input and ends its query there when it ends |
+| `remote.py` | looking round in a database, and copying a table into the project |
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
@@ -96,6 +101,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/tokens.css` | the design tokens: every colour, text size, distance, corner and shadow, with what it is for |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
+| `ui/pages-connect.js` | "Add data" from a database: connections, tables, columns and rows |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/pages-charts.js` | one function per kind of chart, from its numbers to the page |
 | `ui/pages-maker.js` | the chart builder on Explore: its form and the saved charts |

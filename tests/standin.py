@@ -44,6 +44,7 @@ class StandIn:
         self.password, self.grants, self.asked = password, grants, []
         self.readonly = "1"  # the account's own setting
         self.said: str | None = None  # an error that every query gets
+        self.changed = lambda df: df  # what became of the rows since
         self.moved: str | None = None  # sends everybody to this address
         self.ended = threading.Event()
         outer = self
@@ -101,7 +102,7 @@ class StandIn:
             wanted = re.findall(r"`(\w+)`[^`]*? as `(c\d+)`", sql.split(" from ")[0])
             out = io.BytesIO()
             limit = re.search(r" limit (\d+)", sql)
-            df = table[2].select(pl.col(c).alias(a) for c, a in wanted)
+            df = self.changed(table[2]).select(pl.col(c).alias(a) for c, a in wanted)
             df.head(int(limit[1]) if limit else df.height).write_parquet(out)
             return self.send(h, 200, out.getvalue())
         rows = self.rows(sql, given)

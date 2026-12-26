@@ -1,6 +1,7 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
 import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, fitting, grouped, get, h, input, notice, num, plural, problem, select, size, start, table, tell, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
+import { databases } from "./pages-connect.js";
 
 const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
 const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
@@ -9,7 +10,7 @@ const iconOf = (kind) => ICONS[kind] ?? "sheet";
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 const columnsOf = (result) => result.columns.map((c) => c.toLowerCase()).sort().join("\n");
 
-export function addData(app) {
+export function addData(app, from = "file") {
   const project = app.id, here = location.hash, names = Object.keys(app.view.tables);
   const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "", () => files.forEach(again));
   const sheet = input(""), header = input("", { type: "number", min: 0, placeholder: "1" }), sql = h("textarea", { rows: 2, class: "mono" });
@@ -239,6 +240,23 @@ export function addData(app) {
   let box = null;
   box = dialog("Add data", form("Import", importAll, what), [closer()]).box;
   box.classList.add("large");
+  // Two ways in: files, or a database. What was chosen in one stays while somebody looks at the other.
+  const files_ = box.querySelector("form"), remote = databases(app, { gone: () => !box.open, done: (result) => {
+    const told = result.replaced != null ? `Replaced ${result.table}, ${plural(result.rows, "row")}.` : `Added ${result.table}, ${plural(result.rows, "row")}.`;
+    if (!box.open) return away([result], false, null, "", result.replaced != null ? 1 : 0);
+    toast([told, old([result])].filter(Boolean).join(" "));
+    return leave("data", { table: result.table });
+  } });
+  const ways = [["file", "A file"], ["database", "A database"]].map(([key, words]) => button(words, () => way(key), "", { value: key }));
+  const way = (key) => {
+    for (const b of ways) b.setAttribute("aria-pressed", String(b.value === key));
+    files_.hidden = key !== "file";
+    remote.node.hidden = key === "file";
+    if (key !== "file") remote.open();
+  };
+  files_.before(h("div", { class: "switch", role: "group", "aria-label": "Where the data is" }, ways), remote.node);
+  app.closeAdd = () => box.close();
+  way(from);
   if (last && last.root in app.info.roots) folder.open(last.root, last.path);
   // Anywhere in the dialog, because a browser opens a file that is dropped beside the marked area.
   box.addEventListener("dragover", (e) => {

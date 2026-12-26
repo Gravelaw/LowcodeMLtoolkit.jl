@@ -4,6 +4,7 @@ import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
+import { updateCopy } from "./pages-connect.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
 import { combinePage } from "./pages-combine.js";
 import { reshapePage } from "./pages-reshape.js";
@@ -16,7 +17,7 @@ import { inputsOf, targetDialog, targetOf } from "./pages-target.js";
 export async function dataPage(app) {
   const names = Object.keys(app.view.tables), add = (kind) => button([icon("plus"), "Add data…"], () => addData(app), kind);
   if (app.query.view === "space") return { title: "Disk space", about: "Files that no table uses any more, and what would be lost without them.", actions: h("a", { href: app.address("data") }, "Back to the tables"), body: await spacePage(app) };
-  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, JSON, Parquet, SQLite or DuckDB files, one or several at once. They are copied into the project, so the originals are never changed."), add("main")) };
+  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, JSON, Parquet, SQLite or DuckDB files, one or several at once, or a table of a database. They are copied into the project, so the originals are never changed."), add("main")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
@@ -114,10 +115,11 @@ function made(app, name, info, things, inShort) {
   const target = targetOf(info), choose = (at) => () => targetDialog(app, name, at), where = () => whereDialog(app, name, () => removeTable(app, name));
   const asked = mine?.related?.questions[0];
   const steps = [
-    { title: shape ? "Reshaped table" : said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : differs.length ? `${plural(differs.length, "difference")} from ${info.compared.with}` : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
+    { title: shape ? "Reshaped table" : said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : from.remote ? "Database" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : differs.length ? `${plural(differs.length, "difference")} from ${info.compared.with}` : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
       h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
       differs.length > 0 && h("div", { class: "form", style: { flex: "1 0 100%" } }, h("h3", null, `Compared with ${info.compared.with}`), list(differs.slice(0, 3)), differs.length > 3 && fold(`${differs.length - 3} more`, list(differs.slice(3))),
         lost.length > 0 && h("small", null, `Changing the type of ${lost.length === 1 ? lost[0] : "these columns"} shows the values again.`)),
+      from.remote && button("Get the rows of now", () => updateCopy(app, name)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
       from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), button("Details…", where, "text")] },

@@ -588,6 +588,30 @@ def test_looking_round_reads_no_rows(postgres):
     assert postgres.ask(count) == before
 
 
+def test_one_changeable_table_is_found_among_thousands(postgres):
+    postgres.do(
+        "drop schema if exists ithax_many cascade",
+        "create schema ithax_many",
+        "do $$ begin for i in 1..5000 loop execute format('create table ithax_many.t%s (a int)', i); "
+        "if i % 500 = 0 then commit; end if; end loop; end $$",
+        "grant usage on schema ithax_many to ithax_test_reader",
+        "grant select on all tables in schema ithax_many to ithax_test_reader",
+        "grant delete on ithax_many.t3777 to ithax_test_reader",
+    )
+    try:
+        started = time.monotonic()
+        said = remote.test(postgres.reader(), PASSWORD)
+        assert said["changes"] == ["ithax_many.t3777"]
+        _connect(postgres)
+        assert sum(t["schema"] == "ithax_many" for t in remote.list_tables("shop")["tables"]) == 5000
+        assert time.monotonic() - started < 30
+    finally:
+        remote.close_all()
+        names = [f"ithax_many.t{i}" for i in range(1, 5001)]
+        postgres.do(*(f"drop table {', '.join(names[i : i + 500])}" for i in range(0, 5000, 500)))
+        postgres.do("drop schema ithax_many cascade")
+
+
 def test_a_table_in_parts_counts_all_of_them(postgres):
     postgres.do(
         "drop table if exists ithax_test.parts",

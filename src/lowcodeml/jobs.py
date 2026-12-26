@@ -186,7 +186,7 @@ class JobRunner:
     def _run(self, store: Store, job_id: str, small: bool = False) -> None:
         folder = store.path / "jobs" / job_id
         request = read_json(folder / "request.json")
-        needed = connections.needed(request["kind"], request["params"])
+        needed = connections.needed(store, request["kind"], request["params"])
         # Passwords go to the job through its input. They stand in no file, no command line and no environment.
         given = passwords.for_job(needed, connections.load()) if needed else None
         with open(folder / "log.txt", "wb") as log:

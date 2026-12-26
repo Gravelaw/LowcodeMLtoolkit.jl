@@ -248,9 +248,16 @@ def give_password(name: str, password: str) -> dict:
     return shown(connection)
 
 
-def needed(kind: str, params: dict) -> list[str]:
+def needed(store: Store, kind: str, params: dict) -> list[str]:
     """The connections whose passwords a background job of this kind needs."""
-    return [params["connection"]] if kind == "copy_table" and params.get("connection") else []
+    if kind == "copy_table" and params.get("connection"):
+        return [params["connection"]]
+    if kind == "update_copy":
+        from .data import table_meta
+
+        with contextlib.suppress(PipelineError):  # the job itself says what is wrong
+            return [table_meta(store, params["table"])["options"]["remote"]["connection"]]
+    return []
 
 
 def keep_certificate(text: str) -> str:
@@ -372,6 +379,12 @@ def allow(store: Store, name: str, tables: list[str]) -> None:
         before = mine.get("tables", []) if mine.get("server") == server else []
         known[_key(store)][name] = {"tables": sorted({*before, *tables}), "server": server, "time": now()}
         write_json(_allowed_file(), known)
+
+
+def consent(store: Store, wanted: list[dict]) -> None:
+    """The yes to what `require` asked, as its details name it."""
+    for name in dict.fromkeys(w["connection"] for w in wanted):
+        allow(store, name, [w["table"] for w in wanted if w["connection"] == name])
 
 
 def require(store: Store, name: str, tables: list[str]) -> None:

@@ -255,6 +255,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     group.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
 
+    p = command("update", "Copy a table of a database once more, with the rows it has now")
+    p.add_argument("table")
+    p.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
+    p.add_argument("--allow", action="store_true", help="let this project read that table on this computer")
+    fit_options(p)
+
     p = sub.add_parser("connect", help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse)")
     actions = p.add_subparsers(dest="action", required=True, metavar="action")
     p = command("add", "Keep a connection for all projects; asks for what is missing", actions, project=False)
@@ -1160,6 +1166,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     store = project.store
     if name == "add":
         return _add_files(project, args), 0
+    if name == "update":
+        return _update_copy(project, args), 0
     if name == "query":
         from . import sql
 
@@ -1877,6 +1885,21 @@ def _password(connection: str) -> None:
             raise
         print(error, file=sys.stderr)
         connections.give_password(connection, getpass.getpass("Password: "))
+
+
+def _update_copy(project: Project, args: argparse.Namespace) -> dict:
+    from . import connections
+
+    if needed := connections.needed(project.store, "update_copy", {"table": args.table}):
+        _password(needed[0])
+    options = {"large": args.large, **_fits(args)}
+    try:
+        return project.update(args.table, **options)
+    except PipelineError as error:
+        if error.code != "connection_consent" or not args.allow:
+            raise
+        connections.consent(project.store, error.details)
+        return project.update(args.table, **options)
 
 
 def _run_connect(args: argparse.Namespace) -> Any:

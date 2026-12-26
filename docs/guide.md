@@ -1255,6 +1255,43 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 - Stop it with Ctrl+C or the usual stop signal of systemd and Docker: the batch at hand is finished, and the position and the record of use are saved. If the file is replaced by another one while the stream runs, it stops with exit code 3 before the first new row. Two streams cannot write to the same output.
 - To read from Kafka or another broker, write a class with `poll` and `commit` like `FileSource` in `stream.py`. None is included.
 
+## Databases
+
+Copy a table from PostgreSQL (TimescaleDB too) or ClickHouse into a project. The app only reads there: it asks for a session that can't write.
+
+**Connect.** Open **Add data…**, then **A database**. *Paste a connection address* fills the form from an address such as `postgresql://reader@db.example.org:5432/shop`. If somebody else owns the database, *Write a message to its owner* asks for an account that may only read. A connection belongs to this computer and works in all projects. **Test** says how many tables the account can read and whether it could change any.
+
+**Choose.** Tick columns and say which rows you want: all, a period, or those that fit conditions. The database picks the rows, so only these travel. Columns whose name looks personal, such as `email`, are not ticked at first, because anyone at this computer can read a copy. More than 10 million rows or 2 GB is a question first.
+
+**Get the rows of now.** On the Data page, open the step *Database*. The same columns and conditions are asked again, and your fixes stay. "The last 24 months" counts from today. If something is wrong with the new rows, the table stays as it was.
+
+The same from the command line, with exit code 9 when a password is missing:
+
+```
+pip install "lowcodeml[postgres]"
+ithax-ml connect add shop --kind postgresql --address db.example.org --database shop --user reader
+ithax-ml connect tables shop --find order
+ithax-ml add shop:public.orders --columns id day amount --since "day=24 months"
+ithax-ml update orders
+```
+
+ClickHouse needs no package. With `pip install "lowcodeml[databases]"` passwords can be kept in the password store of the system. In Python it is `project.add("shop:public.orders")` and `project.update("orders")`.
+
+**Passwords.** A password never stands in a project, a report, an export or a command line. The app looks for it in this order, for a connection named *my shop*:
+
+1. A file named in the variable `ITHAX_ML_PASSWORD_FILE_MY_SHOP`. The app warns if others on the computer can read that file. A Docker secret named `ithax_ml_password_my_shop` works too.
+2. The variable `ITHAX_ML_PASSWORD_MY_SHOP`.
+3. What you typed since the app started.
+4. The password store of Windows, macOS or your Linux desktop.
+
+A password goes only to the server that it was typed for. After a change of address, port or encryption it is asked again.
+
+**Encryption.** It is on, and the server has to prove who it is. If its certificate comes from its owner, choose that file under *Encryption*. Through a tunnel, give the name on the certificate. Encryption can be off only for a server on this computer.
+
+**A project from somebody else** may name a connection that you have, too. The app asks once before it reads anything for it.
+
+**Dates and times** are kept in UTC. Numbers with more digits than a number can hold are named in the notes of the table.
+
 ## AI assistants
 
 `ithax-ml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
