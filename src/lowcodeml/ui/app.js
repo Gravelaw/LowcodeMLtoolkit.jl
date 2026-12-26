@@ -2,6 +2,7 @@
 import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
+import { showWork, tableLinks, tableList } from "./menu-tables.js";
 import { addData } from "./pages-add.js";
 import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { explorePage } from "./pages-explore.js";
@@ -251,14 +252,13 @@ function foldMenu() {
 }
 document.getElementById("top").after(edge("Width of the menu", "menu", { pane: () => document.getElementById("top"), least: 200, usual: 240, most: () => Math.min(480, Math.round(innerWidth * 0.4)),
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
-const short = (n) => (n < 1e5 ? num(n) : n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
   const dark = document.documentElement.dataset.theme === "dark", { id, view } = app, shut = document.documentElement.dataset.menu === "folded";
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
   const others = app.info.projects.filter((p) => p.id !== id && !p.error).slice(0, 8);
-  const waits = id && unsaved(id), names = id ? Object.keys(view.tables) : [], open = app.query.table ?? view?.split?.table ?? names[0];
+  const waits = id && unsaved(id);
   top.dataset.page = app.page ?? "";
   if (id && app.query.table) app.looked = { id, name: app.query.table };
   top.replaceChildren(...[
@@ -270,10 +270,9 @@ function bar() {
     h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.place(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
       : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
     id && shut && h("div", { class: "rail" }, menu("tables", icon("table", 19), "Tables", "side", h("b", null, "Tables"),
-      names.map((n) => link(app.address("data", { table: n }), [n, " ", h("small", null, plural(view.tables[n].rows, "row"))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open)), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
+      tableLinks(app), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
     id && h("nav", { class: "tables", "aria-label": "Tables" }, h("h2", null, "Tables"),
-      h("ul", null, names.map((n) => h("li", null, link(app.address("data", { table: n }), [h("span", null, n), h("small", { title: plural(view.tables[n].rows, "row") }, short(view.tables[n].rows))], app.page === "data" && !["sql", "combine", "space"].includes(app.query.view) && n === open, "side"),
-        button(icon("bin", 16), () => removeTable(app, n), "", { "aria-label": `Remove the table ${n}`, title: "Remove…" })))),
+      tableList(app, (name) => removeTable(app, name)),
       button([icon("plus", 16), h("span", null, "Add data…")], () => addData(app), "side", side("Add data…"))),
     h("div", { class: "tail" }, id && [
       h("div", { id: "jobs" }),
@@ -307,6 +306,7 @@ function working() {
   const going = app.id && [...jobs.going.values()].find((j) => !j.quiet && j.project === app.id);
   document.title = going ? `${going.share == null ? "Busy" : pct(going.share, 0)}: ${going.title}` : titled; // to be read from another tab
   if (!box || !app.id) return;
+  showWork(app);
   if (going) {
     const words = `${going.title}: ${going.stage}${going.share == null ? "" : `, ${pct(going.share, 0)}`}`;
     const old = box.querySelector(".going");
