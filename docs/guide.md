@@ -6,7 +6,7 @@ Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
-- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table the rows cannot be told apart, so there the result says that locked rows can be among them.
 
 | Page | What you do there |
 | --- | --- |

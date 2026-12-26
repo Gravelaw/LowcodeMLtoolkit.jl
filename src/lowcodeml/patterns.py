@@ -144,9 +144,9 @@ def _check_prep(prep: dict | None) -> dict:
 
 def _source(store: Store, table: str) -> dict:
     """Where the rows come from, in the form that scoring, export and lineage need."""
-    active = store.manifest().get("active_split")
-    if active and active["table"] == table:
-        split = get_split(store, active["id"])
+    lock = tables.locks(store.manifest()).get(table)
+    if lock:
+        split = get_split(store, lock)
         if split["stale"]:
             raise PipelineError(
                 "The table changed after its test rows were set aside. Create a new split first.",

@@ -440,7 +440,7 @@ async function projectPage() {
         await app.act("task", { task: purpose.value });
         toast("Saved.");
         app.reload();
-      }, field("What do you want to do?", purpose, app.view.split && "Changing this clears the current split.")),
+      }, field("What do you want to do?", purpose, app.view.split && "Changing this clears the current split. Its test rows stay locked, except when you choose to answer questions about data. Then they can be seen again, and the project remembers it.")),
       fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),

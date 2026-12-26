@@ -165,8 +165,9 @@ def test_a_second_table_from_the_same_file_is_pointed_out(split, csv):
     assert left_out in sql.query(split.store, "FROM safe")["note"]
     split.save_query("SELECT city, count(*) AS n FROM safe GROUP BY ALL", "counts")
     assert left_out in sql.query(split.store, "FROM counts")["note"]  # a table made from that one says so too
-    split.add(csv, "again")
-    assert "shares a source file with 'people'" in sql.query(split.store, "FROM again")["notes"][0]
+    split.add(csv, "again")  # the very same rows: locked there as well
+    again = sql.query(split.store, "FROM again")
+    assert again["notes"] == [] and "the 80 test rows are left out" in again["note"]
 
 
 def test_a_saved_query_is_a_table_with_a_memory(shop, tmp_path):

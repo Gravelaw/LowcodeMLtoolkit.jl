@@ -96,7 +96,18 @@ def changed(store: Store, finding: dict) -> str | None:
         elif older := data.outdated(store, name):
             verb = "has" if len(older) == 1 else "have"
             now.append(f"{' and '.join(older)} {verb} changed since the table {name} was made.")
+        if not finding.get("run") and _before_the_lock(store, name, finding):
+            now.append(f"It includes rows of {name} that were locked as test rows later.")
     return " ".join(now) or None
+
+
+def _before_the_lock(store: Store, table: str, finding: dict) -> bool:
+    """Whether a result was kept before test rows of its table were set aside."""
+    lock = data.lock_of(store, table) if finding.get("created") else None
+    if not lock:
+        return False
+    split = read_json(store.path / "splits" / lock / "split.json")
+    return bool(split["rows"]["test"]) and finding["created"] < split["created"]
 
 
 def same(a: dict, b: dict) -> bool:

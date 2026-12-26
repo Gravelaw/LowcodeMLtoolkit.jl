@@ -60,18 +60,28 @@ def set_task(store: Store, task: str) -> dict:
     if task not in TASKS:
         raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
 
-    before = store.manifest()["task"]
+    before, locked = store.manifest()["task"], data.locks(store.manifest())
 
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
             for entry in manifest["tables"].values():
                 data.check_steps(entry["steps"], entry["roles"], task)
             manifest["task"] = task
-            manifest.pop("active_split", None)
+            active = manifest.pop("active_split", None)
+            if active:  # another question, but the rows stay locked
+                manifest.setdefault("locks", {})[active["table"]] = active["id"]
+            if task == "analysis" and (
+                locked := data.locks(manifest)
+            ):  # it needs every row; this is remembered
+                released = {*manifest.get("released", []), *locked.values()}
+                manifest["released"] = sorted(released)
+                manifest.pop("locks", None)
 
     store.update(change)
     if before != task:
         store.audit("purpose changed", before=before, after=task)
+        if locked and task == "analysis":
+            store.audit("test rows released", splits=sorted(locked.values()))
     return {"task": task}
 
 
@@ -100,8 +110,7 @@ def remove_table(store: Store, table: str) -> dict:
 
     def change(manifest: dict) -> None:
         del manifest["tables"][table]
-        if manifest.get("active_split", {}).get("table") == table:
-            del manifest["active_split"]
+        data.unlock(manifest, table)
 
     store.update(change)
     store.audit("table removed", table=table)

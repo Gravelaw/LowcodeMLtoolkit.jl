@@ -218,10 +218,14 @@ def _describe_numbers(present: pl.Series) -> dict:
 
 
 def _sampled(lf: pl.LazyFrame, columns: list[str], total: int) -> pl.DataFrame:
+    """Up to `SAMPLE` rows picked at random, the same ones each time. Every n-th row could always be the same machine or
+    the same weekday."""
     if total > SAMPLE:
-        step = total // SAMPLE
-        lf = lf.gather_every(step)
-    return lf.select(columns).collect()
+        some = np.sort(np.random.default_rng(0).choice(total, SAMPLE, replace=False))
+        lf = lf.with_row_index("__at").filter(
+            pl.col("__at").is_in(pl.Series(some, dtype=pl.get_index_type()).implode())
+        )
+    return lf.select(columns).collect(engine="streaming")
 
 
 def _target_numbers(column: pl.Series) -> np.ndarray:

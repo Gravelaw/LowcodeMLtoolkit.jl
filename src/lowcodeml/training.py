@@ -201,7 +201,12 @@ def make_split(
         labelled.filter(pl.col(FOLD) != TEST).sink_parquet(work / "dev.parquet")
         labelled.filter(pl.col(FOLD) == TEST).drop(FOLD).sink_parquet(work / "test.parquet")
         write_json(work / "split.json", record)
-    store.update(lambda m: m.update(active_split={"id": split_id, "table": table}))
+
+    def lock(manifest: dict) -> None:
+        manifest["locks"] = {**tables.locks(manifest), table: split_id}  # other tables keep theirs
+        manifest["active_split"] = {"id": split_id, "table": table}
+
+    store.update(lock)
     store.audit(
         "split created", split=split_id, table=table, checksum=checksum, test_rows=record["rows"]["test"]
     )
@@ -374,17 +379,17 @@ def feature_choice(
             continue
         if why := unusual.get(column):
             words = {
-                "few values": "its name says that it tells things apart, such as customers, but it has only "
-                f"{few.get(column)} values",
                 "names rows": "it only names the rows, and new rows have other names",
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]
-            how = "Give it the role 'feature' to use it."
-            if why == "few values":
-                how = "If they are labels, such as kinds or places, give it the type category to use it."
-            notes.append(f"'{column}' was left out: {words}. {how}")
+            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
             continue
+        if role is None and column in few and split["types"].get(column) != "category":
+            notes.append(
+                f"'{column}' is called an id but has only {few[column]} values, so it is used as an input. If they are "
+                "labels, such as kinds or places, give it the type category."
+            )
         if role is None and split["types"].get(column) == "text":
             notes.append(
                 f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
@@ -2190,6 +2195,11 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
             _one_window(run, entry)
             if guess is None
             else _ranged(run, spec, split, entry, test, predicted, guess, own)
+        )
+    if run["split"] in store.manifest().get("released", []):
+        entry["warning"] = (
+            "These test rows were open to everybody for a while, because the purpose of the project was changed to "
+            "analysis after they were set aside. The score is only fair if nobody used what they saw."
         )
     if earlier:
         entry["warning"] = (
