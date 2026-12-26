@@ -3410,7 +3410,9 @@ def check_seeds(seeds: Any, name: str, task: str) -> int:
             "survival": "Models of the time until something happens cannot be averaged yet.",
             "forecasting": "Forecasts cannot be averaged yet.",
         }
-        reason = why.get(name) or why.get(task) or f"{MODELS[name]['label']} does not depend on luck in this way."
+        reason = (
+            why.get(name) or why.get(task) or f"{MODELS[name]['label']} does not depend on luck in this way."
+        )
         raise PipelineError(f"{reason} Averaging several seeds is for LightGBM and XGBoost. Leave seeds out.")
     return seeds
 
@@ -5067,7 +5069,9 @@ def _shift(said: np.ndarray, real: np.ndarray, weight: np.ndarray, target: dict)
     return float(brentq(off, -reach, reach, xtol=1e-12))
 
 
-def _split_again(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int, seed: int | None = None) -> list:
+def _split_again(
+    df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int, seed: int | None = None
+) -> list:
     """`inner_folds`, with another seed for each of several models."""
     return inner_folds(df, spec if seed is None else {**spec, "seed": seed}, mask, k)
 
@@ -5815,7 +5819,9 @@ def format_of(fitted: dict) -> int:
 
 def needs_correction(model: dict) -> bool:
     """Whether the answers of a model are wrong without a step that older apps do not know."""
-    return "slope" in (model.get("chances") or {}) or bool(model.get("target")) or model.get("kind") == "seeds"
+    return (
+        "slope" in (model.get("chances") or {}) or bool(model.get("target")) or model.get("kind") == "seeds"
+    )
 
 
 def _answer(

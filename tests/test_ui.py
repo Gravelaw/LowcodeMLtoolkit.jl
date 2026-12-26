@@ -3769,7 +3769,9 @@ def test_several_models_are_averaged_from_the_form(page, workbench, tmp_path):
     several.click()
     form.get_by_label("Models to average").fill("3")
     form.get_by_label("Models to average").press("Tab")
-    expect(form.get_by_label("Share of rows per tree")).to_have_value("0.8")  # else all three would be the same
+    expect(form.get_by_label("Share of rows per tree")).to_have_value(
+        "0.8"
+    )  # else all three would be the same
     form.get_by_role("button", name="Train", exact=True).click()
     run = page.locator("[data-run]")
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)

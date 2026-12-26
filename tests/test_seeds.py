@@ -65,7 +65,9 @@ def test_the_answer_is_the_average_where_trees_add_up(shops, model, target, para
         for s in (42, 43, 44)
     ]
     assert np.abs(alone[0] - alone[1]).max() > 1e-4
-    up = {"amount": np.log if params else np.asarray, "sold": lambda c: np.log(c / (1 - c)), "tier": np.log}[target]
+    up = {"amount": np.log if params else np.asarray, "sold": lambda c: np.log(c / (1 - c)), "tier": np.log}[
+        target
+    ]
     mean = np.mean([up(a) for a in alone], axis=0)
     if target == "tier":
         mean, there = np.exp(mean), said
@@ -116,7 +118,9 @@ def test_a_search_averages_only_the_best_trial(shops):
     assert best["params"] == run["spec"]["params"]
     again = p.train("lightgbm", params=run["spec"]["params"], seeds=3)
     metric = run["metric"]
-    assert again["summary"][metric] == run["summary"][metric] and best["mean"] != run["summary"][metric]["mean"]
+    assert (
+        again["summary"][metric] == run["summary"][metric] and best["mean"] != run["summary"][metric]["mean"]
+    )
     assert any("average of 3 models" in n for n in run["notes"])
     found = p.tune("logistic", trials=2)
     assert "seeds" not in found["spec"]
@@ -150,7 +154,10 @@ def test_from_the_command_line_to_the_card_and_the_export(shops, tmp_path, capsy
     assert training.get_model_run(p.store, run["beside"][0]["run"])["spec"]["seeds"] == 3
     p.final_evaluation(run, "Ada")
     p.register(run, "sales")
-    assert "Average of 3 models with the seeds 42 to 44" in next((p.store.path / "models").rglob("*.md")).read_text()
+    assert (
+        "Average of 3 models with the seeds 42 to 44"
+        in next((p.store.path / "models").rglob("*.md")).read_text()
+    )
 
     fresh = sales(40, 5).drop(list(TARGETS))
     fresh.write_csv(tmp_path / "new.csv")
