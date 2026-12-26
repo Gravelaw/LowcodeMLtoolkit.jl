@@ -161,7 +161,7 @@ def _repeated_check(store: Store, table: str, columns: list[str], where: str | N
     keys = [
         c
         for c in lf.collect_schema()
-        if tables.names_rows(c) and c not in columns and roles.get(c) not in ("id", "group")
+        if tables.names_things(c) and c not in columns and roles.get(c) not in ("id", "group")
     ][:4]
     worst: tuple[float, list[dict]] = (1.0, [])
     for key in keys:

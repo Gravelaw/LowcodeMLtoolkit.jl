@@ -160,3 +160,19 @@ def test_what_does_not_fit_is_refused_or_counted(tmp_path):
     r = p.describe_groups("t", ["many", "same", "seven"], "arm", p_values=True)
     assert part(r, "many")["kind"] == "many" and r["rows"][0]["g0"] == "20"
     assert part(r, "same").get("p") is None and part(r, "seven")["p"] is not None
+
+
+@pytest.mark.parametrize("name", ["patient", "customer", "Player", "person_id"])
+def test_several_rows_of_one_person_are_warned_about_by_name(tmp_path, name):
+    """Nobody gave the column a use, so the p-values are given, but not without a word."""
+    rows = [(i, "AB"[i % 2], 50 + 7 * math.sin(i) + k / 10) for i in range(40) for k in range(5)]
+    p = table(tmp_path, pl.DataFrame(rows, [name, "arm", "score"], orient="row"))
+    r = p.describe_groups("t", group="arm", p_values=True)
+    (said,) = [c for c in r["checks"] if c["check"].startswith("repeated")]
+    assert not said["ok"] and f"only 40 different values of {name}" in said["detail"]
+    assert "use Group" in said["detail"]
+    assert any(c["check"].startswith("repeated") for c in p.compare_groups("t", "score", "arm")["checks"])
+
+    p.roles("t", **{name: "group"})
+    r = p.describe_groups("t", group="arm", p_values=True, one_row="first")
+    assert not any(c["check"].startswith("repeated") for c in r["checks"])

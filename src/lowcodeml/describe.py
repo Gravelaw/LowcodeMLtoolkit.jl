@@ -124,6 +124,10 @@ def describe_groups(
         checks += _p_values(
             store, table, lf, parts, options | {"where": where}, scope, figures, family or question
         )
+        if not person:  # nobody said which rows belong together, but a name may show it
+            for check in stats._repeated_check(store, table, [group], where):
+                more = " Or give that column the use Group, and choose here which row counts for each."
+                checks.append(check | {"detail": check["detail"] + more})
     checks += _small(parts, groups)
     used = sum(g["n"] for g in groups)
     if used != scope["total"]:

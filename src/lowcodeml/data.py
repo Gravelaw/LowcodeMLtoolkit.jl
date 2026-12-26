@@ -1565,6 +1565,12 @@ def names_rows(column: str) -> bool:
     return bool(named) and not _AMOUNTS.match(column)
 
 
+def names_things(column: str) -> bool:
+    """The same, and also a column that is called by the thing itself, such as patient. For questions about several
+    rows of one person, never to leave a column out: "customer" may as well hold a kind of customer."""
+    return names_rows(column) or column.lower() in {"patient", "player", "customer"}
+
+
 _COUNTS_ROWS = re.compile(
     r"^(row|record|rec|line|sr|serial|s|unnamed: ?0)?[ _.]*(id|no|nr|num|number|index|idx|#)?\.?$",
     re.IGNORECASE,
@@ -1610,12 +1616,7 @@ def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[
     category_id, are labels."""
     lf = pl.scan_parquet(view_path(store, table), glob=False)
     roles = store.table_entry(table)["roles"]
-    things = {"patient", "player", "customer"}  # called by its name alone
-    names = [
-        c
-        for c in lf.collect_schema()
-        if c == marked or ((names_rows(c) or c.lower() in things) and c not in roles)
-    ]
+    names = [c for c in lf.collect_schema() if c == marked or (names_things(c) and c not in roles)]
     if not names:
         return {}
     counts = lf.select(
