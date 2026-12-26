@@ -355,7 +355,7 @@ function runs(points, low, high, share) {
 
 /**
  * Lines over ordered times, with shaded ranges. `times` are the labels of the horizontal axis.
- * lines: [{name, tone, points: [[place, value]], dashed, open: places that are not complete}]; bands: [{points: [[place, low, high]]}]; marks: places of
+ * lines: [{name, tone, points: [[place, value]], dashed, open: places that are not complete}]; bands: [{points: [[place, low, high]], name, tone}], both only if there are several; marks: places of
  * dashed vertical lines, as [place, text]. A place is a position in `times`.
  */
 export const timeline = (title, { times, lines, bands = [], marks = [] }, labels, { zero = false } = {}) => plot(title, (view) => {
@@ -391,7 +391,10 @@ export const timeline = (title, { times, lines, bands = [], marks = [] }, labels
       for (const v of low < high ? [low, high] : [low]) if (y(v) >= box[1] && y(v) <= box[3]) tips[k].dots.push({ y: y(v), tone: l.tone });
     }
   }
-  for (const b of ranges) for (const [i, low, high] of b.points) if (low != null && share === 1 && i >= first && i <= final) tips[i - first].words.push(`range ${num(low)} to ${num(high)}`);
+  for (const b of ranges) for (const [i, low, high] of b.points) if (low != null && share === 1 && i >= first && i <= final) {
+    tips[i - first].words.push(`${b.name ? `${b.name} ` : ""}range ${num(low)} to ${num(high)}`);
+    if (b.tone) tips[i - first].keys.push({ tone: b.tone });
+  }
   const middle = (box[1] + box[3]) / 2;
   return {
     height, box, axes: { x, y }, pick: "x", can: { size: true, dots: Boolean(view.dots), tall: true },

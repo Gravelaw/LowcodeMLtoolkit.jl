@@ -241,6 +241,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "grouped_bars": lambda r: prune(r, "rows", "columns"),
     "describe_groups": lambda r: prune(r, "parts"),
     "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
+    "compare_visits": lambda r: prune(r, "visit_covariance", "log_likelihood"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
     "survival_curves": lambda r: prune(
         r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
@@ -934,6 +935,7 @@ REPORTED = {
     "explain_change": "explain_change",
     "describe_groups": "describe_groups",
     "compare_groups": "compare_groups",
+    "compare_visits": "compare_visits",
     "relate_columns": "relate_columns",
     "regression": "regression",
     "survival_curves": "survival_curves",
@@ -1207,6 +1209,35 @@ def _questions(app: Server) -> None:
             **options,
             where=where,
             family=family,
+        )
+
+    @app.tool("Compare two arms over several visits")
+    def compare_visits(
+        project: Project,
+        table: Table,
+        outcome: Annotated[str, Field(description="A number, measured at each visit")],
+        patient: Annotated[str, Field(description="Column that names who was measured")],
+        arm: Annotated[str, Field(description="Column with exactly two labels")],
+        visit: Annotated[str, Field(description="Column with 2 to 10 visits")],
+        main_visit: Annotated[
+            str | None, Field(description="The visit whose p-value counts; the last if left out")
+        ] = None,
+        reference: Annotated[
+            str | None, Field(description="The arm to compare with; placebo or control if left out")
+        ] = None,
+        baseline: Annotated[
+            str | None, Field(description="Column with the number before the treatment")
+        ] = None,
+        factors: Annotated[list[str] | None, Field(description="What else to hold equal")] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """A mixed model for repeated measures (MMRM), for a table with one row per patient and visit. Patients who
+        miss a visit stay in. The p-value of the main visit is logged; the other visits are not adjusted."""
+        options = {"main_visit": main_visit, "reference": reference, "baseline": baseline, "factors": factors}
+        columns = {"outcome": outcome, "patient": patient, "arm": arm, "visit": visit}
+        return app.act(
+            project, "compare_visits", table=table, **columns, **options, where=where, family=family
         )
 
     @app.tool("Test two columns together")

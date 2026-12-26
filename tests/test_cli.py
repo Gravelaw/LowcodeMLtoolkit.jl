@@ -6,7 +6,9 @@ from importlib import metadata
 import polars as pl
 import pytest
 from conftest import people
+from test_visits import trial
 
+import lowcodeml as lc
 from lowcodeml.cli import main
 from lowcodeml.project import Store
 
@@ -223,3 +225,14 @@ def test_groups_side_by_side(cli, capsys):
     assert main(["describe", "people", "age", "--by", "left"]) == 0
     printed = capsys.readouterr().out
     assert "age, median (quartiles)" in printed and "standardized difference" in printed
+
+
+def test_two_arms_over_several_visits(tmp_path, monkeypatch, capsys):
+    trial(effect=1.5).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "study").add(tmp_path / "t.parquet")
+    monkeypatch.chdir(tmp_path / "study")
+    words = ["test", "visits", "t", "score", "--patient", "patient", "--arm", "arm", "--visit", "week"]
+    assert main([*words, "--baseline", "before", "--main", "8"]) == 0
+    printed = capsys.readouterr().out
+    assert "At week = 8, score averages" in printed and "(main)" in printed
+    assert main([*words, "--main", "9"]) != 0

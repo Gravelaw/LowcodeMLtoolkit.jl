@@ -347,6 +347,15 @@ class Project:
 
         return compare_groups(self.store, table, value, group, **options)
 
+    def compare_visits(
+        self, table: str, outcome: str, patient: str, arm: str, visit: str, **options: Any
+    ) -> dict:
+        """Do two arms differ at each of several visits? A mixed model for one row per patient and visit. Options:
+        main_visit, reference, baseline, factors, where, family."""
+        from .visits import compare_visits
+
+        return compare_visits(self.store, table, outcome, patient, arm, visit, **options)
+
     def relate(self, table: str, first: str, second: str, **options: Any) -> dict:
         """Test two columns together: a correlation for numbers, a chi-squared test for labels."""
         from . import stats

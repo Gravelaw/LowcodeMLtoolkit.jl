@@ -298,6 +298,7 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Same people measured twice? | add `pair="person"` | paired t-test, or Wilcoxon with `method="rank"` |
 | Skewed values, or a few very large ones? | add `method="rank"`, for 2 to 20 groups | Brunner-Munzel for two groups; Kruskal-Wallis and Brunner-Munzel pairs (Bonferroni) for more |
 | Fewer than 10 rows in a group? | add `method="rank", permutation=True` | the same, with up to 9,999 shuffles instead of the t distribution |
+| Do two arms differ over several visits? | `p.compare_visits("trial", "pressure", "patient", "arm", "week", baseline="before")` | mixed model for repeated measures: own spread per visit, own correlation per pair of visits, REML, Satterthwaite |
 | Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared, or Fisher for small 2 by 2 tables |
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
@@ -318,6 +319,14 @@ p.describe_groups("patients", group="arm", one_row="visit", visit_column="week",
 - Numbers under 5 are pointed out, because so few rows can identify a person.
 
 On the command line: `ithax-ml describe patients age sex --by arm`, with `--one-row last` or `--visit week=8`.
+
+**The same people at several visits.** "Do two groups differ over several visits?" needs one row per patient and visit, two arms and 2 to 10 visits. If your table has one column per visit, turn those columns into rows first. Patients who miss a visit stay in: their other visits count. That is fair only if the values you have explain why a visit is missing.
+
+- Choose the visit that counts before you look; the last one is used if you do not. Its p-value goes into the log. The ranges of the other visits are not adjusted.
+- "Method, checks and code" gives the same model for the R package mmrm.
+- The model needs 10 patients per arm. If it does not settle on an answer, the app says so and never changes to a simpler model by itself.
+
+On the command line: `ithax-ml test visits trial pressure --patient patient --arm arm --visit week --baseline before`.
 
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.

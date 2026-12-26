@@ -1936,7 +1936,7 @@ dialog section,
 }
 .facts {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(60%) minmax(0, 1fr);
   gap: var(--space-6) var(--space-20);
 }
 .facts dt {

@@ -23,6 +23,7 @@ from test_patterns import shoppers
 from test_prep import shop
 from test_scores import amounts
 from test_survival import patients
+from test_visits import trial
 from test_whole_rows import islands
 
 import lowcodeml as lc
@@ -3559,7 +3560,7 @@ def test_the_first_table_of_a_study(page, workbench, tmp_path):
     page.get_by_label("P-values").check()
     press.click()
     expect(lead).to_contain_text("They differ most in score")
-    expect(page.get_by_role("columnheader", name="p", exact=True)).to_be_visible()
+    expect(page.get_by_role("columnheader", name="p-value")).to_be_visible()
     expect(page.get_by_text("test run in this project")).to_be_visible()
     with page.expect_download() as got:
         page.get_by_role("button", name="Download").first.click()
@@ -3568,6 +3569,26 @@ def test_the_first_table_of_a_study(page, workbench, tmp_path):
     page.goto(f"{page.url.split('#')[0]}#/study/report")
     page.get_by_text("Numbers", exact=True).click()
     expect(page.get_by_role("cell", name="score, median (quartiles)")).to_be_visible()
+
+
+def test_two_arms_over_several_visits(page, workbench, tmp_path):
+    trial(effect=1.5).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "visits").add(tmp_path / "t.parquet")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/visits/explore?table=t&q=visits")
+    # The columns are found by their names, so the button alone gives an answer.
+    page.locator('label.field:has(> span:text-is("Number")) select').select_option("score")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    lead = page.locator(".lead").first
+    expect(lead).to_contain_text("At week = 12, score averages")
+    expect(page.locator(".notice")).to_contain_text("visits are missing")
+    expect(page.get_by_role("figure", name="Difference in score at each visit")).to_be_visible()
+    expect(page.get_by_role("figure", name="score over the visits")).to_be_visible()
+    page.locator(".panel").first.get_by_text("Options", exact=True).click()
+    page.get_by_label("The visit that counts").select_option("8")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    expect(lead).to_contain_text("At week = 8, score averages")
+    expect(page.get_by_text("2 tests run in this project")).to_be_visible()
 
 
 def test_two_quick_clicks_do_not_leave_the_page_pale(page, workbench, tmp_path):

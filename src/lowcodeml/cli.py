@@ -301,6 +301,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--visit", type=_pair, metavar="COLUMN=VALUE", help="or the row of this visit")
     p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
 
+    test = sub.add_parser("test", help="Tests that need more than two columns")
+    kinds = test.add_subparsers(dest="test", required=True, metavar="kind")
+    p = command("visits", "Do two arms differ at each of several visits? (mixed model)", kinds)
+    p.add_argument("table")
+    p.add_argument("outcome", help="column with the number that was measured")
+    p.add_argument("--patient", required=True, metavar="COLUMN", help="who was measured")
+    p.add_argument("--arm", required=True, metavar="COLUMN", help="column with the two arms")
+    p.add_argument("--visit", required=True, metavar="COLUMN", help="column with the visits, at most 10")
+    p.add_argument("--main", metavar="VISIT", help="the visit whose p-value counts (default: the last)")
+    p.add_argument("--reference", metavar="ARM", help="compare with this arm (default: placebo or control)")
+    p.add_argument("--baseline", metavar="COLUMN", help="the number before the treatment")
+    p.add_argument("--factor", action="append", metavar="COLUMN", help="hold this equal too")
+    p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
+    p.add_argument("--family", default="", help="name for tests that belong together")
+
     p = command("survival", "How long until something happens: curves by group, or hazard ratios of factors")
     p.add_argument("table")
     p.add_argument("time", help="column with how long each row was watched")
@@ -929,6 +944,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.visit:
             options |= dict(zip(("visit_column", "visit"), args.visit, strict=True), one_row="visit")
         return project.describe_groups(args.table, args.columns or None, args.by, **options), 0
+    if name == "test":
+        options = {"main_visit": args.main, "reference": args.reference, "baseline": args.baseline}
+        options |= {"factors": args.factor, "where": args.where, "family": args.family}
+        columns = (args.outcome, args.patient, args.arm, args.visit)
+        return project.compare_visits(args.table, *columns, **options), 0
     if name == "survival":
         shared = {k: getattr(args, k) for k in ("happened", "within", "where")}
         asked = (args.table, args.time, args.event)
@@ -1454,6 +1474,8 @@ def show(result: Any) -> str:
         return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
     if "choose_one_row" in result and "parts" in result:
         return show_groups(result)
+    if "visit_covariance" in result:
+        return show_visits(result)
     if "column_tree" in result:
         return show_clustermap(result)
     if "start_prediction" in result and "features" in result:
@@ -1580,6 +1602,20 @@ def show_groups(result: dict) -> str:
     ]
     checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
     return "\n".join([result["sentence"], "", *text, "", result["method"], *checks, result["scope"]["note"]])
+
+
+def show_visits(result: dict) -> str:
+    lines = [
+        result["sentence"],
+        "",
+        f"'{result['arms'][0]}' minus '{result['arms'][1]}', not adjusted for the visits:",
+    ]
+    for v in result["visits"]:
+        low, high = v["interval"]
+        mark = "  (main)" if v["visit"] == result["main_visit"] else ""
+        lines.append(f"  {v['visit'][:24]:24} {v['estimate']:+10.4g}  ({low:.4g} to {high:.4g}){mark}")
+    checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
+    return "\n".join([*lines, "", result["method"], *checks, result["scope"]["note"]])
 
 
 def show_clustermap(result: dict) -> str:
