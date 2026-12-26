@@ -207,6 +207,20 @@ class Project:
 
         return regression(self.store, table, outcome, factors, **options)
 
+    def survival_curves(self, table: str, time: str, event: str, **options: Any) -> dict:
+        """How long until it happens: curves with ranges, and a test with `group`. `time` is how long each row was
+        watched, `event` whether it had happened. Options: happened, group, groups, within, at, where."""
+        from .survival import survival_curves
+
+        return survival_curves(self.store, table, time, event, **options)
+
+    def survival_factors(self, table: str, time: str, event: str, factors: list[str], **options: Any) -> dict:
+        """Hazard ratios from a Cox model: how much sooner it happens with each factor, the others held equal.
+        Options: happened, within, references, where."""
+        from .survival import survival_factors
+
+        return survival_factors(self.store, table, time, event, factors, **options)
+
     def time_pattern(self, table: str, value: str, time: str, **options: Any) -> dict:
         """Trend, season and autocorrelation. Options: group, series, every, combine, gaps, where."""
         from .forecasting import time_pattern
@@ -251,6 +265,8 @@ class Project:
         return preview(self.store, model, prep, **options)
 
     def train(self, model: str, **options: Any) -> dict:
+        """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target,
+        threshold, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 
         return train(self.store, model, **options)

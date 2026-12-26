@@ -31,6 +31,7 @@ from . import (
     space,
     sql,
     stats,
+    survival,
     training,
     watch,
 )
@@ -247,6 +248,8 @@ IMMEDIATE: dict[str, Callable] = {
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
+    "survival_curves": survival.survival_curves,
+    "survival_factors": survival.survival_factors,
     "test_log": stats.test_log,
     "missing_columns": missing_columns,
     "metrics": scores.list_metrics,
@@ -282,6 +285,8 @@ _STATISTICS = {
     "relate_categories",
     "relate_numbers",
     "regression",
+    "survival_curves",
+    "survival_factors",
     "test_log",
     "time_pattern",
 }

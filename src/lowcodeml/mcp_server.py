@@ -231,6 +231,9 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
     "compare_groups": lambda r: prune(r, "quantile_plot"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
+    "survival_curves": lambda r: prune(
+        r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
+    ),
     "explain_rows": lambda r: prune(
         {**r, "rows": len(r["rows"])},
         *("map", "ids", "predictions", "features.*.values", "features.*.pushes", "features.*.levels"),
@@ -879,6 +882,8 @@ REPORTED = {
     "compare_groups": "compare_groups",
     "relate_columns": "relate_columns",
     "regression": "regression",
+    "survival_curves": "survival_curves",
+    "survival_factors": "survival_factors",
 }
 
 
@@ -1004,6 +1009,55 @@ def _questions(app: Server) -> None:
         logged. To predict new rows use train_model."""
         options = {"cluster": cluster, "references": references, "where": where, "family": family}
         return app.act(project, "regression", table=table, outcome=outcome, factors=factors, **options)
+
+    @app.tool("Show how long until something happens")
+    def survival_curves(
+        project: Project,
+        table: Table,
+        time: Annotated[str, Field(description="Column with how long each row was watched")],
+        event: Annotated[str, Field(description="Column that says if it had happened by then")],
+        happened: Annotated[
+            str | None, Field(description="Value of the event column that means it happened")
+        ] = None,
+        group: Annotated[str | None, Field(description="Compare the groups of this column")] = None,
+        groups: Annotated[list[str] | None, Field(description="Only these groups")] = None,
+        within: Annotated[
+            str | None, Field(description="Compare only rows that share a value of this column")
+        ] = None,
+        at: Annotated[float | None, Field(description="A moment to read the curves at")] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Kaplan-Meier curves for a table where it has not happened yet for some rows: the time by which half had it,
+        and with groups a log-rank test and hazard ratio. It is logged."""
+        options = {"happened": happened, "group": group, "groups": groups, "within": within, "at": at}
+        options |= {"where": where, "family": family}
+        return app.act(project, "survival_curves", table=table, time=time, event=event, **options)
+
+    @app.tool("Find what makes it happen sooner")
+    def survival_factors(
+        project: Project,
+        table: Table,
+        time: Annotated[str, Field(description="Column with how long each row was watched")],
+        event: Annotated[str, Field(description="Column that says if it had happened by then")],
+        factors: list[str],
+        happened: Annotated[
+            str | None, Field(description="Value of the event column that means it happened")
+        ] = None,
+        within: Annotated[
+            str | None, Field(description="Compare only rows that share a value of this column")
+        ] = None,
+        references: Annotated[
+            dict[str, str] | None, Field(description="{factor: label} the other labels are compared with")
+        ] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Hazard ratios from a Cox model: how many times as often it happens with each factor, the others held equal.
+        It is logged. To predict new rows use a survival project and train_model."""
+        options = {"happened": happened, "within": within, "references": references}
+        options |= {"factors": factors, "where": where, "family": family}
+        return app.act(project, "survival_factors", table=table, time=time, event=event, **options)
 
     @app.tool("List the tests done", reads=True)
     def test_log(project: Project, family: str | None = None) -> list:

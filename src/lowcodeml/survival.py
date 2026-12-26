@@ -1,0 +1,514 @@
+"""How long until something happens, when it has not happened yet for some rows: curves, tests and hazard ratios.
+
+Rows that were only watched for a while count until the end of their time. Leaving them out, or taking that moment
+for the real one, would make the time look shorter than it is. Calculations come from statsmodels. The models that
+predict are in portable.py; this file answers questions about a table, in the form that stats.py describes.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import polars as pl
+import scipy
+
+from . import data as tables
+from . import portable as core
+from .portable import PipelineError
+from .project import Store
+from .stats import (
+    LEVEL,
+    _check,
+    _code_checks,
+    _doubt,
+    _finite,
+    _load,
+    _p_text,
+    _record,
+    _rows,
+    factor_matrix,
+    show,
+    usual_reference,
+    words,
+)
+
+MOST_GROUPS = 10
+CURVE_POINTS = 300  # steps of a curve that are sent to a chart
+FEW = 10  # events in a group below which its curve and the test are rough
+
+
+def event_of(df: pl.DataFrame, time: str, column: str, happened: str | None) -> tuple[dict, list[str]]:
+    """Which value of the event column means that it happened, checked against the times. Also what to know."""
+    if not df[time].dtype.is_numeric():
+        raise PipelineError(
+            f"'{time}' is not numeric. Choose the column with how long each row was watched, such as a number of days. "
+            "With two dates, first make a column: days_between(start, end)."
+        )
+    if df.height and df[time].min() < 0:
+        rows = int((df[time] < 0).sum())
+        raise PipelineError(
+            f"'{time}' is below 0 in {rows:,} rows. A time that was watched cannot be negative. Leave these rows out "
+            "with a filter step."
+        )
+    values = tables.event_values(df[column])
+    if happened is not None and str(happened) not in values:
+        raise PipelineError(
+            f"'{happened}' is not a value of '{column}'. Values: {', '.join(values[:10])}.", "classes"
+        )
+    if happened is None and len(values) > 2:
+        shown = ", ".join(values[:10])
+        raise PipelineError(
+            f"'{column}' has {len(values)} different values ({shown}). Say which one means that it happened. The others "
+            "then count as not happened yet.",
+            "classes",
+        )
+    value = str(happened) if happened is not None else values[-1]
+    event, notes = {"column": column, "value": value, "others": [v for v in values if v != value]}, []
+    times = df.filter(core.happened(df[column], event) == 1)[time]
+    if times.n_unique() < 2:
+        raise PipelineError(
+            f"'{column}' is {value} in {len(times):,} rows, at {times.n_unique()} different times. That is too little to "
+            "learn from. Is another value the one that means it happened?",
+            "classes",
+        )
+    if len(event["others"]) > 1:
+        notes.append(
+            f"Rows where '{column}' is {', '.join(event['others'][:10])} count as not happened yet at the end of their "
+            "time. If one of these makes it impossible, the chances come out too high."
+        )
+    if len(times) < 50:
+        notes.append(f"It happened in only {len(times)} rows, so results are rough.")
+    return event, notes
+
+
+def _load_rows(store, table, time, event, happened, more, where):
+    if time == event:
+        raise PipelineError("Choose two different columns: one for the time and one for whether it happened.")
+    df, n, checks, scope = _rows(store, table, [time, event, *more], where)
+    found, notes = event_of(df, time, event, happened)
+    checks += [_check("what the event means", False, note) for note in notes]
+    length, status = df[time].cast(pl.Float64).to_numpy(), core.happened(df[event], found)
+    n["events"] = int(status.sum())
+    return df, n, checks, scope, found, length, status
+
+
+def _curve(name: str | None, time: np.ndarray, status: np.ndarray, ticks: np.ndarray, at: float) -> dict:
+    """Kaplan-Meier with 95% ranges on the scale of log(-log), which stay between 0 and 1."""
+    from statsmodels.duration.survfunc import SurvfuncRight
+
+    found = SurvfuncRight(time, status)
+    moments, share = np.asarray(found.surv_times), np.asarray(found.surv_prob)
+    error = np.asarray(found.surv_prob_se)
+    keep = np.asarray(found.n_events) > 0
+    moments, share, error = moments[keep], share[keep], error[keep]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        spread = 1.96 * error / np.abs(share * np.log(share))
+        low, high = share ** np.exp(spread), share ** np.exp(-spread)
+    low, high = np.where(np.isfinite(low), low, share), np.where(np.isfinite(high), high, share)
+    half = [found.quantile(0.5), *found.quantile_ci(0.5)] if status.any() else [np.inf] * 3
+    place = int(np.searchsorted(moments, at, side="right")) - 1
+    watched = at <= time.max()
+    row = [share[place], low[place], high[place]] if place >= 0 else [1.0, 1.0, 1.0]
+    if len(moments) > CURVE_POINTS:
+        some = np.unique(np.linspace(0, len(moments) - 1, CURVE_POINTS).astype(int))
+        moments, share, low, high = moments[some], share[some], low[some], high[some]
+    return {
+        "group": name,
+        "rows": len(time),
+        "events": int(status.sum()),
+        "median": _finite(half[0]),
+        "median_interval": [_finite(half[1]), _finite(half[2])],
+        "at": {"time": at, **dict(zip(("share", "low", "high"), map(float, row), strict=True))}
+        if watched
+        else None,
+        "until": float(time.max()),
+        "times": moments.tolist(),
+        "share": share.tolist(),
+        "low": low.tolist(),
+        "high": high.tolist(),
+        "watched": [int((time >= t).sum()) for t in ticks],
+    }
+
+
+def _ticks(longest: float) -> np.ndarray:
+    """Five or six round moments for the counts of rows that are still being watched."""
+    step = longest / 5
+    size = 10.0 ** math.floor(math.log10(step)) if step > 0 else 1.0
+    step = next(m * size for m in (1, 2, 2.5, 5, 10) if m * size >= step * 0.8)
+    return np.arange(0, longest + step / 1000, step)
+
+
+def _by_group(column: pl.Series) -> tuple[pl.Series, str | None]:
+    """The group of each row. A number with many values is cut in the middle."""
+    if column.dtype.is_numeric() and column.n_unique() > MOST_GROUPS:
+        middle = float(column.median())
+        low, high = f"up to {show(middle)}", f"over {show(middle)}"
+        if (column > middle).any():
+            cut = pl.Series(column.name, np.where((column <= middle).to_numpy(), low, high))
+            return cut, f"{column.name} was cut in the middle, at {show(middle)}."
+    return words(column), None
+
+
+def survival_curves(
+    store: Store,
+    table: str,
+    time: str,
+    event: str,
+    *,
+    happened: str | None = None,
+    group: str | None = None,
+    groups: list[str] | None = None,
+    within: str | None = None,
+    at: float | None = None,
+    where: str | None = None,
+    family: str = "",
+) -> dict:
+    """The share of rows for which it has not happened yet, over time (Kaplan-Meier), with 95% ranges.
+
+    `time` says how long each row was watched and `event` whether it had happened by then; `happened` names the value
+    that means yes. With `group`, the groups are compared: the log-rank test, and for two groups the hazard ratio.
+    `within` compares only rows of the same kind, such as the same study. `at` is a moment to read off.
+    """
+    more = [c for c in (group, within) if c]
+    if len({time, event, *more}) < 2 + len(more):
+        raise PipelineError("Choose different columns for the time, the event and the groups.")
+    if within and not group:
+        raise PipelineError("Comparing within another column needs groups to compare.")
+    df, n, checks, scope, found, length, status = _load_rows(store, table, time, event, happened, more, where)
+    ticks = _ticks(float(length.max()))
+    if at is None:
+        at = float(f"{np.median(length[status == 1]):.2g}")
+    elif not 0 < at <= length.max():
+        raise PipelineError(f"Choose a moment above 0 and up to {show(float(length.max()))}.")
+    base = {
+        "method": "Kaplan-Meier curve with Greenwood's errors, 95% ranges by log(-log)",
+        "happened": found["value"],
+        "moments": ticks.tolist(),
+        "scope": scope,
+        "n": n,
+        "checks": checks,
+        "statistic": None,
+        "df": None,
+    }
+    variables = {
+        "time": time,
+        "event": f"{event} = {found['value']}",
+        "group": group,
+        "within": within,
+        "where": where,
+    }
+    if not group:
+        one = _curve(None, length, status, ticks, at)
+        result = base | {
+            "question": f"How long until {event} is {found['value']}?",
+            "estimand": f"The time by which it has happened for half of the rows, in the unit of {time}",
+            "estimate": one["median"],
+            "interval": one["median_interval"] if None not in one["median_interval"] else None,
+            "p": None,
+            "curves": [one],
+            "sentence": f"{_median_words(one, time)} {_at_words(one, at)}",
+            "code": _curve_code(store, table, time, event, found["value"], None, None, None, where),
+        }
+        return _record(store, table, result, variables, family)
+
+    side, cut = _by_group(df[group])
+    names = [str(g) for g in groups] if groups else sorted(side.unique().to_list())
+    counts = dict(side.value_counts().iter_rows())
+    if absent := [g for g in names if g not in counts]:
+        raise PipelineError(f"'{group}' has no value {', '.join(absent)} in these rows.")
+    if len(names) > MOST_GROUPS:
+        raise PipelineError(f"'{group}' has {len(names)} values. Choose at most {MOST_GROUPS} groups.")
+    if len(names) < 2:
+        raise PipelineError(f"'{group}' has only one value, so there is nothing to compare.")
+    keep = side.is_in(names).to_numpy()
+    n["not_chosen"], n["used"] = n["not_chosen"] + int((~keep).sum()), int(keep.sum())
+    side, length, status = side.to_numpy()[keep], length[keep], status[keep]
+    n["events"] = int(status.sum())
+    strata = df[within].cast(pl.String).to_numpy()[keep] if within else None
+    first = usual_reference(sorted(names, key=lambda g: -counts[g])) if cut is None else names[-1]
+    names = [first, *(g for g in names if g != first)]
+    curves = [_curve(g, length[side == g], status[side == g], ticks, at) for g in names]
+    if few := [f"{c['group']} ({c['events']})" for c in curves if c["events"] < FEW]:
+        text = f"It happened to few rows in {', '.join(few)}, so this is rough."
+        checks.append(_check("events per group", False, text))
+    chi2, p = _log_rank(length, status, side, strata)
+    result = base | {
+        "question": f"Is there a difference in how long it takes until {event} is {found['value']}, by {group}?",
+        "method": base["method"]
+        + f". Log-rank test{f' within {within}' if within else ''}"
+        + (", hazard ratio from a Cox model" if len(names) == 2 else ""),
+        "estimand": "Hazard ratio: how many times as often it happens at any moment"
+        if len(names) == 2
+        else "Whether the curves of the groups are the same",
+        "estimate": None,
+        "interval": None,
+        "statistic": chi2,
+        "df": len(names) - 1,
+        "p": p,
+        "curves": curves,
+        "code": _curve_code(store, table, time, event, found["value"], group, names, within, where, cut),
+    }
+    told = " ".join(f"{c['group']}: {_median_words(c, time, short=True)}" for c in curves[:4])
+    if len(names) == 2:
+        fit = _cox(length, status, (side == names[1]).astype(float)[:, None], strata, [names[1]])
+        term = fit["terms"][0]
+        ratio, (low, high) = term["hazard_ratio"], term["hazard_interval"]
+        result |= {"estimate": ratio, "interval": [low, high]}
+        checks += fit["checks"]
+        said = (
+            f"{told} At any moment it happens {show(ratio)} times as often for {names[1]} as for {names[0]} (95% range "
+            f"{show(low)} to {show(high)}; {_p_text(p)})."
+        )
+        result["sentence"] = said + _doubt([low, high], p, 1.0)
+    else:
+        apart = (
+            "The groups differ"
+            if p is not None and p < 1 - LEVEL
+            else "No clear difference between the groups"
+        )
+        result["sentence"] = f"{apart} ({_p_text(p)}). {told}"
+    if cut:
+        result["sentence"] += f" {cut}"
+    return _record(store, table, result, variables, family)
+
+
+def _median_words(one: dict, time: str, short: bool = False) -> str:
+    low, high = one["median_interval"]
+    if one["median"] is None:
+        share = one["share"][-1] if one["share"] else 1.0
+        return (
+            f"not half by {show(one['until'])}."
+            if short
+            else f"It has not happened for half of the rows by the end, at {time} {show(one['until'])}: "
+            f"for {share:.0%} it had not."
+        )
+    if short:
+        return f"half by {show(one['median'])}."
+    ends = f"{show(low)} to {show(high)}" if None not in (low, high) else f"from {show(low)}" if low else None
+    return f"It has happened for half of the rows by {time} {show(one['median'])}" + (
+        f" (95% range {ends})." if ends else "."
+    )
+
+
+def _at_words(one: dict, at: float) -> str:
+    if one["at"] is None:
+        return ""
+    share, low, high = (1 - one["at"][k] for k in ("share", "high", "low"))
+    return f"By {show(at)} it had happened for {share:.0%} ({low:.0%} to {high:.0%})."
+
+
+def _log_rank(time, status, side, strata) -> tuple[float | None, float | None]:
+    from statsmodels.duration.survfunc import survdiff
+
+    try:
+        chi2, _ = survdiff(time, status, side, strata=strata)
+    except np.linalg.LinAlgError:
+        return None, None
+    return _finite(chi2), _finite(
+        scipy.stats.chi2.sf(chi2, len(np.unique(side)) - 1)
+    )  # survdiff rounds a tiny p to 0
+
+
+def _cox(time, status, x, strata, terms: list[str]) -> dict:
+    """Hazard ratios, and for each term whether its effect stays the same over time."""
+    from statsmodels.duration.hazard_regression import PHReg
+
+    scale = np.where(x.std(axis=0) > 0, x.std(axis=0), 1.0)
+    codes = None if strata is None else np.unique(strata, return_inverse=True)[1]
+    message = "A factor tells almost alone when it happens, so its effect cannot be estimated. Remove or regroup it."
+    try:
+        fit = PHReg(time, x / scale, status=status, strata=codes, ties="efron").fit(disp=0)
+        size = np.asarray(fit.params)
+        error = np.asarray(fit.bse)
+    except np.linalg.LinAlgError as problem:
+        raise PipelineError(message, "separation") from problem
+    if not np.isfinite(error).all() or np.abs(size).max(initial=0) > 15 or error.max(initial=0) > 50:
+        raise PipelineError(message, "separation")
+    bounds, rows = np.asarray(fit.conf_int()), []
+    for i, term in enumerate(terms):
+        low, high = (bounds[i] / scale[i]).tolist()
+        estimate = float(size[i] / scale[i])
+        rows.append(
+            {
+                "term": term,
+                "estimate": estimate,
+                "se": float(error[i] / scale[i]),
+                "interval": [low, high],
+                "p": _finite(fit.pvalues[i]),
+                "hazard_ratio": math.exp(estimate),
+                "hazard_interval": [math.exp(min(low, 700)), math.exp(min(high, 700))],
+            }
+        )
+    steady = _steady(time, status, np.asarray(fit.schoenfeld_residuals), np.asarray(fit.cov_params()))
+    changing = [t for t, p in zip(terms, steady, strict=True) if p is not None and p < 1 - LEVEL]
+    lowest = min((p for p in steady if p is not None), default=None)
+    text = (
+        f"The effect of {', '.join(changing)} changes over time (smallest {_p_text(lowest)}), so its hazard ratio is an "
+        "average over the whole time. Look at the curves too."
+        if changing
+        else "No sign that an effect changes over time"
+        + (f" ({_p_text(lowest)})." if lowest is not None else ".")
+    )
+    return {
+        "fit": fit,
+        "terms": rows,
+        "steady": steady,
+        "checks": [_check("same effect all the time", not changing, text)],
+    }
+
+
+def _steady(time, status, residuals: np.ndarray, covariance: np.ndarray) -> list[float | None]:
+    """Whether an effect stays the same over time: the test of Grambsch and Therneau, on the order of the events."""
+    rows = np.flatnonzero((status == 1) & np.isfinite(residuals).all(axis=1))
+    if len(rows) < 3:
+        return [None] * residuals.shape[1]
+    scaled = len(rows) * residuals[rows] @ covariance
+    order = scipy.stats.rankdata(time[rows])
+    order = order - order.mean()
+    spread = len(rows) * np.diag(covariance) * (order**2).sum()
+    if (spread <= 0).any():
+        return [None] * residuals.shape[1]
+    return [_finite(p) for p in scipy.stats.chi2.sf((order @ scaled) ** 2 / spread, 1)]
+
+
+def survival_factors(
+    store: Store,
+    table: str,
+    time: str,
+    event: str,
+    factors: list[str],
+    *,
+    happened: str | None = None,
+    within: str | None = None,
+    references: dict[str, str] | None = None,
+    where: str | None = None,
+    family: str = "",
+) -> dict:
+    """How much sooner or later it happens with each factor, the others held equal: hazard ratios from a Cox model.
+
+    A ratio of 2 means twice as often at any moment, 0.5 half as often. `within` lets each group of a column have its
+    own curve and compares rows only inside it. `references` names the label that others are compared with.
+    """
+    chosen = [time, event, *factors, *([within] if within else [])]
+    if not factors or len(set(chosen)) < len(chosen):
+        raise PipelineError(
+            "Choose at least one factor, and a different column for each part of the question."
+        )
+    df, n, checks, scope, found, length, status = _load_rows(
+        store, table, time, event, happened, [*factors, *([within] if within else [])], where
+    )
+    checks += _code_checks(df, factors)
+    terms, x, compared = factor_matrix(df, factors, references)
+    if np.linalg.matrix_rank(np.column_stack([np.ones(len(x)), x])) <= x.shape[1]:
+        raise PipelineError(
+            "Some factors repeat each other exactly or have one value, so their effects cannot be separated. Remove one.",
+            "collinear",
+        )
+    each = n["events"] / x.shape[1]
+    checks.append(
+        _check("events per factor", each >= 10, f"{each:.0f} events per term; 10 or more is usual.")
+    )
+    fit = _cox(length, status, x, df[within].cast(pl.String).to_numpy() if within else None, terms)
+    result = {
+        "question": f"What goes with {event} = {found['value']} happening sooner, holding the others equal?",
+        "method": "Cox proportional hazards model, ties by Efron"
+        + (f", stratified by {within}" if within else ""),
+        "estimand": "Hazard ratio: how many times as often it happens at any moment, per unit of each factor",
+        "happened": found["value"],
+        "estimate": None,
+        "interval": None,
+        "p": None,
+        "terms": fit["terms"],
+        "references": compared,
+        "n": n,
+        "scope": scope,
+        "checks": [*checks, *fit["checks"]],
+        "sentence": "Each row shows one factor with the others held equal. Above 1 it happens sooner, below 1 later."
+        + (f" Compared with: {', '.join(f'{f} = {v}' for f, v in compared.items())}." if compared else "")
+        + " These are associations, not proof of cause.",
+        "code": _factor_code(
+            store, table, df.schema, time, event, found["value"], factors, within, where, compared
+        ),
+    }
+    variables = {
+        "time": time,
+        "event": f"{event} = {found['value']}",
+        "factors": factors,
+        "within": within,
+        "where": where,
+    }
+    return _record(store, table, result, variables, family)
+
+
+# ---- code that repeats an answer
+
+
+def _start_code(store, table, time, event, happened, more, where) -> str:
+    return _load(store, table, [time, event, *more], where) + (
+        f"time = df[{time!r}].cast(pl.Float64).to_numpy()\n"
+        f"happened = (df[{event!r}].cast(pl.String) == {happened!r}).cast(pl.Int8).to_numpy()\n"
+    )
+
+
+def _curve_code(store, table, time, event, happened, group, names, within, where, cut=None) -> str:
+    more = [c for c in (group, within) if c]
+    head = _start_code(store, table, time, event, happened, more, where)
+    head = head.replace(
+        "from scipy import stats\n", "from statsmodels.duration.survfunc import SurvfuncRight, survdiff\n"
+    )
+    if not group:
+        return head + (
+            "curve = SurvfuncRight(time, happened)\nprint(curve.summary())\n"
+            "print('half by', curve.quantile(0.5), curve.quantile_ci(0.5))\n"
+        )
+    column = f"df[{group!r}]"
+    if cut:
+        made = f"group = ({column} > {column}.median()).cast(pl.String).to_numpy()\n"
+        names = ["false", "true"]
+    else:
+        made = f"group = {column}.cast(pl.String).to_numpy()\n"
+        names = [{"yes": "true", "no": "false"}.get(g, g) for g in names]
+    chosen = f"keep = pl.Series(group).is_in({names!r}).to_numpy()\n"
+    strata = f", strata=df[{within!r}].cast(pl.String).to_numpy()[keep]" if within else ""
+    return (
+        head
+        + made
+        + chosen
+        + (
+            f"for name in {names!r}:\n"
+            "    curve = SurvfuncRight(time[group == name], happened[group == name])\n"
+            "    print(name, 'half by', curve.quantile(0.5), curve.quantile_ci(0.5))\n"
+            f"print('log-rank test', survdiff(time[keep], happened[keep], group[keep]{strata}))\n"
+        )
+    )
+
+
+def _factor_code(store, table, schema, time, event, happened, factors, within, where, references) -> str:
+    more = [*factors, *([within] if within else [])]
+    head = _start_code(store, table, time, event, happened, more, where).replace(
+        "from scipy import stats\n",
+        "import numpy as np\nfrom statsmodels.duration.hazard_regression import PHReg\n",
+    )
+    lines = ["columns = {}"]
+    for f in factors:
+        column = f"df[{f!r}]"
+        if f in references:
+            lines += [
+                f"labels = {column}.cast(pl.String)",
+                f"for label in sorted(set(labels) - {{{references[f]!r}}}):",
+                f"    columns[{f!r} + ' = ' + label] = (labels == label).to_numpy()",
+            ]
+        elif schema[f].is_temporal():  # the app counts in days
+            lines.append(
+                f"columns[{f!r}] = ({column}.cast(pl.Datetime('us')).dt.epoch('s') / 86400).to_numpy()"
+            )
+        else:
+            lines.append(f"columns[{f!r}] = {column}.cast(pl.Float64).to_numpy()")
+    strata = f", strata=df[{within!r}].cast(pl.String).rank('dense').to_numpy()" if within else ""
+    lines += [
+        "x = np.column_stack(list(columns.values())).astype(float)",
+        f"model = PHReg(time, x, status=happened, ties='efron'{strata}).fit()",
+        "print(model.summary(xname=list(columns)))",
+    ]
+    return head + "\n".join(lines) + "\n"

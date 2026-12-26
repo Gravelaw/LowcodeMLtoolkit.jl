@@ -227,6 +227,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--where", help="only rows where this formula holds")
 
+    p = command("survival", "How long until something happens: curves by group, or hazard ratios of factors")
+    p.add_argument("table")
+    p.add_argument("time", help="column with how long each row was watched")
+    p.add_argument("event", help="column that says if it had happened by then")
+    p.add_argument("--happened", help="the value of the event column that means it happened")
+    p.add_argument("--by", help="compare the groups of this column")
+    p.add_argument(
+        "--factors", type=lambda text: text.split(","), help="a,b,c: hazard ratios, all else equal"
+    )
+    p.add_argument("--within", help="compare only rows that share a value of this column")
+    p.add_argument("--at", type=float, help="a moment to read the curves at")
+    p.add_argument("--where", help="only rows where this formula holds")
+
     p = command("split", "Set test rows aside and make validation folds")
     p.add_argument("table")
     p.add_argument("--strategy", choices=STRATEGIES)
@@ -752,6 +765,14 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "clustermap":
         options = {"by": args.by, "method": args.method, "where": args.where}
         return project.clustermap(args.table, args.columns or None, **options), 0
+    if name == "survival":
+        shared = {k: getattr(args, k) for k in ("happened", "within", "where")}
+        asked = (args.table, args.time, args.event)
+        if args.factors:
+            if args.by or args.at is not None:
+                raise PipelineError("With --factors, leave --by and --at out.", "usage")
+            return project.survival_factors(*asked, args.factors, **shared), 0
+        return project.survival_curves(*asked, group=args.by, at=args.at, **shared), 0
     if name == "importance":
         return project.importance(args.run), 0
     if name == "explain" and args.out:
@@ -1114,6 +1135,21 @@ def show(result: Any) -> str:
             else []
         )
         return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
+    if "happened" in result and "checks" in result:
+        lines = [result["sentence"]]
+        for c in result.get("curves", []):
+            by = "not half" if c["median"] is None else f"{c['median']:g}"
+            at = f"   by {c['at']['time']:g}: {1 - c['at']['share']:.1%}" if c["at"] else ""
+            lines.append(
+                f"  {c['group'] or 'all rows':24} {c['rows']:>7,} rows {c['events']:>7,} events   half by {by}{at}"
+            )
+        for t in result.get("terms", []):
+            low, high = t["hazard_interval"]
+            lines.append(
+                f"  {t['term']:28} {t['hazard_ratio']:7.3g} times as often ({low:.3g} to {high:.3g})  p {t['p']:.2g}"
+            )
+        checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
+        return "\n".join([*lines, *checks])
     if "contributions" in result:
         what = _said(result)
         lines = [

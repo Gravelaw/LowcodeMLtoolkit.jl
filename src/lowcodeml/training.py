@@ -28,6 +28,7 @@ from .portable import FOLD, ROW, TEST, PipelineError
 from .profile import suspects
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
+from .survival import event_of
 from .tuning import MAX_TRIALS
 
 RULES = ("best", "best_f1")  # ways to choose the threshold from validation rows
@@ -122,7 +123,7 @@ def make_split(
         positive = next(k for k, v in labels.items() if v == positive)
     classes = _classes(df[target], positive) if task == "classification" else None
     if event:
-        event, found = _event(df, target, event, positive)
+        event, found = event_of(df, target, event, positive)
         warnings += found
         if chosen is None and strategy == "stratified":  # too few of one kind to spread them over the folds
             fewest = df[event["column"]].cast(pl.String).value_counts()["count"].min()
@@ -233,50 +234,6 @@ def _classes(column: pl.Series, positive: str | None) -> list[str]:
         raise PipelineError(f"'{positive}' is not a value of the target. Values: {', '.join(values)}.")
     chosen = str(positive) if positive is not None else values[1]
     return [v for v in values if v != chosen] + [chosen]
-
-
-def _event(df: pl.DataFrame, target: str, column: str, happened: str | None) -> tuple[dict, list[str]]:
-    """Which value of the event column means that it happened, checked against the times."""
-    if not df[target].dtype.is_numeric():
-        raise PipelineError(
-            f"'{target}' is not numeric. For survival, the target is how long each row was watched, such as a number "
-            "of days. With two dates, first make a column: days_between(start, end)."
-        )
-    if df.height and df[target].min() < 0:
-        rows = int((df[target] < 0).sum())
-        raise PipelineError(
-            f"'{target}' is below 0 in {rows:,} rows. A time that was watched cannot be negative. Leave these rows out "
-            "with a filter step."
-        )
-    values = tables.event_values(df[column])
-    if happened is not None and str(happened) not in values:
-        raise PipelineError(
-            f"'{happened}' is not a value of '{column}'. Values: {', '.join(values[:10])}.", "classes"
-        )
-    if happened is None and len(values) > 2:
-        shown = ", ".join(values[:10])
-        raise PipelineError(
-            f"'{column}' has {len(values)} different values ({shown}). Say which one means that it happened. The others "
-            "then count as not happened yet.",
-            "classes",
-        )
-    value = str(happened) if happened is not None else values[-1]
-    event, notes = {"column": column, "value": value, "others": [v for v in values if v != value]}, []
-    times = df.filter(core.happened(df[column], event) == 1)[target]
-    if times.n_unique() < 2:
-        raise PipelineError(
-            f"'{column}' is {value} in {len(times):,} rows, at {times.n_unique()} different times. A model needs more to "
-            "learn from. Is another value the one that means it happened?",
-            "classes",
-        )
-    if len(event["others"]) > 1:
-        notes.append(
-            f"Rows where '{column}' is {', '.join(event['others'][:10])} count as not happened yet at the end of their "
-            "time. If one of these makes it impossible, the chances come out too high."
-        )
-    if len(times) < 50:
-        notes.append(f"It happened in only {len(times)} rows. Scores will vary a lot from fold to fold.")
-    return event, notes
 
 
 def _missing_classes(column: pl.Series, classes: list[str], folds: np.ndarray, split: dict) -> list[str]:
