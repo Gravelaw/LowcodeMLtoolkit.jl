@@ -69,3 +69,67 @@ def test_two_runs_side_by_side(page, opened, shop):  # noqa: F811
     opened("model?run=0002&beside=0003")
     part.get_by_role("button", name="Close the comparison").click()
     expect(part).to_have_count(0)
+
+
+@pytest.mark.parametrize("how_many", [1500])
+def test_groups_with_ranges_worst_rows_and_weak_spots(page, opened, shop):  # noqa: F811
+    shop.train("logistic")
+    main = opened("model?run=0001")
+    by = main.get_by_role("combobox", name="Column", exact=True).first
+    by.select_option("city")
+    expect(main.get_by_role("region", name="Scores by city")).to_contain_text(re.compile(r"\d to \d"))
+    expect(main.get_by_role("img", name=re.compile("by city"))).to_be_visible()
+    picture(page, "slices")
+    by.select_option(label="Where is it weakest?")
+    part = main.locator("[data-does=weak]")
+    expect(part).to_be_visible()
+    picture(page, "weak")
+    part.get_by_role("button", name="Add to report").click()
+    expect(page.get_by_text(re.compile("In the report|Added")).first).to_be_visible()
+    main.get_by_role("button", name="Show the largest errors").click()
+    expect(main.get_by_role("region", name="Largest errors")).to_contain_text("income")
+    picture(page, "errors")
+
+
+def test_the_next_step_names_its_run_and_deploy_starts_with_the_best(page, opened, shop):  # noqa: F811
+    shop.train("logistic")
+    shop.train("lightgbm", params={"n_estimators": 1, "learning_rate": 0.001})
+    main = opened("model")
+    following = page.locator(".next")
+    expect(following).to_contain_text("Run 0001 is the best of 2 by")
+    expect(following).to_contain_text("Score the test rows once with run 0001")
+    main = opened("deploy")
+    expect(main.get_by_role("combobox", name="Model")).to_have_value("run:0001")
+    expect(main).to_contain_text("Run 0001 is the best of 2 by")
+
+
+def test_a_card_is_completed_and_a_file_traced(page, opened, shop):  # noqa: F811
+    shop.train("logistic")
+    main = opened("model?run=0001")
+    main.get_by_role("button", name="Register…").click()
+    box = page.get_by_role("dialog")
+    box.get_by_label("Meant for", exact=True).fill("calling customers")
+    picture(page, "register")
+    box.get_by_role("button", name="Register").click()
+    main.get_by_role("button", name="Read the card of shop version 1").click()
+    box = page.get_by_role("dialog")
+    expect(box).to_contain_text("Not answered yet: not meant for, whom to ask.")
+    expect(box.get_by_role("listitem").first).to_be_visible()
+    box.get_by_label("Not meant for").fill("prices")
+    box.get_by_label("Whom to ask").fill("the churn team")
+    picture(page, "card")
+    box.get_by_role("button", name="Save answers").click()
+    expect(box).to_have_count(0)
+    main.get_by_role("button", name="Promote shop version 1").click()
+    expect(page.get_by_role("dialog").get_by_role("row", name="says what it is for")).to_contain_text(
+        "passed"
+    )
+
+    from lowcodeml.actions import run_action
+
+    run_action(shop.store, "score", {"model": "shop@1", "source": "people", "name": "out.csv"})
+    main = opened("deploy?tab=use")
+    main.get_by_text("Where does a prediction file come from?").click()
+    main.get_by_role("combobox", name="File of this project").select_option("out.csv")
+    expect(main.get_by_role("region", name="Origin of out.csv")).to_contain_text("Learned from")
+    picture(page, "origin")

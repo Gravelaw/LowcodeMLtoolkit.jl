@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import data, scores, training
+from . import data, scores, training, weak
 from .portable import (
     PATTERN_TASKS,
     PipelineError,
@@ -32,6 +32,7 @@ PARTS = {
     "scores": "Scores beside the simple guess",
     "runs": "Other runs on the same rows",
     "columns": "What it relies on",
+    "weak": "Where it is weakest",
     "needs": "Columns that new rows need",
 }
 _ON_ITS_OWN = re.compile(r"^By .+?, this model is not better than .+?\.(\s+|$)")
@@ -237,6 +238,7 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
         "scores": _scores(run, tested),
         "runs": _other_runs(store, run) if "runs" in wanted else None,
         "columns": _relied_on(run),
+        "weak": weak.part(found) if (found := weak.kept(store, run["id"])) else None,
         "needs": {"text": f"{', '.join(read_inputs(run['spec']))}."},
     }
     more = [{"key": p, "title": PARTS[p], **made[p]} for p in wanted if made[p]]

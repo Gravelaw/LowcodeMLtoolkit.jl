@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, alerts, kept, notes, outcomes, summary, training
+from . import Project, __version__, alerts, card, kept, notes, outcomes, summary, training, weak
 from . import portable as core
 from .data import table_name
 from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
@@ -774,6 +774,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--detail", action="store_true", help="two runs: what was set otherwise, and errors in common"
     )
+    p = command("weak", "Look for groups of rows for which a run could be put right")
+    p.add_argument("run")
+    p.add_argument("--smallest", type=int, default=50, help="rows a group needs in each half (default: 50)")
+    p.add_argument("--columns", nargs="+", help="only groups of these columns (default: all)")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--again", action="store_true", help="work it out anew, even if it is kept")
+    p = command("slices", "Show the scores of a run for each value of a column")
+    p.add_argument("run")
+    p.add_argument("column")
+    p = command("errors", "Show the validation rows that a run got most wrong")
+    p.add_argument("run")
+    p.add_argument("--rows", type=int, default=10, help="how many (default: 10)")
     p = command("evaluate", "Score a run on the test rows. This is recorded")
     p.add_argument("run")
     p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
@@ -939,10 +951,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("register", "Package a run as the next version of a model", actions)
     p.add_argument("run")
     p.add_argument("name")
+    _card_options(p)
     command("list", "List registered models", actions)
     p = command("verify", "Check that a model or bundle is intact and predicts as it should", actions)
     p.add_argument("model")
     p.add_argument("--allow-code", action="store_true")
+    p = command("card", "Show the card of a version, or complete it", actions)
+    p.add_argument("model", help="name@version or name@production")
+    _card_options(p)
     text = "Print the description for programmers (OpenAPI): columns, types, answers and a row to try"
     p = command("describe", text, actions)
     p.add_argument("model", help="name@version, name@production, or a bundle file or folder")
@@ -1355,6 +1371,15 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.side_by_side(*args.runs, metric=args.metric), 0
     if name == "compare":
         return project.compare(*args.runs, metric=args.metric), 0
+    if name == "weak":
+        asked = {k: getattr(args, k) for k in ("smallest", "columns", "seed", "again")}
+        return project.weak_spots(args.run, **asked), 0
+    if name == "slices":
+        return project.slices(args.run, args.column), 0
+    if name == "errors":
+        if args.rows < 1:
+            raise PipelineError("--rows must be at least 1.", "usage")
+        return project.largest_errors(args.run, args.rows), 0
     if name == "limit":
         return project.limit(args.run, args.handle, args.threshold), 0
     if name == "evaluate":
@@ -1464,6 +1489,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         options = {k: getattr(args, k) for k in ("title", "summary", "order")}
         return project.report(args.out, **options), 0
     return registry.lineage(store, args.file), 0
+
+
+def _card_options(p: argparse.ArgumentParser) -> None:
+    """What only people know about a model."""
+    p.add_argument("--meant-for", metavar="TEXT", help="what the model is for, for its card")
+    p.add_argument("--not-meant-for", metavar="TEXT", help="what it must not be used for")
+    p.add_argument("--contact", metavar="WHO", help="whom to ask about it")
 
 
 def _drift_limits(args: argparse.Namespace) -> dict:
@@ -1622,7 +1654,12 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         return registry.verify(bundle.folder, allow_code=args.allow_code), 0
     store = Store(args.project)
     if action == "register":
-        return registry.register(store, args.run, args.name), 0
+        return registry.register(
+            store, args.run, args.name, args.meant_for, args.not_meant_for, args.contact
+        ), 0
+    if action == "card":
+        answers = {k: getattr(args, k) for k in card.USES}
+        return registry.model_card(store, args.model, **answers), 0
     if action == "list":
         return registry.list_models(store), 0
     if action == "check":
@@ -2126,6 +2163,14 @@ def show(result: Any) -> str:
         ]
         lines += [f"warning: {w['column']}: {w['evidence']}" for w in result["warnings"]]
         return "\n".join(lines)
+    if "uses" in result and "text" in result:
+        return result["text"]
+    if "audit_log_intact" in result:
+        return show_origin(result)
+    if "groups_tried" in result:
+        return "\n".join(weak.lines(result))
+    if "groups" in result and "all" in result:
+        return show_slices(result)
     if "agreement" in result:
         return show_side_by_side(result)
     if "runs" in result and "reference" in result:
@@ -2161,6 +2206,34 @@ def show(result: Any) -> str:
         for k, v in result.items()
         if k not in ("options", "dialect")
     )
+
+
+def show_origin(result: dict) -> str:
+    """Where a prediction file comes from."""
+    split, tests = result["split"], len(result["test_evaluations"])
+    lines = [result["sentence"], f"  made on {result['predictions']['created']}, unchanged since"]
+    lines.append(
+        f"  training file {result['training_data']['sha256'][:16]}, {len(result['steps'])} steps on the table"
+    )
+    if split:
+        lines.append(f"  test rows by {split['strategy']}, seed {split['seed']}, opened {tests} times")
+    lines += [f"  {e['event']} on {e['time']} by {e.get('by', 'nobody named')}" for e in result["approvals"]]
+    lines += [] if result["audit_log_intact"] else ["warning: the audit log was changed by hand"]
+    return "\n".join(lines)
+
+
+def show_slices(result: dict) -> str:
+    """The score of a run in each group, with its range."""
+    name, lines = result["metric"], []
+    for g in [*result["groups"], {"value": "all rows", "rows": None, "range": result["all"]}]:
+        near = g["range"]
+        count = "" if g["rows"] is None else f"{g['rows']:,}"
+        about = (
+            f"{short(near['low'])} to {short(near['high'])}" if near.get("low") is not None else near["note"]
+        )
+        lines.append(f"  {g['value']:28} {count:>10}  {short(near['score']):>9}  {about}")
+    head = f"  {result['column']:28} {'rows':>10}  {'score':>9}  95% range"
+    return "\n".join([f"{name} by {result['column']}, on validation rows", head, *lines])
 
 
 def show_side_by_side(result: dict) -> str:
@@ -2634,6 +2707,9 @@ def show_line(item: Any) -> str:
     if "settings" in item and "saved" in item:
         gone = "  (its table is gone)" if item["table_gone"] else ""
         return f"{item['name']}: {item['settings']['kind']} of {item['table']}{gone}"
+    if "values" in item and "predicted" in item:
+        head = f"{item['row']:>8}  really {short(item['actual'])}, predicted {short(item['predicted'])}"
+        return f"{head}  {', '.join(f'{k}={short(v)}' for k, v in item['values'].items())}"
     if "gate" in item:
         return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
     if "versions" in item:

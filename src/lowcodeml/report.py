@@ -9,13 +9,14 @@ table has changed since. It also remembers what was asked (`request`), so that i
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import re
 import uuid
 from collections.abc import Callable
 from typing import Any
 
-from . import data, scores, sql, training
+from . import data, scores, sql, training, weak
 from . import portable as core
 from .portable import PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
@@ -369,6 +370,10 @@ REPORTED = {
     "find_groups": "show_run",
     "summary": "summary",
     "try_row": "try_row",
+    "find_weak_spots": "weak_spots",
+    "score_by_group": "slices",
+    "largest_errors": "largest_errors",
+    "origin_of_predictions": "lineage",
 }
 
 
@@ -410,6 +415,13 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
             raise PipelineError(f"{tool} needs one argument for the report: run.", "usage")
         of = _importance if tool == "importance" else _groups
         return {**of(store, arguments["run"]), "request": request}
+    if tool in _WRITTEN:
+        make = _WRITTEN[tool]
+        try:
+            inspect.signature(make).bind(store, **arguments)
+        except TypeError as error:
+            raise PipelineError(f"{tool}: {error}.", "usage") from error
+        return {**make(store, **arguments), "request": request}
     if tool == "compare_runs" and arguments.pop("detail", False):
         from .side_by_side import finding
 
@@ -559,6 +571,72 @@ def _importance(store: Store, run_id: str | int) -> dict:
         "rows": [{k: f[k] for k in names} for f in found["features"]],
         "draw": _bars("feature", "shuffled", "how much worse the score gets when a column is shuffled"),
     }
+
+
+def _group_scores(store: Store, run: str | int, column: str) -> dict:
+    found, of = training.slices(store, run, column), training.get_run(store, run)
+    name = scores.name_of(found["metric"])
+    rows = [
+        {"group": g["value"], "rows": g["rows"], **{k: g["range"].get(k) for k in ("score", "low", "high")}}
+        for g in found["groups"]
+    ]
+    whole = found["all"]
+    heads = {"group": found["column"], "rows": "Rows", "score": name, "low": "From", "high": "To"}
+    return {
+        "title": f"{name} by {found['column']}, run {of['id']}",
+        "table": of["table"],
+        "run": of["id"],
+        "text": f"{name} in each group, with its 95% range. For all rows it is {num(whole['score'])}. Groups whose ranges "
+        "overlap may differ by chance only.",
+        "scope": f"Validation rows of split {of['split'][:8]}",
+        "method": of["label"],
+        "columns": [{"key": k, "label": v, "num": k != "group"} for k, v in heads.items()],
+        "rows": rows,
+    }
+
+
+def _worst_rows(store: Store, run: str | int, limit: int = 10) -> dict:
+    from .insight import largest_errors
+
+    of, found = training.get_run(store, run), largest_errors(store, run, limit)
+    shown = list(found[0]["values"])[:8] if found else []
+    keys = [f"in_{i}" for i in range(len(shown))]  # a column may be called "row" or "predicted"
+    rows = [
+        {
+            "row": e["row"] if e["id"] is None else e["id"],
+            "actual": e["actual"],
+            "predicted": e["predicted"],
+            **{k: e["values"][c] for k, c in zip(keys, shown, strict=True)},
+        }
+        for e in found
+    ]
+    heads = {"row": of["spec"]["id"] or "Row", "actual": "Really", "predicted": "Predicted"}
+    heads |= dict(zip(keys, shown, strict=True))
+    number = {k: all(isinstance(r[k], int | float | None) for r in rows) for k in heads}
+    return {
+        "title": f"Largest errors of run {of['id']}",
+        "table": of["table"],
+        "run": of["id"],
+        "text": "The rows that the model got most wrong while they were held out. Such a row is often a mistake in the data.",
+        "scope": f"Validation rows of split {of['split'][:8]}",
+        "method": of["label"],
+        "columns": [{"key": k, "label": v, "num": number[k]} for k, v in heads.items()],
+        "rows": rows,
+    }
+
+
+def _origin(store: Store, file: str) -> dict:
+    from .registry import origin
+
+    return origin(store, file)
+
+
+_WRITTEN = {
+    "score_by_group": _group_scores,
+    "largest_errors": _worst_rows,
+    "find_weak_spots": weak.finding,
+    "origin_of_predictions": _origin,
+}
 
 
 def _groups(store: Store, run_id: str | int) -> dict:

@@ -2320,8 +2320,22 @@ def _models(app: Server) -> None:
 
     @app.tool("Score per group", reads=True)
     def score_by_group(project: Project, run: RunId, column: str) -> dict:
-        """Validation scores for each value of a column: where does the model do worse?"""
+        """Validation scores for each value of a column. `range` is the 95% range of the run's own score. A group that is
+        only harder to predict is no fault of the model: ask find_weak_spots for that."""
         return app.act(project, "slices", run_id=run, column=column)
+
+    @app.tool("Find weak spots", reads=False)
+    async def find_weak_spots(
+        ctx: Context,
+        project: Project,
+        run: RunId,
+        smallest: Annotated[int, Field(ge=10, description="Rows a group needs in each half")] = 50,
+        columns: Annotated[list[str] | None, Field(description="Only groups of these columns")] = None,
+    ) -> dict:
+        """Look for groups of rows, at most five, for which the answers of a run could be put right (`weak`), checked on
+        rows that did not pick them. `harder` groups prove neither a mistake nor unfairness, and finding none does not
+        mean that there is none."""
+        return await app.job(ctx, project, "weak_spots", run_id=run, smallest=smallest, columns=columns)
 
     @app.tool("Explain a model", reads=True)
     def explain_model(project: Project, run: Run, outcome: Outcome = None) -> dict:
@@ -2388,7 +2402,8 @@ def _models(app: Server) -> None:
 
     @app.tool("Show the largest errors", reads=True)
     def largest_errors(project: Project, run: RunId, limit: Annotated[int, Field(ge=1, le=50)] = 10) -> list:
-        """The validation rows the model got most wrong. Explain them with explain_prediction."""
+        """The validation rows the model got most wrong, with all columns it read there, the most important first.
+        Such a row is often a mistake in the data. Explain one with explain_prediction."""
         return app.act(project, "largest_errors", run_id=run, limit=limit)
 
     @app.tool("Show past forecasts", reads=True)
@@ -2484,10 +2499,40 @@ def _operations(app: Server) -> None:
 
     @app.tool("Register a model version")
     async def register_model(
-        project: Project, run: RunId, name: Annotated[str, Field(description="Model name")], ctx: Context
+        project: Project,
+        run: RunId,
+        name: Annotated[str, Field(description="Model name")],
+        ctx: Context,
+        meant_for: Annotated[str | None, Field(description="What it is for, as the user said it")] = None,
+        not_meant_for: Annotated[str | None, Field(description="What it must not be used for")] = None,
+        contact: Annotated[str | None, Field(description="Whom to ask about it")] = None,
     ) -> dict:
-        """Package a run as the next version of a model. It does not go live; that is promote_model."""
-        return await app.job(ctx, project, "register", run_id=run, name=name)
+        """Package a run as the next version of a model. It does not go live; that is promote_model. Ask the user for the
+        three answers of its card and never invent them; left out, they are those of the version before."""
+        answers = {"meant_for": meant_for, "not_meant_for": not_meant_for, "contact": contact}
+        return await app.job(ctx, project, "register", run_id=run, name=name, **answers)
+
+    @app.tool("Show a model card", reads=True)
+    def model_card(
+        project: Project, model: Annotated[str, Field(description='Such as "churn@2" or "churn@production"')]
+    ) -> dict:
+        """The card of a version: what it is for, its scores, data and known limits. The user can complete it on the
+        Deploy page."""
+        return app.act(project, "model_card", model=model)
+
+    @app.tool("Trace a prediction file", reads=True)
+    def origin_of_predictions(
+        project: Project,
+        file: Annotated[str | None, Field(description="File in the exports folder; none lists them")] = None,
+    ) -> dict:
+        """Where a prediction file comes from: model, run, test rows and training data, if it was not changed since."""
+        if file is None:
+            return {"files": app.act(project, "prediction_files")}
+        if Path(file).name != file or not (app.store(project).path / "exports" / file).is_file():
+            raise ToolError(
+                "Give the name of a file in the exports folder. Without one, this tool lists them."
+            )
+        return app.act(project, "lineage", prediction_file=str(app.store(project).path / "exports" / file))
 
     @app.tool("Check a version before it goes live", reads=True)
     def check_model(project: Project, name: str, version: int) -> list:

@@ -19,6 +19,8 @@ from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
 ROWS = 600
 
 
@@ -256,10 +258,11 @@ def test_kept_as_a_table(shop, groups, unusual):
 
 
 def test_versions_gates_and_drift(shop, groups, unusual, tmp_path):
-    shop.register(groups, "kinds")
+    shop.register(groups, "kinds", **SAID)
     gates = {g["gate"]: g["passed"] for g in registry.gates(shop.store, "kinds", 1)}
     assert gates == {
         "intact": True,
+        "says what it is for": True,
         "stable": True,
         "clearer than in shuffled data": True,
         "clearer than one cloud": True,

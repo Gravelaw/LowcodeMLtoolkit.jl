@@ -12,6 +12,8 @@ from conftest import people
 from lowcodeml import PipelineError
 from lowcodeml import registry as reg
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
 WHO = {"by": "dana", "reason": "test"}
 
 
@@ -22,7 +24,7 @@ def how_many():
 
 @pytest.fixture
 def model(split):
-    split.register(split.train("logistic"), "churn")
+    split.register(split.train("logistic"), "churn", **SAID)
     return split
 
 

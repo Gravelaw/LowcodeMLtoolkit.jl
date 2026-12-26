@@ -2881,13 +2881,22 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
 
 def _fifths(values: pl.Series) -> tuple[pl.Series, dict[str, int]]:
     """A number cut into five parts of about the same size, named in plain words, and the order of those names."""
+    codes, names = fifths(values)
+    if names is None:
+        return values.fill_nan(None).cast(pl.String), {}
+    return pl.Series([*names, None], dtype=pl.String)[codes], {name: i for i, name in enumerate(names)}
+
+
+def fifths(values: pl.Series) -> tuple[np.ndarray, list[str] | None]:
+    """The part of each value, counted from 0 up, and the names of the parts. A blank gets the number after the last
+    one. No names: nearly every value is the same."""
     from .stats import show
 
     known = values.fill_nan(None)
     ends = sorted({float(q) for q in (known.quantile(k / 5) for k in range(1, 5)) if q is not None})
     ends = [e for e in ends if e < known.max()]
     if not ends:
-        return known.cast(pl.String), {}
+        return np.zeros(len(known), dtype=np.int64), None
     said = [show(e) for e in ends]
     if len(set(said)) < len(said):
         said = [repr(e) for e in ends]
@@ -2897,12 +2906,12 @@ def _fifths(values: pl.Series) -> tuple[pl.Series, dict[str, int]]:
         f"over {said[-1]}",
     ]
     at = np.searchsorted(ends, known.fill_null(0).to_numpy())  # a value on the edge belongs to the lower part
-    cut = pl.Series([None if gone else names[i] for i, gone in zip(at, known.is_null(), strict=True)])
-    return cut, {name: i for i, name in enumerate(names)}
+    return np.where(known.is_null().to_numpy(), len(names), at), names
 
 
 def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dict:
-    """Validation scores for each value of a column, for example per hospital or per region."""
+    """Validation scores for each value of a column, for example per hospital or per region. The score of the run gets
+    a 95% range in each group and in all rows, in the same way as on the test rows. Without a range, `note` says why."""
     run = get_model_run(store, run_id)
     if run["task"] == "forecasting":
         raise PipelineError("A forecast has scores per series and per step instead: see its curves.", "usage")
@@ -2910,8 +2919,12 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     dev = pl.scan_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
     if column not in dev.collect_schema():
         raise PipelineError(f"No column named '{column}'.", "column_missing")
-    asked = dev.select(ROW, pl.col(column).alias("__value")).collect()  # it may be called "predicted"
-    values = oof.select(ROW).join(asked, on=ROW, how="left", maintain_order="left")["__value"]
+    how = get_split(store, run["split"])["settings"]
+    apart = [how["group"]] if isinstance(how.get("group"), str) else list(how.get("group") or [])
+    apart = apart if how["strategy"] == "group" else [how["time"]] if how["strategy"] == "time" else []
+    asked = dev.select(ROW, pl.col(column).alias("__value"), *apart).collect()  # it may be called "predicted"
+    rows_of = oof.select(ROW).join(asked, on=ROW, how="left", maintain_order="left")
+    values = rows_of["__value"]
     order = None
     if values.dtype.is_float() or (values.dtype.is_numeric() and values.n_unique() > limit):
         values, order = _fifths(values)
@@ -2927,14 +2940,76 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     places = pl.DataFrame({"value": values, "at": range(len(values))})
     groups = places.group_by("value", maintain_order=True).agg("at", pl.len().alias("rows"))
     out = []
+    # A range takes 20 scores of its rows. The large groups, which need it least, do without when that takes long.
+    sizes = sorted([*groups["rows"].to_list(), len(actual)])
+    most = max(
+        [n for n, so_far in zip(sizes, itertools.accumulate(sizes), strict=True) if so_far <= RANGED],
+        default=0,
+    )
+    ranged = (metric, spec, rows_of, how, actual, predicted, weight, own, most)
+    whole = _slice_range(*ranged)
     groups = groups.sort("rows", descending=True)
     if order:  # five ranges of a number are read from low to high
         groups = groups.sort(pl.col("value").replace_strict(order, default=len(order), return_dtype=pl.Int64))
     for value, at, rows in groups.head(limit).iter_rows():
         asked = {"own": own, "times": spec.get("times"), "weight": None if weight is None else weight[at]}
         found = core.score_metrics(actual[at], predicted[at], run["task"], spec["threshold"], **asked)
-        out.append({"value": "(missing)" if value is None else str(value), "rows": rows, **found})
-    return {"column": column, "metric": metric, "groups": out, "total_groups": groups.height}
+        near = _slice_range(*ranged, np.asarray(at))
+        out.append(
+            {"value": "(missing)" if value is None else str(value), "rows": rows, **found, "range": near}
+        )
+    return {"column": column, "metric": metric, "groups": out, "total_groups": groups.height, "all": whole}
+
+
+RANGED = 2_000_000  # rows of all groups together that get a range
+
+
+def _slice_range(
+    metric: str,
+    spec: dict,
+    rows: pl.DataFrame,
+    how: dict,
+    actual: np.ndarray,
+    predicted: np.ndarray,
+    weight: np.ndarray | None,
+    own: dict,
+    most: int,
+    at: np.ndarray | None = None,
+) -> dict:
+    """The score of some validation rows with its 95% range, or with a `note` where there is none."""
+    if at is not None:
+        rows, actual, predicted = rows[at], actual[at], predicted[at]
+        weight = None if weight is None else weight[at]
+    asked = {"only": metric, "own": own, "times": spec.get("times")}
+
+    def score(use: np.ndarray) -> list[float | None]:
+        with contextlib.suppress(ValueError):  # these rows hold one outcome only
+            much = None if weight is None else weight[use]
+            found = core.score_metrics(
+                actual[use], predicted[use], spec["task"], spec["threshold"], **asked, weight=much
+            )
+            return [found.get(metric)]
+        return [None]
+
+    out: dict = {"score": score(np.arange(len(actual)))[0], "low": None, "high": None, "note": ""}
+    if rows.height > most:
+        return out | {"note": "Not worked out: with so many rows, chance hardly plays a role."}
+    kind, block = core.test_blocks(rows, how, weight)
+    if out["score"] is None:
+        out["note"] = "This score cannot be worked out here."
+    elif metric in core.NO_RANGE:
+        out["note"] = "This score hangs on a few rows, so no range is known."
+    elif block is None:
+        least = f"{core.BLOCKS} groups" if kind == "groups" else f"{core.LEAST_ROWS} rows"
+        out["note"] = f"Too few for a range: that needs {least}."
+    else:
+        found = core.leave_out(score, block)[0]
+        if "low" in found:
+            out["low"], out["high"] = _within(metric, spec, found["low"], found["high"])
+            out["note"] = _shaky(spec, metric, actual, predicted, weight).replace(" of the test rows", "")
+        else:
+            out["note"] = "Without some of the rows this score cannot be worked out, so no range is known."
+    return out
 
 
 def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:

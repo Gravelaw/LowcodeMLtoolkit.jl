@@ -59,6 +59,7 @@ from . import (
     tryrow,
     visits,
     watch,
+    weak,
 )
 from . import rules as table_rules
 from .portable import PipelineError
@@ -331,6 +332,7 @@ BACKGROUND: dict[str, Callable] = {
     "train": training.train,
     "add_metric": scores.add_metric,
     "score_runs": scores.score_runs,
+    "weak_spots": weak.weak_spots,
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
@@ -445,6 +447,7 @@ IMMEDIATE: dict[str, Callable] = {
     "side_by_side": side_by_side.side_by_side,
     "beside": beside.show,
     "slices": training.slices,
+    "kept_weak_spots": weak.kept,
     "limit": rare.limit,
     "explain_row": insight.explain_row,
     "explain_rows": insight.explain_rows,
@@ -462,6 +465,9 @@ IMMEDIATE: dict[str, Callable] = {
     "outcomes_arrive": watch.set_arrival,
     "describe_model": describe_model,
     "gates": registry.gates,
+    "model_card": registry.model_card,
+    "lineage": registry.lineage,
+    "prediction_files": registry.prediction_files,
     "promote": registry.promote,
     "rollback": registry.rollback,
     "contract": check.draft_contract,

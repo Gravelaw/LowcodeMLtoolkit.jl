@@ -15,8 +15,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from . import card, forecasting, insight, own_code, patterns, rare, related, renames, scores
 from . import data as tables
-from . import forecasting, insight, own_code, patterns, rare, related, renames, scores
 from . import portable as core
 from .described import shared_labels
 from .notes import in_words
@@ -48,14 +48,24 @@ ROLLED_BACK = "model rolled back"
 # ---- making a bundle
 
 
-def register(store: Store, run_id: str | int, name: str) -> dict:
-    """Package a run as the next version of a model. A version never changes afterwards."""
+def register(
+    store: Store,
+    run_id: str | int,
+    name: str,
+    meant_for: str | None = None,
+    not_meant_for: str | None = None,
+    contact: str | None = None,
+) -> dict:
+    """Package a run as the next version of a model. A version never changes afterwards. What it is meant for and not
+    meant for, and whom to ask, go into its card. Left out, they are those of the version before."""
     name = check_name(name, "model name")
     run = get_run(store, run_id)
     source = store.path / "runs" / run["id"]
     pattern = run["task"] in core.PATTERN_TASKS
     split = None if pattern else get_split(store, run["split"])
     _same_kind(store, name, run)
+    given = {"meant_for": meant_for, "not_meant_for": not_meant_for, "contact": contact}
+    uses = card.asked(given, card.newest(store.path / "models" / name))
     if (source / "steps.py").is_file() and any(s["op"] == "python" for s in run["spec"].get("steps", [])):
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
@@ -136,6 +146,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             },
             "environment": run["environment"],
             "seed": scorer.spec["seed"],
+            "uses": uses,
             "runs_project_code": scorer.needs_code,
             "notes": [*([] if pattern or not (w := suspect_words(store, run)) else [w]), *run["notes"]],
         }
@@ -279,7 +290,8 @@ def _card(
         ]
         top = ", ".join(r["feature"] for r in run["explanation"]["permutation"][:5])
         linked = "; ".join(" + ".join(g["features"]) for g in run["explanation"].get("groups") or [])
-        facts = [f"- Split: {split['settings']}"]
+        how = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in split["settings"].items() if v is not None)
+        facts = [f"- Split: {how}"]
         if weights := manifest.get("weights"):
             facts.append(
                 f"- {_counts(weights)}: {weights['rows']:,} rows, about as precise as "
@@ -338,6 +350,7 @@ def _card(
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
             *(f"  - {c}: {text}" for c, text in manifest["made_by"].items()),
             "",
+            *card.lines(manifest["uses"]),
             *(["## Notes", "", *(f"- {line}" for line in written), ""] if written else []),
             "## Known limits",
             "",
@@ -578,6 +591,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         if error.code == "code":  # nothing is wrong with the model: its own Python has to be allowed first
             raise
         check("intact", False, str(error), False)
+    if (uses := card.uses_of(folder, manifest)) is not None:  # versions from before this was asked have none
+        check(card.GATE, *card.gate(uses))
     if manifest["task"] in core.PATTERN_TASKS:
         _same_rows(store, folder, version, manifest, check)
         _pattern_gates(store, name, version, manifest, check)
@@ -1057,9 +1072,45 @@ def drift(
     }
 
 
+def model_card(store: Store, model: str, **answers: str | None) -> dict:
+    """The card of a version, such as "churn@2". With answers (`meant_for`, `not_meant_for`, `contact`) it is completed
+    first. The version itself stays as it is."""
+    folder = resolve(store, model)
+    manifest = _read_manifest(folder)
+    if unknown := set(answers) - set(card.USES):
+        raise PipelineError(f"A card has {', '.join(card.USES)}. Not '{min(unknown)}'.", "usage")
+    if any(v is not None for v in answers.values()):
+        card.complete(store, folder, manifest, answers)
+    uses = card.uses_of(folder, manifest)
+    text = (folder / "CARD.md").read_text(encoding="utf-8")
+    return {
+        "model": manifest["name"],
+        "version": int(folder.name),
+        "run": manifest["run"],
+        "uses": uses or dict.fromkeys(card.USES, ""),
+        "text": card.with_uses(text, uses),
+    }
+
+
+def prediction_files(store: Store) -> list[dict]:
+    """The prediction files in the project's folder for exports, the newest first."""
+    found = []
+    for sidecar in (store.path / "exports").glob("*.manifest.json"):
+        out = sidecar.with_name(sidecar.name.removesuffix(".manifest.json"))
+        record = read_json(sidecar)
+        if out.is_file() and "model_sha256" in record:
+            found.append({"file": out.name, "created": record["created"], "rows": record["rows"]})
+    return sorted(found, key=lambda f: f["created"], reverse=True)
+
+
 def lineage(store: Store, prediction_file: str | Path) -> dict:
-    """From a prediction file back to the model, run, split and training data."""
+    """From a prediction file back to the model, run, split and training data. A name alone means a file in the
+    project's folder for exports, unless there is one here."""
     path = Path(prediction_file)
+    if path.name == str(prediction_file) and not path.is_file():
+        path = store.path / "exports" / path.name
+    if not path.is_file():
+        raise PipelineError(f"There is no file {prediction_file}.", "not_found")
     sidecar = path.with_name(path.name + ".manifest.json")
     if not sidecar.is_file():
         raise PipelineError(f"{sidecar.name} is missing, so the origin of this file is unknown.", "not_found")
@@ -1089,10 +1140,26 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
         and e.get("version")
         and any(e["model"] == v["model"] and e["version"] == v["version"] for v in versions)
     ]
+    source = tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"]
+    of = next(
+        (f"{v['model']}@{v['version']}" for v in versions if v["version"] == record.get("model_version")),
+        None,
+    )
+    same = (
+        t
+        for t in store.manifest()["tables"]
+        if tables.table_meta(store, t)["source"]["sha256"] == record["input_sha256"]
+    )
+    rows = next(same, Path(str(record["input"])).name)
+    by = f"run {run['id']}, {run['label']}" + (f" ({of})" if of else "")
     return {
+        "file": path.name,
+        "rows_from": rows,
+        "sentence": f"{path.name} holds {record['rows']:,} predictions for {rows}, made by {by}, "
+        f"which learned from {source['name']}.",
         "predictions": {k: record[k] for k in ("created", "input", "input_sha256", "rows", "output_sha256")},
         "run": {k: run[k] for k in ("id", "created", "label", "metric", "summary", "environment")},
-        "training_data": tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"],
+        "training_data": source,
         "steps": (split or run)["steps"],
         "split": split and {"id": split["id"], "checksum": split["checksum"], **split["settings"]},
         "test_evaluations": split["evaluations"] if split else [],
@@ -1100,4 +1167,49 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
         "registered": versions,
         "approvals": approvals,
         "audit_log_intact": store.audit_intact(),
+    }
+
+
+def _moment(time: str) -> str:
+    """A time as people read it. All records are in UTC."""
+    return f"{time[:16].replace('T', ' ')} UTC"
+
+
+def origin(store: Store, file: str) -> dict:
+    """The origin of a prediction file in the form the report keeps."""
+    found = lineage(store, file)
+    made, data_, split, tests = (
+        found[k] for k in ("predictions", "training_data", "split", "test_evaluations")
+    )
+    lines = [
+        ("Made on", _moment(made["created"])),
+        ("Rows it answered for", f"{made['rows']:,} from {found['rows_from']}"),
+        ("Checksum of these rows", made["input_sha256"]),
+        ("Run", f"{found['run']['id']}, {found['run']['label']}, trained {_moment(found['run']['created'])}"),
+        (
+            "Registered as",
+            ", ".join(f"{v['model']}@{v['version']}" for v in found["registered"]) or "not registered",
+        ),
+        ("Learned from", data_["name"]),
+        ("Checksum of that file", data_["sha256"]),
+        ("Steps on the table", str(len(found["steps"]))),
+        ("Test rows", f"set aside by {split['strategy']}, seed {split['seed']}" if split else "none"),
+        ("Test rows opened", str(len(tests))),
+        (
+            "What happened to the version",
+            "; ".join(f"{e['event']}, {_moment(e['time'])}" for e in found["approvals"]) or "nothing",
+        ),
+        ("Audit log", "complete" if found["audit_log_intact"] else "was changed by hand"),
+    ]
+    return {
+        "title": f"Origin of {found['file']}",
+        "table": get_run(store, found["run"]["id"])["table"],
+        "run": found["run"]["id"],
+        "text": found["sentence"],
+        "scope": "The file is as it was written: its checksum matches.",
+        "columns": [
+            {"key": "what", "label": "What", "num": False},
+            {"key": "value", "label": "Value", "num": False},
+        ],
+        "rows": [{"what": a, "value": b} for a, b in lines],
     }

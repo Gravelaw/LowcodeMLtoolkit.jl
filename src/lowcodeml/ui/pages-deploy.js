@@ -3,8 +3,10 @@ import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, fiel
 import { brief } from "./columns.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
 import { liveSection } from "./pages-live.js";
+import { cardDialog } from "./model-card.js";
 import { tryParts } from "./pages-try.js";
 import { metricName, person, remember } from "./pages-model.js";
+import { bestRun } from "./strip.js";
 
 const TABS = [["use", "Use"], ["watch", "Watch"], ["versions", "Versions"]];
 
@@ -20,10 +22,21 @@ export async function deployPage(app) {
 function usePart(app, versions) {
   const runs = [...app.view.runs, ...app.view.patterns].sort((a, b) => a.id.localeCompare(b.id)), inSight = runs.filter((r) => !r.about.hidden || app.query.model === `run:${r.id}`);
   const options = [...versions, ...inSight.toReversed().map((r) => [`run:${r.id}`, `Run ${r.id}, ${r.label} (not registered)`])];
+  const first = firstChoice(app, versions);
   if (!options.length) return empty("No model to use yet", h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), ", or find groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ", first. Then it can answer for new rows here, on a schedule, as a service or in a stream."));
-  const model = options.some(([k]) => k === app.query.model) ? app.query.model : options[0][0], ahead = taskOf(app, model) === "forecasting";
+  const model = options.some(([k]) => k === app.query.model) ? app.query.model : first?.key ?? options[0][0], ahead = taskOf(app, model) === "forecasting";
   const result = h("div", { class: "says" }, h("p", null, "The answers come here, with what to know before you use them."));
-  return split(useForm(app, options, model, result, ahead), [result, elsewhere(app, model, ahead)]);
+  return split(useForm(app, options, model, result, ahead, !app.query.model && first?.why), [result, elsewhere(app, model, ahead), originPart(app)]);
+}
+
+/** What the page starts with when nobody has chosen, and why: production, or the newest version, or the best run. */
+function firstChoice(app, versions) {
+  const live = app.view.models.find((m) => m.production);
+  if (live) return { key: versions.find(([k]) => k === live.name)?.[0] ?? `${live.name}@${live.production}`, why: `${live.name} is in production.` };
+  const [model] = app.view.models;
+  if (model) return { key: `${model.name}@${model.versions.at(-1).version}`, why: `The newest version of ${model.name}. None is in production yet.` };
+  const best = bestRun(app);
+  return best && { key: `run:${best.run.id}`, why: best.why };
 }
 
 const nothing = (app, why) => empty("No registered model yet", h("p", null, why, " Register one from a run on the ", h("a", { href: app.address("model") }, "Model page"), ", or from groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), "."));
@@ -40,7 +53,7 @@ const versionsPart = (app) => (app.view.models.length ? h("div", { class: "says"
 
 const BY_HAND = "by/hand"; // no table can have this name
 
-function useForm(app, options, model, result, ahead) {
+function useForm(app, options, model, result, ahead, why) {
   const { tables } = app.view, names = Object.keys(tables), isRun = model.startsWith("run:"), { run, inputs } = sourceOf(app, model), learned = run?.table ?? app.view.split?.table;
   // A model keeps the names it learned. Those of the file count, and all that the table gave its columns since.
   const named = (n) => new Set([...Object.keys(tables[n].original.types), ...Object.keys(tables[n].types), ...tables[n].steps.flatMap((s) => (s.op === "rename" ? Object.values(s.names) : []))]);
@@ -97,7 +110,7 @@ function useForm(app, options, model, result, ahead) {
   const job = (key, text, off) => tick(text, h("input", { type: "radio", name: "job", checked: key === "predict", disabled: off, onchange: () => show(key) }));
   const work = h("fieldset", { "aria-label": "What to do" }, job("predict", ahead ? "Forecast" : "Predict"), job("drift", `${ahead ? "Check the accuracy on newer rows" : "Compare with the training rows"}${isRun ? " (register the run first)" : ahead ? "" : " (drift)"}`, isRun));
   show("predict");
-  return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m }))), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : !first && ["Add the file with new rows on the ", h("a", { href: app.address("data") }, "Data page"), "."]), misses,
+  return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m })), why), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : !first && ["Add the file with new rows on the ", h("a", { href: app.address("data") }, "Data page"), "."]), misses,
     work, typing, holder];
 }
 
@@ -190,6 +203,24 @@ function driftForm(app, model, rows, result, ahead) {
   }, ahead ? h("small", null, "The last periods of these rows are forecast from the rows before them, then compared with what happened.") : fold("Options", field("Fewest rows needed", minimum, "Few rows look different by chance.")));
 }
 
+// ---- where a file comes from
+
+function originPart(app) {
+  const holder = h("div", { class: "form" }), file = select([["", "Choose a file"]], "", () => file.value && show(file.value));
+  const path = input("", { placeholder: "C:\\work\\predictions.csv" });
+  const show = async (name) => {
+    holder.replaceChildren();
+    const found = await app.act("as_finding", { tool: "origin_of_predictions", arguments: { file: name } });
+    holder.replaceChildren(h("p", { class: "lead" }, found.text), table(found.columns.map((c) => ({ ...c, head: c.key === "what", wrap: true })), found.rows, { label: found.title }), h("p", null, h("small", null, found.scope)),
+      h("div", { class: "tools" }, button("Add to report", () => app.keep(found), "text"), h("a", { href: app.address("model", { run: found.run }) }, `Open run ${found.run}`)));
+  };
+  const part = fold("Where does a prediction file come from?", field("File of this project", file), form("Trace", () => show(path.value), field("Or its path on this computer", path, "The manifest that was written with it has to be beside it.")), holder);
+  part.addEventListener("toggle", async () => {
+    if (part.open) file.replaceChildren(...[["", "Choose a file"], ...(await app.act("prediction_files", {})).map((f) => [f.file, `${f.file}, ${when(f.created)}`])].map(([value, words]) => h("option", { value }, words)));
+  });
+  return part;
+}
+
 // ---- right: versions
 
 /** What is written about the run of a version now. The version itself holds what was written when it was registered. */
@@ -201,6 +232,7 @@ function versionTable(app, m) {
   return section(`Versions of ${m.name}`, m.back_to ? button("Roll back…", () => rollBack(app, m)) : null, table([
     { key: "version", label: "Version", render: (v) => (v.production ? h("b", null, `${v.version}, in production`) : String(v.version)) },
     { key: "do", label: "", render: (v) => (v.production ? "" : button("Promote…", () => promote(app, m, v.version), "text", { "aria-label": `Promote ${m.name} version ${v.version}` })) },
+    { key: "card", label: "Card", render: (v) => button("Read", () => cardDialog(app, `${m.name}@${v.version}`), "text", { "aria-label": `Read the card of ${m.name} version ${v.version}` }) },
     { key: "label", label: "Model", wrap: true, render: (v) => [v.label, noteOf(app, v.run)] }, { key: "run", label: "Run", render: (v) => h("a", { href: app.runAddress(app.view.patterns.find((r) => r.id === v.run) ?? { id: v.run }) }, v.run) },
     { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => (["clustering", "anomaly"].includes(v.task) ? "no target" : score(v.test, v)) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
   ], m.versions.toReversed()),

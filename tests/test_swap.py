@@ -290,9 +290,21 @@ def walk(shop, run, folder, model, options):
     shop.note(run, "Tried in place of the tree.", tags=["swap"], favourite=True)
     simple = shop.train("ridge" if run["task"] == "regression" else "logistic")
     shop.compare(run, simple)
+    beside = shop.side_by_side(run, simple)
+    assert beside["comparable"] and sum(
+        beside["agreement"][k] for k in ("both_right", "both_wrong", "only_first", "only_second")
+    )
+    assert set(run.get("simple_guess", {}).values()) <= {"middle", "best"}
+    seen["looked at for weak spots"] = shop.weak_spots(run)["columns"]
     seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
-    seen["slices"] = [s["rows"] for s in shop.slices(run, "plan")["groups"]]
-    shop.largest_errors(run)
+    slices = shop.slices(run, "plan")["groups"]
+    assert all(
+        s["range"]["low"] <= s["range"]["score"] <= s["range"]["high"]
+        for s in slices
+        if s["range"]["low"] is not None
+    )
+    seen["slices"] = [s["rows"] for s in slices]
+    seen["worst rows"] = {frozenset(e["values"]) for e in shop.largest_errors(run)}
     row = shop.explain_row(run, id=5, **about)
     seen["explained"] = {c["feature"] for c in row["contributions"]}
     number = (
@@ -317,7 +329,9 @@ def walk(shop, run, folder, model, options):
     shop.predict(run, folder / "new.csv", folder / "said.csv", reasons=2)
     seen["answers"] = pl.read_csv(folder / "said.csv").columns
     # One version in use: scored by its name, one row at a time, and watched.
-    shop.register(run, "orders")
+    shop.register(run, "orders", meant_for="planning", not_meant_for="prices", contact="Ada")
+    assert "Meant for: planning" in shop.model_card("orders@1")["text"]
+    assert shop.lineage(folder / "said.csv")["run"]["id"] == run["id"]
     version = registry.resolve(shop.store, "orders@1")
     scorer = Scorer(version, "orders@1")
     with watch.recorder_for(version, None) as recorder:

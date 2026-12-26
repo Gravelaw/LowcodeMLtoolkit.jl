@@ -732,7 +732,22 @@ class Project:
 
         return side_by_side(self.store, _run_id(first), None if second is None else _run_id(second), metric)
 
+    def weak_spots(
+        self,
+        run: dict | str | int,
+        smallest: int = 50,
+        columns: list[str] | None = None,
+        seed: int = 42,
+        again: bool = False,
+    ) -> dict:
+        """The groups of rows for which the answers of a run could be put right, at most five. Finding none does not
+        mean that there is none. The result is kept, and worked out anew only with other settings or `again`."""
+        from .weak import weak_spots
+
+        return weak_spots(self.store, _run_id(run), smallest, columns, seed, again)
+
     def slices(self, run: dict | str | int, column: str) -> dict:
+        """The scores for each value of a column, and a 95% range of the run's own score."""
         from .training import slices
 
         return slices(self.store, _run_id(run), column)
@@ -802,7 +817,7 @@ class Project:
         return limit(self.store, _run_id(run), handle, threshold)
 
     def largest_errors(self, run: dict | str | int, limit: int = 10) -> list[dict]:
-        """The validation rows the run got most wrong."""
+        """The validation rows the run got most wrong, with what the model read there."""
         from .insight import largest_errors
 
         return largest_errors(self.store, _run_id(run), limit)
@@ -907,10 +922,33 @@ class Project:
 
     # ---- operations
 
-    def register(self, run: dict | str | int, name: str) -> dict:
+    def register(
+        self,
+        run: dict | str | int,
+        name: str,
+        *,
+        meant_for: str | None = None,
+        not_meant_for: str | None = None,
+        contact: str | None = None,
+    ) -> dict:
+        """Package a run as the next version of a model. The three answers go into its card, and an empty one is a
+        failed check before production. Left out, they are those of the version before."""
         from .registry import register
 
-        return register(self.store, _run_id(run), name)
+        return register(self.store, _run_id(run), name, meant_for, not_meant_for, contact)
+
+    def model_card(self, model: str, **answers: str) -> dict:
+        """The card of a version such as "churn@2", as `text` and `uses`. Give `meant_for`, `not_meant_for` or `contact`
+        to complete it."""
+        from .registry import model_card
+
+        return model_card(self.store, model, **answers)
+
+    def lineage(self, file: str | Path) -> dict:
+        """Trace a prediction file back to its model, run, test rows and training data."""
+        from .registry import lineage
+
+        return lineage(self.store, file)
 
     def models(self) -> list[dict]:
         from .registry import list_models

@@ -2,7 +2,7 @@
 import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, facts, field, fold, forget, form, get, h, input, jumps, kept, list, modelPick, more, namesRows, notice, num, openPanel, pct, plural, problem, range, rowsGone, section, select, split, table, tell, tick, toast, url, when } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
-import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
+import { bars, chart, curve, heatmap, intervals, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { handleField, limitPart, rareWords, shareOf } from "./limit.js";
 import { fillsNote, inputsOf, leakQuestions, vouched } from "./pages-target.js";
 import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
@@ -12,6 +12,7 @@ import { prepForm, prepResult, prepTries } from "./prep.js";
 import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
 import { pairPart } from "./pages-pair.js";
+import { cardFields } from "./model-card.js";
 import { tryParts } from "./pages-try.js";
 import { fits, noteButton, star, tagsOf, written } from "./run-notes.js";
 import { searchForm, searchResult, withAuto } from "./tuning.js";
@@ -608,10 +609,20 @@ function detail(app, run) {
     parts.push(levelPart(run, keep), ["Where it is wrong", { keep: keep("Errors against predictions", "Actual minus predicted."), svg: scatterPlot("Errors against predictions", r.predicted.map((x, i) => ({ x, y: r.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.predicted.map((predicted, i) => ({ predicted, residual: r.residual[i] })) }, note: "A curve or a funnel shape means the model misses something." }]);
   }
   const names = [...Object.keys(app.view.tables[run.table]?.types ?? {}), ...(app.view.tables[run.table]?.derived ?? [])].filter((c) => c !== run.spec.target && c !== run.spec.event?.column && !tellsApart(app.view.tables[run.table], c)), groups = h("div", null);
-  const by = select([["-", "Choose a column"], ...names], "-", async (column) => {
+  let latest = 0;
+  const by = select([["-", "Choose a column"], run.task !== "survival" && [WEAKEST, "Where is it weakest?"], ...names].filter(Boolean), "-", async (column) => {
+    const mine = ++latest;
     if (column === "-") return groups.replaceChildren();
+    if (column === WEAKEST) return weakest(app, run, groups, () => mine === latest);
     const r = await app.act("slices", { run_id: run.id, column });
-    return groups.replaceChildren(table([{ key: "value", label: r.column, head: true }, { key: "rows", num: true }, ...keyScores(r).map((m) => ({ key: m, label: metricName(m), num: true, sort: true }))], r.groups, { label: `Scores by ${r.column}` }), h("p", null, h("small", null, "Validation rows. Scores of small groups vary a lot by chance.")));
+    if (mine !== latest) return undefined;
+    const title = `${metricName(r.metric)} by ${r.column}`, near = (g) => (g.range.low == null ? null : [g.range.low, g.range.high]);
+    const said = (g) => (near(g) ? `${scoreText(r.metric, g.range.low)} to ${scoreText(r.metric, g.range.high)}` : g.range.note);
+    const drawn = r.groups.filter((g) => g.range.score != null);
+    const columns = [{ key: "value", label: r.column, head: true }, { key: "rows", num: true }, { key: r.metric, label: metricName(r.metric), num: true, sort: true }, { key: "range", label: "95% range", render: said, wrap: true }, ...keyScores(r).filter((m) => m !== r.metric).map((m) => ({ key: m, label: metricName(m), num: true, sort: true }))];
+    return groups.replaceChildren(drawn.length > 1 && r.all.score != null ? h("div", null, chart({ title, keep: async () => app.keep(await app.act("as_finding", { tool: "score_by_group", arguments: { run: run.id, column } })), data: { columns, rows: r.groups }, svg: intervals(title, drawn.map((g) => ({ label: g.value, estimate: g.range.score, interval: near(g), tip: `${scoreText(r.metric, g.range.score)}\n${said(g)}\n${plural(g.rows, "row")}` })), { zero: r.all.score, label: `${metricName(r.metric)}. The dashed line is the score of all rows.` }),
+      note: "The lines are the 95% ranges. A group whose range crosses the dashed line may differ by chance only." })) : "",
+    table(columns, r.groups, { label: `Scores by ${r.column}` }), h("p", null, h("small", null, `Validation rows. ${higher(r.metric) ? "Higher" : "Lower"} is better. A group can also be harder to predict without a fault of the model: "Where is it weakest?" looks for the groups that could be predicted better.`)));
   }, { "aria-label": "Column", style: { width: "auto" } });
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
@@ -737,6 +748,36 @@ function whatDiffers(run, other, except = []) {
   if (scaleWords(a) !== scaleWords(b)) out.push(scaleWords(a));
   if (a.seed !== b.seed) out.push(`seed ${a.seed}`);
   return out.join(", ");
+}
+
+const WEAKEST = " weakest"; // no column starts with a space
+/** The groups that could be predicted better, and below them those that are only harder. weak.py works them out. */
+async function weakest(app, run, holder, wanted) {
+  const look = async (again) => {
+    holder.replaceChildren(h("p", null, "Looking for weak spots…"));
+    try {
+      const found = await app.run("weak_spots", { run_id: run.id, smallest: Number(least.value) || 50, again }, `Weak spots of run ${run.id}`, { always: true });
+      if (!wanted()) return;
+      if (found) show(found);
+      else holder.replaceChildren(button("Look for weak spots", () => look(false)));
+    } catch (error) {
+      if (wanted()) holder.replaceChildren(problem(error));
+    }
+  };
+  const least = input(50, { type: "number", min: 10, step: 1, required: true, style: { width: "6em" } });
+  const lines = (groups) => h("ul", null, groups.map((g) => h("li", null, g.sentence)));
+  const show = (r) => {
+    least.value = r.asked.smallest;
+    const keep = button("Add to report", async () => app.keep(await app.act("as_finding", { tool: "find_weak_spots", arguments: { run: run.id, ...r.asked } })), "text");
+    holder.replaceChildren(h("div", { class: "form", "data-does": "weak" }, h("p", { class: "lead" }, r.sentence), r.weak.length > 0 && lines(r.weak),
+      r.harder.length > 0 && h("div", { class: "form" }, h("h4", null, "Only harder to predict"), lines(r.harder)),
+      r.made && h("p", null, h("small", null, `Looked at ${plural(r.groups_tried, "group")} of ${plural(r.columns.length, "column")} on ${num(r.rows)} validation rows. One half picks the worst groups, the other half says whether a correction helps. That none is found does not mean that there is none, and a group that is harder to predict proves neither a mistake nor unfairness.`)),
+      r.made && fold("Look with other settings", form("Look again", () => look(false), field("Smallest group", least, "Rows in each half of the validation rows."))), r.made && h("div", { class: "tools" }, keep)));
+  };
+  const before = await app.act("kept_weak_spots", { run_id: run.id });
+  if (!wanted()) return;
+  if (before) show(before);
+  else await look(false);
 }
 
 /** A few scores say enough about a group: the chosen one, one's own, and the best known. */
@@ -962,10 +1003,11 @@ function oneRow(app, run, keep) {
   };
   const errors = h("div");
   const largest = button("Show the largest errors", async () => {
-    const worst = await app.act("largest_errors", { run_id: run.id, limit: 5 });
+    const worst = await app.act("largest_errors", { run_id: run.id, limit: 5 }), all = Object.keys(worst[0]?.values ?? {}), shown = all.slice(0, 8);
     errors.replaceChildren(table([{ key: "row", label: id ?? "Row", render: (e) => button(String(e.id ?? e.row), () => show({ row: e.row }), "text") }, { key: "actual", label: "Really", num: run.task === "regression" }, ...(several(run) ? [{ key: "predicted", label: "Predicted" }, { key: "chance", label: "Chance given to the real one", num: true, render: (e) => pct(e.chance) }]
-      : [{ key: "predicted", label: answerBy(run), num: true, render: (e) => saidBy(run, e.predicted) }])], worst, { label: "Largest errors" }),
-      h("p", null, h("small", null, "Validation rows, predicted while they were held out. Choose one to see why.")));
+      : [{ key: "predicted", label: answerBy(run), num: true, render: (e) => saidBy(run, e.predicted) }]), ...shown.map((c) => ({ key: `in ${c}`, label: c, num: worst.some((e) => typeof e.values[c] === "number"), render: (e) => (e.values[c] == null ? "" : wordOf(e.values[c])) }))], worst, { label: "Largest errors" }),
+      h("p", null, h("small", null, `Validation rows, predicted while they were held out. Choose one to see why. ${shown.length < all.length ? `The ${shown.length} of ${all.length} columns that the model relies on most are shown. ` : ""}Such a row is often a mistake in the data.`)),
+      h("div", { class: "tools" }, button("Add to report", async () => app.keep(await app.act("as_finding", { tool: "largest_errors", arguments: { run: run.id, limit: 5 } })), "text"), h("a", { href: app.address("clean", { table: run.table }) }, `Clean ${run.table}`)));
   }, "text");
   const typed = h("div", { class: "form" }), asked = h("div", { class: "form" }, form("Explain", () => show({ [id ? "id" : "row"]: id ? which.value : Number(which.value), table: from.value || null }), others.length > 0 && field("Rows from", from), field(id ?? "Row number", which, !id && "1 is the first data row."), several(run) && field("Class to explain", outcome)),
     h("div", { class: "tools" }, largest), errors, result);
@@ -1045,14 +1087,20 @@ export function scoreTest(app, run, rows) {
 }
 
 export function register(app, run) {
-  const name = input(app.view.models[0]?.name ?? app.id.replace(/[^A-Za-z0-9 _-]/g, ""), { required: true });
+  const name = input(app.view.models[0]?.name ?? app.id.replace(/[^A-Za-z0-9 _-]/g, ""), { required: true, onchange: () => before() }), card = cardFields();
+  // The next version of a model is mostly for the same use, so the answers of the last one are offered.
+  const before = async () => {
+    const last = app.view.models.find((m) => m.name === name.value)?.versions.at(-1);
+    if (last) card.fill((await app.act("model_card", { model: `${name.value}@${last.version}` })).uses);
+  };
   const { close } = dialog(`Register run ${run.id}`, form("Register", async (say) => {
-    const made = await app.run("register", { run_id: run.id, name: name.value }, `Register ${name.value}`, { say, at: app.address("deploy", { tab: "versions" }) });
+    const made = await app.run("register", { run_id: run.id, name: name.value, ...card.read() }, `Register ${name.value}`, { say, at: app.address("deploy", { tab: "versions" }) });
     close();
     if (!made) return;
     toast(`Registered ${made.name}, version ${made.version}.`);
     app.go("deploy", { tab: "versions", model: `${made.name}@${made.version}` });
-  }, h("p", null, "Makes a numbered version that never changes, with checksums, known answers and a model card."), run.suspects?.length > 0 && h("p", { class: "warn" }, `This run learned from ${brief(run.suspects.map((s) => s.column))}, which may give ${run.spec.target} away. Its scores may be too good.`), field("Model name", name)), [closer("Cancel")]);
+  }, h("p", null, "Makes a numbered version that never changes, with checksums, known answers and a model card."), run.suspects?.length > 0 && h("p", { class: "warn" }, `This run learned from ${brief(run.suspects.map((s) => s.column))}, which may give ${run.spec.target} away. Its scores may be too good.`), field("Model name", name), h("h3", null, "What only people know"), card.body, h("p", null, h("small", null, "They go into the model card. You can answer later, but an empty answer is a failed check before production."))), [closer("Cancel")]);
+  before();
 }
 
 export function exportRun(app, run) {

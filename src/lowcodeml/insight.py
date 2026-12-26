@@ -347,7 +347,8 @@ def _direction(level: np.ndarray | None, push: np.ndarray) -> float | None:
 
 
 def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dict]:
-    """Validation rows the model got most wrong while they were held out: the first ones worth explaining."""
+    """Validation rows the model got most wrong while they were held out: the first ones worth explaining. `values`
+    holds what the model read there, the column it relies on most first: such a row is often a mistake in the data."""
     run = _table_run(store, run_id)
     spec = run["spec"]
     folder = store.path / "runs" / run["id"]
@@ -369,10 +370,16 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
     # The names start with two underscores, because the target or the id can be called "gap" or "predicted".
     worst = oof.select(ROW, gap.alias("__gap"), pl.col("predicted").alias("__predicted"))
     worst = worst.sort(["__gap", ROW], descending=[True, False]).head(limit)
-    columns = list(dict.fromkeys([ROW, *core.answer_columns(spec), *([spec["id"]] if spec["id"] else [])]))
-    joined = worst.collect().join(_dev(store, run).select(columns).collect(), on=ROW, how="left")
+    ranked = [p["feature"] for p in run["explanation"]["permutation"]]
+    others = [c for c in dict.fromkeys([*ranked, *spec["features"]]) if c in spec["features"]]
+    columns = [ROW, *core.answer_columns(spec), *([spec["id"]] if spec["id"] else []), *others]
+    columns = list(dict.fromkeys(columns))
+    worst = worst.collect()
+    found = _dev(store, run).select(columns).join(worst.lazy().select(ROW), on=ROW, how="semi").collect()
+    joined = worst.join(found, on=ROW, how="left")
     joined = joined.sort(["__gap", ROW], descending=[True, False])
     ids = tables.json_rows(joined.select(spec["id"])) if spec["id"] else [{}] * joined.height
+    values = tables.json_rows(joined.select(others))
     return [
         {
             "row": joined[ROW][i] + 1,
@@ -380,6 +387,7 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
             "actual": _actual(joined[i], spec),
             "predicted": joined["__predicted"][i],
             **({"chance": 1 - joined["__gap"][i]} if many else {}),
+            "values": values[i],
         }
         for i in range(joined.height)
     ]
