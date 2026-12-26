@@ -295,6 +295,17 @@ async def test_the_model_cannot_answer_for_the_user(home):
     assert "people" in p.store.manifest()["tables"]
 
 
+async def test_the_practice_project_is_made_once(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        for made in (True, False):
+            seen = await call("practice_project")
+            assert seen == {"project": "practice", "made": made, "tables": ["customers", "orders"]}
+        assert "customers" in (await call("describe_project", project="practice"))["tables"]
+    assert asked == []
+
+
 async def test_only_approved_folders_and_read_only_sql(home):
     client, asked = connect(server(home).mcp)
     async with client:

@@ -16,6 +16,17 @@ Three ideas apply everywhere:
 | Deploy | Predict, check drift, watch a model in use, promote, roll back, copy commands |
 | Report | Collect findings and save them as one HTML file |
 
+**No file at hand?** On the page of an empty workspace, press "Try it with practice data". It opens a project with 3,000 made-up customers of a shop and their 9,000 orders, the same on every computer. Nothing is downloaded. About one in seven customers has left, and the question is who will be next. Two columns help with that, others do not, some ages are blank, and `closing_fee` is only known once a customer has left: the app asks you about it when you choose what to predict. `ithax-ml practice` and `lc.practice()` make the same project, or open it if it is there. To remove it, delete its folder `practice`.
+
+```
+ithax-ml practice
+cd practice
+ithax-ml overview customers                       # what stands out
+ithax-ml roles customers left=target closing_fee=ignore
+ithax-ml split customers
+ithax-ml train lightgbm
+```
+
 **Before a model can learn**, press "Choose what to predict…" on the Data page, in step 3. Three short steps follow: the column to predict, the columns to learn from, and the test rows. The second step names columns that may give the answer away or hold nothing, and asks which whole numbers are codes, such as 1 = north, 2 = east. You can come back and change each step.
 
 The strip on top shows the rows to learn from and the locked test rows. Its "Next" link names the next step.

@@ -185,6 +185,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--task", choices=TASKS, default="analysis")
 
+    p = command("practice", "Start or open a project with made-up customers and orders", project=False)
+    p.add_argument("path", nargs="?", default="practice")
+
     p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
     p.add_argument("files", nargs="+", metavar="file")
     p.add_argument("--name", help="name of the table, for one file (default: the name of the file)")
@@ -1025,6 +1028,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "create":
         store = Store.create(args.path, args.task)
         return {"project": str(store.path), "task": args.task}, 0
+    if name == "practice":
+        from .made_up import start
+
+        store, made = start(args.path)
+        return {"project": str(store.path), "made": made, "tables": list(store.manifest()["tables"])}, 0
     if name == "check":
         from .check import check_file
 
