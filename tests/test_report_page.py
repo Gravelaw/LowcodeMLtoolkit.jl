@@ -114,6 +114,7 @@ def test_what_more_holds(page, workbench, team, tmp_path):
     page.get_by_role("dialog").get_by_label("Title").fill("For the board")
     page.get_by_role("button", name="Copy", exact=True).click()
     which = page.locator(".head").get_by_label("Report")
+    expect(which).to_be_visible()  # with one report there is nothing to choose, so now the copy is on the disk
     expect(which).to_have_value(team.report()["reports"][1]["id"])
     expect(page.get_by_role("heading", name="Cities")).to_be_visible()
     more(page, "Delete this report")
