@@ -332,6 +332,7 @@ def test_the_example_leaves_no_setting_out():
     }
     never = {("attention", "learns"), ("embedding", "learns")}  # dense_2 stands for them
     never |= {("tokens", "ranges")}  # it takes the place of waves, see `ranged`
+    never |= {("output", k) for k in pn._LOSS}  # each loss has tests of its own
     assert seen == every - never
 
 
@@ -349,7 +350,7 @@ def test_every_setting_counts_in_training_answers_and_code(torch, kind):
     inputs = pn.matrix_inputs(fitted["prep"])
     steps = pn.measure(pn.take_apart(graph), inputs, 3 if kind == "three" else 1)
     made: dict = {}
-    exec(networks.code_of(steps, inputs), made)
+    exec(networks.code_of(steps, inputs, "regression" if kind == "numbers" else "classification"), made)
     net = made["Network"]().double().eval()
     assert sum(p.numel() for p in net.parameters()) == model["count"] == sum(s["count"] for s in steps)
     middle = 0
@@ -671,6 +672,60 @@ def test_an_extreme_value_moves_the_predictions_less(torch):
 
     assert predictions("huber", False) < 12  # about as good as usual without one
     assert predictions("huber", True) < 12 < 5 * 12 < predictions("squared", True)
+
+
+def with_loss(loss, **settings):
+    graph = networks.template("simple")
+    return pn.with_settings(graph, {"output.loss": loss, **{f"output.{k}": v for k, v in settings.items()}})
+
+
+@pytest.mark.parametrize(
+    ("loss", "own"),
+    [("squared", {}), ("huber", {"extreme_from": 0.5}), ("absolute", {}), ("percentage", {}), ("quantile", {"level": 0.8}),
+     ("poisson", {}), ("tweedie", {}), ("cross_entropy", {}), ("focal", {"focus": 1.5})],
+)  # fmt: skip
+def test_the_loss_in_the_drawing_is_what_the_network_learns_and_the_code_says(torch, loss, own):
+    task = "classification" if loss in pn.LOSSES["classification"] else "regression"
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(400, 1))
+    y = np.exp(x[:, 0] + rng.normal(size=400) / 2) if task == "regression" else (x[:, 0] > 1).astype(float)
+    spec = {
+        "task": task, "model": "custom_network", "seed": 0, "networks": {"n@1": with_loss(loss, **own)},
+        "params": core.check_model("custom_network", task, {"network": "n@1", "max_epochs": 40, "refit": "no"}),
+    }  # fmt: skip
+    state = [{"name": "a", "kind": "number", "flag": False}]
+    left_out = np.arange(400) % 5 == 0
+    model = pn.fit(spec, x, y, state, inner=lambda k: [(~left_out, left_out)])
+    assert model["loss"] == {"loss": loss, **own} == pn.loss_of(spec)
+    curve = model["learning"]
+    assert curve["validation"][curve["best"] - 1] < 0.95 * curve["validation"][0]
+
+    # The code gives the same loss for the same scores, up to a constant and a scale.
+    steps = [{"id": "output", "kind": "output", "settings": model["steps"][-1]["settings"], "out": (1,)}]
+    made = {}
+    exec("import torch\nfrom torch import nn\n" + "\n".join(networks._loss_code(steps[0], task)), made)
+    said = pn._say(model["steps"], pn._weights(model), x, False)[left_out]
+    ours = made["loss"](torch.tensor(said), torch.tensor(y[left_out])).item()
+    scale = {"squared": pn._begins(loss, y)[1] ** 2} if task == "regression" else {}
+    if loss in ("cross_entropy", "focal", "squared"):
+        best = curve["validation"][curve["best"] - 1] * scale.get(loss, 1)
+        assert ours == pytest.approx(best, rel=1e-4)
+    # A step up or down for all rows makes the loss larger: this is what the network has learned to get right.
+    scores, truth = (
+        pn._say(model["steps"], pn._weights(model), x, False)[~left_out],
+        torch.tensor(y[~left_out]),
+    )
+    least = made["loss"](torch.tensor(scores), truth).item()
+    assert all(made["loss"](torch.tensor(scores + by), truth).item() > least for by in (-0.5, 0.5))
+
+
+def test_a_loss_has_to_suit_the_target(torch):
+    inputs = [{"name": "a", "of": ["a"], "label": False, "at": 0}]
+    said = pn.inspect(with_loss("focal"), inputs, 1, 100, "regression")
+    assert not said["ready"] and "for classes" in said["problems"][0]["text"]
+    assert said["problems"][0]["fix"]["value"] == "auto"
+    assert pn.inspect(with_loss("auto"), inputs, 1, 100, "regression")["ready"]
+    assert not pn.inspect(with_loss("huber"), inputs, 1, 100, "classification")["ready"]
 
 
 def tried(rows, noise, columns, **params):

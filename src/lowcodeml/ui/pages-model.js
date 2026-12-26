@@ -167,11 +167,23 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (typeof standard === "string" && text.trim() === standard) return standard;
     throw new Error(typeof standard === "string" ? `"${text}" is neither a number nor "${standard}".` : `"${text}" is not a number.`);
   };
+  // What a model aims for, and how much outcomes count, stay when another model takes its place.
+  const aimed = {};
+  const keepAim = (model, value) => {
+    const usual = paramsOf(app.info.models[model], task);
+    for (const p of Object.keys(SETTING)) if (p in usual && value(p) != null) String(value(p)) === String(usual[p]) ? delete aimed[p] : (aimed[p] = value(p));
+    if (value("objective") === "drawn") delete aimed.objective;
+  };
+  if (spec) {
+    keepAim(spec.model, (p) => spec.params[p]);
+    const loss = old.network?.loss;
+    if (task === "regression" && loss && loss.loss !== "squared") Object.assign(aimed, { objective: loss.loss }, loss.level != null && { quantile: loss.level });
+  }
   /** The settings of one model. In a stack, the names get the model in front, such as "svm.C", and other goals than the average are left out: the shares would not add up. */
   const settings = (key, front = "") => {
     const { choices } = app.info.models[key], all = front ? app.info.models[key].params : paramsOf(app.info.models[key], task), old = spec?.model === (front ? "stack" : key) ? spec.params : {};
     const boxes = Object.entries(all).filter(([p]) => p !== "models" && p !== "network").map(([p, standard]) => {
-      const now = calmer?.[p]?.join(", ") ?? (front ? null : advised?.change[p]) ?? old[front + p] ?? standard;
+      const now = calmer?.[p]?.join(", ") ?? (front ? null : advised?.change[p]) ?? old[front + p] ?? (!front && SETTING[p] && (!choices[p] || choices[p].includes(aimed[p])) ? aimed[p] : null) ?? standard;
       return [p, choices[p] ? select(choices[p].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
     const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box]) => [p, field(SETTINGS[p] ?? p, box, h("span", { class: "mono" }, p))]));
@@ -205,7 +217,10 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const stops = tick("Save time: a trial stops when its first fold is worse than any fold of the best one (from 10,000 rows)", stopSearch);
   let recount = () => {};
   const tip = h("div", { class: "form" }, h("small", null, "Several values, such as 0.03, 0.1, try every combination."), tick("Save time: only the best third of the combinations goes on after the first fold (from 10,000 rows)", stopWeak));
+  let shown = null;
   const show = (key) => {
+    if (setter && shown !== key) keepAim(shown, (p) => setter[p]?.value);
+    shown = key;
     ask = () => {};
     ran = () => {};
     if (key === "auto") {
@@ -287,7 +302,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   threshold.addEventListener("change", () => (touched = true));
   const chosenFor = h("small", { hidden: true }, "The model will say yes from the chance where this score is best on validation rows. You can change that under More.");
   const metric = chooseBy(app, metrics, app.query.choose ?? old?.metric ?? metrics[0], {
-    model: () => ({ can: (aim) => settable(setter, aim), has: (aim) => Boolean(setter) && Object.entries(aim).every(([p, v]) => String(setter[p]?.value) === String(v)), use: (aim) => { for (const [p, v] of Object.entries(aim)) { setter[p].value = v; setter[p].dispatchEvent(new Event("change", { bubbles: true })); } } }),
+    model: () => ({ can: (aim) => settable(setter, aim), has: (aim) => Boolean(setter) && Object.entries(aim).every(([p, v]) => String((setter.objective?.value === "drawn" ? setter.objective.drawn?.[p] : null) ?? setter[p]?.value) === String(v)), use: (aim) => { for (const [p, v] of Object.entries(aim)) { setter[p].value = v; setter[p].dispatchEvent(new Event("change", { bubbles: true })); } } }),
     changed: (name, own) => {
       const can = task === "classification" && !several && byThreshold(app, name, own);
       threshold.querySelector('[value="best"]').disabled = !can;
@@ -679,7 +694,7 @@ function howItLearned(app, run, keep) {
 
 /** The error of a neural network, round by round. */
 function learningPart({ training, validation, best, error, refitted }, keep) {
-  const title = "How the network learned", y = { log_loss: "Log loss", absolute_error: "Absolute error (scaled target)", huber_error: "Error, extreme ones count less (scaled target)", quantile_error: "Error of the level (scaled target)" }[error] ?? "Squared error (scaled target)";
+  const title = "How the network learned", y = { log_loss: "Log loss", focal_loss: "Focal loss", percentage_error: "Error in percent", poisson_error: "Poisson loss", tweedie_error: "Tweedie loss", absolute_error: "Absolute error (scaled target)", huber_error: "Error, extreme ones count less (scaled target)", quantile_error: "Error of the level (scaled target)" }[error] ?? "Squared error (scaled target)";
   const line = (name, tone, values) => ({ name, tone, points: values.map((v, i) => ({ x: i + 1, y: v, tip: `round ${i + 1}: ${num(v, 3)}` })) });
   const series = [line("Rows it learned from", "--c1", training), line("Rows left out", "--c2", validation)];
   const text = `${best < training.length ? `The network stops learning after round ${best}, where the error on left-out rows is lowest. After that it only learns its own rows by heart.` : "The error on left-out rows is lowest in the last round."} A wide gap between the lines means too few rows, or too large a network.${refitted ? " At the end it learned once more from all rows, for as many rounds." : ""}`;

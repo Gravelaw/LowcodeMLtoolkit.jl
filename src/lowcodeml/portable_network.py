@@ -52,6 +52,21 @@ _SLOPE = {"standard": 0.01, "low": 0.0, "high": 1.0}
 _FASTER = {**_TIMES, "low": 0.001}
 _MAY_LEARN = {"learns": _YES, "speed": {**_FASTER, "when": {"learns": ["yes"]}}}
 _LEARNS = {"start": _START, "penalty": {**_TIMES, "when": {"learns": ["yes"]}}, **_MAY_LEARN}
+# What a network can learn to get right. "auto" is the first one that suits the target.
+LOSSES = {
+    "regression": ["squared", "huber", "absolute", "percentage", "quantile", "poisson", "tweedie"],
+    "classification": ["cross_entropy", "focal"],
+}
+_LOSS = {
+    "loss": {
+        "standard": "auto",
+        "choices": ["auto", *LOSSES["regression"], *LOSSES["classification"]],
+        "for": {task: ["auto", *names] for task, names in LOSSES.items()},
+    },
+    "level": {"standard": 0.5, "low": 0.001, "high": 0.999, "when": {"loss": ["quantile"]}},
+    "extreme_from": {"standard": 1.0, "low": 0.1, "high": 10.0, "when": {"loss": ["huber"]}},
+    "focus": {"standard": 2.0, "low": 0.1, "high": 5.0, "when": {"loss": ["focal"]}},
+}
 # takes: the fewest and the most arrows into a block. None: any number.
 BLOCKS: dict[str, dict] = {
     "input": {
@@ -177,8 +192,8 @@ BLOCKS: dict[str, dict] = {
         "label": "Answer",
         "group": "end",
         "takes": (1, 1),
-        "about": "The prediction. Its size follows from the target.",
-        "settings": {"bias": _YES, "start": _START, "penalty": _TIMES, "speed": _FASTER},
+        "about": "The prediction, and the loss: what the network learns to get right. Its size follows from the target.",
+        "settings": {**_LOSS, "bias": _YES, "start": _START, "penalty": _TIMES, "speed": _FASTER},
     },
     "custom": {
         "label": "Your block",
@@ -673,12 +688,16 @@ def measure(
     return out
 
 
-def inspect(graph: dict, inputs: list[dict], outputs: int = 1, rows: int | None = None) -> dict:
+def inspect(
+    graph: dict, inputs: list[dict], outputs: int = 1, rows: int | None = None, task: str | None = None
+) -> dict:
     """What there is to say about a drawing before it is trained: {steps, problems, weights}. An error among the
     problems means that it cannot be trained as it is."""
     try:
         steps = take_apart(graph)
         measured = measure(steps, inputs, outputs)
+        if task:
+            _suits(steps[-1], task)
     except _Bad as bad:
         return {"ready": False, "steps": [], "weights": 0, "problems": [bad.problem]}
     total = sum(s["count"] for s in measured)
@@ -834,6 +853,46 @@ def graph_of(spec: dict) -> dict:
     return with_settings(drawn[params["network"]], {k: v for k, v in params.items() if "." in k})
 
 
+def _suits(answer: dict, task: str) -> None:
+    """Refuse a loss that is for another kind of target."""
+    loss = answer["settings"]["loss"]
+    if loss == "auto" or loss in LOSSES[task]:
+        return
+    holds, other = ("classes", "numbers") if task == "classification" else ("numbers", "classes")
+    raise _Bad(
+        answer["node"],
+        f"The loss {loss} is for {other}, and this target holds {holds}. Use auto, or one of: {', '.join(LOSSES[task])}.",
+        {
+            "do": "set",
+            "node": answer["node"],
+            "key": "loss",
+            "value": "auto",
+            "words": "Use the one that suits the target",
+        },
+    )
+
+
+def loss_of(spec: dict) -> dict:
+    """What a network learns to get right: {loss, level, extreme_from, focus}, with only what counts for this loss.
+
+    It is in the Answer block. The goal of a run (`objective`) stands above it, unless that is "drawn"."""
+    params, task = spec["params"], spec["task"]
+    if params.get("objective", "drawn") != "drawn":
+        said = {
+            "loss": params["objective"],
+            "level": params["quantile"],
+            "extreme_from": params.get("extreme_from", 1.0),
+        }
+    else:
+        with plainly():
+            answer = take_apart(graph_of(spec))[-1]
+            _suits(answer, task)
+        said = answer["settings"]
+    loss = LOSSES[task][0] if said["loss"] == "auto" else said["loss"]
+    own = {k: float(said[k]) for k, rule in _LOSS.items() if loss in rule.get("when", {}).get("loss", ())}
+    return {"loss": loss, **own}
+
+
 def fit(
     spec: dict,
     x: np.ndarray,
@@ -855,6 +914,9 @@ def fit(
     params, classify, on_round = spec["params"], spec["task"] == "classification", WATCHER.get()
     with plainly():
         steps = measure(take_apart(graph_of(spec)), matrix_inputs(state), max(1, classes) if classify else 1)
+    aim = loss_of(spec)
+    if not classify:
+        core._check_goal(aim["loss"], y)
     total = sum(s["count"] for s in steps)
     batch = int(params["batch_size"]) or max(32, min(1024, len(y) // 50))
     device, reason = _device(str(params["device"]), total * min(batch, len(y)))
@@ -875,6 +937,11 @@ def fit(
     notes = (
         [f"Trained on the CPU instead of the GPU. {reason}"] if reason and params["device"] == "cuda" else []
     )
+    if aim["loss"] == "focal":
+        notes.append(
+            "Focal loss lets rows count less that the network already gets right, so its chances lie closer to the "
+            "middle than real shares. Use them to rank and to decide, not as probabilities."
+        )
     kept = [
         {k: s[k] for k in ("id", "kind", "settings", "from", "node", "out", "reads") if k in s} for s in steps
     ]
@@ -882,7 +949,14 @@ def fit(
         step["weights"] = {name: _pack(value) for name, value in own.items()}
     return {
         "kind": "graph",
-        "link": "softmax" if classes > 1 else "logit" if classify else "identity",
+        "link": "softmax"
+        if classes > 1
+        else "logit"
+        if classify
+        else "log"
+        if aim["loss"] in core.LOG_OBJECTIVES
+        else "identity",
+        "loss": aim,
         "width": x.shape[1],
         "steps": kept,
         "count": total,
@@ -1094,17 +1168,36 @@ def _usual_range(y: np.ndarray) -> tuple[float, float]:
     return (float(middle), float((high - low) / 1.349)) if high > low else core._middle(y)
 
 
+def _begins(goal: str, y: np.ndarray) -> tuple[float, float]:
+    """What an answer of 0 and of 1 stand for while the network learns. On a logarithm, 0 is the average."""
+    if goal in core.LOG_OBJECTIVES:
+        return float(np.log(np.mean(y))), 1.0
+    if goal == "percentage":  # the best answer for all: the middle, where a row counts by 1 / its size
+        order = np.argsort(y)
+        share = np.cumsum(1 / np.abs(y[order]))
+        return float(y[order][np.searchsorted(share, share[-1] / 2)]), _usual_range(y)[1]
+    return _usual_range(y) if goal == "huber" else core._middle(y)
+
+
 def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round):
     params, classify, seed = spec["params"], spec["task"] == "classification", spec["seed"]
-    goal, f = params.get("objective", "squared"), torch.nn.functional
-    center, spread = (0.0, 1.0) if classify else _usual_range(y) if goal == "huber" else core._middle(y)
+    aim, f = loss_of(spec), torch.nn.functional
+    goal = aim["loss"]
+    logs = goal in core.LOG_OBJECTIVES
+    center, spread = (0.0, 1.0) if classify else _begins(goal, y)
+    if goal == "percentage":
+        parts = 1 / np.abs(y)
+        weight = parts / parts.mean() * (1.0 if weight is None else weight)
     rows = torch.as_tensor(np.ascontiguousarray(x, dtype=np.float32), device=device)
     if classes > 1:
         target = torch.as_tensor(y.astype(np.int64), device=device)
     else:
-        target = torch.as_tensor(((y - center) / spread).astype(np.float32), device=device)
+        target = torch.as_tensor(
+            (y / math.exp(center) if logs else (y - center) / spread).astype(np.float32), device=device
+        )
     counts = None if weight is None else torch.as_tensor(weight.astype(np.float32), device=device)
-    level, extreme = float(params.get("quantile", 0.5)), float(params.get("extreme_from", 1.0))
+    level, extreme, focus = (aim.get(k, 0.0) for k in ("level", "extreme_from", "focus"))
+    power = core.TWEEDIE_POWER
     limit = float(params["gradient_limit"]) or math.inf
 
     def loss(said: Any, at: Any) -> Any:
@@ -1114,6 +1207,13 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             each = f.cross_entropy(said, truth, reduction="none")
         elif classify:
             each = f.binary_cross_entropy_with_logits(said[:, 0], truth, reduction="none")
+        elif logs:
+            log = said[:, 0].clamp(-50, 50)
+            each = (
+                log.exp() - truth * log
+                if goal == "poisson"
+                else ((2 - power) * log).exp() / (2 - power) - truth * ((1 - power) * log).exp() / (1 - power)
+            )
         else:
             gap = truth - said[:, 0]
             if goal == "quantile":
@@ -1122,7 +1222,9 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
                 size = gap.abs()
                 each = torch.where(size <= extreme, gap * gap, extreme * (2 * size - extreme))
             else:
-                each = gap.abs() if goal == "absolute" else gap * gap
+                each = gap.abs() if goal in ("absolute", "percentage") else gap * gap
+        if goal == "focal":  # the surer the network is of the right class, the less a row counts
+            each = (1 - torch.exp(-each)).clamp(min=1e-6) ** focus * each
         return (each if counts is None else each * counts[at]).mean()
 
     def begin(places: Any) -> tuple[list[dict], Any, Any, Any]:
@@ -1238,7 +1340,11 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             if on_round:
                 on_round("again", done, best, curve["validation"][best - 1])
         kept = [{k: v.detach() for k, v in own.items()} for own in run[0]]
-    curve |= {"best": best, "error": "log_loss" if classify else f"{goal}_error", "refitted": again}
+    curve |= {
+        "best": best,
+        "error": "log_loss" if goal == "cross_entropy" else "focal_loss" if classify else f"{goal}_error",
+        "refitted": again,
+    }
     curve |= {"stopped": stopped, "limited": limited / steps_made, "batch_size": batch}
     out = [{k: v.cpu().numpy().astype(np.float32) for k, v in own.items()} for own in kept]
     if not classify:

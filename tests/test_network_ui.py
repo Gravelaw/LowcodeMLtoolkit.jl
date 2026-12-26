@@ -358,7 +358,59 @@ def test_the_run_shows_where_numbers_were_cut(builder, page):  # noqa: F811
     page.reload()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     page.get_by_role("link", name="0001", exact=True).click()
+    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()  # the page is complete
     page.get_by_text(re.compile("^Ranges of the numbers")).click()
     found = page.get_by_role("region", name="Ranges of the numbers")
     expect(found.get_by_role("row", name=re.compile("^age"))).to_contain_text("5")
     assert found.locator(".net-cuts").first.locator("line").count() == 6
+
+
+def test_the_loss_is_chosen_in_the_answer_and_seen_on_the_drawing_and_the_run(builder, page, torch):  # noqa: F811
+    page.get_by_role("link", name="Simple", exact=True).click()
+    answer = block(page, "Answer")
+    expect(answer).to_contain_text("learns by cross-entropy")
+    answer.click()
+    side = page.locator(".net-side")
+    loss = side.get_by_label("Loss, what it learns to get right")
+    # Only what suits classes is offered, and what belongs to one loss alone comes with it.
+    assert loss.locator("option").evaluate_all("all => all.map((o) => o.value)") == [
+        "auto",
+        "cross_entropy",
+        "focal",
+    ]
+    expect(side.get_by_label("Focus on the hard rows")).to_be_hidden()
+    loss.select_option("focal")
+    expect(answer).to_contain_text("learns by focal loss")
+    side.get_by_label("Focus on the hard rows").fill("1.5")
+    page.keyboard.press("Tab")
+    expect(page.locator(".net-state")).to_contain_text("Ready to train.")
+    page.get_by_role("button", name="Save", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("Name").fill("rare")
+    dialog.get_by_role("button", name="Save").click()
+    expect(dialog).to_be_hidden()
+    run = builder.train("custom_network", params={"network": "rare", "max_epochs": 3})
+    assert run["network"]["loss"] == {"loss": "focal", "focus": 1.5}
+    page.goto(page.url.split("/model")[0] + f"/model?run={run['id']}")
+    expect(page.get_by_text("It learned with this loss: focal loss with a focus of 1.5.")).to_be_visible()
+
+
+def test_what_a_model_aims_for_stays_when_a_network_takes_its_place(page, workbench, csv, tmp_path):  # noqa: F811
+    p = lc.create(tmp_path / "projects" / "demo", task="regression")
+    p.add(csv)
+    p.roles("people", income="target", id="id")
+    p.split("people", folds=3)
+    p.save_network("own", p.network("simple"))
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", re.compile("^LightGBM"))
+    aim = page.get_by_label("What to aim for")
+    aim.select_option("quantile")
+    page.get_by_label("Level (0.9: 9 in 10 stay below)").fill("0.8")
+    take(page, "Model", re.compile("^Network of your own"))
+    expect(aim).to_have_value("quantile")
+    expect(page.get_by_label("Level (0.9: 9 in 10 stay below)")).to_have_value("0.8")
+    aim.select_option("drawn")
+    take(page, "Model", re.compile("^LightGBM"))
+    expect(aim).to_have_value("squared")

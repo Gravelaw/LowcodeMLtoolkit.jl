@@ -28,7 +28,7 @@ const METRIC = {
 };
 const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "specificity", "f1", "f2", "f05", "mcc", "kappa", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro", "f1_weighted", "f1_micro", "precision_macro", "recall_macro", "top_2_accuracy", "top_3_accuracy", "top_5_accuracy", "silhouette", "stability", "calinski_harabasz", "concordance", "concordance_uno", "concordance_within", "auc_by_time"]);
 const SHARES = new Set(["mape", "smape", "wape"]);
-export const GOAL = { squared: "The average", huber: "The average, extreme values count less", absolute: "The middle (absolute errors)", percentage: "Small errors in percent", quantile: "A low or high level", poisson: "Counts", tweedie: "Amounts with many zeros", none: "As they come", balanced: "Every outcome counts the same", costs: "By what mistakes cost" };
+export const GOAL = { drawn: "As drawn, in the Answer block", squared: "The average", huber: "The average, extreme values count less", absolute: "The middle (absolute errors)", percentage: "Small errors in percent", quantile: "A low or high level", poisson: "Counts", tweedie: "Amounts with many zeros", none: "As they come", balanced: "Every outcome counts the same", costs: "By what mistakes cost" };
 
 /** The simplest answer that every model has to beat. */
 export const simplest = (task) => ({ forecasting: "repeating the last season", survival: "giving every row the same curve" })[task] ?? "always predicting the average";

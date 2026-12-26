@@ -439,7 +439,23 @@ Everything works without a mouse too: the list "Keys" at the right names the key
 
 **Set every block.** Click a block, and its settings are in the panel at the right: the main ones first, the others under "More settings". There you can leave out the constant (bias), choose how the weights begin, give the block a stronger or weaker penalty for large weights than the rest, let it learn faster or slower, or let it keep the weights it begins with. Normalize works over the rows of a step, within each row, or by the size of each row (RMS), and has its momentum and epsilon there, Attention its dropout, Leaky ReLU its slope. The usual values are good ones. A changed setting names the usual value and has a button that brings it back. On the drawing, "2 changed" counts those under "More settings". A block of your own shows the settings of the blocks inside it. For one run only, change them on the Model page under "Settings of its blocks", also as a list of values to compare. `ithax-ml network list` names all settings.
 
-**Let numbers go in as ranges.** "One line per column" can take a number with one weight, as waves, or in ranges. For ranges, each column is cut so that about as many training rows fall into each, 16 unless you change it. A network then follows jumps and bends more easily. The cuts come only from the rows it learns from, and are not learned. The run lists them in the units of the column. Values beyond them are followed in a straight line, and predictions come with a note that says how many there were.
+**Let numbers go in as ranges.** "One line per column" can take a number with one weight, as waves, or in ranges. For ranges, each column is cut so that about as many training rows fall into each, 16 unless you change it. A network then follows jumps and bends more easily. The cuts come only from the rows it learns from, and are not learned. The run lists them in the units of the column. Values beyond them are followed in a straight line, and predictions come with a note that says how many there were. On six real tables, ranges helped a lot on two (planets and video views, 22% and 12% less error) and not on the other four. So it is worth a try when a boosted tree beats the network.
+
+**Choose the loss.** The loss is what the network makes small while it learns. It is a setting of the block "Answer", and the drawing names it. Only what suits the target of your project is offered:
+
+| The target | Loss | It aims for |
+| --- | --- | --- |
+| classes | `cross_entropy`, the usual one | true chances |
+| | `focal` | rows that it still gets wrong, which helps when one outcome is rare. Its chances are no real shares then, and the run says so |
+| numbers | `squared`, the usual one | the average |
+| | `huber` | the average, with extreme values counting less |
+| | `absolute`, `quantile` | the middle, or a level such as 90% |
+| | `percentage` | small errors in percent |
+| | `poisson`, `tweedie` | counts, or amounts with many zeros. The answer is always above 0 |
+
+The score that compares runs is another choice. You make it with "Choose by" on the Model page, and it can be any score, whatever the loss is. For numbers, "What to aim for" on that page can also put another loss above the one in the drawing, for this run alone. In Python that is `params={"output.loss": "focal"}` for a setting of the drawing, or `"objective": "absolute"` for the run.
+
+**Put a network in the place of another model.** Choose the network under "Model" and leave the rest: the inputs, the preparation, the logarithm of the target, the split, the score, the threshold and what the model aims for stay. So do all steps after the training, from comparing and explaining to versions, scoring and live use. Two things differ. A tree can read blanks and a network cannot, so with "Leave missing" it gets the middle value and a column that marks the blanks. And a network of your own cannot be part of a stack or predict survival or future periods.
 
 **Make a block of your own.** Choose several blocks with Shift, then "Make one block…". It takes their place, can be repeated up to 20 times, and stands in the list of blocks in every project on this computer. A network holds a copy, so a later change to the block changes no network until you say so there.
 
@@ -458,7 +474,7 @@ p.beside(run)  # how it does against each of them
 
 `ithax-ml train custom_network --param network=churn --beside tree --beside 3` does the same. `tree` and the number of a run work beside every kind of model.
 
-**Change how it learns.** These are under "Settings of the training". The usual size of a step follows the way of learning: 0.001 for AdamW and 0.05 for SGD. SGD also has its momentum. A gradient longer than 1 is shortened, and you can change that limit or take it off with 0. When a few values of the target are extreme, choose "The average, extreme values count less" under "What to aim for" (`objective=huber`). An error then counts squared up to a distance of 1 usual spread (`extreme_from`), and only in proportion beyond it.
+**Change how it learns.** These are under "Settings of the training". The usual size of a step follows the way of learning: 0.001 for AdamW and 0.05 for SGD. SGD also has its momentum. A gradient longer than 1 is shortened, and you can change that limit or take it off with 0. When a few values of the target are extreme, choose the loss "Huber" in the Answer block, or "The average, extreme values count less" under "What to aim for" (`objective=huber`). An error then counts squared up to a distance of 1 usual spread (`extreme_from`), and only in proportion beyond it.
 
 "Search for good ones" also tries the settings of the blocks, and a grid can compare several networks.
 

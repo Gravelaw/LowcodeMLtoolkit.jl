@@ -634,9 +634,15 @@ def chosen(store: Store, params: dict, tried: dict | None) -> tuple[dict, dict, 
     return params, tried, graphs
 
 
-def check_trial(params: dict, graphs: dict[str, dict]) -> None:
-    """Refuse settings of blocks that the drawing does not have, or does not allow."""
-    pn.with_settings(graphs[params["network"]], {k: v for k, v in params.items() if "." in k})
+def check_trial(params: dict, graphs: dict[str, dict], task: str) -> None:
+    """Refuse settings of blocks that the drawing does not have or allow, and a loss that does not suit the target."""
+    loss_of(params, graphs, task)
+
+
+def loss_of(params: dict, graphs: dict[str, dict], task: str) -> str:
+    """The name of the loss that a run with these settings learns with."""
+    whole = core.check_model("custom_network", task, params)
+    return pn.loss_of({"params": whole, "networks": graphs, "task": task})["loss"]
 
 
 # ---------------------------------------------------------------- against the table
@@ -798,7 +804,7 @@ def check_network(
 
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
     table = look(store, features, prep, log_target)
-    said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"])
+    said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"], store.manifest()["task"])
     said["problems"] += [p for p in table["advice"] if not p.get("log_target")]
     lonely = {i["name"] for i in table["inputs"]}
     for step in said["steps"]:
@@ -1046,10 +1052,39 @@ def network_code(store: Store, network: str | None = None, graph: dict | None = 
     table = look(store)
     with pn.plainly():
         steps = pn.measure(pn.take_apart(graph), table["inputs"], table["outputs"])
-    return code_of(steps, table["inputs"])
+    return code_of(steps, table["inputs"], store.manifest()["task"])
 
 
-def code_of(steps: list[dict], inputs: list[dict]) -> str:
+_LOSS_CODE = {
+    "squared": "nn.functional.mse_loss(said, truth)",
+    "huber": "2 * nn.functional.huber_loss(said, truth, delta={extreme_from})",
+    "absolute": "nn.functional.l1_loss(said, truth)",
+    "percentage": "((truth - said) / truth).abs().mean()",
+    "quantile": "torch.maximum({level} * (truth - said), ({level} - 1) * (truth - said)).mean()",
+    "poisson": "nn.functional.poisson_nll_loss(said, truth)",
+    "tweedie": "((2 - {p}) * said).exp().div(2 - {p}).sub(truth * ((1 - {p}) * said).exp() / (1 - {p})).mean()",
+    "cross_entropy": "nn.functional.{entropy}(said, truth)",
+    "focal": "((1 - torch.exp(-each)) ** {focus} * each).mean()",
+}
+
+
+def _loss_code(answer: dict, task: str) -> list[str]:
+    """The loss of a drawing as a function."""
+    s, many = answer["settings"], answer["out"][0] > 1
+    loss = pn.LOSSES[task][0] if s["loss"] == "auto" else s["loss"]
+    entropy = "cross_entropy" if many else "binary_cross_entropy_with_logits"
+    lines = ["", "", "def loss(said, truth):"]
+    about = f"What it learns to get right: {loss.replace('_', '-')}."
+    if loss in core.LOG_OBJECTIVES:
+        about += " The network gives the logarithm of the answer."
+    lines += [f'    """{about}"""'] + ([] if many else ["    said = said[:, 0]"])
+    if loss == "focal":
+        lines.append(f'    each = nn.functional.{entropy}(said, truth, reduction="none")')
+    kept = {k: v for k, v in s.items() if isinstance(v, int | float)}
+    return [*lines, f"    return {_LOSS_CODE[loss].format(**kept, p=core.TWEEDIE_POWER, entropy=entropy)}"]
+
+
+def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
     names: dict[str, str] = {}
     for step in steps:
         plain = "".join(c if c.isalnum() else "_" for c in step["id"])
@@ -1200,6 +1235,7 @@ def code_of(steps: list[dict], inputs: list[dict]) -> str:
             "    def forward(self, x):",
             *(f"        {line}" for line in run),
             f"        return {names[steps[-1]['id']]}",
+            *_loss_code(steps[-1], task),
             "",
         ]
     )

@@ -888,6 +888,7 @@ PREP_CHOICES = {
 PREP_LIMITS = {"max_categories": (1, 10_000), "max_words": (1, 5000), "interactions": (0, 50)}
 COLUMN_PREP = ("numeric_missing", "label_missing", "outliers", "transform", "bins", "categories", "text")
 OTHER, MISSING = "(other)", "(missing)"
+NETWORKS = {"neural_network", "custom_network"}  # where trees keep a blank, these get its place in a column
 TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes and need no scaling
 MANY_LABELS = 20
 SMOOTHING = 10  # a label needs this many rows before its own average counts as much as the overall one
@@ -1467,6 +1468,10 @@ def _fit_number(
 ) -> dict:
     name, values, had_missing = column.name, _as_float(column.drop_nulls()), column.null_count() > 0
     how = plan["how"] if plan else own["numeric_missing"]
+    if (
+        how == "keep" and model in NETWORKS
+    ):  # so a tree can be swapped for a network with the same preparation
+        how, own = "median", {**own, "missing_flag": True}
     if how in ("auto", "estimate") and not plan:  # nothing is blank here, but a new row may have a blank
         how = "keep" if tree and how == "auto" else "median"
     estimate = plan["estimate"] if plan else None
@@ -2029,7 +2034,11 @@ MODELS: dict[str, dict] = {
             "refit": "auto",
             "device": "cpu",
         },
-        "also": {"regression": {**_GOAL, "extreme_from": 1.0}, "classification": _FAIR},
+        # "drawn": the loss in the Answer block of the drawing. Another one stands above it, for this run alone.
+        "also": {
+            "regression": {**_GOAL, "objective": "drawn", "extreme_from": 1.0},
+            "classification": _FAIR,
+        },
         # Usual values that follow another setting.
         "usual": {"learning_rate": {"optimizer": STEP_SIZES}},
         "choices": {
@@ -2037,7 +2046,7 @@ MODELS: dict[str, dict] = {
             "schedule": ["careful", "steady", "falling"],
             "refit": ["auto", "yes", "no"],
             "device": ["cpu", "auto", "cuda"],
-            "objective": ["squared", "huber", "absolute", "quantile"],
+            "objective": ["drawn", "squared", "huber", *OBJECTIVES[1:]],
             "class_weight": CLASS_WEIGHTS,
         },
     },
@@ -2248,6 +2257,16 @@ def _check_stack(task: str, params: dict) -> dict:
     for n in names:
         out |= {f"{n}.{k}": v for k, v in check_model(n, task, own[n]).items() if k in MODELS[n]["params"]}
     return out
+
+
+def goal_of(spec: dict) -> tuple[str | None, float | None]:
+    """What a model for numbers aims for, and the level when that is a quantile."""
+    if spec["model"] == "custom_network" and spec.get("networks"):
+        aim = network_engine().loss_of(spec)
+        return aim["loss"], aim.get("level")
+    params = spec["params"]
+    other = {"glm": params.get("family"), "quantile": "quantile"}.get(spec["model"])
+    return params.get("objective", other), params.get("quantile")
 
 
 def adds_on_log(fitted: dict) -> bool:

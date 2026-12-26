@@ -393,8 +393,8 @@ def advice(metric: str, spec: dict) -> list[str]:
     if spec["model"] == "baseline" or "objective" not in aim or spec["task"] == "classification":
         return []
     params, level = spec["params"], aim.get("quantile")
-    has = params.get("objective", {"glm": params.get("family"), "quantile": "quantile"}.get(spec["model"]))
-    if level is None or (has == "quantile" and abs(params["quantile"] - level) < 0.005):
+    has, at = core.goal_of(spec)
+    if level is None or (has == "quantile" and abs(at - level) < 0.005):
         return []
     how = f"objective=quantile and quantile={level:g}"
     can = "objective" in params
@@ -403,7 +403,7 @@ def advice(metric: str, spec: dict) -> list[str]:
         "." if can or spec["task"] == "forecasting" else f", or the model quantile with quantile={level:g}."
     )
     return [
-        f"This model aims for {'the ' + format(100 * params['quantile'], 'g') + '% level' if has == 'quantile' else 'the middle' if has == 'absolute' else 'the average'}, "
+        f"This model aims for {'the ' + format(100 * at, 'g') + '% level' if has == 'quantile' else 'the middle' if has == 'absolute' else 'the average'}, "
         f"but '{metric}' is lowest for the {100 * level:g}% level. {ways}"
     ]
 
