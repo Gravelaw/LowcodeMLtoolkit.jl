@@ -206,7 +206,9 @@ def test_target_inputs_and_test_rows_in_a_wide_table(page, workbench, tmp_path):
     box.get_by_role("button", name="Choose which are codes…").click()
     box.get_by_role("checkbox", name="code").check()
     box.get_by_role("button", name="Treat as codes").click()
-    expect(box).to_contain_text("1 column may hold codes: level")
+    expect(box).to_contain_text(
+        "1 column may hold codes: level", timeout=30_000
+    )  # measured anew, in three jobs
     expect(box).to_contain_text("Learn from 57 of 59 columns")  # what was left out stays out
     info = lc.open(tmp_path / "projects" / "trial").store.table_entry("wide")
     assert info["roles"] == {"outcome": "target", "after": "ignore", "same": "ignore"}
@@ -655,8 +657,8 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
         }"""
     )
     expect(dialog).to_contain_text("Left out: notes.pdf.")
-    dialog.get_by_text("Open from an approved folder").click()
-    dialog.get_by_role("button", name="▸ files").click()
+    dialog.get_by_role("button", name="projects").click()
+    dialog.get_by_role("button", name="files 2 data files").click()
     dialog.get_by_role("button", name="Choose all 2 files here").click()
     expect(dialog.get_by_label("Table name for track_2025.csv")).to_have_count(2)
     expect(dialog.get_by_label("Table name for track_2025.csv").last).to_have_value("track_2025_2")
@@ -683,6 +685,108 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     expect(page.get_by_role("radio", name="Put tables under each other")).to_be_checked()
     expect(page.locator(".lead")).to_contain_text("The result has 7 rows")
     assert not problems
+
+
+def test_folders_show_what_they_hold(page, workbench, tmp_path):
+    """Folders say what is in them, empty ones are put away, the keys move, and the next visit begins at the same place."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    home = tmp_path / "projects"
+    lc.create(home / "league")
+    for folder in ("data/raw/old", "surveys/2024", "slides", "node_modules/x"):
+        (home / folder).mkdir(parents=True)
+    for file in (
+        "data/a.csv",
+        "data/b.csv",
+        "data/raw/old/c.csv",
+        "surveys/2024/d.csv",
+        "node_modules/x/e.csv",
+    ):
+        (home / file).write_text("x\n1\n2\n")
+    for i in range(12):
+        (home / "surveys" / "2024" / f"wave_{i}.csv").write_text("x\n1\n")
+    page.goto(workbench)
+    page.get_by_role("link", name="league").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("button", name="projects").click()
+    entries = dialog.locator(".entry")
+    expect(entries).to_have_text(["data2 data files", "surveysData in its folders"])
+    dialog.get_by_role("button", name="Show 2 folders without data files").click()
+    expect(entries).to_have_count(4)
+
+    # In with Enter, down with the arrow, a tick with the space bar, and back to the folder that it came from.
+    entries.first.press("Enter")
+    expect(entries.first).to_have_text("rawData in its folders")
+    expect(entries.first).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Space")
+    expect(dialog.get_by_label("Table name for a.csv")).to_have_value("a")
+    expect(dialog.get_by_role("checkbox", name="a.csv")).to_be_focused()
+    dialog.get_by_role("button", name="Choose the other 1 file").click()
+    expect(dialog.get_by_role("button", name="Import 2 files")).to_be_visible()
+    dialog.get_by_role("navigation", name="Path").get_by_role("button", name="projects").press("Enter")
+    expect(entries.filter(has_text="data2 data files")).to_be_focused()
+
+    entries.filter(has_text="surveys").click()
+    entries.filter(has_text="2024").click()
+    expect(entries).to_have_count(13)
+    dialog.get_by_role("searchbox", name="Search in this folder").fill("wave_1")
+    expect(entries).to_have_count(3)
+    dialog.get_by_role("button", name="Choose all 3 files found").click()
+    expect(dialog.get_by_role("button", name="Import 5 files")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    page.get_by_role("button", name="Add data…").first.click()
+    expect(dialog.get_by_role("checkbox", name="d.csv")).to_be_visible()
+    dialog.get_by_role("button", name="Drop or choose").click()
+    expect(dialog.get_by_role("button", name="Choose files…")).to_be_visible()
+    assert not problems
+
+
+def test_the_width_of_the_panes_is_set_and_stays(page, workbench, csv, tmp_path):
+    """The menu and the settings: by dragging, with the keys, folded when dragged shut, and back with a double click."""
+    p = lc.create(tmp_path / "projects" / "wide")
+    p.add(csv)
+    page.goto(workbench)
+    page.get_by_role("link", name="wide").first.click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    menu, settings = (
+        page.get_by_role("separator", name=f"Width of the {what}") for what in ("menu", "settings")
+    )
+    width = lambda place: page.locator(place).evaluate("(n) => n.offsetWidth")  # noqa: E731
+    expect(settings).to_be_visible()
+
+    def drag(edge, by):
+        box = edge.bounding_box()
+        x = box["x"] + box["width"] / 2
+        page.mouse.move(x, 400)
+        page.mouse.down()
+        page.mouse.move(x + by / 2, 400)
+        page.mouse.move(x + by, 400)
+        page.mouse.up()
+
+    drag(menu, 100)
+    drag(settings, 80)
+    assert (width("#top"), width(".panel")) == (340, 380)
+    page.reload()
+    expect(settings).to_be_visible()
+    assert (width("#top"), width(".panel")) == (340, 380)
+    drag(settings, 900)
+    assert width(".panel") <= width(".split") / 2
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    menu.focus()
+    page.keyboard.press("ArrowRight")
+    assert width("#top") == 356
+    expect(menu).to_have_attribute("aria-valuenow", "356")
+    drag(menu, -300)
+    expect(page.get_by_role("button", name="Open the menu")).to_be_visible()
+    expect(menu).to_have_attribute("aria-valuetext", "Folded")
+    drag(menu, 200)
+    expect(page.get_by_role("button", name="Fold the menu")).to_be_visible()
+    menu.dblclick()
+    assert width("#top") == 240
 
 
 def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):

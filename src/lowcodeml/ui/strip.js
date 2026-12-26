@@ -60,7 +60,7 @@ function go(event, { does, run, calmer } = {}, query = {}) {
   const button = document.querySelector(["train", "split"].includes(does) ? ".panel form .go > .main" : `[data-does="${does}"]`);
   if (!button) return;
   event.preventDefault();
-  if (button.closest(".panel")) document.querySelector('.pane-line[aria-expanded="false"]')?.click();
+  if (button.closest(".panel")) document.querySelector(".split.shut > .pane-open")?.click();
   button.focus({ preventScroll: true });
   button.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
 }

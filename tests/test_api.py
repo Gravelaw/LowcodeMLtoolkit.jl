@@ -93,6 +93,31 @@ def test_files_stay_inside_the_approved_folders(client, home):
         assert start(client, "import", root="shared", file=file).status_code == 404
 
 
+def test_folders_say_whether_they_hold_data(client, home):
+    """A count, or a hint that it is deeper, or that there is none. What cannot be known stays open, never "none"."""
+    shared = home / "shared"
+    for folder in ("above/below/lowest", "node_modules", "linked", "holds project/demo"):
+        (shared / folder).mkdir(parents=True)
+    (shared / "above" / "below" / "lowest" / "b.csv").write_text("x\n1\n")
+    (shared / "node_modules" / "c.csv").write_text("x\n1\n")
+    (shared / "deep" / "notes.txt").write_text("x\n1\n")
+    (shared / "holds project" / "demo" / "project.toml").write_text("")
+    (shared / "holds project" / "demo" / "t.csv").write_text("x\n1\n")
+    (shared / "linked" / "out").symlink_to(home)
+    (shared / "away").symlink_to(home)
+    listed = client.get("/api/files", params={"root": "shared"}).json()
+    found = {e["name"]: (e["files"], e["data"]) for e in listed["entries"] if e["folder"]}
+    assert found == {
+        "above": (0, True),
+        "deep": (1, True),
+        "holds project": (0, False),
+        "linked": (0, None),
+        "node_modules": (0, False),
+    }
+    assert listed["total"] == 6
+    assert listed["entries"][-1]["changed"].endswith("+00:00")
+
+
 def test_the_browser_cannot_name_places_on_disk(client, home):
     assert start(client, "import", path=str(home / "secret.csv")).status_code == 403
     assert start(client, "export", run_id=1, out="/tmp/x").status_code == 403
