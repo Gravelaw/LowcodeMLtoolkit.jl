@@ -176,6 +176,7 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 170 | A whole number called an id is a scale when it has at most 200 values, no holes and never more rows at a later step | frameId was sorted by height and cut to 30 of 60 steps | Only the number of values: 60 products would lose "highest first" | Adversarial council, second round |
 | 171 | Rows left out as test rows or without a target are named in a plain sentence beside each count in Combine and SQL | 113 locked rows looked like orders without a customer | A warning, because it is as it should be | Adversarial council, second round |
 | 172 | A job that is stopped together with the app is "interrupted", never "failed" | "Exit code -15" told nobody what had happened | Showing the exit code | Adversarial council, second round |
+| 177 | The columns of a table and the comparison of runs fit a laptop 1440 pixels wide without moving sideways | The strength of a column and the time of a run were cut off, as nobody looks for a column that is not there | Fewer columns | Check against the Studio design |
 
 ## Dropped from the old project
 

@@ -205,6 +205,11 @@
   max-width: 320px;
 }
 /* The rows below belong to an earlier query. */
+.query-answer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
 .query-answer.stale > *,
 .query-answer.waits > * {
   opacity: 0.5;
