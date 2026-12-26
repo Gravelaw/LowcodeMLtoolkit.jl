@@ -177,6 +177,14 @@ def build_parser() -> argparse.ArgumentParser:
         text = "keep a record of live use for `ithax-ml live`: in the project, or in FOLDER"
         p.add_argument("--watch", nargs="?", const=True, default=False, metavar="FOLDER", help=text)
 
+    def tell_option(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--on-alert",
+            metavar="COMMAND",
+            help="start this at the first failure, and once when all is well again, with what happened as JSON on its "
+            'standard input, such as "python tell.py"',
+        )
+
     def fit_options(p: argparse.ArgumentParser, when: str = "") -> None:
         text = f"{when}when values of COLUMN do not fit the table before: "
         for name, act in (
@@ -265,6 +273,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--anyway", metavar="REASON", help="use the rows that broke a rule in the last run, and say why"
     )
     p.add_argument("--scheduled", action="store_true", help="for a schedule: try again when a server is away")
+    p.add_argument(
+        "--everything",
+        action="store_true",
+        help="copy all rows, also where only what changed is copied otherwise",
+    )
+    tell_option(p)
     fit_options(p, "a single table: ")
 
     p = sub.add_parser("pipeline", help="All that leads to a finished table, updated as a whole")
@@ -287,6 +301,36 @@ def build_parser() -> argparse.ArgumentParser:
             metavar="AGE",
             help='late when no good run is younger, such as "1 day"; "" for never',
         )
+        p.add_argument(
+            "--answers",
+            metavar="MODEL",
+            help='let a registered model answer for the finished table after each run, such as "churn"; "" for none',
+        )
+        p.add_argument(
+            "--changed-only",
+            action="append",
+            default=[],
+            metavar="TABLE=COLUMN",
+            help="copy only what changed in this table; the column says when a row last changed",
+        )
+        p.add_argument(
+            "--id",
+            action="append",
+            default=[],
+            metavar="TABLE=COLUMN[,COLUMN]",
+            help="with --changed-only: what names a row, so that late and deleted rows are found",
+        )
+        p.add_argument("--back", type=int, metavar="DAYS", help="with --changed-only: how far to look back")
+        p.add_argument(
+            "--full", type=int, metavar="DAYS", help="with --changed-only: copy everything after so many days"
+        )
+        p.add_argument(
+            "--all-rows",
+            action="append",
+            default=[],
+            metavar="TABLE",
+            help="copy everything of this table each time",
+        )
     command("list", "The pipelines of the project", actions)
     for action, help in (
         ("show", "What a run does, step by step"),
@@ -299,6 +343,21 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("name")
         if action == "back":
             p.add_argument("--version", type=int, metavar="N", help="default: the one before")
+        if action == "status":
+            tell_option(p)
+    p = command(
+        "schedule", "The text that runs a pipeline every day, for the scheduler of this computer", actions
+    )
+    p.add_argument("name")
+    p.add_argument(
+        "--at", default="09:00", metavar="HH:MM", help="when, in the time of this computer (default: 09:00)"
+    )
+    p.add_argument("--system", choices=("windows", "systemd", "cron"), help="default: that of this computer")
+    p.add_argument(
+        "--create", action="store_true", help="show it, ask, and hand it to the system for your account"
+    )
+    p.add_argument("--remove", action="store_true", help="take the schedule out of the system again")
+    tell_option(p)
 
     p = sub.add_parser("connect", help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse)")
     actions = p.add_subparsers(dest="action", required=True, metavar="action")
@@ -1992,14 +2051,26 @@ def _run_refresh(project: Project, args: argparse.Namespace) -> dict:
         if args.name not in store.manifest()["tables"] or args.anyway:
             raise
         kind, name = "update_copy", args.name
-    for connection in connections.needed(store, kind, {"name": name, "table": name}):
-        _password(connection)
+    if not args.scheduled:  # nobody is there to answer, and the run itself says so in its history
+        for connection in connections.needed(store, kind, {"name": name, "table": name}):
+            _password(connection)
     noted = _Noted()
 
     def run() -> dict:
         if kind == "update_copy":
             return remote.update(store, name, large=args.large, progress=noted, **_fits(args))
-        return pipelines.refresh(store, name, who=who, anyway=args.anyway, large=args.large, progress=noted)
+        try:
+            return pipelines.refresh(
+                store,
+                name,
+                who=who,
+                anyway=args.anyway,
+                large=args.large,
+                everything=args.everything,
+                progress=noted,
+            )
+        finally:
+            _tell(store, args)
 
     try:
         return run()
@@ -2025,7 +2096,11 @@ class _Noted:
 def _run_pipeline(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
     from . import pipelines
 
-    settings = {k: getattr(args, k, None) for k in ("keep", "least", "expected")}
+    settings = {k: getattr(args, k, None) for k in ("keep", "least", "expected", "answers")}
+    if args.action in ("make", "change"):
+        settings["changed_only"] = _changed_only(args)
+    if args.action == "schedule":
+        return _run_schedule(store, args), 0
     if args.action == "make":
         once = pipelines.proposal(store, args.table)["once"] if args.once else None
         return pipelines.save(store, args.name or args.table, args.table, **settings, once=once), 0
@@ -2042,7 +2117,56 @@ def _run_pipeline(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
     found = pipelines.status(store, args.name)
     if args.action == "show":
         return "\n".join(f"{i}  {s}" for i, s in enumerate(found["steps"], 1)) if not args.json else found, 0
+    _tell(store, args)
     return found, 5 if found["late"] else 0
+
+
+def _changed_only(args: argparse.Namespace) -> dict[str, dict | None]:
+    def parts(given: list[str], option: str) -> dict[str, str]:
+        if wrong := [g for g in given if not all(g.partition("=")[::2])]:
+            raise PipelineError(f"{option} needs TABLE=COLUMN, not '{wrong[0]}'.", "usage")
+        return dict(g.split("=", 1) for g in given)
+
+    changed, ids = parts(args.changed_only, "--changed-only"), parts(args.id, "--id")
+    if (loose := ids.keys() - changed.keys()) or (
+        not changed and (args.back is not None or args.full is not None)
+    ):
+        raise PipelineError(f"Add --changed-only {next(iter(loose), 'TABLE')}=COLUMN, too.", "usage")
+    ways: dict[str, dict | None] = dict.fromkeys(args.all_rows)
+    for table, column in changed.items():
+        names = [c.strip() for c in ids.get(table, "").split(",") if c.strip()]
+        ways[table] = {"changed": column, "id": names, "back": args.back, "full": args.full}
+    return ways
+
+
+def _run_schedule(store: Store, args: argparse.Namespace) -> Any:
+    from . import schedule
+
+    found = schedule.plan(store, args.name, args.at, args.system, args.on_alert)
+    if args.remove:
+        schedule.remove(found)
+        return f"Removed the schedule of {found['name']}. The pipeline stays."
+    if not args.create:
+        return found
+    print(show_schedule(found), file=sys.stderr)
+    if not sys.stdin.isatty():
+        raise PipelineError("Creating a schedule needs your yes in a terminal. Nothing was created.", "usage")
+    print("\nHand this to the system, for your own account? [y/N] ", end="", file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+        return "Nothing was created."
+    schedule.create(found)
+    return f"{found['name']} is updated every day at {found['at']}. Take it away with: ithax-ml pipeline schedule --remove"
+
+
+def _tell(store: Store, args: argparse.Namespace) -> None:
+    """What `--on-alert` asks for. The result of the command stays what it was."""
+    from . import pipelines
+
+    if args.on_alert is None:
+        return
+    if problem := pipelines.tell(store, args.name, args.on_alert)["problem"]:
+        text = f"The command of --on-alert did not work: {problem}. It is started again after the next run."
+        print(text, file=sys.stderr)
 
 
 def _run_connect(args: argparse.Namespace) -> Any:
@@ -2243,6 +2367,11 @@ def show_past_run(run: dict) -> str:
     return f"{_local(run['started'])}  {run['result']}  by {run['who']}" + (f"  {said}" if said else "")
 
 
+def show_schedule(found: dict) -> str:
+    needs = "\n".join(f"- {n}" for n in found["needs"])
+    return f"{found['how']}\n\n{found['text']}\nWhat this needs:\n{needs}\n\nTo take it away again:\n{found['off']}"
+
+
 def show_pipeline(found: dict) -> str:
     late = ", LATE" if found["late"] else ""
     lines = [f"{found['name']}: {found['table']}, last good run {_local(found['last_good'])}{late}"]
@@ -2266,6 +2395,8 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "systems" in result:
+        return show_schedule(result)
     if "removed" in result and len(result) == 1:
         return f"Forgot {result['removed']} and its password."
     if "connection" in result:

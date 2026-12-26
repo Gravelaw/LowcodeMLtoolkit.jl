@@ -102,3 +102,46 @@ def test_rows_that_break_a_rule_are_shown_on_a_phone(finished, shop, page, workb
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.get_by_role("link", name="Change the rules").click()
     expect(page.get_by_role("heading", level=1)).to_contain_text("orders")
+
+
+def test_only_what_changed_and_the_text_for_every_night(shop, workbench, page, tmp_path):  # noqa: F811
+    from lowcodeml import pipelines
+
+    project = lc.create(tmp_path / "projects" / "demo")
+    project.add("shop:shop.events", "events")
+    pipelines.save(project.store, "daily", "events")
+    open_at(page, workbench, "view=pipelines&name=daily")
+    page.get_by_role("button", name="More", exact=True).click()
+    page.get_by_role("button", name="Settings…").click()
+    box = page.locator("dialog")
+    expect(box.get_by_label("Days to look back")).to_be_hidden()
+    box.get_by_label("Which column says when a row of events last changed?").select_option("updated")
+    expect(box.get_by_text("Without an id, the last days are read again.")).to_be_visible()
+    box.get_by_label("Columns that name a row").fill("place")
+    box.get_by_role("button", name="Save").click()
+    expect(box.get_by_text("place does not name one row each in events")).to_be_visible()
+    box.get_by_label("Columns that name a row").fill("id")
+    box.get_by_role("button", name="Save").click()
+    expect(
+        page.get_by_text("Only what changed by updated: look back 1 day, compare the list of id")
+    ).to_be_visible()
+    page.get_by_role("button", name="Update", exact=True).click()
+    page.locator("dialog").get_by_label("Password").fill("a secret")
+    page.locator("dialog").get_by_role("button", name="Go on").click()
+    expect(page.locator(".state-line")).to_contain_text("Up to date")
+    shop.changed = lambda df: df.filter(pl.col("id") > 1) if "updated" in df.columns else df
+    page.get_by_role("button", name="Update", exact=True).click()
+    expect(page.get_by_text("0 new, 0 changed, 2 gone. Read 25 rows, only what changed")).to_be_visible()
+
+    page.get_by_role("button", name="More", exact=True).click()
+    page.get_by_role("button", name="Update by itself…").click()
+    box.get_by_label("Every day at").fill("07:30")
+    fold = box.get_by_text("Another system")
+    fold.click()
+    box.get_by_label("Scheduler").select_option("windows")
+    text = box.get_by_label("Text for the schedule")
+    expect(text).to_contain_text("New-ScheduledTaskTrigger -Daily -At 07:30")
+    expect(box.get_by_text("must be on, awake and signed in at 07:30")).to_be_visible()
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    box.get_by_role("button", name="Copy", exact=True).click()
+    assert "Register-ScheduledTask" in page.evaluate("navigator.clipboard.readText()")

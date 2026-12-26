@@ -17,6 +17,7 @@ pipelines/<id>/reach.json          for each stored copy: how far it reaches, and
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import json
 import os
 import shutil
@@ -28,7 +29,19 @@ from typing import Any
 
 import polars as pl
 
-from . import combine, connections, new_rows, remote, reshape, rules, sql, training
+from . import (
+    alerts,
+    combine,
+    connections,
+    new_rows,
+    passwords,
+    registry,
+    remote,
+    reshape,
+    rules,
+    sql,
+    training,
+)
 from . import data as tables
 from . import portable as core
 from . import store_files as files
@@ -48,6 +61,7 @@ from .project import (
     silent,
     write_json,
 )
+from .scoring import Scorer
 
 KEEP = 3  # versions
 LEAST = 50  # percent of the rows of last time
@@ -233,13 +247,17 @@ def save(
     expected: str | None = None,
     once: dict[str, list[str]] | None = None,
     changed_only: dict[str, dict | None] | None = None,
+    answers: str | None = None,
 ) -> dict:
     """Keep a pipeline, or change its settings. `once` adds the rule "not repeated" to tables, `expected` is the age at
     which its rows count as late, such as "1 day", and "" takes it away.
 
     `changed_only` says for copied tables how to ask for no more than what changed: {"orders": {"changed": "updated_at",
     "id": ["id"], "back": 1, "full": 7}}. `back` is how many days to look back, `full` after how many days everything is
-    copied again. None copies everything each time."""
+    copied again. None copies everything each time.
+
+    `answers` is a registered model that scores the finished table after each run, or forecasts from it. Its version in
+    production is used, or a fixed one such as "churn@3". "" takes that away."""
     known = _all(store.manifest())
     name = check_name(name, "name for a pipeline")
     if name not in known and (same := next((n for n in known if n.lower() == name.lower()), None)):
@@ -260,6 +278,11 @@ def save(
         if expected.strip():
             _age(expected)
             info["expected"] = expected.strip()
+    if answers is not None:
+        info.pop("answers", None)
+        if answers.strip():
+            _scorer(store, answers.strip())
+            info["answers"] = answers.strip()
     for t, how in (changed_only or {}).items():
         ways = {k: v for k, v in info.get("changed_only", {}).items() if k != t}
         if how:
@@ -280,15 +303,49 @@ def save(
         manifest.setdefault("pipelines", {})[name] = info
 
     store.update(change)
-    settings = {k: v for k, v in info.items() if k in ("keep", "least", "expected", "changed_only")}
+    settings = {
+        k: v for k, v in info.items() if k in ("keep", "least", "expected", "changed_only", "answers")
+    }
     store.audit("pipeline changed" if old else "pipeline made", pipeline=name, table=table, **settings)
     return status(store, name)
+
+
+def _scorer(store: Store, model: str) -> tuple[Any, dict]:
+    """The version of a model that gives the answers, ready to use, and what tells it from others."""
+    folder = registry.resolve(store, model)
+    registry.verify(folder)
+    found = Scorer(folder, model)
+    if missing := [p for p in core.packages(found.spec) if importlib.util.find_spec(p) is None]:
+        raise PipelineError(
+            f"{model} needs the package {_and(missing)}, which is not installed here.", "missing_package"
+        )
+    return found, {"model": folder.parent.name, "version": int(folder.name)}
+
+
+def answers_file(name: str) -> str:
+    """The file in the project's folder `exports` that the answers of a pipeline go to."""
+    return f"{name} answers.csv"
 
 
 def _times(store: Store, table: str) -> list[str]:
     """Columns of a copied table that can say when a row last changed."""
     schema = files.schema(tables.source_file(store, store.table_entry(table)["snapshot"]))
     return [c for c, t in schema.items() if t == pl.Date or t == pl.Datetime]
+
+
+def choices(store: Store, name: str) -> dict:
+    """What the settings of a pipeline can be: for each copied table the columns with times and the likely id, and the
+    models that could answer."""
+    out = []
+    for t in chain(store, _all(store.manifest())[find(store, name)]["table"]):
+        if _way(store, t) == "remote":
+            entry = store.table_entry(t)
+            key = tables.table_meta(store, t)["source"]["remote"].get("key")
+            key = key or [c for c, r in entry["roles"].items() if r == "id"]
+            key = key or next((r["unique"] for r in entry.get("rules", []) if r.get("unique")), [])
+            columns = files.schema(tables.source_file(store, store.table_entry(t)["snapshot"]))
+            out.append({"table": t, "times": _times(store, t), "id": [c for c in key if c in columns]})
+    return {"sources": out, "models": [m["name"] for m in registry.list_models(store) if m["production"]]}
 
 
 def _changed_only(store: Store, end: str, table: str, how: dict) -> dict:
@@ -473,6 +530,8 @@ def _run(
     sources = [t for t in steps if ways[t] == "remote"]
     if missing := [t for t in steps if ways[t] == "found"]:
         raise PipelineError(f"{missing[0]} can't be made again by a pipeline yet.", "no_pipeline")
+    if info.get("answers"):  # nothing is copied for a model that can't answer
+        _scorer(store, info["answers"])
     before = {t: _rows(store, t) for t in dict.fromkeys([*sources, table])}
     line["rows"] = {}
     accepted: list[list[str]] = []
@@ -503,7 +562,9 @@ def _run(
         (folder / "stopped.json").unlink(missing_ok=True)
         if info.get("waits"):  # an earlier version turns out to be what the source has
             store.update(lambda m: m["pipelines"][name].pop("waits", None))
-        return {"pipeline": name, "table": table, "result": "nothing new", "says": "Nothing new.", "rows": {}}
+        made = _answer(store, name, info, folder, progress, line)
+        says = f"Nothing new.{made}"
+        return {"pipeline": name, "table": table, "result": "nothing new", "says": says, "rows": {}}
     progress("Switching to the new tables")
     version = _switch(draft, store, name, steps, done, large)
     (folder / "stopped.json").unlink(missing_ok=True)
@@ -511,6 +572,7 @@ def _run(
     store.audit("pipeline run", pipeline=name, version=version, who=who, rows=line["rows"], **more)
     line["version"] = version
     says = f"{table} has {done.get(table, before[table]):,} rows now, {before[table]:,} before."
+    says += _answer(store, name, info, folder, progress, line)
     return {
         "pipeline": name,
         "table": table,
@@ -522,6 +584,31 @@ def _run(
         "news": line.get("news", []),
         "now_outdated": [t for t in tables.now_outdated(store, table) if t not in steps],
     }
+
+
+def _answer(store: Store, name: str, info: dict, folder: Path, progress: Progress, line: dict) -> str:
+    """Score the finished table, or forecast from it. When that fails, the new tables stay, and the run has failed."""
+    if not (model := info.get("answers")):
+        return ""
+    from . import actions  # it knows this module
+
+    table, path = info["table"], folder / "answers.json"
+    line["tables"] = "good"  # whatever happens to the answers
+    file = answers_file(name)
+    try:
+        _, version = _scorer(store, model)
+        known = version | {"table": store.table_entry(table), "file": file}
+        if path.is_file() and read_json(path) == known and (store.path / "exports" / file).is_file():
+            return ""
+        progress(f"{version['model']} answers for {table}")
+        done = actions.score(store, table, model, name=file)
+        write_json(path, known)
+    except PipelineError as error:
+        raise PipelineError(
+            f"{table} is up to date, but {model} gave no answers: {error}", error.code, error.details
+        ) from error
+    line["answers"] = version | {"rows": done["rows"], "file": file}
+    return f" {version['model']} version {version['version']} answered {done['rows']:,} rows."
 
 
 class _Copier:
@@ -620,6 +707,15 @@ def _copy_sources(copier: _Copier, sources: list[str], who: str) -> None:
                 copier.copy(t, recipe)
                 break
             except PipelineError as error:
+                if error.code == "password_needed" and who == "schedule":
+                    named = recipe["connection"]
+                    raise PipelineError(
+                        f"Nobody is here to type the password of {named}. Keep it in the password store of this computer, "
+                        "or write it into a file that only you can read, and name that file in the variable "
+                        f"{passwords.FILE}{passwords.variable(named)}.",
+                        error.code,
+                        error.details,
+                    ) from None
                 # A wrong password is never tried twice, because accounts get locked.
                 if error.code != "source" or wait is None:
                     raise
@@ -862,7 +958,9 @@ def status(store: Store, name: str) -> dict:
     if not running and (folder / "running.json").is_file():
         with contextlib.suppress(OSError, ValueError):
             past.insert(0, read_json(folder / "running.json") | CUT_OFF)
-    good = next((r for r in past if r["result"] in ("done", "nothing new")), None)
+    good = next(
+        (r for r in past if r["result"] in ("done", "nothing new") or r.get("tables") == "good"), None
+    )
     out = {
         "name": name,
         "table": info["table"],
@@ -870,6 +968,7 @@ def status(store: Store, name: str) -> dict:
         "least": info["least"],
         "expected": info.get("expected"),
         "changed_only": info.get("changed_only", {}),
+        "answers": _answers_of(store, name, info),
         "waits": info.get("waits", False),
         "running": running,
         "last": past[0] if past else None,
@@ -895,12 +994,49 @@ def status(store: Store, name: str) -> dict:
         out |= {
             "boxes": _boxes(store, info["table"]),
             "steps": in_words(
-                store, info["table"], info["keep"], info["least"], info.get("changed_only", {})
+                store,
+                info["table"],
+                info["keep"],
+                info["least"],
+                info.get("changed_only", {}),
+                info.get("answers"),
             ),
         }
     except PipelineError as error:
         out |= {"boxes": [], "steps": [], "broken": str(error)}
     return out
+
+
+def _answers_of(store: Store, name: str, info: dict) -> dict | None:
+    if not info.get("answers"):
+        return None
+    file = answers_file(name)
+    return {"model": info["answers"], "file": file if (store.path / "exports" / file).is_file() else None}
+
+
+def tell(store: Store, name: str, command: str) -> dict:
+    """Start a command of the user's own when a pipeline has trouble: at the first failure, and once more when all is well
+    again. It gets what happened as JSON on its standard input, and never values from the data. Only a command that ended
+    well has told it, so one that fails is started again after the next run."""
+    found, path = status(store, name), _folder(store, find(store, name)) / "told.json"
+    last, before = found["last"] or {}, read_json(path) if path.is_file() else {}
+    bad = last.get("result") in ("stopped", "failed", "cut off")
+    trouble = last["result"] if bad else "late" if found["late"] else None
+    if bool(trouble) == bool(before.get("trouble")):
+        return {"told": None, "problem": None}
+    message = {
+        "project": store.manifest()["name"],
+        "pipeline": found["name"],
+        "table": found["table"],
+        "state": trouble or "well again",
+        "says": last.get("error") if bad else "No good run for too long." if trouble else last.get("says"),
+        "last_good": found["last_good"],
+        "since": before.get("time") or last.get("started"),
+    }
+    problem = alerts.run_command(command, message)
+    if problem is None:
+        write_json(path, {"trouble": trouble, "time": now()})
+    return {"told": message["state"] if problem is None else None, "problem": problem}
 
 
 def overview(store: Store) -> dict:
@@ -973,7 +1109,12 @@ def _boxes(store: Store, table: str) -> list[dict]:
 
 
 def in_words(
-    store: Store, table: str, keep: int = KEEP, least: int = LEAST, changed_only: dict | None = None
+    store: Store,
+    table: str,
+    keep: int = KEEP,
+    least: int = LEAST,
+    changed_only: dict | None = None,
+    answers: str | None = None,
 ) -> list[str]:
     """What a run does, one line per step. The same for the page, screen readers, the command line and assistants."""
     out, later = [], []
@@ -1019,6 +1160,8 @@ def in_words(
         f"Replace {'all these tables' if len(later) > 1 or table not in later else table} at once. Keep the last "
         f"{keep} {'version' if keep == 1 else 'versions'}"
     )
+    if answers:
+        out.append(f"Ask the model {answers} about {table}, and write its answers to a file")
     return out
 
 

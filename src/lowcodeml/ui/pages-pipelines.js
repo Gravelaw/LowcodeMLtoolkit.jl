@@ -1,5 +1,5 @@
 // Pipelines, on the Data page: all that leads to a finished table, how its last run went, and running it again.
-import { button, closer, dialog, empty, field, fold, form, h, input, list, more, notice, num, plural, post, s, section, select, table, tick, checkbox, toast, url, when } from "./core.js";
+import { blob, button, closer, copyText, dialog, empty, field, fold, form, h, input, list, more, notice, num, plural, post, s, save, section, select, table, tick, checkbox, toast, url, when } from "./core.js";
 import { asking } from "./pages-connect.js";
 
 const act = (app, name, params = {}) => post(`projects/${url(app.id)}/actions/${name}`, params);
@@ -46,8 +46,8 @@ export async function pipelinesPage(app) {
   return {
     title: one.name,
     about: stateLine(one),
-    actions: [pipelines.length > 1 && h("a", { href: app.address("data", { view: "pipelines" }) }, "All pipelines"), update, more(button("Settings…", () => settings(app, one)), one.versions.length > 1 && button("Use an earlier version…", () => goBack(app, one)), button("Remove pipeline…", () => remove(app, one)))].filter(Boolean),
-    body: [trouble(app, one, runs), one.broken ? notice("bad", one.broken) : h("section", null, h("h2", null, "How the table is made"), picture(app, one), h("h3", null, "As text"), h("ol", null, one.steps.map((t) => h("li", null, t)))), past(one, runs)].filter(Boolean),
+    actions: [pipelines.length > 1 && h("a", { href: app.address("data", { view: "pipelines" }) }, "All pipelines"), update, more(button("Update by itself…", () => byItself(app, one)), button("Settings…", () => settings(app, one)), Object.keys(one.changed_only).length > 0 && button("Copy everything now", () => refresh(app, one, { everything: true })), one.versions.length > 1 && button("Use an earlier version…", () => goBack(app, one)), button("Remove pipeline…", () => remove(app, one)))].filter(Boolean),
+    body: [trouble(app, one, runs), one.broken ? notice("bad", one.broken) : h("section", null, h("h2", null, "How the table is made"), picture(app, one), h("h3", null, "As text"), h("ol", null, one.steps.map((t) => h("li", null, t))), one.answers?.file && h("p", null, `Answers of ${one.answers.model}: `, button(`Download ${one.answers.file}`, async () => save(await blob(`${app.home()}/exports/${url(one.answers.file)}`), one.answers.file), "text"))), past(one, runs)].filter(Boolean),
   };
 }
 
@@ -67,6 +67,8 @@ function trouble(app, p, runs) {
   }
   const last = runs[0];
   if (!p.running && last && ["failed", "cut off"].includes(last.result)) return notice("bad", last.error, last.result === "failed" && h("p", null, "Every table stayed as it was."));
+  const slow = Object.entries(last?.copied ?? {}).filter(([t, c]) => c.way === "all" && c.seconds > SLOW && !p.changed_only[t]);
+  if (slow.length) return notice("info", `Copying ${slow.map(([t, c]) => `${t} took ${Math.round(c.seconds / 60)} minutes`).join(", and ")}. Much of it may not have changed.`, button("Copy only what changed…", () => settings(app, p)));
   if (p.waits) return notice("warn", "You went back to an earlier version. A schedule changes nothing until you press Update.");
   const news = last?.news ?? [], warned = last?.warnings ?? [];
   if (news.length || warned.length) return notice("warn", "The last run found something to look at.", list([...news, ...warned.map((w) => `${w.rule} in ${w.table}: ${w.says}`)]));
@@ -97,16 +99,19 @@ function picture(app, { boxes, table: end }) {
   return board;
 }
 
+const SLOW = 300; // seconds after which copying only what changed is proposed
 const RESULT = { done: "Updated", "nothing new": "Nothing new", stopped: "Stopped", failed: "Failed", "cut off": "Cut off", back: "Earlier version", waits: "Waited" };
 const WHO = { user: "you", schedule: "the schedule", assistant: "an assistant" };
 function past(p, runs) {
   if (!runs.length) return null;
   const rows = (r) => (r.rows?.[p.table] ? `${num(r.rows[p.table][1])}, before ${num(r.rows[p.table][0])}` : "");
   const long = (r) => (r.seconds == null ? "" : r.seconds < 90 ? `${Math.max(1, Math.round(r.seconds))} s` : `${Math.round(r.seconds / 60)} min`);
+  const moved = (r) => h("div", null, Object.entries(r.copied ?? {}).map(([t, c]) => h("div", null, `${t}: ${c.added == null ? "" : `${num(c.added)} new, ${num(c.changed)} changed, ${num(c.removed)} gone. `}Read ${plural(c.read, "row")}${c.way === "changed" ? ", only what changed" : ""}`)));
   const said = (r) => [r.error, r.reason && `Used anyway: ${r.reason}`, r.tries && `Tried ${r.tries.length + 1} times.`].filter(Boolean).join(" ");
   return section("Runs", null, table([
     { key: "started", label: "When", render: (r) => h("span", { title: when(r.started) }, ago(r.started)) }, { key: "result", label: "Result", render: (r) => RESULT[r.result] ?? r.result },
     { key: "who", label: "Started by", render: (r) => WHO[r.who] ?? r.who }, { key: "rows", label: `Rows of ${p.table}`, sort: false, render: rows },
+    runs.some((r) => r.copied) && { key: "copied", label: "Copied", wrap: true, sort: false, render: moved },
     { key: "seconds", label: "Took", num: true, render: long }, runs.some(said) && { key: "error", label: "What was said", wrap: true, sort: false, render: said },
   ], runs, { label: "Runs" }));
 }
@@ -132,13 +137,55 @@ function anyway(app, p) {
 const AGES = [["", "Never"], ["1 day", "Older than a day"], ["1 week", "Older than a week"], ["1 hour", "Older than an hour"]];
 const ages = (now) => (now && !AGES.some(([a]) => a === now) ? [...AGES, [now, `Older than ${now}`]] : AGES);
 
-function settings(app, p) {
+async function settings(app, p) {
+  const found = await act(app, "pipeline_choices", { name: p.name });
   const keep = input(p.keep, { type: "number", min: 1, max: 1000 }), least = input(p.least, { type: "number", min: 0, max: 100 }), expected = select(ages(p.expected), p.expected ?? "");
+  const models = [["", "No model"], ...found.models.map((m) => [m, m])];
+  if (p.answers && !found.models.includes(p.answers.model)) models.push([p.answers.model, p.answers.model]);
+  const answers = select(models, p.answers?.model ?? "");
+  const sources = found.sources.map((one) => rowsOf(one, p.changed_only[one.table]));
   const { box } = dialog(`Settings of ${p.name}`, form("Save", async () => {
-    await app.run("save_pipeline", { name: p.name, keep: Number(keep.value), least: Number(least.value), expected: expected.value }, `Settings of ${p.name}`, { always: true });
+    await app.run("save_pipeline", { name: p.name, keep: Number(keep.value), least: Number(least.value), expected: expected.value, answers: answers.value, changed_only: Object.fromEntries(sources.map((one) => [one.table, one.value()])) }, `Settings of ${p.name}`, { always: true });
     box.close();
     app.reload();
-  }, field("Versions to keep", keep, "Older ones are deleted, except rows that a model or a split still uses."), field("Stop when fewer rows come than this percentage of last time", least, "0 takes this check away."), field("Say that it is late when the last good run is", expected)), [closer("Cancel")]);
+  }, field("Versions to keep", keep, "Older ones are deleted, except rows that a model or a split still uses."), field("Stop when fewer rows come than this percentage of last time", least, "0 takes this check away."), field("Say that it is late when the last good run is", expected),
+  sources.map((one) => one.node),
+  found.models.length > 0 && field(`Model that answers for ${p.table} after each run`, answers, "Its version in production is used. The answers go to a file that you can download here.")), [closer("Cancel")]);
+}
+
+/** Everything of a source, or only what changed. */
+function rowsOf(one, now) {
+  const time = select([["", "Copy everything each time"], ...one.times.map((c) => [c, `Copy only what changed, by ${c}`])], now?.changed ?? "", () => show());
+  const id = input((now ? now.id : one.id).join(", ")), back = input(now?.back ?? "", { type: "number", min: 0, max: 3650, placeholder: "1" }), full = input(now?.full ?? 7, { type: "number", min: 1, max: 3650 });
+  const says = h("p"), more_ = h("div", { class: "apart" }, field("Columns that name a row", id, "Rows that came late or were deleted are found by them. Leave it blank if there is none."), field("Days to look back", back), field("Copy everything again after so many days", full), says);
+  const show = () => {
+    more_.hidden = !time.value;
+    const named = Boolean(id.value.trim());
+    back.placeholder = named ? "1" : "3";
+    says.textContent = named ? "A value that changes without its time stays old until everything is copied again." : "Without an id, the last days are read again. Rows that are older and changed late, or were deleted, stay as they are until everything is copied again.";
+  };
+  id.addEventListener("input", show);
+  show();
+  const value = () => (time.value ? { changed: time.value, id: id.value.split(",").map((c) => c.trim()).filter(Boolean), back: back.value === "" ? null : Number(back.value), full: full.value === "" ? null : Number(full.value) } : null);
+  return { table: one.table, value, node: h("fieldset", { class: "apart" }, h("legend", null, `Rows of ${one.table}`), one.times.length ? field(`Which column says when a row of ${one.table} last changed?`, time) : h("p", null, "Everything is copied each time, because no column has dates or times."), more_) };
+}
+
+/** "Update by itself…": the finished text for the scheduler of this computer. Only the user can hand it over. */
+async function byItself(app, p) {
+  const at = input("09:00", { type: "time", required: true }), body = h("div", { class: "apart" });
+  let system = null;
+  const draw = async () => {
+    if (!at.value) return;
+    const found = await act(app, "pipeline_schedule", { name: p.name, at: at.value.slice(0, 5), system });
+    system = found.system;
+    const text = h("pre", { tabindex: 0, "aria-label": "Text for the schedule" }, found.text);
+    body.replaceChildren(h("p", null, found.how), text, h("div", { class: "row" }, button("Copy", () => copyText(found.text), "main")), h("h3", null, "What this needs"), list(found.needs),
+      fold("Take it away again", h("p", null, "Paste this in the same place:"), h("pre", { tabindex: 0, "aria-label": "Text that takes the schedule away" }, found.off)),
+      fold("Another system", field("Scheduler", select(Object.entries(found.systems), system, (to) => { system = to; return draw(); }))));
+  };
+  at.addEventListener("change", draw);
+  await draw();
+  dialog(`Update ${p.name} by itself`, h("div", { class: "apart" }, h("p", null, "Your computer starts the run every day, also when this page is closed. Choose a time when it is on, such as one when you are at work."), field("Every day at", at), body));
 }
 
 function goBack(app, p) {

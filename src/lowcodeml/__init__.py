@@ -31,12 +31,13 @@ class Pipeline:
     def __init__(self, store: Any, name: str):
         self.store, self.name = store, name
 
-    def refresh(self, *, large: bool = False, anyway: str | None = None) -> dict:
+    def refresh(self, *, large: bool = False, everything: bool = False, anyway: str | None = None) -> dict:
         """Copy the sources again and make the tables behind them again. All are replaced at once, or none. `anyway` is
-        your reason for using rows that broke a rule in the last run."""
+        your reason for using rows that broke a rule in the last run. `everything` copies all rows, also where only what
+        changed is copied otherwise."""
         from . import pipelines
 
-        return pipelines.refresh(self.store, self.name, large=large, anyway=anyway)
+        return pipelines.refresh(self.store, self.name, large=large, everything=everything, anyway=anyway)
 
     def status(self) -> dict:
         from . import pipelines
@@ -95,7 +96,8 @@ class Project:
 
     def keep_updated(self, table: str, name: str | None = None, **settings: Any) -> Pipeline:
         """Make a pipeline that ends in this table. Settings: keep (versions), least (percent of the last rows that have
-        to come), expected ("1 day"), once ({table: columns that name a row})."""
+        to come), expected ("1 day"), once ({table: columns that name a row}), answers (a registered model), and
+        changed_only ({table: {"changed": "updated_at", "id": "id"}}) to copy only what changed."""
         from . import pipelines
 
         pipelines.save(self.store, name or table, table, **settings)
