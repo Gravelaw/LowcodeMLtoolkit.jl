@@ -190,6 +190,7 @@ def run_view(run: dict) -> dict:
             "weight",
             "learn_weight",
             "smote",
+            "seeds",
             "directions",
             "seed",
         )
@@ -1653,6 +1654,15 @@ def _models(app: Server) -> None:
                 "Seldom better than class_weight or handle, so only when the user asks. Not together with class_weight"
             ),
         ] = None,
+        seeds: Annotated[
+            int,
+            Field(
+                description="lightgbm and xgboost: average this many models with other seeds, 1 to 20. Takes that many "
+                "times as long and helps most with a rare outcome. A search averages only its best trial",
+                ge=1,
+                le=20,
+            ),
+        ] = 1,
         learn_weight: Annotated[
             bool | None,
             Field(
@@ -1693,6 +1703,7 @@ def _models(app: Server) -> None:
             "learn_weight": learn_weight,
             "smote": smote,
             "directions": directions,
+            "seeds": seeds,
             "seed": seed,
         }
         more["label"] = label

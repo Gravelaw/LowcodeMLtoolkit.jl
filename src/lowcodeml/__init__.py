@@ -325,7 +325,7 @@ class Project:
 
     def train(self, model: str, **options: Any) -> dict:
         """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target, target_scale,
-        threshold, handle, calibrate, learn_weight, smote, directions, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
+        threshold, handle, calibrate, learn_weight, smote, directions, seeds, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 
         return train(self.store, model, **options)

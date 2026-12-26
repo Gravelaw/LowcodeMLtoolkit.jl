@@ -183,7 +183,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     throw new Error(typeof standard === "string" ? `"${text}" is neither a number nor "${standard}".` : `"${text}" is not a number.`);
   };
   // Columns that may push the answer only one way. They are kept while the model changes, and used where they work.
-  const DIRECTED = ["lightgbm", "xgboost", "random_forest"], WAYS = [["up", "Only up"], ["down", "Only down"]];
+  const DIRECTED = ["lightgbm", "xgboost", "random_forest"], AVERAGED = ["lightgbm", "xgboost", "auto"], WAYS = [["up", "Only up"], ["down", "Only down"]];
   const directions = { ...spec?.directions }, wayRows = h("div", { class: "form" }), steady = usable.filter((c) => !["category", "text"].includes(info.types[c]));
   const drawWays = () => wayRows.replaceChildren(...Object.entries(directions).map(([name, way]) => h("div", { class: "row" }, field(name, select(WAYS, way, (v) => (directions[name] = v))), button("Remove", () => {
     delete directions[name];
@@ -197,6 +197,12 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   drawWays();
   const ways = fold("One direction per column", h("small", null, "For what you know to be true, such as: a higher price never sells more. While all other inputs stay the same, the answer then never moves the other way."), field("Column of numbers", addWay), wayRows);
   if (Object.keys(directions).length) ways.open = true;
+  const averaged = input(spec?.seeds ?? 1, { type: "number", min: 1, max: 20 }), average = fold("Average several models", field("Models to average", averaged, "The same settings with other seeds. 10 models take about ten times as long. This helps most with a rare outcome. Models only differ when each tree gets a part of the rows or columns, so both shares become 0.8 when they are 1."));
+  averaged.addEventListener("change", () => {
+    const shares = ["subsample", "colsample_bytree"].map((p) => setter?.[p]);
+    if (Number(averaged.value) > 1 && shares.every((box) => box?.value === "1")) for (const box of shares) box.value = "0.8";
+  });
+  if (spec?.seeds > 1) average.open = true;
   const directed = task !== "survival" && !several && steady.length > 0;
   // Made-up rows keep their settings while the model changes.
   const share = select([["1", "As many as the others"], ["0.5", "Half as many"], ["0.25", "A quarter"], ["0.1", "A tenth"]], String(spec?.smote?.share ?? 1)), neighbours = input(spec?.smote?.neighbours ?? 5, { type: "number", min: 1, max: 50 }), besides = checkbox(true);
@@ -266,6 +272,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (setter && shown !== key) keepAim(shown, (p) => setter[p]?.value);
     shown = key;
     ways.hidden = !directed || !DIRECTED.includes(key);
+    average.hidden = task === "survival" || !AVERAGED.includes(key);
     correct.hidden = key === "stack" || key === "baseline";
     ask = () => {};
     ran = () => {};
@@ -398,7 +405,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
     const invented = setter?.class_weight?.value === SMOTE, beside = [...(asked.beside ?? []), ...(invented && besides.checked && !besides.parentElement.hidden ? ["weights"] : [])];
     const run = await app.run("train", {
-      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(!average.hidden && Number(averaged.value) !== 1 ? { seeds: Number(averaged.value) } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen, ...(now.weight && !learnWeight.checked ? { learn_weight: false } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
       ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : model.value === "baseline" ? {} : scaled.read()),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
@@ -408,7 +415,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
-  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, tries.node, ways,
+  scaled && scaled.hint, scaled && scaled.node, prep.hint, prep.node, tries.node, ways, average,
   fold("More", field("Name of this run", name), several || survival || task !== "classification" ? null : !near && [say, handle.node], task === "classification" && correct, weighs, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;
@@ -589,7 +596,7 @@ function detail(app, run) {
     run.preparation && fold("How the columns were prepared", prepResult(run.preparation, run.spec.target, keepPrep(app, run.table, `${run.label}, run ${run.id}`, "All rows the final model learned from", run.id))),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, why.coefficients[0]?.class != null && { key: "class", label: "Class" }, { key: "coefficient", label: "Coefficient", num: true, sort: true }], why.coefficients, { label: "Coefficients" }), h("small", null, why.coefficients[0]?.class != null && "Compared with the average of all classes. ", why.scaled ? `${SCALED[why.scaled] ?? SCALED.standard}, so sizes can be compared. For ranges and p-values, use Explore.` : "In the units of each column. For ranges and p-values, use Explore.")),
     run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, trialResult(run, keep)),
-    fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], run.spec.event && ["It happened when", eventWords(run.spec.event)], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], run.learning?.batch_size && ["Rows per step", num(run.learning.batch_size)], ["Device", `${run.device.name ?? run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
+    fold("Settings, time and memory", facts([["Table", run.table], ["Inputs", run.spec.features.join(", ")], run.spec.event && ["It happened when", eventWords(run.spec.event)], ["Split", `${rows.settings.strategy}, seed ${rows.settings.seed}, ${run.split.slice(0, 8)}`], ["Trained", when(run.created)], run.learning?.batch_size && ["Rows per step", num(run.learning.batch_size)], run.averaged && ["Average of", `${run.averaged.seeds.length} models, seeds ${run.averaged.seeds[0]} to ${run.averaged.seeds.at(-1)}${run.averaged.trees ? `, with ${run.averaged.trees.join(", ")} trees` : ""}`], ["Device", `${run.device.name ?? run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, prep: run.spec.prep, threshold: run.spec.threshold }, null, 1))));
 }
 
 /** How a run does against those trained beside it, on the same rows and folds. */
@@ -690,6 +697,7 @@ function whatDiffers(run, other, except = []) {
   if (a.learn_weight !== b.learn_weight) out.push(a.learn_weight ? "learned with the weights" : "learned without the weights");
   if (!same(a.smote ?? null, b.smote ?? null)) out.push(a.smote ? `made-up rows${b.smote ? `, ${pct(a.smote.share, 0)} and ${plural(a.smote.neighbours, "neighbour")}` : ""}` : "no made-up rows");
   if (!same(a.directions ?? {}, b.directions ?? {})) out.push(Object.keys(a.directions ?? {}).length ? Object.entries(a.directions).map(([c, way]) => `${c} only ${way}`).join(", ") : "no directions");
+  if ((a.seeds ?? 1) !== (b.seeds ?? 1)) out.push(a.seeds > 1 ? `average of ${a.seeds} models` : "a single model");
   if (scaleWords(a) !== scaleWords(b)) out.push(scaleWords(a));
   if (a.seed !== b.seed) out.push(`seed ${a.seed}`);
   return out.join(", ");
@@ -770,11 +778,11 @@ function howItLearned(app, run, keep) {
 }
 
 /** The error while trees were added, on the rows they learned from and on those left out. */
-function treesPart({ training, validation, best, ended }, keep) {
+function treesPart({ training, validation, best, ended, first_of: several }, keep) {
   const title = "When the trees stopped", every = Math.ceil(training.length / 300), kept = (i) => i % every === 0 || i === best - 1 || i === training.length - 1;
   const line = (name, tone, values) => ({ name, tone, points: values.map((v, i) => ({ x: i + 1, y: v, tip: `${plural(i + 1, "tree")}: ${num(v, 3)}` })).filter((_, i) => kept(i)) });
   const series = [line("Rows it learned from", "--c1", training), line("Rows left out", "--c2", validation)];
-  const text = `Stopped at ${plural(best, "tree")}, where the error on left-out rows is lowest. ${ended === "patience" ? "More trees only learn their own rows by heart." : "That is close to the most it was allowed to grow."} Then it learned from all rows with ${plural(best, "tree")}.`;
+  const text = `Stopped at ${plural(best, "tree")}, where the error on left-out rows is lowest. ${ended === "patience" ? "More trees only learn their own rows by heart." : "That is close to the most it was allowed to grow."} Then it learned from all rows with ${plural(best, "tree")}.${several ? ` This is the first of ${several} averaged models.` : ""}`;
   return [title, { keep: keep(title, text, "Part of the training rows was left out to watch the error"), svg: lines(title, series, { x: "Trees", y: "Error it learns to lower" }, { x: best, text: `stopped at ${best}` }), legend: legendOf(series.map((one) => [one.name, one.tone])),
     data: { columns: [{ key: "trees", label: "Trees", num: true }, { key: "training", label: "Rows it learned from", num: true }, { key: "validation", label: "Rows left out", num: true }], rows: training.map((v, i) => ({ trees: i + 1, training: v, validation: validation[i] })) }, note: text }];
 }

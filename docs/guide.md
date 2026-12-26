@@ -603,6 +603,14 @@ p.train("lightgbm", smote={"neighbours": 5, "share": 0.5})  # half as many
 
 It is off, and weights stay the advice: in studies made-up rows seldom ranked cases better, and they bend the chances, which are then corrected as above. The rows are made from the training part of each fold alone. Validation and test rows are always real, and so are the rows that say when to stop and how to correct the chances. Whole numbers stay whole, labels take the most frequent one among the neighbours, and with the use Group a neighbour is always somebody else. The run says how many rows were made up. It cannot be combined with `class_weight` or with a stack. In the browser it is an answer to "How much outcomes count", and on the command line `ithax-ml train lightgbm --smote 50% --beside weights`.
 
+**Average of several models.** One LightGBM or XGBoost model depends a little on luck, because each tree draws its own rows and columns. An average of several, each with another seed, depends on it less:
+
+```python
+p.train("lightgbm", params={"subsample": 0.8, "colsample_bytree": 0.8}, seeds=10)
+```
+
+This helps most with a rare outcome, and takes ten times as long. The models are averaged on the scale on which their trees add up, so the reasons for an answer still add up too. All of them are saved in the run, and scoring, HTTP, streams and the export use them together. Each one finds its own number of trees, and the chances of the average are corrected, not those of each model. A search or a grid tries its trials with one seed each and averages only the best one. Models only differ when each tree gets a part of the rows or columns, so set `subsample` and `colsample_bytree` to 0.8. Otherwise all models are the same: only one is kept, and the run says so. The browser fills in both when they are 1. Other kinds of models, stacks, survival and forecasts refuse it. In the browser it is "Average several models" on the Model page, and on the command line `ithax-ml train lightgbm --seeds 10`.
+
 **One direction per column.** When you know that a higher price never sells more, say so, and the model cannot learn the opposite from chance:
 
 ```python

@@ -3297,6 +3297,68 @@ def fit_model(
     )
 
 
+MOST_SEEDS = 20
+AVERAGED = ("lightgbm", "xgboost")  # a forest is an average already
+
+
+def check_seeds(seeds: Any, name: str, task: str) -> int:
+    """How many models with other seeds are averaged: 1 for a single one."""
+    if isinstance(seeds, bool) or not isinstance(seeds, int) or not 1 <= seeds <= MOST_SEEDS:
+        raise PipelineError(f"seeds must be a whole number from 1 to {MOST_SEEDS}. Got: {seeds!r}.")
+    if seeds > 1 and (name not in AVERAGED or task not in ("regression", "classification")):
+        why = {
+            "random_forest": "A random forest is an average of many trees already.",
+            "stack": "A stack averages different kinds of models already.",
+            "survival": "Models of the time until something happens cannot be averaged yet.",
+            "forecasting": "Forecasts cannot be averaged yet.",
+        }
+        reason = why.get(name) or why.get(task) or f"{MODELS[name]['label']} does not depend on luck in this way."
+        raise PipelineError(f"{reason} Averaging several seeds is for LightGBM and XGBoost. Leave seeds out.")
+    return seeds
+
+
+def _fit_seeds(count: int, trees: list | None, *settings: Any, inner: Any = None, **more: Any) -> dict:
+    """Fit a boosted model, or several with the seeds that follow, whose answers are averaged on the scale on which
+    trees add up. `trees` says how many trees each of them has, when that is known."""
+    name, task, params, x, y, state, seed, threads, classes = settings
+    models: list[dict] = []
+    some = x[some_rows(len(x), 1000, 0)]
+    for i in range(count):
+        own = params if trees is None else {**params, "n_estimators": trees[i]}
+        split = None if inner is None else partial(inner, seed=seed + i)
+        if count == 1:
+            return fit_model(name, task, own, x, y, state, seed, threads, classes, inner, **more)
+        models.append(fit_model(name, task, own, x, y, state, seed + i, threads, classes, split, **more))
+        if models[0]["kind"] not in AVERAGED:  # without any column there is only an average
+            return models[0]
+        if i == 1 and params["n_estimators"] != "auto":
+            first, second = (predict_model({**m, "seen": [*range(classes)]}, some) for m in models)
+            if np.array_equal(first, second):  # the others would be the same too
+                models[0]["notes"].append(
+                    f"All {count} models are the same, because each tree gets all rows and all columns, so only one was "
+                    "kept. To average, set subsample and colsample_bytree to 0.8."
+                )
+                return models[0]
+    goal = params.get("objective") if task == "regression" else None
+    link = "softmax" if classes > 1 else "logit" if task == "classification" else "log"
+    whole = {
+        "kind": "seeds",
+        "of": models[0]["kind"],
+        "link": link if task == "classification" or goal in LOG_OBJECTIVES else "identity",
+        "seeds": list(range(seed, seed + count)),
+        "gain": np.mean([m["gain"] for m in models], axis=0).tolist(),
+        **{k: models[0][k] for k in ("learning", "device", "feature_types") if k in models[0]},
+        "notes": list(dict.fromkeys(n for m in models for n in m["notes"])),
+        "models": [{"text": m["text"]} for m in models],
+    }
+    if "learning" in whole:
+        whole["learning"] = {**whole["learning"], "first_of": count}
+    if all("trees" in m for m in models):
+        whole["each"] = [m["trees"] for m in models]
+        whole["trees"] = int(np.median(whole["each"]))
+    return whole
+
+
 class _CardStoppedError(Exception):
     """The graphics card gave up in the middle of a training."""
 
@@ -4069,22 +4131,25 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1, forest: bool
 
 
 def load_boosters(model: dict, features: int) -> list[Any]:
-    """The LightGBM or XGBoost models inside a model, read once and then kept. Only a forest has several."""
+    """The LightGBM or XGBoost models inside a model, read once and then kept. A forest and an average of several seeds
+    have several."""
     classes, forest = len(model.get("seen", [0])), model["kind"] == "random_forest"
-    texts = model["texts"] if forest else [model["text"]]
-    if len(texts) != (classes if forest else 1):
+    several, kind = model["kind"] == "seeds", model.get("of", model["kind"])
+    texts = model["texts"] if forest else [m["text"] for m in model["models"]] if several else [model["text"]]
+    if not several and len(texts) != (classes if forest else 1):
         raise PipelineError("The forest does not fit the classes of this pipeline.", "integrity")
-    key = (tuple(texts), features, classes, model["kind"])
+    key = (tuple(texts), features, classes, kind)
     loaded = _BOOSTERS.get(key)
     if loaded is None:
-        if model["kind"] == "xgboost":
+        if kind == "xgboost":
             import xgboost as xgb
 
             try:
-                loaded = [xgb.Booster(model_file=bytearray(model["text"].encode()))]
+                loaded = [xgb.Booster(model_file=bytearray(text.encode())) for text in texts]
             except xgb.core.XGBoostError as error:
                 raise PipelineError("The XGBoost model is damaged.", "integrity") from error
-            loaded[0].set_param({"device": "cpu"})
+            for booster in loaded:
+                booster.set_param({"device": "cpu"})
         else:
             import lightgbm as lgb
 
@@ -4230,6 +4295,19 @@ def matrix_columns(state: list[dict]) -> list[range]:
     return [range(a, b) for a, b in itertools.pairwise(ends)]
 
 
+def _predict_seeds(model: dict, x: np.ndarray) -> np.ndarray:
+    total: Any = 0.0
+    boosters = load_boosters(model, x.shape[1])
+    table = xgb_matrix(model, x) if model["of"] == "xgboost" else None
+    for booster in boosters:
+        if table is None:
+            said = booster.predict(x, num_threads=asking_threads(), raw_score=True)
+        else:
+            said = booster.predict(table, output_margin=True)
+        total = total + np.asarray(said, dtype=np.float64)
+    return _linked(total / len(boosters), model["link"])
+
+
 def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
     """Predictions for a matrix: one number per row, or one probability per class seen in training.
 
@@ -4250,6 +4328,8 @@ def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
         return network_engine().predict(model, x)
     if kind == "random_forest":
         return _predict_forest(model, x)
+    if kind == "seeds":
+        return _predict_seeds(model, x)
     booster = load_booster(model, x.shape[1])
     if kind == "lightgbm":
         return np.asarray(booster.predict(x, num_threads=asking_threads()), dtype=np.float64)
@@ -4877,6 +4957,11 @@ def _shift(said: np.ndarray, real: np.ndarray, weight: np.ndarray, target: dict)
     return float(brentq(off, -reach, reach, xtol=1e-12))
 
 
+def _split_again(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int, seed: int | None = None) -> list:
+    """`inner_folds`, with another seed for each of several models."""
+    return inner_folds(df, spec if seed is None else {**spec, "seed": seed}, mask, k)
+
+
 def inner_folds(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int) -> list:
     """Split the training rows again, in the way of the main split: groups stay whole, time goes forward."""
     split = {"strategy": "random", **spec.get("split", {}), "test_size": 0, "seed": spec["seed"]}
@@ -4954,8 +5039,7 @@ def _fit_part(
     if made is not None and x.size <= KEPT_CELLS:
         made[alike] = state, x
 
-    def inner(k: int) -> list:
-        return inner_folds(df, spec, mask, k)
+    inner = partial(_split_again, df, spec, mask)
 
     if is_survival(spec):
 
@@ -4989,8 +5073,8 @@ def _fit_part(
         x, y, rows, made = _with_made_up_rows(df, spec, mask, state, x, y, rows, max(2, classes), groups)
         plain = inner
 
-        def inner(k: int) -> list:
-            return made.split(plain(k))
+        def inner(k: int, seed: int | None = None) -> list:
+            return made.split(plain(k, seed=seed))
 
     settings = (spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
     ways = _ways(spec, state)
@@ -4999,7 +5083,8 @@ def _fit_part(
     if spec["model"] == "custom_network" and x.shape[1]:
         model = network_engine().fit(spec, x, y, state, classes, inner, weight, rows, odds)
     else:
-        model = fit_model(*settings, classes, inner, weight, corrects(spec, classes), rows, odds, ways)
+        more = {"weight": weight, "fair": corrects(spec, classes), "rows": rows, "odds": odds, "ways": ways}
+        model = _fit_seeds(spec.get("seeds", 1), None, *settings, classes, inner=inner, **more)
     if spec["task"] == "classification":
         _correct_chances(df, spec, mask, model, settings, classes, inner, outcome, rows, made)
     if seen is not None:
@@ -5096,8 +5181,8 @@ class _MadeUp:
         return [(self.take(learn)[0], np.flatnonzero(check)) for learn, check in folds]
 
 
-def _split_made_up(made: _MadeUp, again: Callable[[int], list], k: int) -> list:
-    return made.split(again(k))
+def _split_made_up(made: _MadeUp, again: Callable, k: int, seed: int | None = None) -> list:
+    return made.split(again(k, seed=seed))
 
 
 def _with_made_up_rows(
@@ -5338,7 +5423,7 @@ def _correct_chances(
         return
 
     found = np.full((len(codes), *((classes,) if classes > 1 else ())), np.nan)
-    once = {**params, "n_estimators": model["trees"]} if "trees" in model and "patience" in params else params
+    trees = model.get("each") or ([model["trees"]] if "trees" in model and "patience" in params else None)
     try:
         whole = inner_folds(df, spec, mask, 5)
         for learn, check in whole if len(codes) < ONE_CHECK_ROWS else whole[-1:]:
@@ -5346,7 +5431,7 @@ def _correct_chances(
                 continue
             some = np.zeros(df.height, dtype=bool)
             some[places[learn]] = True
-            again = partial(inner_folds, df, spec, some)
+            again = partial(_split_again, df, spec, some)
             if made:
                 learn, within = made.take(learn)
                 again = partial(_split_made_up, within, again)
@@ -5357,18 +5442,20 @@ def _correct_chances(
             if name == "custom_network":
                 part = network_engine().fit(spec, x[learn], y[learn], state, classes, again, much, own, odds)
             else:
-                part = fit_model(
+                part = _fit_seeds(
+                    spec.get("seeds", 1),
+                    trees,
                     name,
                     "classification",
-                    once,
+                    params,
                     x[learn],
                     y[learn],
                     state,
                     seed,
                     threads,
                     classes,
-                    again,
-                    much,
+                    inner=again,
+                    weight=much,
                     rows=own,
                     odds=odds,
                     ways=_ways(spec, state),
@@ -5618,7 +5705,7 @@ def format_of(fitted: dict) -> int:
 
 def needs_correction(model: dict) -> bool:
     """Whether the answers of a model are wrong without a step that older apps do not know."""
-    return "slope" in (model.get("chances") or {}) or bool(model.get("target"))
+    return "slope" in (model.get("chances") or {}) or bool(model.get("target")) or model.get("kind") == "seeds"
 
 
 def _answer(

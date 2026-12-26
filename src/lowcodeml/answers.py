@@ -74,7 +74,7 @@ class _Part:
         self.x = core.apply_prep(rows, self.prep)[0]
         self.places = core.matrix_columns(self.prep)
         self.used = np.ones(self.x.shape[1], dtype=bool)
-        if self.model["kind"] in ("lightgbm", "random_forest"):
+        if self.model["kind"] == "random_forest" or self.model.get("of", self.model["kind"]) == "lightgbm":
             splits = [b.feature_importance("split") for b in core.load_boosters(self.model, self.x.shape[1])]
             self.used = np.sum(splits, axis=0) > 0
 

@@ -245,6 +245,10 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
         if ways := run["spec"].get("directions"):
             said = ", ".join(f"{name} only {way}" for name, way in ways.items())
             facts.append(f"- Columns that push the answer one way: {said}, while all others stay the same")
+        if many := run.get("averaged"):
+            own = f", with {', '.join(f'{n:,}' for n in many['trees'])} trees" if "trees" in many else ""
+            seeds = many["seeds"]
+            facts.append(f"- Average of {len(seeds)} models with the seeds {seeds[0]} to {seeds[-1]}{own}")
         if said := target_words(run["spec"], run.get("scaled_target")):
             facts.append(f"- {said}")
         if made := run.get("made_up"):

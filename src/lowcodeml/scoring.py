@@ -283,6 +283,12 @@ def _check_model(model: dict, width: int | None) -> None:
     elif kind in ("lightgbm", "xgboost"):
         if not isinstance(model["text"], str):
             raise ValueError("the trees are missing")
+    elif kind == "seeds":
+        if model["of"] not in core.AVERAGED or model["link"] not in ("identity", "log", "logit", "softmax"):
+            raise ValueError("the kind of the averaged models is unknown")
+        texts = [m["text"] for m in model["models"]]
+        if not texts or len(texts) != len(model["seeds"]) or not all(isinstance(t, str) for t in texts):
+            raise ValueError("some of the averaged models are missing")
     elif kind == "distance":
         _finite(model["center"], (width,))
         _finite(model["whiten"], (width, width))

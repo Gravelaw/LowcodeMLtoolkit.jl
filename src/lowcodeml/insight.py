@@ -667,10 +667,10 @@ def _affordable(fitted: dict, rows: int) -> int:
     model = fitted["model"]
     if _estimated(fitted):
         return min(rows, QUICK_ROWS)
-    if model["kind"] == "xgboost":
-        leaves = sum((int(n) + 1) // 2 for n in re.findall(r'"num_nodes":"(\d+)"', model["text"]))
+    texts = model.get("texts") or [m["text"] for m in model.get("models", [])] or [model.get("text", "")]
+    if model.get("of", model["kind"]) == "xgboost":
+        leaves = sum((int(n) + 1) // 2 for t in texts for n in re.findall(r'"num_nodes":"(\d+)"', t))
     else:
-        texts = model.get("texts") or [model.get("text", "")]
         leaves = sum(int(n) for t in texts for n in re.findall(r"^num_leaves=(\d+)$", t, re.MULTILINE))
     return min(rows, max(50, TREE_WORK // max(leaves, 1)))
 
@@ -790,11 +790,13 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
             [weights * (x - center)[:, None, :], np.tile(start[:, None], (len(x), 1, 1))], axis=2
         )
     else:
-        booster = core.load_booster(model, x.shape[1])
-        if model["kind"] == "lightgbm":
-            raw = booster.predict(x, pred_contrib=True, num_threads=core.asking_threads())
+        boosters = core.load_boosters(model, x.shape[1])
+        if model.get("of", model["kind"]) == "lightgbm":
+            found = [b.predict(x, pred_contrib=True, num_threads=core.asking_threads()) for b in boosters]
         else:
-            raw = booster.predict(core.xgb_matrix(model, x), pred_contribs=True)
+            table = core.xgb_matrix(model, x)
+            found = [b.predict(table, pred_contribs=True) for b in boosters]
+        raw = sum(np.asarray(one, dtype=np.float64) for one in found) / len(found)
         out = np.asarray(raw, dtype=np.float64).reshape(len(x), -1, x.shape[1] + 1)
         if "curve" in model:
             out[:, :, -1] -= model["curve"]["center"]

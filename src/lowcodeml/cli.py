@@ -402,6 +402,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="learn as if every row counted the same; the scores still use the column with the role weight",
     )
+    p.add_argument(
+        "--seeds",
+        type=int,
+        default=1,
+        metavar="N",
+        help="LightGBM and XGBoost: average N models with other seeds (2 to 20); takes N times as long",
+    )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
     p.add_argument("--label", default="")
@@ -861,6 +868,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             learn_weight=not args.no_weight,
             smote=_smote(args),
             directions=_directions(args.direction),
+            seeds=args.seeds,
             seed=args.seed,
             threads=args.threads,
             label=args.label,

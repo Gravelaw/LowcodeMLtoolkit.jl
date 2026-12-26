@@ -671,6 +671,7 @@ def train(
     learn_weight: bool = True,
     smote: dict | bool | None = None,
     directions: dict[str, str] | None = None,
+    seeds: int = 1,
     seed: int = 42,
     threads: int | None = None,
     split_id: str | None = None,
@@ -708,6 +709,9 @@ def train(
 
     `directions` says which columns may push the answer only one way while all others stay the same, such as
     `{"price": "down"}`. For boosted trees and the random forest.
+
+    `seeds` trains LightGBM or XGBoost so many times, with the seeds that follow `seed`, and averages the answers. It
+    takes as many times as long. A search or a grid tries its trials with one seed and averages only the best one.
 
     `target_scale` learns a target of numbers on another scale: "log", "both_sides" of 0 or "share", or
     `{"scale": "log", "answer": "average"}`. The answer is the average (usual for RMSE and R²) or the middle. All scores
@@ -796,6 +800,9 @@ def train(
 
     threads = threads_for(kinds[0])
     smote = _check_smote(smote, task, model, trials_params, plan)
+    forecast = split["settings"]["strategy"] == "horizon"
+    fits = next((name for name in kinds if name in core.AVERAGED), kinds[0])
+    seeds = core.check_seeds(seeds, fits, "forecasting" if forecast else task)
     if split["settings"]["strategy"] == "horizon":
         if target_scale or TRIED in prep_grid:
             raise PipelineError("Forecasts know one other scale, the logarithm: use log_target.", "usage")
@@ -872,6 +879,7 @@ def train(
         raise PipelineError(
             f"The grid has {len(preps) * len(trials_params)} combinations; the limit is {MAX_TRIALS}."
         )
+    total = len(preps) * len(trials_params)
     linked = []
     if wanted_beside:
         same = {"prep": preps[0][0], "features": chosen, "metric": metric, "log_target": log_target}
@@ -883,7 +891,7 @@ def train(
             "within": within,
         }
         same |= {"calibrate": calibrate, "handle": handle, "learn_weight": learn_weight, "smote": smote}
-        same |= {"directions": directions, "target_scale": scales[0] if scales else None}
+        same |= {"directions": directions, "seeds": seeds, "target_scale": scales[0] if scales else None}
         if handle is not None:
             same["threshold"] = None
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
@@ -925,6 +933,7 @@ def train(
         **({"learn_weight": False} if split.get("weight") and not learn_weight else {}),
         **({"smote": smote} if smote else {}),
         **({"directions": directions} if directions else {}),
+        **({"seeds": seeds} if seeds > 1 and not plan and total == 1 else {}),
         "metric": metric,
         "metrics": mine,
         "split": split["settings"],
@@ -960,8 +969,7 @@ def train(
         for one in scales:
             if why := core.misfits(df[target].cast(pl.Float64).to_numpy(), one["scale"]):
                 raise PipelineError(why)
-    k, total = split["settings"]["folds"], len(trials_params) * len(preps)
-    keep = None
+    k, keep = split["settings"]["folds"], None
     if plan or total > 1:
         keep = kept.Kept(store, getattr(progress, "trials", None), metric, score_words(metric, spec))
     if graphs:
@@ -1030,6 +1038,15 @@ def train(
                 trials = race.with_stopped(trials, prep_grid, took)
             if by_hand:
                 notes.append(f"Ended by hand after {by_hand} of {len(going)} trials.")
+        if seeds > 1 and "seeds" not in spec:
+            if judge.best["spec"]["model"] in core.AVERAGED:
+                judge.average(seeds, rows, k, cores, progress)
+                notes.append(f"The trials learned with one seed each. The best one is an average of {seeds} models.")
+            else:
+                name = core.MODELS[judge.best["spec"]["model"]]["label"]
+                notes.append(
+                    f"The best model is not a boosted tree ({name}), so nothing was averaged over seeds."
+                )
         best = judge.best
         model, total = best["spec"]["model"], len(trials)
         spec, used = best["spec"], best["used"]
@@ -1155,6 +1172,7 @@ def train(
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
                 "trees": fitted["model"].get("trees") if model in ("lightgbm", "xgboost") else None,
+                **({"averaged": _averaged(fitted["model"])} if "seeds" in fitted["model"] else {}),
                 "training_advice": networks.training_advice(best["spec"], fitted["model"])
                 if graphs
                 else None,
@@ -1180,6 +1198,11 @@ def train(
     if keep:
         keep.done()
     return trained(store, "model trained")
+
+
+def _averaged(model: dict) -> dict:
+    """The seeds of an average, and how many trees each of its models has, when they found that themselves."""
+    return {"seeds": model["seeds"], **({"trees": model["each"]} if "each" in model else {})}
 
 
 def _target_type(split: dict) -> str:
@@ -1528,6 +1551,19 @@ class _Judge:
         if self.keep:
             self.keep.add(entry, spec["model"], rank)
         return entry
+
+    def average(self, seeds: int, rows: Path, count: int, cores: int, progress: Progress) -> None:
+        """Put an average of several seeds in the place of the best trial, with its own scores on the folds."""
+        number, spec = self.best["number"], {**self.best["spec"], "seeds": seeds}
+        self.best = self.keep = None
+        results = folds.run_folds(rows, self.df, [spec], count, cores, self.learned, self.took)
+        with contextlib.closing(results):
+            self.score(
+                number - 1,
+                spec,
+                results,
+                lambda done, of: progress(f"Averaging {seeds} models, fold {min(done + 1, of)} of {of}", None),
+            )
 
     def first(self, spec: dict, found: dict) -> float | None:
         """The score of a trial on the first fold alone, or None when that fold does not allow it."""

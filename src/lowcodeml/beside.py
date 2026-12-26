@@ -75,7 +75,7 @@ def train(
             own = core.check_model(run["model"], task, spec["params"])
             same["calibrate"] = spec.get("calibrate", "no" if task == "classification" else "auto")
             same |= {"learn_weight": spec.get("learn_weight", True), "smote": spec.get("smote")}
-            same["directions"] = spec.get("directions")
+            same |= {"directions": spec.get("directions"), "seeds": spec.get("seeds", 1)}
             plain = (
                 {"scale": "none", "answer": "middle"}
                 if task == "regression" and not spec["log_target"]
@@ -87,7 +87,7 @@ def train(
             plain = {k: v for k, v in params.items() if "." not in k and k != "network"}
             whole, _, _ = networks.chosen(store, {**plain, "network": name}, None)
             whole = core.check_model("custom_network", task, whole)
-            asked.append(("network", "custom_network", whole, options, None))
+            asked.append(("network", "custom_network", whole, {**options, "seeds": 1}, None))
     runs = training.list_runs(store) if any(run is None for *_, run in asked) else []
     for kind, model, own, how, run in asked:
         if run is None:
@@ -129,6 +129,7 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         and spec.get("handle") == how.get("handle")
         and spec.get("smote") == how.get("smote")
         and (spec.get("directions") or {}) == (how.get("directions") or {})
+        and spec.get("seeds", 1) == how.get("seeds", 1)
         and _scale(spec, spec) == _scale(spec, how)
     )
 

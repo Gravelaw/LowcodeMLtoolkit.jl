@@ -3381,6 +3381,44 @@ def test_a_direction_per_column_from_the_form(page, workbench, tmp_path):
     assert not problems, problems
 
 
+def test_several_models_are_averaged_from_the_form(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "sales", task="classification")
+    sales(500).drop("amount", "w").write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", sold="target")
+    p.split("t", folds=2)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/sales/model'")
+    form = page.locator("#main form").first
+    several = form.get_by_text("Average several models", exact=True)
+    expect(form.get_by_role("button", name="Train", exact=True)).to_be_visible()
+    expect(several).to_be_hidden()  # a straight line does not depend on luck
+    take(page, "Model", "LightGBM")
+    several.click()
+    form.get_by_label("Models to average").fill("3")
+    form.get_by_label("Models to average").press("Tab")
+    expect(form.get_by_label("Share of rows per tree")).to_have_value("0.8")  # else all three would be the same
+    form.get_by_role("button", name="Train", exact=True).click()
+    run = page.locator("[data-run]")
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    assert p.runs()[-1]["averaged"]["seeds"] == [42, 43, 44]
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/average-of-seeds.png", full_page=True)
+    run.get_by_text("Settings, time and memory", exact=True).click()
+    expect(run.get_by_text("3 models, seeds 42 to 44")).to_be_visible()
+    form = page.locator("#main form").first
+    expect(form.get_by_label("Models to average")).to_have_value("3")
+    form.get_by_label("Models to average").fill("1")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    assert "seeds" not in p.runs()[-1]["spec"]
+    expect(page.get_by_text(re.compile("a single model|average of 3 models")).first).to_be_visible()
+    assert not problems, problems
+
+
 def test_extreme_values_are_limited_from_the_note(page, workbench, tmp_path):
     p = lc.create(tmp_path / "projects" / "far", task="regression")
     rng = np.random.default_rng(0)
