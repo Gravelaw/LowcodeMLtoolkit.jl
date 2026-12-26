@@ -419,8 +419,10 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
             raise
         check("intact", False, str(error), False)
     if manifest["task"] in core.PATTERN_TASKS:
+        _same_rows(store, folder, version, manifest, check)
         _pattern_gates(store, name, version, manifest, check)
         return checks
+    _same_rows(store, folder, version, manifest, check)
     evaluations = get_split(store, manifest["lineage"]["split"])["evaluations"]
     mine = next((e for e in evaluations if e["run"] == manifest["run"] and "scores" in e), None)
     if mine is None:
@@ -470,6 +472,18 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     return checks
 
 
+def _same_rows(store: Store, folder: Path, version: int, manifest: dict, check) -> None:
+    """Running services change with production, so whoever asks them must already send what the new version needs."""
+    current = _pointer(folder.parent)["production"]
+    if not current or current == version:
+        return
+    live = _read_manifest(folder.parent / f"{current:04d}")["inputs"]
+    new = [c for c in manifest["inputs"] if c not in live]
+    detail = f"Needs {', '.join(new[:5])}{f' and {len(new) - 5} more' if len(new) > 5 else ''}, which version {current} does not. "
+    detail += "Rows without it are refused, so whoever sends rows has to add it first."
+    check("takes the same rows as production", not new, detail if new else "Needs no further column.")
+
+
 def _pattern_gates(store: Store, name: str, version: int, manifest: dict, check) -> None:
     """Without a target there is no score on test rows. What counts is whether the answer holds up."""
     run, scores = get_run(store, manifest["run"]), manifest["validation"]
@@ -500,7 +514,7 @@ def _pattern_gates(store: Store, name: str, version: int, manifest: dict, check)
         check("same meaning as production", same, detail)
 
 
-RESTART = "Services that are already running keep their version until they are restarted."
+FOLLOWS = "Services and streams that were started for production change to it by themselves within seconds."
 
 
 def promote(
@@ -581,7 +595,7 @@ def _point(
     pointer["history"].append({"event": event, "time": now(), **detail})
     store.audit(event, model=home.name, before=before, **detail)
     write_json(home / "production.json", pointer)
-    return {"model": home.name, "production": version, "before": before, "waived": waived, "note": RESTART}
+    return {"model": home.name, "production": version, "before": before, "waived": waived, "note": FOLLOWS}
 
 
 # ---- drift

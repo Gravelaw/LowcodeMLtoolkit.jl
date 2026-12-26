@@ -135,7 +135,7 @@ async function decide(app, action, params) {
     throw error;
   }
 }
-const RESTART = "Services that are already running keep their version until they are restarted.";
+const FOLLOWS = "Services and streams that were started for production change to it by themselves within seconds.";
 
 async function promote(app, m, version) {
   const { name } = m, gates = await app.act("gates", { name, version }), failed = gates.filter((g) => !g.passed), blocked = failed.some((g) => !g.waivable);
@@ -148,7 +148,7 @@ async function promote(app, m, version) {
       close();
       toast(`${name} version ${version} is in production.`);
       app.reload();
-    }, h("p", null, `${m.production ? `Production goes from ${m.production} to ${version}. ${RESTART}` : `Version ${version} is the first one in production.`}`), field("Your name", by), field("Reason", reason, "Written to the audit log."), failed.length > 0 && tick(`Promote although ${plural(failed.length, "check")} failed. This is recorded.`, waive)),
+    }, h("p", null, `${m.production ? `Production goes from ${m.production} to ${version}. ${FOLLOWS}` : `Version ${version} is the first one in production.`}`), field("Your name", by), field("Reason", reason, "Written to the audit log."), failed.length > 0 && tick(`Promote although ${plural(failed.length, "check")} failed. This is recorded.`, waive)),
   ], [closer("Cancel")]);
 }
 
@@ -160,18 +160,19 @@ function rollBack(app, model) {
     close();
     toast(`Version ${r.production} is in production again.`);
     app.reload();
-  }, h("p", null, `Production goes from ${model.production} back to ${model.back_to}, after a check of its files. ${RESTART}`), field("Your name", by), field("Reason", reason)), [closer("Cancel")]);
+  }, h("p", null, `Production goes from ${model.production} back to ${model.back_to}, after a check of its files. ${FOLLOWS}`), field("Your name", by), field("Reason", reason)), [closer("Cancel")]);
 }
 
 // ---- right: commands for other places
 
 function elsewhere(app, model, ahead) {
   const inside = `-p "${app.view.folder}"`, isRun = model.startsWith("run:"), which = isRun ? `--run ${model.slice(4)}` : `--model "${model}"`, own = !isRun && versionOf(app, model).runs_project_code ? " --allow-code" : "", today = new Date().toISOString().slice(0, 10), watched = isRun ? "" : " With --watch, its use shows up under “Record of use” above.";
+  const follows = model.endsWith("@production") ? " It changes by itself when another version goes to production, and names its version in every answer." : " It stays on this version.";
   const ways = {
     schedule: ["On a schedule", `ithax-ml score ${inside} ${which} --in new.csv --out predictions.csv --run-key ${today}${isRun ? "" : " --watch"}`, `Scores a file once per key, checks the model first and writes a manifest beside the output.${watched}`],
     ...(isRun ? {} : {
-      service: ["As a web service", `ithax-ml serve ${inside} --model "${model}" --port 8080 --watch${own}`, `Other computers can only reach it with an API key.${watched}`],
-      ...(ahead ? {} : { stream: ["On a stream", `ithax-ml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl --watch${own}`, `Reads JSON lines as they arrive. After a restart, a row can be scored twice but never skipped.${watched}`] }),
+      service: ["As a web service", `ithax-ml serve ${inside} --model "${model}" --port 8080 --watch${own}`, `Other computers can only reach it with an API key.${follows}${watched}`],
+      ...(ahead ? {} : { stream: ["On a stream", `ithax-ml stream ${inside} --model "${model}" --in events.jsonl --out scored.jsonl --watch${own}`, `Reads JSON lines as they arrive. After a restart, a row can be scored twice but never skipped.${follows}${watched}`] }),
       package: ["On another computer", `ithax-ml model package ${inside} "${model}" --out model.lcml\nithax-ml model verify model.lcml${own}`, "One file with the model, checksums and known answers. The other side checks that it predicts the same."],
       drift: [ahead ? "As a regular accuracy check" : "As a nightly drift check", `ithax-ml drift ${inside} --model "${model}" --in new.csv`, ahead ? "Ends with code 5 when the forecast became much less accurate." : "Ends with code 5 when the rows clearly changed."],
     }),

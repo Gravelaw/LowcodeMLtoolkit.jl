@@ -462,7 +462,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions, project=False)
 
     p = command("serve", "Answer prediction requests over HTTP for one model")
-    p.add_argument("--model", required=True, help="name@version, or a bundle file or folder")
+    p.add_argument(
+        "--model",
+        required=True,
+        help="name (goes along with production), name@version (never changes), or a bundle file or folder",
+    )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--allow-code", action="store_true")
@@ -486,11 +490,16 @@ def _model_path(project: str, reference: str) -> Path:
     return resolve(Store(project), reference)
 
 
+def _follows(path: Path, reference: str) -> bool:
+    """Whether a service goes along with production: for `churn` and `churn@production`, not for `churn@3` or a file."""
+    return path.is_dir() and not Path(reference).exists() and not reference.partition("@")[2].isdigit()
+
+
 def _served(path: Path, reference: str) -> str:
-    """Which version answers: a plain name says nothing about it, and it stays the same until a restart."""
+    """Which version answers: a plain name says nothing about it."""
     if not path.name.isdigit() or not path.is_dir():
         return reference
-    live = "" if reference.partition("@")[2].isdigit() else " (production)"
+    live = "; it follows production" if _follows(path, reference) else ""
     return f"{path.parent.name} version {int(path.name)}{live}"
 
 
@@ -549,8 +558,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         path, key = _model_path(args.project, args.model), os.environ.get("ITHAX_ML_API_KEY")
         key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
-        print(f"Serving {_served(path, args.model)} on http://{args.host}:{args.port}", file=sys.stderr)
-        serve(path, args.host, args.port, api_key=key, allow_code=args.allow_code, watch=args.watch)
+        print(f"Serving on http://{args.host}:{args.port}: {_served(path, args.model)}", file=sys.stderr)
+        options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
+        serve(path, args.host, args.port, api_key=key, **options)
         return None, 0
     if name == "stream":
         return _run_stream(args), 0
@@ -942,6 +952,7 @@ def _rows_known(project: str, scorer: Any, sha256: str) -> list[str]:
 
 
 def _run_stream(args: argparse.Namespace) -> dict:
+    from .follow import Follower
     from .scoring import refuse_same_file
     from .stream import FileSource, JsonlSink, StdinSource, run_stream
 
@@ -949,12 +960,13 @@ def _run_stream(args: argparse.Namespace) -> dict:
     refused = args.rejects or f"{args.out}.rejects.jsonl"
     for written in (args.out, refused, checkpoint):
         refuse_same_file(written, args.source)
-    scorer, bundle = _scorer(args)
+    path = _model_path(args.project, args.model)
+    options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
     source = StdinSource() if args.source == "-" else FileSource(args.source, checkpoint)
     try:
-        with _recorder(args, bundle) as recorder:
+        with contextlib.closing(Follower(path, **options)) as follower:
             sinks = JsonlSink(args.out), JsonlSink(refused)
-            totals = run_stream(scorer, source, *sinks, follow=not args.once, recorder=recorder)
+            totals = run_stream(follower.now.scorer, source, *sinks, follow=not args.once, follower=follower)
         if totals["unfinished_bytes"]:
             print("The last line has no line end, so it was not scored.", file=sys.stderr)
         return totals
