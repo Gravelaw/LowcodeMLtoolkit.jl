@@ -105,13 +105,13 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     expect(page.locator(".lead")).to_contain_text("left = no averages")
     click("Add to report")
 
-    take(page, "Question", "Summarize and chart")
-    field("Show").select_option("together")
+    take(page, "Question", "Make a chart")
+    field("Kind of chart").select_option("together")
     expect(page.get_by_role("figure", name="Columns that move together")).to_contain_text("income")
     field("Look for").select_option("strength")
     expect(page.get_by_role("figure", name="Columns that move together")).to_contain_text("city")
-    field("Show").select_option("groups")
-    field("Groups in").select_option("city")
+    field("Kind of chart").select_option("groups")
+    field("Across").select_option("city")
     expect(page.get_by_role("figure", name="Groups of city compared")).to_contain_text("Rome")
 
     go("Model")
@@ -1761,7 +1761,7 @@ def test_the_button_of_the_left_panel_is_always_in_reach(page, workbench, csv, t
     expect(cards.nth(4)).to_be_focused()
     page.keyboard.press("Home")
     page.keyboard.press("Enter")
-    expect(page.get_by_role("button", name="Question: Summarize and chart")).to_be_visible()
+    expect(page.get_by_role("button", name="Question: Make a chart")).to_be_visible()
 
 
 def test_panes_fold_and_stay_folded(page, workbench, csv, tmp_path):
@@ -2723,7 +2723,7 @@ def test_explore_draws_time_whole_and_marks_an_older_answer(page, workbench, tmp
     page.goto(home)
     answer = page.locator(".says").first
     expect(answer.get_by_role("heading", name="Number of rows")).to_be_visible()  # never a total by itself
-    page.locator(".panel").get_by_label("And each").select_option("channel")
+    page.locator(".panel").get_by_label("Colour").select_option("channel")
     expect(answer.locator("figure .legend").first).to_contain_text("phone")
     expect(answer).to_contain_text("The last month is not complete")
 
@@ -2767,16 +2767,14 @@ def test_everyday_charts_on_explore(page, workbench, tmp_path):
         label.locator("select").select_option(value)
 
     # Both columns are named, and all five age groups are there although only three get a colour.
-    take_field("For each", "study")
-    take_field("And each", "agegroup")
+    take_field("Across", "study")
+    take_field("Colour", "agegroup")
     expect(says.get_by_role("heading", name="Number of rows by agegroup and study")).to_be_visible()
     expect(says.locator(".legend")).to_contain_text("study = 1")
     assert page.evaluate("document.querySelector('.says svg.plot').plot.made.targets.length") == 10
-    take_field("For each", "arm")
-    expect(says.locator("svg.plot").first).to_contain_text("arm placebo, agegroup")
 
-    take_field("Show", "spread")
-    take_field("Number", "pressure")
+    take_field("Colour", "")
+    take_field("Across", "pressure")
     expect(lead).to_contain_text("Half of the values lie between")
     bars = "document.querySelector('.says svg.plot').plot.made.targets.map((t) => t.tip)"
     wide = page.evaluate(bars)
@@ -2785,13 +2783,13 @@ def test_everyday_charts_on_explore(page, workbench, tmp_path):
     says.get_by_role("button", name="Zoom in").click()
     expect(says.locator(".state")).to_contain_text("In this part each bar is")
     assert not set(page.evaluate(bars)) & set(wide)
-    take_field("Split by", "arm")
+    take_field("Colour", "arm")
     expect(says.locator(".legend")).to_contain_text("arm = high")
     expect(says).to_contain_text("other value of arm (usual)")
 
-    take_field("Show", "boxes")
-    take_field("Number", "pressure")
-    take_field("For each", "arm")
+    take_field("Colour", "")
+    take_field("Across", "arm")
+    take_field("Up", "pressure")
     expect(lead).to_contain_text("lowest for arm = high")
     says.get_by_role("link", name="Test whether they differ").click()
     page.get_by_role("button", name="Test", exact=True).click()
@@ -2799,17 +2797,17 @@ def test_everyday_charts_on_explore(page, workbench, tmp_path):
     expect(page.get_by_role("heading", name="Average pressure by arm")).to_be_visible()
 
     page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t")
-    take_field("Show", "bars")
-    take_field("Split by", "arm")
-    take_field("For each", "arm")  # the two lists never name the same column
-    expect(says.locator(".chart-box")).to_be_visible()
-    take_field("Split by", "study")
-    take_field("Bars", "share")
+    take_field("Up", "")
+    take_field("Colour", "study")
+    take_field("Kind of chart", "share")
     expect(lead).to_contain_text("The share of study = 1 is highest for arm =")
     says.get_by_role("button", name="Add to report").click()
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
 
-    take_field("Show", "grid")
+    take_field("Colour", "")
+    take_field("Across", "weight")
+    take_field("Up", "pressure")
+    take_field("Kind of chart", "density")
     expect(lead).to_contain_text("Half of the rows lie in")
     says.get_by_role("application").focus()
     page.keyboard.press("ArrowRight")
@@ -2887,7 +2885,8 @@ def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, w
     page.goto(workbench)
     home = f"{page.url.split('#')[0]}#/years"
     page.goto(f"{home}/explore?table=t")
-    page.locator(".panel select").nth(1).select_option("mean")
+    page.locator('label.field:has(> span:text-is("Up")) > select').select_option("score")
+    page.locator('label.field:has(> span:text-is("Summary")) > select').select_option("mean")
     expect(page.locator(".says .notice")).to_contain_text("score is 999 in 8 rows")
     page.locator(".chart-box").get_by_role("button", name="Add to report").click()
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
@@ -3317,26 +3316,98 @@ def test_averages_many_steps_hexagons_and_swap_on_explore(page, workbench, tmp_p
         named = page.locator("span", has_text=re.compile(f"^{name}$"))
         return panel.locator("label").filter(has=named).locator("select")
 
-    choice("Show").select_option("averages")
-    choice("Average of").select_option("pressure")
-    choice("For each").select_option("arm")
+    choice("Across").select_option("arm")
+    choice("Up").select_option("pressure")
+    expect(says).to_contain_text("Rings are values beyond that")
+    choice("Kind of chart").select_option("steps")
+    expect(says).to_contain_text("Rings are values beyond the last box")
+    choice("Kind of chart").select_option("averages")
     expect(says.get_by_role("heading", name="Average pressure by arm")).to_be_visible()
     expect(says).to_contain_text("how sure each average is")
     choice("Lines show").select_option("spread")
     expect(says).to_contain_text("one standard deviation to each side")
-    choice("For each").select_option("day:month")
+    choice("Across").select_option("day")
     expect(says.get_by_role("heading", name="Average pressure over time")).to_be_visible()
-    choice("Show").select_option("boxes")
-    expect(says).to_contain_text("Rings are values beyond that")
-    choice("Boxes").select_option("steps")
-    expect(says).to_contain_text("Rings are values beyond the last box")
-    choice("Show").select_option("grid")
-    panel.get_by_text("Options", exact=True).click()
-    choice("Fields").select_option("hexagons")
+    choice("Across").select_option("weight")
+    expect(says.locator(".lead")).to_contain_text("rank correlation")
+    choice("Kind of chart").select_option("hexagons")
     expect(says.locator(".lead")).to_contain_text("hexagons that hold any")
-    choice("Show").select_option("bars")
-    before = choice("For each").input_value(), choice("Split by").input_value()
+    choice("Up").select_option("")
+    choice("Across").select_option("arm")
+    choice("Colour").select_option("site")
+    expect(says.get_by_role("heading", name="Number of rows by arm and site")).to_be_visible()
     panel.get_by_role("button", name="Swap the two").click()
-    assert (choice("Split by").input_value(), choice("For each").input_value()) == before
-    expect(says.get_by_role("heading", name=f"Number of rows by {before[1]} and {before[0]}")).to_be_visible()
+    expect(says.get_by_role("heading", name="Number of rows by site and arm")).to_be_visible()
+    assert (choice("Across").input_value(), choice("Colour").input_value()) == ("site", "arm")
+    assert not problems
+
+
+def test_a_chart_is_made_found_saved_and_opened_again(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    n = 900
+    at = np.datetime64("2024-01-04T00:00:00") + rng.integers(0, 200 * 24, n).astype("timedelta64[h]")
+    table = pl.DataFrame(
+        {
+            "at": pl.Series(at.astype("datetime64[ms]")),
+            "arm": rng.choice(["placebo", "low", "high"], n),
+            "weight": rng.normal(70, 9, n).round(1),
+            "pressure": rng.normal(120, 12, n).round(1),
+        }
+    )
+    table.write_parquet(tmp_path / "t.parquet")
+    project = lc.create(tmp_path / "projects" / "maker")
+    project.add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/maker/explore?table=t")
+    says, panel = page.locator(".says").first, page.locator(".panel").first
+    lead = says.locator(".lead")
+
+    def choice(name):
+        named = page.locator("span", has_text=re.compile(f"^{name}$"))
+        return panel.locator("label").filter(has=named).locator("select")
+
+    # It opens on the rows over time. A new chart is read out, and the focus stays on the list.
+    expect(lead).to_contain_text("The number of rows is highest for")
+    choice("By").focus()
+    choice("By").select_option("weekday")
+    expect(says.get_by_role("heading", name="Number of rows by weekday of at")).to_be_visible()
+    expect(says.locator("svg.plot").first).to_contain_text(re.compile("Monday.*Tuesday.*Sunday"))
+    expect(choice("By")).to_be_focused()
+    expect(page.locator("#spoken")).to_contain_text("Number of rows by weekday of at")
+
+    # Names of other programs. The first columns that fit are filled in, and a missing kind names what to use.
+    panel.get_by_text("Find a kind of chart").click()
+    name = panel.get_by_role("searchbox", name="Name")
+    name.fill("px.strip")
+    expect(panel).to_contain_text("Not drawn yet. Until then: box plot.")
+    name.fill("hexbin")
+    panel.get_by_role("button", name="Hexagons").click()
+    expect(lead).to_contain_text("hexagons that hold any")
+    expect(choice("Kind of chart")).to_have_value("hexagons")
+
+    panel.get_by_role("button", name="Save this chart").click()
+    page.get_by_role("dialog").get_by_label("Name").fill("Where they lie")
+    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(panel.get_by_text("Saved charts (1)")).to_be_visible()
+    choice("Kind of chart").select_option("scatter")
+    expect(lead).to_contain_text("rank correlation")
+    panel.get_by_text("Saved charts (1)").click()
+    panel.get_by_role("link", name="Where they lie").click()
+    expect(lead).to_contain_text("hexagons that hold any")
+    [kept] = project.saved_charts()
+    assert kept["settings"]["kind"] == "hexagons" and "result" not in kept
+
+    # Saved under the same name it takes the place of the first one, and a deleted one can be put back.
+    choice("Kind of chart").select_option("density")
+    expect(lead).to_contain_text(re.compile("of the [0-9,]+ fields"))
+    panel.get_by_role("button", name="Save this chart").click()
+    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(page.get_by_role("dialog")).to_be_hidden()
+    assert [c["settings"]["kind"] for c in project.saved_charts()] == ["density"]
+    panel.get_by_text("Saved charts (1)").click()
+    panel.get_by_role("button", name="Delete Where they lie").click()
+    panel.get_by_role("button", name="Put it back").click()
+    expect(panel.get_by_role("link", name="Where they lie")).to_be_visible()
     assert not problems
