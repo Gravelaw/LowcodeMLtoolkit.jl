@@ -44,6 +44,12 @@ SHUFFLES = 3
 CLEAR = ("silhouette", "davies_bouldin", "calinski_harabasz")  # scores for how clear groups are
 CLEARER = 0.03  # silhouette above that of one cloud; less than this is luck
 STABLE = {"clustering": 0.6, "anomaly": 0.5}  # below this, a warning and a failed promotion gate
+DOUBTFUL = (
+    0.75  # a group that comes back by less may be there by chance; below STABLE nobody should rely on it
+)
+GROUP_PREP = {"transform": "auto", "outliers": "far"}  # else a few very large values make the groups
+SKEWED = 1.0  # from here `transform=auto` pulls a tail in
+APART_ROWS, APART_SHARE = 20, 0.005  # rows beyond a gap that may be a group of their own
 
 
 def find_groups(
@@ -61,6 +67,9 @@ def find_groups(
     progress: Progress = silent,
 ) -> dict:
     """Put similar rows together. Without `groups`, 2 to 10 are tried and the clearest number is used.
+
+    Long tails are pulled in and far values limited first, unless `prep` says otherwise:
+    `{"transform": "none", "outliers": "keep"}` compares the plain numbers.
 
     `metric` says what clear means: silhouette, davies_bouldin, calinski_harabasz, or for a mixture bic."""
     allowed = [*CLEAR, *(["bic"] if method == "gaussian_mixture" else [])]
@@ -129,10 +138,11 @@ def _columns(
     return chosen, notes
 
 
-def _check_prep(prep: dict | None) -> dict:
+def _check_prep(prep: dict | None, task: str) -> dict:
     """Limits, curves and bins work without a target. The rest needs one, or would hide the columns that the
     reasons and descriptions name."""
-    prep = core.check_prep({"text": "labels", **(prep or {})})
+    usual = {"text": "labels", **(GROUP_PREP if task == "clustering" else {})}
+    prep = core.check_prep({**usual, **(prep or {})})
     for settings in (prep, *prep["columns"].values()):
         for name in ("categories", "text", "interactions", "select", "pca", "groups", "unusual"):
             if settings.get(name, "labels") not in ("labels", "all", 0):
@@ -191,7 +201,7 @@ def _find(
 
     started, clock = now(), time.perf_counter()
     params = core.check_pattern(method, task, params)
-    prep = _check_prep(prep)
+    prep = _check_prep(prep, task)
     if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
         raise PipelineError(
             "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
@@ -250,11 +260,13 @@ def _find(
             _check_scoring(store, source, df, fitted, code)
         progress("Answering every row", None)
         values, _ = core.predict_pipeline(fitted, df)
+        returned: list[list] = []
         rounds = core.check_patterns(
             df,
             spec,
             fitted,
             lambda done, of: progress(f"Check {done} of {of} on half of the rows", done / of),
+            returned,
         )
         summary = core.summarize(rounds)
         progress("Describing the result", None)
@@ -262,6 +274,11 @@ def _find(
         if task == "clustering":
             answers = core.group_numbers(values)
             view |= _describe_groups(df, chosen, answers, values, fitted)
+            view |= {"prepared": _prepared(fitted["prep"]), **_unseen(df, fitted)}
+            for group, back in zip(view["groups"], zip(*returned, strict=True), strict=True):
+                known = [b for b in back if b is not None]
+                group["comes_back"] = float(np.mean(known)) if known else None
+                group["comes_back_lowest"] = min(known, default=None)
             view["shuffled_silhouette"] = _shuffled(df, spec)
             view["one_cloud_silhouette"] = _one_cloud(df, fitted)
             notes += _group_notes(view, summary, trials)
@@ -501,8 +518,77 @@ def _trait(entry: dict, g: int) -> str:
     return f"{entry['column']} is {side}: {mine['value']:.4g} on average (all rows: {entry['overall']:.4g})"
 
 
+def _prepared(state: list[dict]) -> dict:
+    """The columns whose numbers were changed before rows were compared."""
+    return {
+        "tails": [s["name"] for s in state if s.get("power")],
+        "limited": [s["name"] for s in state if s.get("clip")],
+    }
+
+
+def _unseen(df: pl.DataFrame, fitted: dict) -> dict:
+    """What the preparation may hide or let through: columns whose long tails were left alone, and rows that lie
+    apart in a column whose far values were limited."""
+    settings, tails, apart = fitted["spec"]["prep"], [], []
+    for state in fitted["prep"]:
+        if state["kind"] != "number" or not state["plain"]:
+            continue
+        name = state["name"]
+        values = core._as_float(df[name].drop_nulls())
+        if state["clip"] and (rows := _rows_apart(values, state["clip"])):
+            apart.append({"column": name, "rows": rows, "share": rows / df.height})
+        if {**settings, **settings["columns"].get(name, {})}["transform"] == "none":
+            limited = np.clip(values, *state["clip"]) if state["clip"] else values
+            if abs(core.skewness(limited)) > SKEWED:
+                tails.append(name)
+    return {"long_tails": tails, "apart": apart}
+
+
+def _rows_apart(values: np.ndarray, limits: list[float]) -> int:
+    """How many rows lie beyond a wide gap at one end of a column and were pulled in to its limit.
+
+    The gap must be wider than the middle half of the values and lie in the outer quarter. A few odd rows do not
+    count, and neither does a long tail, which thins out without a gap."""
+    first, third = np.quantile(values, [0.25, 0.75])
+    fewest, most = max(APART_ROWS, math.ceil(APART_SHARE * len(values))), len(values) // 4
+    if most < fewest:
+        return 0
+    found = 0
+    for ends, limit in ((np.sort(-values), -limits[0]), (np.sort(values), limits[1])):
+        outer = ends[len(ends) - most - 1 :]
+        steps = np.diff(outer)[: most - fewest + 1]  # the gap before the last `most`, ..., `fewest` rows
+        at = int(steps.argmax())
+        beyond = outer[at + 1 :]
+        if steps[at] > third - first and np.median(beyond) > limit:
+            found += len(beyond)
+    return found
+
+
+def changed(view: dict) -> str | None:
+    """What the preparation did to the numbers before the rows were compared, in words."""
+    prepared = view.get("prepared") or {}  # older runs do not have it
+    said = (("Long tails pulled in for", "tails"), ("Far values limited in", "limited"))
+    return " ".join(f"{t}: {listed(prepared[k], 10)}." for t, k in said if prepared.get(k)) or None
+
+
+def listed(names: list[str], most: int = 5) -> str:
+    """Names in a sentence: a, b and c."""
+    shown = names if len(names) <= most else [*names[:most], f"{len(names) - most} more"]
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+
+
 def _group_notes(view: dict, summary: dict, trials: list[dict]) -> list[str]:
     notes, clear, mixed = [], summary["silhouette"]["mean"], view["shuffled_silhouette"]
+    if view["long_tails"]:
+        notes.append(
+            f"A few very large or very small values in {listed(view['long_tails'])} may decide the groups. Try "
+            "pulling in long tails."
+        )
+    for found in view["apart"]:
+        notes.append(
+            f"{found['rows']:,} rows ({found['share']:.1%}) lie apart in {found['column']}. They may be a group of "
+            "their own. To see it, keep far values and do not pull in long tails."
+        )
     if clear <= mixed:
         notes.append(
             f"These groups are no clearer than in shuffled data (silhouette {clear:.2f} against {mixed:.2f}), where "
@@ -519,12 +605,30 @@ def _group_notes(view: dict, summary: dict, trials: list[dict]) -> list[str]:
             f"The groups change when other rows are used (stability {summary['stability']['mean']:.2f}; 1 is "
             "identical). Do not build on them before trying fewer groups or other inputs."
         )
+    weak = [g for g in view["groups"] if g["comes_back"] is not None and g["comes_back"] < DOUBTFUL]
+    if weak:
+        said = [f"group {g['group']} ({returns(g)})" for g in weak]
+        notes.append(
+            f"Not every group comes back when other rows are used: {listed(said)}. A group that does come back is "
+            "still no proof of a real kind."
+        )
     if trials and trials[-1]["chosen"] and len(trials) == MOST_TRIED - 1:
         notes.append(f"The largest number tried, {MOST_TRIED}, was the best. Try more groups yourself.")
     small = [str(g["group"]) for g in view["groups"] if g["share"] < 0.01]
     if small:
         notes.append(f"Fewer than 1% of the rows are in group {', '.join(small)}. These may be unusual rows.")
     return notes
+
+
+def returns(group: dict) -> str:
+    """How much of a group comes back when it is learned from other rows, in words."""
+    share = group["comes_back"]
+    if share is None:
+        return "too few rows to tell"
+    verdict = (
+        "" if share >= DOUBTFUL else ", doubtful" if share >= STABLE["clustering"] else ", do not rely on it"
+    )
+    return f"{share:.0%}{verdict}"
 
 
 # ---- reasons

@@ -8,6 +8,10 @@ import { aboutMetric, higher, metricName } from "./scores.js";
 
 const TONES = ["--c1", "--c2", "--c3"];
 const text = (v) => (v == null ? "blank" : typeof v === "boolean" ? (v ? "yes" : "no") : num(v));
+const names = (all) => (all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
+/** How much of a group comes back when it is learned from other rows. The limits are those of the checks before promotion. */
+const returns = (g) => (g.comes_back == null ? "too few rows to tell" : `${pct(g.comes_back, 0)}${g.comes_back >= 0.75 ? "" : g.comes_back >= 0.6 ? ", doubtful" : ", do not rely on it"}`);
+const changed = ({ prepared }) => [["Long tails pulled in for", prepared?.tails], ["Far values limited in", prepared?.limited]].filter(([, columns]) => columns?.length).map(([words, columns]) => `${words}: ${names(columns)}.`).join(" ");
 const capital = (words) => words[0].toUpperCase() + words.slice(1);
 
 export function patternForm({ app, name, holder }, task) {
@@ -23,6 +27,7 @@ export function patternForm({ app, name, holder }, task) {
   };
   method.addEventListener("change", scores);
   scores();
+  const tails = select([["auto", "Yes, where they are long"], ["none", "No"]], "auto"), far = select([["far", "Limit them"], ["percentile", "Limit the outer 1% on each side"], ["keep", "Keep as they are"]], "far");
   const missing = select([["median", "Median"], ["mean", "Average"], ["zero", "Zero"]], "median"), label = input("", { maxlength: 80 }), seed = input(42, { type: "number" });
   const count = h("span"), counted = () => (count.textContent = `Compare by: ${features.chosen.length} of ${plural(usable.length, "column")}`);
   features.addEventListener("change", counted);
@@ -33,14 +38,14 @@ export function patternForm({ app, name, holder }, task) {
       .catch((error) => holder.replaceChildren(notice("bad", error.message)));
   } else holder.replaceChildren(empty(groups ? "Which rows are alike?" : "Which rows are unusual?", h("p", null, groups ? "Puts rows that resemble each other into groups and says what sets each group apart. Nothing has to be predicted." : "Ranks rows by how much they differ from the rest and says which columns make them stand out. Nothing has to be predicted.")));
   return form(groups ? "Find groups" : "Find unusual rows", async (say) => {
-    const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value }, seed: Number(seed.value), label: label.value.trim() };
+    const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value, ...(groups && { transform: tails.value, outliers: far.value }) }, seed: Number(seed.value), label: label.value.trim() };
     const made = groups
       ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null, metric: number.value ? null : by.value }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
       : await app.run("find_unusual", { ...shared, share: Number(share.value) / 100 }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
     if (made) app.go("explore", { table: name, q, run: made.id }, groups ? "The groups are found." : "The unusual rows are found.");
   }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : field("Rows to flag (%)", share, "Your choice. The data cannot say how many rows are wrong."),
   groups && field("Clearest by", by), field("Method", method), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
-  fold("Options", field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
+  fold("Options", groups && field("Pull in long tails", tails, "Otherwise a few very large values can decide the groups."), groups && field("Far values", far, "Limiting them can hide a small group that lies far away. A note says when that may have happened."), field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
 }
 
 function earlierRuns(app, runs, current) {
@@ -54,7 +59,7 @@ function earlierRuns(app, runs, current) {
 
 // ---- shared parts
 
-const quality = ({ task, summary, result }) => (task === "clustering" ? `Silhouette ${num(summary.silhouette.mean, 2)}, shuffled data ${num(result.shuffled_silhouette, 2)}, stability ${num(summary.stability.mean, 2)}` : `Stability ${num(summary.stability.mean, 2)}`);
+const quality = ({ task, summary, result }) => (task === "clustering" ? `Silhouette ${num(summary.silhouette.mean, 2)}, shuffled data ${num(result.shuffled_silhouette, 2)}, stability ${num(summary.stability.mean, 2)}${result.groups.some((g) => g.comes_back != null) ? `, weakest group comes back ${pct(Math.min(...result.groups.map((g) => g.comes_back ?? 1)), 0)}` : ""}` : `Stability ${num(summary.stability.mean, 2)}`);
 const keeper = (app, run, title, words) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, run: run.id, text: words, scope: run.scope, method: `${run.label}. ${quality(run)}`, notes: run.notes, ...extra });
 const part = (title, ...body) => h("div", { class: "form" }, h("h3", null, title), body);
 const heading = (app, run, title, lead, words, ...more) => section(title, [
@@ -91,7 +96,14 @@ const about = (run) => fold("Settings, time and memory", facts([["Table", run.ta
 
 function groupsShown(app, run) {
   const { groups, columns, shuffled_silhouette: mixed } = run.result, { silhouette, stability } = run.summary, title = `Groups in ${run.table}`;
-  const words = `Silhouette ${num(silhouette.mean, 2)}: how much closer rows are to their own group than to the next, from -1 to 1. Shuffled data reaches ${num(mixed, 2)}${run.result.one_cloud_silhouette == null ? "" : `, one cloud without any groups ${num(run.result.one_cloud_silhouette, 2)}`}. Stability ${num(stability.mean, 2)}: how alike the groups are when learned from other rows; 1 is identical, 0 is chance.${run.summary.davies_bouldin ? ` Davies-Bouldin ${num(run.summary.davies_bouldin.mean, 2)} (lower is clearer), Calinski-Harabasz ${num(run.summary.calinski_harabasz.mean, 3)} (higher is clearer).` : ""}`;
+  const cloud = run.result.one_cloud_silhouette, known = groups.some((g) => g.comes_back != null);
+  const words = [`Silhouette ${num(silhouette.mean, 2)}, in shuffled data ${num(mixed, 2)}${cloud == null ? "" : `, in one cloud without groups ${num(cloud, 2)}`}. Stability ${num(stability.mean, 2)}.`, changed(run.result)].filter(Boolean).join(" ");
+  const reading = fold("How to read these numbers", list([
+    "Silhouette: how much closer rows are to their own group than to the next, from -1 to 1. It should be clearly above shuffled data and above one cloud, which have no groups.",
+    "Stability: how alike the groups are when learned from other rows. 1 is identical, 0 is chance.",
+    known && "Comes back: how much of one group is found again when learned from other rows. A high share is no proof that the group is real.",
+    run.summary.davies_bouldin && `Davies-Bouldin ${num(run.summary.davies_bouldin.mean, 2)}: lower is clearer. Calinski-Harabasz ${num(run.summary.calinski_harabasz.mean, 3)}: higher is clearer.`,
+  ].filter(Boolean)));
   const sizes = "Rows per group", many = groups.length > TONES.length;
   const map = h("div"), profile = h("div");
   const paint = (only) => {
@@ -114,8 +126,8 @@ function groupsShown(app, run) {
   return [
     heading(app, run, title, `${plural(groups.length, "group")} in ${num(run.rows)} rows`, words, table([
       { key: "group", label: "Group", render: (g) => h("b", null, String(g.group)) }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true, render: (g) => pct(g.share) },
-      groups[0].sure != null && { key: "sure", label: "How sure", num: true, render: (g) => pct(g.sure) }, { key: "traits", label: "What stands out", wrap: true, render: (g) => (g.traits.length ? g.traits.join("; ") : "Close to the average row") },
-    ], groups, { label: "Groups" })),
+      groups[0].sure != null && { key: "sure", label: "How sure", num: true, render: (g) => pct(g.sure) }, groups[0].comes_back !== undefined && { key: "comes_back", label: "Comes back", num: true, render: returns }, { key: "traits", label: "What stands out", wrap: true, render: (g) => (g.traits.length ? g.traits.join("; ") : "Close to the average row") },
+    ], groups, { label: "Groups" }), reading),
     h("div", { class: "pair" },
       part("Map of the rows", many && h("label", null, "In colour ", pick([[0, "The three largest"], ...groups.map((g) => [g.group, `Group ${g.group}`])], paint, "Groups in colour")), map),
       part("What sets a group apart", h("label", null, "Group ", pick(groups.map((g) => [g.group, `Group ${g.group}`]), describe, "Group to describe")), profile),

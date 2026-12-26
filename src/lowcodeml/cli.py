@@ -1341,14 +1341,17 @@ def short(value: Any) -> str:
 
 def show_pattern(run: dict) -> str:
     """Groups with what sets them apart, or the most unusual rows with their reasons."""
+    from .patterns import changed, returns
+
     found = run["result"]
     scores = ", ".join(f"{k} {v['mean']:.2f}" for k, v in run["summary"].items())
     lines = [f"Run {run['id']} · {run['label']} · {run['rows']:,} rows · {scores}"]
     if run["task"] == "clustering":
         lines += [
-            f"  Group {g['group']}: {g['rows']:,} row{'s' if g['rows'] != 1 else ''} ({g['share']:.0%}). {'; '.join(g['traits']) or 'Close to the average row'}"
+            f"  Group {g['group']}: {g['rows']:,} row{'s' if g['rows'] != 1 else ''} ({g['share']:.0%}), comes back {returns(g)}. {'; '.join(g['traits']) or 'Close to the average row'}"
             for g in found["groups"]
         ]
+        lines += filter(None, [changed(found)])
     else:
         lines.append(f"{found['flagged']:,} rows flagged. The most unusual ones:")
         for r in found["top"][:10]:

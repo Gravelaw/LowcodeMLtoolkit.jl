@@ -364,3 +364,100 @@ def test_same_seed_same_answer(shop):
     first, second = (shop.find_groups("shoppers", 3) for _ in range(2))
     read = [(shop.store.path / "runs" / r["id"] / "model.json").read_bytes() for r in (first, second)]
     assert read[0] == read[1] and first["summary"] == second["summary"]
+
+
+# ---- a preparation that suits groups, and how much of each group comes back
+
+
+def tailed(rows: int = 1500) -> tuple[pl.DataFrame, np.ndarray]:
+    """Four kinds of customers whose money and orders have long tails."""
+    rng = np.random.default_rng(0)
+    kind = rng.integers(0, 4, rows)
+    money, orders = (np.log(np.array(m)[kind]) for m in ([20, 20, 150, 150], [2, 14, 2, 14]))
+    return pl.DataFrame(
+        {
+            "money": np.exp(money + rng.normal(0, 0.45, rows)),
+            "orders": np.exp(orders + rng.normal(0, 0.45, rows)),
+        }
+    ), kind
+
+
+@pytest.fixture
+def search(tmp_path):
+    p = lc.create(tmp_path / "search")
+
+    def add(name, table):
+        table.write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv")
+        return p
+
+    return add
+
+
+PLAIN = {"transform": "none", "outliers": "keep"}
+
+
+def test_long_tails_do_not_decide_the_groups(search, capsys):
+    table, kind = tailed()
+    p = search("tails", table)
+    plain, usual = p.find_groups("tails", 4, prep=PLAIN), p.find_groups("tails", 4)
+    match = [adjusted_rand_score(kind, answers(p, r)["answer"]) for r in (plain, usual)]
+    assert match[1] > 0.85 and match[1] > match[0] + 0.1
+    assert "in money and orders may decide the groups" in " ".join(plain["notes"])
+    assert usual["result"]["prepared"]["tails"] == ["money", "orders"]
+    assert "may decide the groups" not in " ".join(usual["notes"])
+    assert main(["groups", "tails", "--groups", "4", "-p", str(p.store.path)]) == 0
+    assert "Long tails pulled in for: money and orders." in capsys.readouterr().out
+    # The same table on a log scale has no long tails, so there is nothing to warn about.
+    search("logs", table.select(pl.all().log()))
+    assert "may decide the groups" not in " ".join(p.find_groups("logs", 4, prep=PLAIN)["notes"])
+
+
+def test_a_few_impossible_rows_do_not_become_a_group(search):
+    rng = np.random.default_rng(1)
+    kind = rng.integers(0, 3, 900)
+    x = np.array([[0, 0], [8, 0], [0, 8]])[kind] + rng.normal(size=(900, 2))
+    x[:3, 0] = 1e5
+    p = search("odd", pl.DataFrame(x, schema=["a", "b"]))
+    assert p.find_groups("odd", prep=PLAIN)["result"]["groups"][-1]["rows"] == 3
+    run = p.find_groups("odd")
+    assert adjusted_rand_score(kind, answers(p, run)["answer"]) > 0.95
+    assert run["result"]["apart"] == []  # three rows are not a group
+
+
+def test_a_small_group_far_away_is_named_when_limits_may_hide_it(search):
+    rng = np.random.default_rng(2)
+    kind = rng.choice(3, 2000, p=[0.485, 0.485, 0.03])
+    a, b = np.array([0, 5, 2.5])[kind], np.array([0, 0, 40])[kind]
+    table = pl.DataFrame({"a": a + rng.normal(size=2000), "b": b + rng.normal(size=2000)})
+    p, small = search("shops", table), int((kind == 2).sum())
+    run = p.find_groups("shops", 2)
+    assert run["result"]["apart"] == [{"column": "b", "rows": small, "share": small / 2000}]
+    assert f"{small} rows" in run["notes"][0] and "keep far values" in run["notes"][0]
+    kept = p.find_groups("shops", 3, prep=PLAIN)
+    assert kept["result"]["groups"][-1]["rows"] == small and kept["result"]["apart"] == []
+
+
+def test_every_group_says_how_much_of_it_comes_back(search):
+    rng = np.random.default_rng(3)
+    kind = rng.integers(0, 3, 900)
+    x = np.array([[0, 0], [9, 0], [0, 9]])[kind] + rng.normal(size=(900, 2))
+    p = search("three", pl.DataFrame(x, schema=["a", "b"]))
+    run = p.find_groups("three", 3)
+    assert len(run["folds"]) == 20 and all(g["comes_back"] >= 0.95 for g in run["result"]["groups"])
+    assert all(0 < g["comes_back_lowest"] <= g["comes_back"] for g in run["result"]["groups"])
+    # Round groups of noise that nobody should rely on. The check before production says which ones.
+    p = search("noise", pl.DataFrame(rng.normal(size=(500, 5)), schema=list("abcde")))
+    run = p.find_groups("noise", 6)
+    weak = [g["group"] for g in run["result"]["groups"] if g["comes_back"] < 0.6]
+    assert weak and f"group {weak[0]} (" in " ".join(run["notes"])
+    p.register(run, "noise")
+    gate = next(g for g in registry.gates(p.store, "noise", 1) if g["gate"] == "stable")
+    assert not gate["passed"] and f"group {weak[0]} by" in gate["detail"]
+    card = (p.store.path / "models" / "noise" / "0001" / "CARD.md").read_text("utf-8")
+    assert "do not rely on it" in card
+
+
+def test_overlap_of_groups():
+    first, second = np.array([1, 1, 1, 1, 2, 2]), np.array([2, 2, 2, 1, 1, 1])
+    assert core._came_back(first, second, 3, 2) == [3 / 4, 2 / 3, None]

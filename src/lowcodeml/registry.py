@@ -237,7 +237,9 @@ def _pattern_facts(run: dict) -> list[str]:
     found = run["result"]
     if run["task"] == "clustering":
         return [
-            f"- Group {g['group']} ({g['share']:.0%} of rows): {'; '.join(g['traits']) or 'close to the average row'}"
+            f"- Group {g['group']} ({g['share']:.0%} of rows"
+            + (f"; comes back {patterns.returns(g)}" if "comes_back" in g else "")
+            + f"): {'; '.join(g['traits']) or 'close to the average row'}"
             for g in found["groups"]
         ]
     return [
@@ -509,11 +511,13 @@ def _pattern_gates(store: Store, name: str, version: int, manifest: dict, check)
     """Without a target there is no score on test rows. What counts is whether the answer holds up."""
     run, scores = get_run(store, manifest["run"]), manifest["validation"]
     needed = patterns.STABLE[run["task"]]
-    check(
-        "stable",
-        scores["stability"] >= needed,
-        f"Learned again from half of the rows: stability {scores['stability']:.2f}, at least {needed} is needed.",
-    )
+    said = f"Learned again from half of the rows: stability {scores['stability']:.2f}, at least {needed} is needed."
+    groups = run["result"]["groups"] if run["task"] == "clustering" else []
+    weak = [g for g in groups if (g.get("comes_back") or 1) < needed]  # older runs do not know it
+    if weak:
+        names = [f"group {g['group']} by {g['comes_back']:.0%}" for g in weak]
+        said += f" Each group must come back by at least {needed:.0%}: {patterns.listed(names)}."
+    check("stable", scores["stability"] >= needed and not weak, said)
     if run["task"] == "clustering":
         mixed = run["result"]["shuffled_silhouette"]
         detail = f"silhouette {scores['silhouette']:.2f}, shuffled {mixed:.2f}"

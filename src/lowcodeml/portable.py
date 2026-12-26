@@ -4567,6 +4567,7 @@ MAX_GROUPS = 50
 FIT_ROWS = 200_000  # groups and distances are learned from at most this many rows; every row gets an answer
 CHECK_ROWS = 5_000  # the silhouette compares every pair of rows
 CHECK_ROWS_ANOMALY = 50_000
+SMALL = 20_000  # up to this many rows, groups are learned again 20 times instead of 5
 WIDE = 300  # matrix columns; the size of these models grows with the square of it
 BLOCK = 65_536
 
@@ -4803,20 +4804,41 @@ def group_scores(x: np.ndarray, groups: np.ndarray) -> dict[str, float]:
     }
 
 
-def check_patterns(df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, repeats: int = 5) -> list[dict]:
+def _came_back(first: np.ndarray, second: np.ndarray, before: int, after: int) -> list[float | None]:
+    """For each group of `first`, the best overlap with any group of `second`."""
+    pairs = np.bincount((first - 1) * after + second - 1, minlength=before * after).reshape(before, after)
+    own = pairs.sum(axis=1)
+    best = (pairs / np.maximum(own[:, None] + pairs.sum(axis=0) - pairs, 1)).max(axis=1)
+    return [float(b) if rows else None for b, rows in zip(best, own, strict=True)]
+
+
+def rounds_for(task: str, rows: int) -> int:
+    """How often an answer is learned again. One group needs more rounds than all of them together."""
+    return 20 if task == "clustering" and rows <= SMALL else 5
+
+
+def check_patterns(
+    df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, returned: list[list] | None = None
+) -> list[dict]:
     """How much the answer depends on which rows were seen: learn again from random halves of the rows.
 
     `stability` compares both answers for the same rows. For groups it is the adjusted Rand index: 1 is the
     same grouping, 0 is chance. For unusual rows it is the rows that both flag, out of all that either flags.
     `group_scores` says how clear the groups are.
+
+    `returned` collects, for each round, how much of every group came back: the rows in both the group and the
+    new group most like it, out of all rows in either (Jaccard). None where no row of the group was looked at.
     """
     from sklearn.metrics import adjusted_rand_score
 
     groups, seed, n = spec["task"] == "clustering", spec["seed"], df.height
-    sample = df[some_rows(n, CHECK_ROWS if groups else CHECK_ROWS_ANOMALY, seed)]
-    x, _ = apply_prep(sample, fitted["prep"])
-    usual = predict_patterns(fitted["model"], x)
-    rounds = []
+    looked = some_rows(n, CHECK_ROWS_ANOMALY, seed)
+    few = some_rows(n, CHECK_ROWS, seed) if groups else looked
+    looked = np.union1d(looked, few)  # a small group would hardly be seen among the few
+    few, sample = np.searchsorted(looked, few), df[looked]
+    usual, _ = predict_pipeline(fitted, sample)
+    x = apply_prep(sample[few], fitted["prep"])[0] if groups else None
+    rounds, repeats = [], rounds_for(spec["task"], n)
     for number in range(repeats):
         rng = np.random.default_rng([seed, number])
         half = np.zeros(n, dtype=bool)
@@ -4824,8 +4846,10 @@ def check_patterns(df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, re
         again, _ = predict_pipeline(fit_patterns(df, {**spec, "seed": seed + number + 1}, half), sample)
         if groups:
             first, second = group_numbers(usual), group_numbers(again)
-            scores = {"stability": float(adjusted_rand_score(first, second))}
-            scores |= group_scores(x, second)
+            if returned is not None:
+                returned.append(_came_back(first, second, usual.shape[1], again.shape[1]))
+            scores = {"stability": float(adjusted_rand_score(first[few], second[few]))}
+            scores |= group_scores(x, second[few])
         else:
             count = max(1, round(len(usual) * spec["share"]))
             first, second = (set(np.argsort(-v, kind="stable")[:count].tolist()) for v in (usual, again))
