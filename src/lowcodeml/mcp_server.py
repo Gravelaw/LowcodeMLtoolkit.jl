@@ -239,6 +239,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
     "boxes": lambda r: prune(r, "groups.*.points"),
     "grouped_bars": lambda r: prune(r, "rows", "columns"),
+    "describe_groups": lambda r: prune(r, "parts"),
     "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
     "survival_curves": lambda r: prune(
@@ -891,6 +892,7 @@ REPORTED = {
     "query": "query",
     "summarize": "summarize",
     "explain_change": "explain_change",
+    "describe_groups": "describe_groups",
     "compare_groups": "compare_groups",
     "relate_columns": "relate_columns",
     "regression": "regression",
@@ -1076,6 +1078,51 @@ def _questions(app: Server) -> None:
         options = {"segments": segments, "how": how, "where": where, "family": family}
         return app.act(
             project, "explain_change", table=table, value=value, before=before, after=after, **options
+        )
+
+    @app.tool("Describe groups side by side")
+    def describe_groups(
+        project: Project,
+        table: Table,
+        columns: Annotated[
+            list[str] | None, Field(description="Up to 50; the first 15 without ids if left out")
+        ] = None,
+        group: Annotated[str | None, Field(description="Column with at most 6 groups")] = None,
+        figures: Annotated[
+            Literal["median", "mean", "both"],
+            Field(description="For numbers: with quartiles, with SD, or both"),
+        ] = "median",
+        difference: Annotated[
+            bool | None, Field(description="Standardized difference; on for two groups")
+        ] = None,
+        p_values: Annotated[
+            bool, Field(description="Test each column. Only if the user wants tests: each one is logged")
+        ] = False,
+        one_row: Annotated[
+            Literal["first", "last", "visit", "all"] | None,
+            Field(
+                description="Which row counts for a person with several; ask the user if choose_one_row is set"
+            ),
+        ] = None,
+        visit_column: Annotated[str | None, Field(description="With one_row visit")] = None,
+        visit: Annotated[
+            str | None, Field(description="With one_row visit: the value of that column")
+        ] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """The first table of a study ("Table 1"): one row per column, one figure per group."""
+        options = {
+            "figures": figures,
+            "difference": difference,
+            "p_values": p_values,
+            "one_row": one_row,
+            "visit_column": visit_column,
+            "visit": visit,
+        }
+        shared = {"where": where, "family": family}
+        return app.act(
+            project, "describe_groups", table=table, columns=columns, group=group, **options, **shared
         )
 
     @app.tool("Compare groups")
@@ -1347,6 +1394,8 @@ def _finding(app: Server, project: str, tool: str, arguments: dict) -> dict:
         "query": "sql" in arguments or None,
         "rows_total": result.get("groups") if tool == "summarize" else None,
     }
+    if tool == "describe_groups":
+        out |= {"columns": result["columns"], "rows": result["rows"]}
     if tool in ("query", "summarize"):
         rows = result["rows"][:200]
         number = {

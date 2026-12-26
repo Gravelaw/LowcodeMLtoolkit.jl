@@ -300,6 +300,20 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | What makes it happen sooner, others held equal? | `p.survival_factors("patients", "days", "died", ["age", "arm"])` | Cox regression with Efron's ties. Add `within="hospital"` to compare only inside each hospital |
 | Rows come in clusters? | add `cluster="ward"` to `regression` | cluster-robust errors |
 
+**The first table of a study.** On Explore, "How do the groups compare at a glance?" puts one row per column beside one figure per group: median and quartiles, mean and SD, or both, and for labels the number and share of the rows.
+
+```python
+p.describe_groups("patients", ["age", "sex", "pressure"], "arm")
+p.describe_groups("patients", group="arm", one_row="visit", visit_column="week", visit="8", figures="mean")
+```
+
+- For two groups it adds the standardized difference: how many standard deviations lie between them. Unlike a p-value it does not grow with the number of rows.
+- P-values are off. With `p_values=True` each column is tested as above, by rank for medians and with Welch's test for means, and each test goes into the log under one name.
+- If a column with the use Group shows that people have several rows, each person counts once. Say which row stands for them: `"first"`, `"last"`, `"visit"`, or `"all"` to count every row. Until then the first one is shown, without p-values.
+- Numbers under 5 are pointed out, because so few rows can identify a person.
+
+On the command line: `ithax-ml describe patients age sex --by arm`, with `--one-row last` or `--visit week=8`.
+
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.
 - **Repeated ids are refused**, because the rows are not independent. When the number is the same in all rows that share a value, such as one discount for all lines of an order, the checks say so.

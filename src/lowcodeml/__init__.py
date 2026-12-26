@@ -308,6 +308,15 @@ class Project:
 
         return last_periods(self.store, table, date_column)
 
+    def describe_groups(
+        self, table: str, columns: list[str] | None = None, group: str | None = None, **options: Any
+    ) -> dict:
+        """The first table of a study: one row per column, one figure per group. Options: figures ("median", "mean"
+        or "both"), difference, p_values, one_row, visit_column, visit, where, family."""
+        from .describe import describe_groups
+
+        return describe_groups(self.store, table, columns, group, **options)
+
     def compare_groups(self, table: str, value: str, group: str, **options: Any) -> dict:
         from .stats import compare_groups
 

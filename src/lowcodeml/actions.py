@@ -22,6 +22,7 @@ from . import (
     combine,
     dashboards,
     data,
+    describe,
     explore,
     export,
     features,
@@ -291,6 +292,7 @@ IMMEDIATE: dict[str, Callable] = {
     "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
     "explain_change": explore.explain_change,
+    "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
@@ -339,6 +341,7 @@ IMMEDIATE: dict[str, Callable] = {
 # other, so two threads that load it for the first time together can lock each other out.
 _FIRST_USE = threading.Lock()
 _STATISTICS = {
+    "describe_groups",
     "compare_groups",
     "relate_categories",
     "relate_numbers",

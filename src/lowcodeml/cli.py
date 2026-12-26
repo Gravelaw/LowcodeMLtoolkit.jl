@@ -253,6 +253,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--where", help="only rows where this formula holds")
 
+    p = command("describe", "Describe columns side by side for each group: the first table of a study")
+    p.add_argument("table")
+    p.add_argument("columns", nargs="*", help="default: the first 15 that do not only name rows")
+    p.add_argument("--by", metavar="COLUMN", help="one figure for each group of this column, at most 6")
+    p.add_argument("--figures", choices=("median", "mean", "both"), default="median", help="for numbers")
+    p.add_argument("--no-difference", action="store_true", help="leave out the standardized difference")
+    p.add_argument("--p-values", action="store_true", help="test each column; the tests are logged")
+    p.add_argument(
+        "--one-row", choices=("first", "last", "all"), help="which row counts for a person with several"
+    )
+    p.add_argument("--visit", type=_pair, metavar="COLUMN=VALUE", help="or the row of this visit")
+    p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
+
     p = command("survival", "How long until something happens: curves by group, or hazard ratios of factors")
     p.add_argument("table")
     p.add_argument("time", help="column with how long each row was watched")
@@ -828,6 +841,20 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "clustermap":
         options = {"by": args.by, "method": args.method, "where": args.where}
         return project.clustermap(args.table, args.columns or None, **options), 0
+    if name == "describe":
+        if args.visit and args.one_row:
+            raise PipelineError("Choose either --one-row or --visit.", "usage")
+        options = {
+            "figures": args.figures,
+            "p_values": args.p_values,
+            "one_row": args.one_row,
+            "where": args.where,
+        }
+        if args.no_difference:
+            options["difference"] = False
+        if args.visit:
+            options |= dict(zip(("visit_column", "visit"), args.visit, strict=True), one_row="visit")
+        return project.describe_groups(args.table, args.columns or None, args.by, **options), 0
     if name == "survival":
         shared = {k: getattr(args, k) for k in ("happened", "within", "where")}
         asked = (args.table, args.time, args.event)
@@ -1351,6 +1378,8 @@ def show(result: Any) -> str:
             f"  {p['contribution']:+10.4g}  {p['feature']} = {p['value']}" for p in result["contributions"]
         ]
         return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
+    if "choose_one_row" in result and "parts" in result:
+        return show_groups(result)
     if "column_tree" in result:
         return show_clustermap(result)
     if "start_prediction" in result and "features" in result:
@@ -1462,6 +1491,21 @@ def show_pattern(run: dict) -> str:
     if "saved" in run:
         lines.append(f"Kept as table '{run['saved']['table']}'.")
     return "\n".join([*lines, *(f"note: {n}" for n in run["notes"])])
+
+
+def show_groups(result: dict) -> str:
+    """The table of groups in columns of even width, with the numbers to the right."""
+    heads = result["columns"]
+    lines = [[h["label"] for h in heads], *([row[h["key"]] for h in heads] for row in result["rows"])]
+    wide = [max(len(line[i]) for line in lines) for i in range(len(heads))]
+    text = [
+        "  ".join(
+            v.rjust(w) if i else v.ljust(w) for i, (v, w) in enumerate(zip(line, wide, strict=True))
+        ).rstrip()
+        for line in lines
+    ]
+    checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
+    return "\n".join([result["sentence"], "", *text, "", result["method"], *checks, result["scope"]["note"]])
 
 
 def show_clustermap(result: dict) -> str:

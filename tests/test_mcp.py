@@ -316,6 +316,8 @@ async def test_questions_and_the_report(home):
         test = {"value": "income", "group": "left"}
         said = (await call("compare_groups", **at, **test))["sentence"]
         assert (await call("relate_columns", **at, first="age", second="income"))["estimate"]
+        table = await call("describe_groups", **at, columns=["income", "city"], group="left")
+        assert "parts" not in table and table["rows"][0]["name"] == "income, median (quartiles)"
         assert (await call("relate_columns", **at, first="city", second="left", method="pearson"))["p"]
         assert (await call("regression", **at, outcome="income", factors=["age"]))["terms"]
         against = await call(
@@ -360,6 +362,8 @@ async def test_questions_and_the_report(home):
         await call("add_to_report", **report, tool="query", arguments={"sql": "SELECT 1 AS one"})
         both = {"table": "people", "first": "city", "second": "left"}
         assert (await call("add_to_report", **report, tool="relate_columns", arguments=both))["count"] == 4
+        first = {"table": "people", "group": "left"}
+        assert (await call("add_to_report", **report, tool="describe_groups", arguments=first))["count"] == 5
         for wrong in ({"tabel": "people"}, {**both, "x": 1}, {**both, "project": "demo"}):
             await call.refused("add_to_report", **report, tool="relate_columns", arguments=wrong)
     kept = json.loads((home / "work" / "demo" / "findings.json").read_text(encoding="utf-8"))

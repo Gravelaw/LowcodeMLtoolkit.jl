@@ -3281,6 +3281,43 @@ def test_compare_several_groups_by_rank(page, workbench, tmp_path):
     expect(shuffle).to_be_hidden()
 
 
+def test_the_first_table_of_a_study(page, workbench, tmp_path):
+    rows = [
+        {"patient": f"p{i}", "week": w, "arm": "ab"[i % 2], "score": float(i % 9 + w * (i % 2))}
+        for i in range(40)
+        for w in (0, 4)
+    ]
+    pl.DataFrame(rows).write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "projects" / "study")
+    p.add(tmp_path / "t.parquet")
+    p.roles("t", patient="group")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/study/explore?table=t&q=glance&b=arm")
+    press = page.get_by_role("button", name="Describe", exact=True)
+    press.click()
+    lead = page.locator(".lead").first
+    expect(lead).to_contain_text("40 different values of patient: 20 in 'a', 20 in 'b'")
+    expect(page.locator(".notice")).to_contain_text("Choose which row should count")
+    expect(page.get_by_role("rowheader", name="score, median (quartiles)")).to_be_visible()
+
+    page.get_by_label("Rows with the same patient").select_option("visit")
+    page.get_by_label("Column of the visits").select_option("week")
+    page.get_by_label("Visit", exact=True).fill("4")
+    page.locator(".panel").first.get_by_text("Options", exact=True).click()
+    page.get_by_label("P-values").check()
+    press.click()
+    expect(lead).to_contain_text("They differ most in score")
+    expect(page.get_by_role("columnheader", name="p", exact=True)).to_be_visible()
+    expect(page.get_by_text("test run in this project")).to_be_visible()
+    with page.expect_download() as got:
+        page.get_by_role("button", name="Download").first.click()
+    assert "arm = a (20)" in got.value.path().read_text(encoding="utf-8")
+    page.get_by_role("button", name="Add to report").first.click()
+    page.goto(f"{page.url.split('#')[0]}#/study/report")
+    page.get_by_text("Numbers", exact=True).click()
+    expect(page.get_by_role("cell", name="score, median (quartiles)")).to_be_visible()
+
+
 def test_two_quick_clicks_do_not_leave_the_page_pale(page, workbench, tmp_path):
     pl.DataFrame({"a": range(50)}).write_parquet(tmp_path / "t.parquet")
     lc.create(tmp_path / "projects" / "quick").add(tmp_path / "t.parquet")

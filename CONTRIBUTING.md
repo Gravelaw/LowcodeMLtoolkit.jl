@@ -74,6 +74,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `answers.py` | what a model says when a few columns change, for importance |
 | `forecasting.py` | forecasting runs, their charts, trend and season, the accuracy check |
 | `patterns.py` | groups of similar rows and unusual rows, without a target |
+| `describe.py` | the first table of a study: one row per column, one figure per group |
 | `cluster.py` | clustermaps, and which columns say much the same |
 | `insight.py` | why a model gives its answers: SHAP values, importance, partial dependence |
 | `features.py` | what the preparation did, as numbers for charts, and its preview |
