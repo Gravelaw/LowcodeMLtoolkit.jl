@@ -30,6 +30,7 @@ from typing import Any
 import duckdb
 import psutil
 
+from . import new_rows
 from .passwords import scrub
 from .portable import PipelineError
 from .sources import EXACT, Rule, checked, clickhouse_rule, local_conditions, postgres_rule, query
@@ -176,6 +177,9 @@ class Postgres:
         self.db.interrupt()
 
     # ---- looking round
+
+    def clock(self) -> float:
+        return float(self.ask("select extract(epoch from clock_timestamp())::float8 as now")[0][0])
 
     def about(self) -> dict:
         roles = "'pg_write_all_data', 'pg_execute_server_program', 'pg_write_server_files'"
@@ -454,6 +458,9 @@ class ClickHouse:
                 running.sock.shutdown(socket.SHUT_RDWR)
 
     # ---- looking round
+
+    def clock(self) -> float:
+        return float(self.ask("select toUnixTimestamp(now())")[0][0])
 
     def about(self) -> dict:
         try:
@@ -746,8 +753,7 @@ def finish(
                     notes.append(f"'{column}': the times are in UTC.")
             tests = local_conditions(rules, where, {c: q(c) for c in names})
             inner = ", ".join(f"{exprs[c]} as {q(c)}" for c in names)
-            order = [c for c in key if c in columns]
-            order += [c for c in columns if c not in order]
+            order = _order(columns, key)
             db.execute(
                 f"copy (select {', '.join(q(c) for c in columns)} from (select {inner} from {source}) "
                 f"{'where ' + ' and '.join(tests) if tests else ''} order by {', '.join(q(c) for c in order)}) "
@@ -764,6 +770,11 @@ def finish(
             STOPPING.remove(db)
             db.close()
     return {"rows": rows, "arrived": arrived, "notes": notes}
+
+
+def _order(columns: list[str], key: list[str]) -> list[str]:
+    first = [c for c in key if c in columns]
+    return [*first, *(c for c in columns if c not in first)]
 
 
 def _many(count: int, what: str) -> str:
@@ -834,8 +845,15 @@ class Helper:
         limit: int | None = None,
         seconds: float = 1800,
         most: int | None = LARGE_FILE,
+        old: str | None = None,
+        ids: list[str] = (),
+        clock: bool = False,
     ) -> dict:
-        """Copy the wanted rows into the file `to`, which only gets its name once it is complete."""
+        """Copy the wanted rows into the file `to`, which only gets its name once it is complete. With `old`, the copy from
+        before, it counts what is new, changed and gone. `clock` asks for the time on the server first."""
+        if self.stopping:
+            raise Problem("stopped")
+        now = self.open().clock() if clock else None
         table, rules, wanted, where = self._asked(table, columns, where)
         sql, values, left = query(self.source.kind, table, rules, wanted, where, limit)
         target = Path(to)
@@ -868,11 +886,17 @@ class Helper:
                 raise Problem("stopped")
             self.say({"stage": "Checking the values"})
             done = finish(raw, made, wanted, rules, where, table.get("key", []))
+            key = list(ids or table.get("key", []))
+            if old and key:
+                self.say({"stage": "Comparing with the copy from before"})
+                with self._working(target.parent) as db:
+                    done["counts"] = new_rows.counted(db, made, Path(old), key)
             os.replace(made, target)
         finally:
             self.leave_no_files()
         return {
             **done,
+            "clock": now,
             "query": sql,
             "columns": wanted,
             "key": table.get("key", []),
@@ -883,6 +907,118 @@ class Helper:
             if hasattr(self.source, "about_version")
             else self.source.version,
         }
+
+    def refresh(
+        self,
+        table: dict,
+        to: str,
+        old: str,
+        changed: str,
+        after: str,
+        ids: list[str] = (),
+        columns: list[str] | None = None,
+        where: list[dict] = (),
+        seconds: float = 1800,
+        most: int | None = LARGE_FILE,
+    ) -> dict:
+        """Bring the copy `old` up to date in the file `to`, with the rows that changed since `after`, see `new_rows`.
+        Returns {"full": why} when only copying everything helps."""
+        target, ids, where = Path(to), list(ids), list(where)
+        now, started = self.open().clock(), time.time()
+        recent = [{"column": changed, "op": ">=", "value": after}]
+        whole, rules, wanted, tests = self._asked(table, columns, where)
+        with (
+            tempfile.TemporaryDirectory(dir=target.parent, ignore_cleanup_errors=True) as folder,
+            self._working(target.parent) as db,
+        ):
+            work = Path(folder)
+            was = new_rows.view(db, "old", Path(old))
+            if set(was) != set(wanted):
+                return {"full": "the columns are others than before"}
+
+            def copy(name: str, columns: list[str], where: list[dict]) -> tuple[Path, dict]:
+                done = self.fetch(table, str(work / name), columns, where, None, seconds, most)
+                return work / name, done
+
+            read = 0
+            if ids:  # first, see above
+                path, listed = copy("ids.parquet", ids, where)
+                new_rows.view(db, "ids", path)
+                if not new_rows.names_rows(db, "ids", ids):
+                    return {"full": f"{' and '.join(ids)} does not name one row each"}
+            path, done = copy("came.parquet", wanted, [*where, *recent])
+            parts, notes, read = [path], done["notes"], done["rows"]
+            came = new_rows.view(db, "came", path)
+            if ids:
+                if any(came[c] != was[c] for c in ids):
+                    return {"full": "the type of an id changed"}
+                count = new_rows.missing(db, ids)
+                if count > new_rows.MOST_MISSING:
+                    return {"full": f"{count:,} rows are missing here"}
+                if count:
+                    column, some = new_rows.batches(db, ids, [c for c in ids if rules[c].sent])
+                    for i, values in enumerate(some):
+                        one = {"column": column, "op": "in", "value": values}
+                        path, more = copy(f"more{i}.parquet", wanted, [*where, one])
+                        parts.append(path)
+                        notes, read = [*notes, *more["notes"]], read + more["rows"]
+                    keep = " and ".join(f"m.{q(c)} = r.{q(c)}" for c in ids)
+                    rest = ["select * from came"]
+                    for i, path in enumerate(parts[1:]):
+                        new_rows.view(db, f"more{i}", path)
+                        rest.append(
+                            f"select * from more{i} r where exists (select 1 from missing m where {keep})"
+                        )
+                    db.execute(f"create temp table all_came as {' union all by name '.join(rest)}")
+                    db.execute("create or replace temp view came as select * from all_came")
+                    came = {r[0]: r[1] for r in db.execute("describe came").fetchall()}
+            exact = [c for c in wanted if rules[c].target == EXACT]
+            if not new_rows.fits(db, was, came, exact):
+                return {"full": "new values do not fit the types from before"}
+            self.say({"stage": "Bringing old and new rows together"})
+            names = {c: q(c) for c in rules}
+            fresh = " and ".join(local_conditions(rules, checked(rules, recent), names))
+            inside = local_conditions(rules, [t for t in tests if t["column"] in was], names)
+            stays = " and ".join([f"not coalesce({fresh}, false)", *inside])
+            made = work / "made.parquet"
+            order = _order(wanted, whole.get("key", []))
+            if not new_rows.together(db, made, wanted, ids, stays, order, exact):
+                return {"full": "numbers have too many digits to calculate with exactly"}
+            count = db.execute(f"select count(*) from read_parquet({text(str(made))})").fetchone()[0]
+            key = ids or whole.get("key", [])
+            counts = new_rows.counted(db, made, Path(old), key) if key else None
+            if self.stopping:
+                raise Problem("stopped")
+            os.replace(made, target)
+        return {
+            **done,
+            "rows": count,
+            "read": read,
+            "notes": list(dict.fromkeys(notes)),
+            "counts": counts,
+            "clock": now,
+            "started": started,
+            **({"query": f"{listed['query']};\n{done['query']}"} if ids else {}),
+        }
+
+    @contextlib.contextmanager
+    def _working(self, folder: Path):
+        """A DuckDB over files here, which a stop reaches."""
+        with tempfile.TemporaryDirectory(dir=folder, prefix="sort-", ignore_cleanup_errors=True) as work:
+            db = engine(Path(work))
+            db.execute("set preserve_insertion_order=false")
+            STOPPING.append(db)
+            try:
+                yield db
+            except duckdb.InterruptException:
+                raise Problem("stopped") from None
+            except duckdb.OutOfMemoryException as error:
+                raise Problem("memory", str(error)) from None
+            except duckdb.IOException as error:
+                raise Problem("disk" if "space" in str(error) else "lost", str(error)) from None
+            finally:
+                STOPPING.remove(db)
+                db.close()
 
     def leave_no_files(self) -> None:
         for path in self.files:

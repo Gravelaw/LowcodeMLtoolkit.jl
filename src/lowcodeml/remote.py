@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 import polars as pl
 
-from . import connections, passwords
+from . import connections, new_rows, passwords
 from . import data as tables
 from . import store_files as files
 from .folds import kill_tree
@@ -353,6 +353,7 @@ def copy_table(
     own_types: bool | list[str] = False,
     consent: bool = True,
     only: list[str] | None = None,
+    changed_only: dict | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Copy a table of a database into the project: the ticked columns, the wanted rows, from one moment.
@@ -363,6 +364,10 @@ def copy_table(
 
     `consent` says that the user chose this table for this project just now. Without it, the project needs a yes from
     before, see `connections.require`. `only` copies fewer columns than the recipe asks for, such as "all" of an earlier day.
+
+    `changed_only` copies no more than what changed since the copy that the project has: {"changed": the column with the
+    time of change, "id": columns that name a row, "back": days, "until": how far that copy reaches}. Without "until",
+    everything is copied. What comes back then says under "remote" how far the new copy reaches.
     """
     place = split_name(connection, table)
     full = f"{place['schema']}.{place['name']}"
@@ -414,23 +419,43 @@ def copy_table(
         elif "stage" in news:
             progress(news["stage"])
 
+    way, old, facts = changed_only or {}, None, {}
+    if name and name in store.manifest()["tables"]:
+        with contextlib.suppress(PipelineError):  # the rows may have been deleted to free space
+            old = tables.source_file(store, store.table_entry(name)["snapshot"])
+
     def fetch(work: Path) -> tuple[Path, dict]:
-        to = work / "source.parquet"
-        done = helper.ask(
-            "fetch",
-            COPY,
-            told,
-            table=place,
-            to=str(to),
-            columns=only or columns,
-            where=asked,
-            seconds=COPY,
-            most=None if large else ASK_BYTES,
-        )
+        to, begun = work / "source.parquet", time.monotonic()
+        asking = {
+            "table": place,
+            "to": str(to),
+            "columns": only or columns,
+            "where": asked,
+            "seconds": COPY,
+            "most": None if large else ASK_BYTES,
+            "ids": way.get("id") or [],
+        }
+        done: dict = {"full": None}
+        if way.get("until") and old:
+            since_ = new_rows.after(way["until"], way["back"])
+            done = helper.ask(
+                "refresh", COPY, told, **asking, old=str(old), changed=way["changed"], after=since_
+            )
+        partly = "full" not in done
+        if not partly:
+            facts["why"] = done["full"]
+            done = helper.ask("fetch", COPY, told, **asking, old=str(old) if old else None, clock=bool(way))
+        facts.update(way="changed" if partly else "all", read=done.get("read", done["rows"]))
+        facts.update(done.get("counts") or {}, seconds=round(time.monotonic() - begun, 1))
         if not done["rows"]:
             raise PipelineError(f"{connection} has no rows like this in {full}.", "empty")
+        if way:
+            facts["until"] = new_rows.until(to, way["changed"], done["clock"])
         progress(f"Counting {done['rows']:,} rows")
         notes = done["notes"]
+        if partly:  # what was said of the rows that stay is still true
+            before = tables.table_meta(store, name)["source"]["remote"].get("notes", [])
+            notes = list(dict.fromkeys([*before, *notes]))
         if left_out:
             many = "a column that looks" if len(left_out) == 1 else f"{len(left_out)} columns that look"
             notes = [*notes, f"Left out: {many} personal by name: {', '.join(left_out[:20])}."]
@@ -446,7 +471,10 @@ def copy_table(
             "types": done["types"],
             "key": done["key"],
             "offered": offered,
+            "notes": notes,
         }
+        if partly:
+            meta["source"]["remote"]["changed_since"] = since_
         return to, meta
 
     recipe = {
@@ -456,7 +484,7 @@ def copy_table(
         "where": where or None,
         "since": since,
     }
-    return tables.add_table(
+    made = tables.add_table(
         store,
         name or _free_name(place["name"]),
         fetch,
@@ -466,6 +494,7 @@ def copy_table(
         own_types=own_types,
         progress=progress,
     )
+    return made | {"remote": facts}
 
 
 def update(

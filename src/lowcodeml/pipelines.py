@@ -10,6 +10,8 @@ pipelines/<id>/history.jsonl       one line per run: counts, rules, errors, neve
 pipelines/<id>/stopped.json        the tables of a run that broke a rule, for a look at them, or to use them anyway
 pipelines/<id>/running.json        the run at work. If it is still there without its lock, the run was cut off
 pipelines/<id>/made.json           the stored rows that its runs made, so that old ones can go
+pipelines/<id>/reach.json          for each stored copy: how far it reaches, and when everything was copied. A fact about
+                                   rows that never change, so a stop between two steps can't make it wrong
 """
 
 from __future__ import annotations
@@ -26,9 +28,10 @@ from typing import Any
 
 import polars as pl
 
-from . import combine, connections, remote, reshape, rules, sql, training
+from . import combine, connections, new_rows, remote, reshape, rules, sql, training
 from . import data as tables
 from . import portable as core
+from . import store_files as files
 from .draft import Draft
 from .portable import PipelineError
 from .project import (
@@ -229,9 +232,14 @@ def save(
     least: int | None = None,
     expected: str | None = None,
     once: dict[str, list[str]] | None = None,
+    changed_only: dict[str, dict | None] | None = None,
 ) -> dict:
     """Keep a pipeline, or change its settings. `once` adds the rule "not repeated" to tables, `expected` is the age at
-    which its rows count as late, such as "1 day", and "" takes it away."""
+    which its rows count as late, such as "1 day", and "" takes it away.
+
+    `changed_only` says for copied tables how to ask for no more than what changed: {"orders": {"changed": "updated_at",
+    "id": ["id"], "back": 1, "full": 7}}. `back` is how many days to look back, `full` after how many days everything is
+    copied again. None copies everything each time."""
     known = _all(store.manifest())
     name = check_name(name, "name for a pipeline")
     if name not in known and (same := next((n for n in known if n.lower() == name.lower()), None)):
@@ -252,6 +260,11 @@ def save(
         if expected.strip():
             _age(expected)
             info["expected"] = expected.strip()
+    for t, how in (changed_only or {}).items():
+        ways = {k: v for k, v in info.get("changed_only", {}).items() if k != t}
+        if how:
+            ways[t] = _changed_only(store, table, t, how)
+        info["changed_only"] = ways
     for t, columns in (once or {}).items():
         rule = {"unique": columns, "level": "stop"}
         rules.set_rules(store, t, [*rules.of(store, t), rule])
@@ -267,9 +280,65 @@ def save(
         manifest.setdefault("pipelines", {})[name] = info
 
     store.update(change)
-    settings = {k: v for k, v in info.items() if k in ("keep", "least", "expected")}
+    settings = {k: v for k, v in info.items() if k in ("keep", "least", "expected", "changed_only")}
     store.audit("pipeline changed" if old else "pipeline made", pipeline=name, table=table, **settings)
     return status(store, name)
+
+
+def _times(store: Store, table: str) -> list[str]:
+    """Columns of a copied table that can say when a row last changed."""
+    schema = files.schema(tables.source_file(store, store.table_entry(table)["snapshot"]))
+    return [c for c, t in schema.items() if t == pl.Date or t == pl.Datetime]
+
+
+def _changed_only(store: Store, end: str, table: str, how: dict) -> dict:
+    """The settings for copying what changed, held against the rows that are here."""
+    if table not in chain(store, end) or _way(store, table) != "remote":
+        raise PipelineError(f"{table} is not copied from a database by this pipeline.", "usage")
+    if unknown := how.keys() - {"changed", "id", "back", "full"}:
+        raise PipelineError(f"Unknown setting: {', '.join(sorted(unknown))}.", "usage")
+    if how.get("changed") not in (times := _times(store, table)):
+        known = (
+            f"Choose one of: {', '.join(times)}." if times else f"{table} has no column with dates or times."
+        )
+        raise PipelineError(f"Which column says when a row of {table} last changed? {known}", "usage")
+    ids = [how["id"]] if isinstance(how.get("id"), str) else list(how.get("id") or [])
+    rows = files.scan(tables.source_file(store, store.table_entry(table)["snapshot"]))
+    schema = rows.collect_schema()
+    if gone := [c for c in ids if c not in schema]:
+        raise PipelineError(f"{table} has no column '{gone[0]}'.", "usage")
+    for c in ids:
+        if not (schema[c].is_integer() or schema[c].is_temporal() or schema[c] == pl.String):
+            raise PipelineError(f"'{c}' can't be an id here. Use whole numbers, texts or dates.", "usage")
+    if ids:
+        found = rows.select(
+            pl.len(),
+            pl.struct(ids).n_unique().alias("n"),
+            blank=pl.any_horizontal(pl.col(ids).is_null()).sum(),
+        )
+        count, different, blank = found.collect(engine="streaming").row(0)
+        if count != different or blank:
+            raise PipelineError(
+                f"{_and(ids)} {'does' if len(ids) == 1 else 'do'} not name one row each in {table}. Choose the column that "
+                "does, or none.",
+                "usage",
+            )
+    since = tables.table_meta(store, table)["options"]["remote"].get("since") or {}
+    if not ids and since.get("last") and since["column"] not in schema:
+        raise PipelineError(
+            f"The rows of {table} are chosen by {since['column']}, which is not copied. So old rows can't be told without "
+            "an id. Choose the id, or copy that column, too.",
+            "usage",
+        )
+    back, full = how.get("back"), how.get("full")
+    return {
+        "changed": how["changed"],
+        "id": ids,
+        "back": new_rows.BACK[bool(ids)] if back is None else _number(back, 0, 3650, "The days to look back"),
+        "full": new_rows.FULL
+        if full is None
+        else _number(full, 1, 3650, "The days until everything is copied"),
+    }
 
 
 def _number(value: Any, low: int, high: int, what: str) -> int:
@@ -334,6 +403,7 @@ def refresh(
     who: str = "user",
     anyway: str | None = None,
     large: bool = False,
+    everything: bool = False,
     progress: Progress = silent,
 ) -> dict:
     """Run a pipeline. Returns what changed. When a rule is not met, a source changed or something fails, an error
@@ -341,7 +411,7 @@ def refresh(
 
     `who` is user, schedule or assistant. `anyway` is the reason for which the user takes the rows of the last run
     although they broke rules. `large` lets sources be copied that are larger than what the app copies unasked, also in
-    later runs.
+    later runs. `everything` copies all rows, also where the settings say that only what changed is copied.
     """
     name = find(store, name)
     if anyway is not None and who != "user":
@@ -360,7 +430,7 @@ def refresh(
         write_json(folder / "running.json", {"started": now(), "who": who, "pid": os.getpid()})
         line: dict[str, Any] = {"started": now(), "who": who}
         try:
-            result = _run(store, name, info, who, anyway, large, progress, line)
+            result = _run(store, name, info, who, anyway, large, everything, progress, line)
         except PipelineError as error:
             said = {"code": error.code, "error": str(error)}
             line |= {"result": "stopped" if isinstance(error, Stopped) else "failed", **said}
@@ -386,6 +456,7 @@ def _run(
     who: str,
     anyway: str | None,
     large: bool,
+    everything: bool,
     progress: Progress,
     line: dict,
 ) -> dict:
@@ -407,7 +478,8 @@ def _run(
     accepted: list[list[str]] = []
     try:
         if anyway is None:
-            _copy_sources(draft, sources, who, large or info.get("large", False), progress, line)
+            copier = _Copier(draft, folder, info, large, everything, progress, line)
+            _copy_sources(copier, sources, who)
         else:
             accepted = _take_stopped(store, draft, name, steps)
             line["reason"] = anyway.strip()[:500]
@@ -452,9 +524,81 @@ def _run(
     }
 
 
-def _copy_sources(
-    draft: Draft, sources: list[str], who: str, large: bool, progress: Progress, line: dict
-) -> None:
+class _Copier:
+    """What copying the sources of one run needs."""
+
+    def __init__(
+        self,
+        draft: Draft,
+        folder: Path,
+        info: dict,
+        large: bool,
+        everything: bool,
+        progress: Progress,
+        line: dict,
+    ):
+        self.draft, self.progress, self.line, self.everything = draft, progress, line, everything
+        self.large, self.ways = large or info.get("large", False), info.get("changed_only", {})
+        self.reach = folder / "reach.json"
+
+    def known(self) -> dict[str, dict]:
+        return read_json(self.reach) if self.reach.is_file() else {}
+
+    def way(self, table: str) -> dict | None:
+        """How to ask for what changed in a table. Without "until", everything is copied this time."""
+        if not (how := self.ways.get(table)):
+            return None
+        fact = self.known().get(self.draft.table_entry(table)["snapshot"], {})
+        # Half a day early: a run each night at the same hour is due on the seventh, even if it starts a minute sooner.
+        due = datetime.now(UTC) - timedelta(days=how["full"] - 0.5)
+        fits = fact.get("by") == how["changed"] and datetime.fromisoformat(fact["full"]) > due
+        return how | {"until": fact["until"] if fits and not self.everything else None}
+
+    def note(self, table: str, copied: dict) -> None:
+        """Write down how far the new copy reaches, before anything can use it."""
+        self.line.setdefault("copied", {})[table] = {k: v for k, v in copied.items() if v is not None}
+        if how := self.ways.get(table):
+            known, was = self.known(), self.draft.start["tables"][table]["snapshot"]
+            full = known[was]["full"] if copied["way"] == "changed" else now()
+            fact = {"until": copied["until"], "full": full, "by": how["changed"]}
+            write_json(self.reach, known | {self.draft.table_entry(table)["snapshot"]: fact})
+            if copied.get("why"):
+                self.line.setdefault("news", []).append(
+                    f"All rows of {table} were copied, not only what changed: {copied['why']}."
+                )
+
+    def copy(self, table: str, recipe: dict) -> None:
+        meta = tables.table_meta(self.draft, table)
+        known = meta["source"]["remote"]
+        there = [c["name"] for c in remote.list_columns(recipe["connection"], recipe["table"])["columns"]]
+        columns = recipe.get("columns") or meta["columns"]
+        if gone := [c for c in columns if c not in there]:
+            raise PipelineError(
+                f"{recipe['connection']} no longer has the {'column' if len(gone) == 1 else 'columns'} {', '.join(gone)} "
+                f"in {known['table']}. Look at the table there. If this is meant, copy it again without them.",
+                "column_missing",
+            )
+        seen = known.get("offered")
+        if new := [c for c in there if seen is not None and c not in seen]:
+            self.line.setdefault("news", []).append(
+                f"{known['table']} has new columns: {', '.join(new[:20])}. They are not copied."
+            )
+        made = remote.copy_table(
+            self.draft,
+            **{k: v for k, v in recipe.items() if k != "columns"},
+            name=table,
+            columns=recipe.get("columns") or "all",
+            only=columns,
+            large=self.large,
+            consent=False,
+            changed_only=self.way(table),
+            progress=self.progress,
+        )
+        self.note(table, made["remote"])
+
+
+def _copy_sources(copier: _Copier, sources: list[str], who: str) -> None:
+    draft, progress = copier.draft, copier.progress
     wanted = {t: tables.table_meta(draft, t)["options"]["remote"] for t in sources}
     missing = []
     for recipe in wanted.values():  # one question for all of them
@@ -473,43 +617,15 @@ def _copy_sources(
     for t, recipe in wanted.items():
         for wait in (*(WAITS if who == "schedule" else ()), None):
             try:
-                _copy(draft, t, recipe, large, progress, line)
+                copier.copy(t, recipe)
                 break
             except PipelineError as error:
                 # A wrong password is never tried twice, because accounts get locked.
                 if error.code != "source" or wait is None:
                     raise
-                line.setdefault("tries", []).append(str(error))
+                copier.line.setdefault("tries", []).append(str(error))
                 progress(f"{error} Trying again in {wait // 60} minutes")
                 time.sleep(wait)
-
-
-def _copy(draft: Draft, table: str, recipe: dict, large: bool, progress: Progress, line: dict) -> None:
-    meta = tables.table_meta(draft, table)
-    known = meta["source"]["remote"]
-    there = [c["name"] for c in remote.list_columns(recipe["connection"], recipe["table"])["columns"]]
-    columns = recipe.get("columns") or meta["columns"]
-    if gone := [c for c in columns if c not in there]:
-        raise PipelineError(
-            f"{recipe['connection']} no longer has the {'column' if len(gone) == 1 else 'columns'} {', '.join(gone)} in "
-            f"{known['table']}. Look at the table there. If this is meant, copy it again without them.",
-            "column_missing",
-        )
-    seen = known.get("offered")
-    if new := [c for c in there if seen is not None and c not in seen]:
-        line.setdefault("news", []).append(
-            f"{known['table']} has new columns: {', '.join(new[:20])}. They are not copied."
-        )
-    remote.copy_table(
-        draft,
-        **{k: v for k, v in recipe.items() if k != "columns"},
-        name=table,
-        columns=recipe.get("columns") or "all",
-        only=columns,
-        large=large,
-        consent=False,
-        progress=progress,
-    )
 
 
 def _check(
@@ -690,6 +806,9 @@ def _sweep(store: Store, folder: Path) -> None:
             if int(old.stem) not in versions:
                 old.unlink(missing_ok=True)
     write_json(path, sorted(made))
+    reach = folder / "reach.json"
+    if reach.is_file():
+        write_json(reach, {k: v for k, v in read_json(reach).items() if k in used})
 
 
 # ---- history and state
@@ -750,6 +869,7 @@ def status(store: Store, name: str) -> dict:
         "keep": info["keep"],
         "least": info["least"],
         "expected": info.get("expected"),
+        "changed_only": info.get("changed_only", {}),
         "waits": info.get("waits", False),
         "running": running,
         "last": past[0] if past else None,
@@ -774,7 +894,9 @@ def status(store: Store, name: str) -> dict:
     try:
         out |= {
             "boxes": _boxes(store, info["table"]),
-            "steps": in_words(store, info["table"], info["keep"], info["least"]),
+            "steps": in_words(
+                store, info["table"], info["keep"], info["least"], info.get("changed_only", {})
+            ),
         }
     except PipelineError as error:
         out |= {"boxes": [], "steps": [], "broken": str(error)}
@@ -850,7 +972,9 @@ def _boxes(store: Store, table: str) -> list[dict]:
     return out
 
 
-def in_words(store: Store, table: str, keep: int = KEEP, least: int = LEAST) -> list[str]:
+def in_words(
+    store: Store, table: str, keep: int = KEEP, least: int = LEAST, changed_only: dict | None = None
+) -> list[str]:
     """What a run does, one line per step. The same for the page, screen readers, the command line and assistants."""
     out, later = [], []
     for t in chain(store, table):
@@ -862,6 +986,12 @@ def in_words(store: Store, table: str, keep: int = KEEP, least: int = LEAST) -> 
             out.append(
                 f"Copy {source['table']} from {source['connection']} as {t}: {columns}, {source['where'] or 'all rows'}"
             )
+            if how := (changed_only or {}).get(t):
+                by = f"compare the list of {_and(how['id'])}" if how["id"] else "read those days again"
+                out[-1] += (
+                    f". Only what changed by {how['changed']}: look back {_days(how['back'])}, {by}, and copy "
+                    f"everything every {_days(how['full'])}"
+                )
             later.append(t)
         elif way == "file":
             out.append(f"Take {t} as it is, from {meta['source']['name']}")
@@ -890,6 +1020,10 @@ def in_words(store: Store, table: str, keep: int = KEEP, least: int = LEAST) -> 
         f"{keep} {'version' if keep == 1 else 'versions'}"
     )
     return out
+
+
+def _days(count: int) -> str:
+    return "1 day" if count == 1 else f"{count} days"
 
 
 def _and(words: list[str]) -> str:

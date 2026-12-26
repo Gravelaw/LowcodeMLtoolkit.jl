@@ -8,9 +8,11 @@ Everything these tests make lies in schemas and accounts that begin with ithax_t
 
 from __future__ import annotations
 
+import datetime as dt
 import itertools
 import json
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -22,7 +24,7 @@ import pytest
 from conftest import until
 
 import lowcodeml as lc
-from lowcodeml import connections, passwords, remote
+from lowcodeml import connections, data, passwords, pipelines, remote
 from lowcodeml.portable import PipelineError
 from lowcodeml.source_helper import ClickHouse, engine
 from lowcodeml.sources import KINDS, clickhouse_rule
@@ -654,3 +656,151 @@ def test_every_type_of_clickhouse_can_be_read_or_says_why(clickhouse, project):
     assert done["rows"] == 1 and len(done["columns"]) == len(kinds)
     assert clickhouse_rule("x", "AggregateFunction(sum, Int32)").target == ""
     assert KINDS["clickhouse"]["extra"] is None
+
+
+# ---- only what changed
+
+NIGHTS = {
+    "postgresql": "create table ithax_test.nights (shop text, id bigint, amount numeric, word text, updated timestamptz, "
+    "primary key (shop, id))",
+    "clickhouse": "create table ithax_test.nights (shop String, id Int64, amount Nullable(Decimal(76, 4)), word "
+    "Nullable(String), updated Nullable(DateTime64(3, 'UTC'))) engine = ReplacingMergeTree order by (shop, id)",
+}
+
+
+class Shop:
+    """A table that lives: rows come, change, go, turn up days late, and are corrected without a word."""
+
+    def __init__(self, server: Server, seed: int):
+        self.server, self.chance = server, random.Random(seed)
+        self.rows: dict[tuple, tuple] = {}
+        self.late: list[tuple[int, tuple, tuple]] = []  # the night on which they show, key and values
+        self.silent: set[tuple] = set()  # changed without their time, or with one from long ago
+        self.next = 1
+        server.do("drop table if exists ithax_test.nights", NIGHTS[server.kind])
+        if server.kind == "postgresql":
+            server.do("grant select on ithax_test.nights to ithax_test_reader")
+
+    def write(self, rows: dict[tuple, tuple]) -> None:
+        if not rows:
+            return
+        words = [
+            f"('{s}', {i}, {a}, {'null' if w is None else repr(w)}, '{t:%Y-%m-%d %H:%M:%S}')"
+            for (s, i), (a, w, t) in rows.items()
+        ]
+        more = " on conflict (shop, id) do update set amount = excluded.amount, word = excluded.word, updated = excluded.updated"
+        self.server.do(
+            f"insert into ithax_test.nights (shop, id, amount, word, updated) values {', '.join(words)}"
+            + (more if self.server.kind == "postgresql" else "")
+        )
+        self.rows |= rows
+
+    def remove(self, keys: list[tuple]) -> None:
+        if keys:
+            listed = ", ".join(f"('{s}', {i})" for s, i in keys)
+            self.server.do(f"delete from ithax_test.nights where (shop, id) in ({listed})")
+            for key in keys:
+                self.rows.pop(key, None)
+
+    def night(self, number: int, events: int) -> None:
+        chance = self.chance
+        day = dt.datetime(2026, 1, 1) + dt.timedelta(days=number)
+        write, gone, known = {}, [], list(self.rows)
+        for _ in range(events):
+            time_ = day + dt.timedelta(seconds=chance.randrange(86400))
+            values = (chance.choice([1, 2.5, 7.125]), chance.choice(["a", "b", "é", None]), time_)
+            what = chance.random()
+            if what < 0.65 or not known:
+                key, self.next = (chance.choice("xyz"), self.next), self.next + 1
+                if chance.random() < 0.02:
+                    self.late.append((number + chance.randint(1, 4), key, values))
+                else:
+                    write[key] = values
+                continue
+            key = chance.choice(known)
+            if key not in self.rows or key in gone:
+                continue
+            if what < 0.85:
+                write[key] = values
+                self.silent.discard(key)
+            elif what < 0.98:
+                gone.append(key)
+            else:
+                write[key] = (values[0] + 100, values[1], write.get(key, self.rows[key])[2])
+                self.silent.add(key)
+        write |= {k: v for night, k, v in self.late if night == number}
+        self.write({k: v for k, v in write.items() if k not in gone})
+        self.remove(gone)
+
+
+def _here(project) -> dict[tuple, tuple]:
+    found = data.source_scan(project.store, "nights").collect()
+    out = {
+        (r["shop"], r["id"]): (float(r["amount"]), r["word"], r["updated"])
+        for r in found.iter_rows(named=True)
+    }
+    assert len(out) == found.height
+    return {k: (a, w, t.replace(tzinfo=None)) for k, (a, w, t) in out.items()}
+
+
+@pytest.mark.parametrize("seed", range(int(os.environ.get("ITHAX_ML_TEST_RUNS", 1))))
+def test_nights_of_changes_leave_no_row_missing_and_none_too_many(server, project, seed):
+    """As in the trial of the integration sheet. The full size was run by hand: ITHAX_ML_TEST_RUNS=100."""
+    shop, (nights, events) = (
+        Shop(server, seed),
+        (30, 1000) if "ITHAX_ML_TEST_RUNS" in os.environ else (9, 200),
+    )
+    shop.night(0, events)
+    _connect(server)
+    project.add("shop:ithax_test.nights", "nights")
+    way = {"changed": "updated", "id": ["shop", "id"]}
+    pipelines.save(project.store, "nights", "nights", least=0, changed_only={"nights": way})
+    pipelines.refresh(project.store, "nights")
+    for number in range(1, nights):
+        shop.night(number, events)
+        everything = number % 7 == 0
+        pipelines.refresh(project.store, "nights", everything=everything)
+        line = pipelines.history(project.store, "nights")[0]["copied"]["nights"]
+        assert line["way"] == ("all" if everything else "changed"), line
+        here = _here(project)
+        assert here.keys() == shop.rows.keys()
+        if everything:
+            shop.silent.clear()
+        old = {k for k in here if here[k] != shop.rows[k]}
+        assert old <= shop.silent, [(k, here[k], shop.rows[k]) for k in old - shop.silent][:3]
+
+
+def test_rows_that_change_while_they_are_asked_for(server, project):
+    shop = Shop(server, 1)
+    shop.night(0, 3000)
+    _connect(server)
+    project.add("shop:ithax_test.nights", "nights")
+    way = {"changed": "updated", "id": ["shop", "id"]}
+    pipelines.save(project.store, "nights", "nights", least=0, changed_only={"nights": way})
+    pipelines.refresh(project.store, "nights")
+    other, done = Server(server.kind, os.environ[PLACES[server.kind]]), threading.Event()
+    shop.server, chance, ever = other, random.Random(5), set(shop.rows)
+
+    def busy() -> None:
+        time_ = dt.datetime(2026, 1, 1, 23)
+        while not done.is_set():
+            new, shop.next = ("w", shop.next), shop.next + 1
+            ever.add(new)
+            shop.write({new: (1, "new", time_), chance.choice(list(shop.rows)): (9, "changed", time_)})
+            shop.remove([chance.choice(list(shop.rows))])
+
+    thread = threading.Thread(target=busy)
+    thread.start()
+    try:
+        for _ in range(int(os.environ.get("ITHAX_ML_TEST_RUNS", 5))):
+            before = set(shop.rows)
+            pipelines.refresh(project.store, "nights")
+            assert pipelines.history(project.store, "nights")[0]["copied"]["nights"]["way"] == "changed"
+            here = set(_here(project))
+            assert here <= ever
+            assert before & set(shop.rows) <= here  # there before, and there after
+    finally:
+        done.set()
+        thread.join()
+    pipelines.refresh(project.store, "nights")
+    assert _here(project) == shop.rows

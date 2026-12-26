@@ -10,6 +10,7 @@ import io
 import json
 import re
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -34,6 +35,19 @@ TABLES = {
         "Who buys",
         {"id": "Int64", "name": "String"},
         pl.DataFrame({"id": range(50), "name": [f"c{i}" for i in range(50)]}),
+    ),
+    ("shop", "events"): (
+        "What happened, with the time of its last change",
+        {"id": "Int64", "place": "String", "value": "Float64", "updated": "DateTime64(3, 'UTC')"},
+        pl.DataFrame(
+            {
+                "id": range(100),
+                "place": [("north", "south")[i % 2] for i in range(100)],
+                "value": [i / 4 for i in range(100)],
+                "updated": [dt.datetime(2025, 1, 1) + dt.timedelta(hours=i) for i in range(100)],
+            },
+            schema_overrides={"updated": pl.Datetime("ms", "UTC")},
+        ),
     ),
     ("ops", "slow"): ("Never ends", {"a": "Int64"}, pl.DataFrame({"a": [1]})),
 }
@@ -113,6 +127,8 @@ class StandIn:
     def rows(self, sql: str, given: dict) -> list | None:
         if "system.settings" in sql:
             return [[self.readonly]]
+        if "toUnixTimestamp" in sql:
+            return [[str(int(time.time()))]]
         if "version()" in sql:
             return [["26.1"]]
         if "timezone()" in sql:
