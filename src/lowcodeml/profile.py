@@ -234,10 +234,14 @@ def _describe_numbers(present: pl.Series) -> dict:
 
 
 def _sampled(lf: pl.LazyFrame, columns: list[str], total: int) -> pl.DataFrame:
+    """Up to `SAMPLE` rows picked at random, the same ones each time. Every n-th row could always be the same machine or
+    the same weekday."""
     if total > SAMPLE:
-        step = total // SAMPLE
-        lf = lf.gather_every(step)
-    return lf.select(columns).collect()
+        some = np.sort(np.random.default_rng(0).choice(total, SAMPLE, replace=False))
+        lf = lf.with_row_index("__at").filter(
+            pl.col("__at").is_in(pl.Series(some, dtype=pl.get_index_type()).implode())
+        )
+    return lf.select(columns).collect(engine="streaming")
 
 
 def _target_numbers(column: pl.Series) -> np.ndarray:
@@ -291,7 +295,9 @@ def _relations(
     ready = [links.values_of(df[c]) for c in names]
     table = links.Table([v for v, _ in ready], [number for _, number in ready], names=names)
     if len(both) == 2 and core._is_numeric(df[target].dtype):
-        value = tables.event_values(df[event])[-1]
+        value = tables.likely_event(tables.event_values(df[event]))
+        if value is None:  # sooner or later than usual is not known before somebody says what happened
+            return []
         happened = (df[event].cast(pl.String) == value).cast(pl.Float64).to_numpy()
         found = links.with_event(table, core._as_float(df[target]), happened)
     else:

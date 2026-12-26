@@ -288,7 +288,10 @@ def _with_goal(
     """Every column against the one to understand, as a list of its own."""
     if len(goal) == 2:
         time, event = goal
-        value = tables.event_values(df[event])[-1]
+        value = tables.likely_event(tables.event_values(df[event]))
+        if value is None:
+            text = f"The values of {event} do not say which one means that it happened, so nothing is compared with it."
+            return {"with": [], "with_found": 0, "with_compared": 0, "with_notes": [text]}
         happened = (df[event].cast(pl.String) == value).cast(pl.Float64).to_numpy()
         found = links.with_event(whole, core._as_float(df[time]), happened)
     else:
@@ -375,9 +378,10 @@ def _outcome_of(lf: pl.LazyFrame, column: str) -> Any:
         .sort(["len", column])
     )
     if counts.height == 2:
-        said = tables.event_values(counts[column])
-        plain = {str(v): v for v in counts[column].to_list()}
-        return plain.get(said[-1], counts[column][0]) if said[-1] in plain else counts[column][0]
+        if counts[column].dtype == pl.Boolean:
+            return True
+        yes = tables.likely_event(tables.event_values(counts[column]))
+        return next((v for v in counts[column] if str(v) == yes), counts[column][0])
     return counts[column][-1]
 
 

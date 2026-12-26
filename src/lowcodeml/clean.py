@@ -39,12 +39,37 @@ MOST_SPELLINGS = 200
 MOST_ANSWERS = 12  # a column with more different values than this does not hold a few answers
 EXAMPLES = 6
 LONGEST_LABEL = 60  # letters of a usual value; longer ones are texts, which nobody counts by their spelling
-# Ways to write a date that no column type covers. Each is tried on every value; the columns that a type can read
-# have been dates since the import.
+# What the last row of a printed or exported table says beside its sums. The whole value has to be one of these.
+TOTAL_WORDS = {
+    *(
+        "total",
+        "totals",
+        "grand total",
+        "total sum",
+        "overall total",
+        "sum",
+        "gesamt",
+        "gesamtsumme",
+        "summe",
+    ),
+    *("totaal", "somme", "total général", "totale", "total general", "suma", "razem", "sum total", "totalt"),
+}
+# Ways to write a date. Each is tried on every value. A type reads most columns in the usual forms already at the
+# import; they stay text when a word such as "Total" stood among them.
 DATE_FORMS = [
     *(f"yy{s}{rest[0]}{s}{rest[1]}" for s in ".-/" for rest in (("dd", "mm"), ("mm", "dd"))),
     *("yyyymmdd", "yyyy.mm.dd", "yyyy.dd.mm", "yyyy-dd-mm", "yyyy/dd/mm", "yyyy-mm", "yyyy/mm", "mm/yyyy"),
     *("mmm yyyy", "mmmm yyyy", "mmm-yyyy"),
+    *(
+        "dd/mm/yyyy",
+        "mm/dd/yyyy",
+        "dd.mm.yyyy",
+        "mm.dd.yyyy",
+        "dd-mm-yyyy",
+        "mm-dd-yyyy",
+        "yyyy-mm-dd",
+        "yyyy-mm-dd hh:mi:ss",
+    ),
     *(
         f"{day} {clock}"
         for clock in ("hh:mi:ss", "hh:mi")
@@ -97,6 +122,8 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
                 "steps": [{"op": "dedupe"}],
             }
         )
+    totals = _total_row(lf, schema, fixed)
+    found += totals
     for number, name in enumerate(names):
         progress(f"Looking at {name}", (number + 1) / (len(names) + 1))
         if (fact := facts.get(name)) and not fact["missing"] and fact["count"]:
@@ -140,6 +167,8 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         if name in fixed:
             continue
         if values.dtype == pl.String:
+            if any(name in t["columns"] for t in totals):
+                values = values.filter(~_says_total(values))
             found += _in_text(name, values, imported.get(name))
         elif values.dtype.is_numeric():
             found += _in_numbers(name, values)
@@ -182,6 +211,54 @@ def _worth_reading(name: str, fact: dict) -> bool:
         ends = {fact["min"], fact["max"]}
         return bool(ends & set(UNKNOWN_NUMBERS)) or (bool(_family(name)) and fact["min"] in SCALE_CODES)
     return fact["kind"] == "category" and fact["unique"] <= MANY_VALUES
+
+
+def _says_total(values: pl.Series) -> pl.Series:
+    plain = values.str.strip_chars().str.strip_chars_end(":").str.strip_chars().str.to_lowercase()
+    return plain.is_in(list(TOTAL_WORDS)).fill_null(False)
+
+
+def _total_row(lf: pl.LazyFrame, schema: pl.Schema, fixed: list[str]) -> list[dict]:
+    """The last row, when it says "Total" and one of its numbers is the sum of all rows above. Both are needed: a
+    customer can be called Total, and a last value can be as large as all others by chance."""
+    last = lf.filter(pl.col(ROW) == pl.col(ROW).max()).collect(engine="streaming")
+    labels = [c for c in schema if schema[c] == pl.String and c not in fixed]
+    label = next((c for c in labels if last.height and _says_total(last[c])[0]), None)
+    if label is None:
+        return []
+    word = last[label][0].strip()
+    numbers = [c for c in schema if c != ROW and schema[c].is_numeric() and last[c][0]]
+    here = f"lower(strip({_in_formula(label)}))"
+    formula = f'is_missing({_in_formula(label)}) or {here} != "{word.lower()}"'
+    if not numbers:
+        return []
+    above = [pl.col(c).cast(pl.Float64).sum().alias(c) for c in numbers]
+    several = [pl.col(c).count().alias(f"{i} filled") for i, c in enumerate(numbers)]
+    sums = core.filter_rows(lf, formula).select(*above, *several).collect(engine="streaming")
+    summed = [
+        c
+        for i, c in enumerate(numbers)
+        # Sums in files are often rounded to cents.
+        if sums[f"{i} filled"][0] > 1 and abs(sums[c][0] - last[c][0]) <= max(0.0051, 1e-9 * abs(last[c][0]))
+    ]
+    if not summed:
+        return []
+    rows = (
+        lf.select((pl.col(label).str.strip_chars().str.to_lowercase() == word.lower()).sum()).collect().item()
+    )
+    more = f" {rows:,} rows say so, and all of them go." if rows > 1 else ""
+    others = f" and {len(summed) - 1:,} more" if len(summed) > 1 else ""
+    return [
+        {
+            "kind": "total row",
+            "columns": [label],
+            "rows": rows,
+            "text": f'The last row looks like a total: {label} says "{word}"',
+            "why": f"Its {summed[0]}{others} is the sum of the rows above, so every sum is twice too high.{more} "
+            "The fix also removes such a row from the next file.",
+            "steps": [{"op": "filter", "formula": formula}],
+        }
+    ]
 
 
 def _kind(dtype: pl.DataType) -> str:

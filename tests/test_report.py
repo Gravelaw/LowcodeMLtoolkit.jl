@@ -1,12 +1,17 @@
 """The report from every door: one list of results, one file, however it was asked for."""
+# ruff: noqa: F811  (page is a fixture and the usual name of the written file)
 
 import json
 import re
+import shutil
+import subprocess
 from html import escape
 from html.parser import HTMLParser
 
 import pytest
+from test_ui import page  # noqa: F401
 
+import lowcodeml as lc
 from lowcodeml import report, report_page
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
@@ -151,3 +156,40 @@ def test_the_picture_of_a_page_is_kept_once(kept):
     found = report.findings(kept.store)[1]
     assert found["image"] == "<svg>1</svg>" and found["note"].startswith("The bars show rows")
     assert json.dumps(found)
+
+
+def test_each_result_names_the_file_it_came_from(tmp_path):
+    p = lc.create(tmp_path / "p")
+    for name, more in (("t.csv", 0), ("t2.csv", 100)):
+        (tmp_path / name).write_text("city,age\n" + "\n".join(f"{'AB'[i % 2]},{i + more}" for i in range(30)))
+    p.add(tmp_path / "t.csv", name="t")
+    p.add_to_report("Ages", "summarize", table="t", by=["city"], value="age", how="mean")
+    old = p.store.path / "findings.json"
+    p.add(tmp_path / "t2.csv", name="t")
+    page = report_page.write_page(p.store)
+    made = json.loads(old.read_text("utf-8"))[0]["made"]["t"]
+    assert "Table t with 30 rows from t.csv, without cleaning steps" in page
+    data = page[page.index('id="data"') :]
+    assert made["sha256"] in data and data.index("t2.csv") < data.index("t.csv")
+    assert "earlier, for result 1" in data and ">now<" in data
+    p.add_to_report("Ages now", "summarize", table="t", by=["city"], value="age", how="mean")
+    assert "Table t with 30 rows from t2.csv" in report_page.write_page(p.store)
+
+
+def test_folded_tables_and_code_are_printed(tmp_path, page):
+    p = lc.create(tmp_path / "p")
+    (tmp_path / "t.csv").write_text("name,age\n" + "\n".join(f"person{i},{i}" for i in range(84)))
+    p.add(tmp_path / "t.csv")
+    p.add_to_report("All", "query", sql="SELECT name, age FROM t ORDER BY age")
+    p.report(tmp_path / "r.html")
+    page.goto((tmp_path / "r.html").as_uri())
+    last, code = page.get_by_text("person83"), page.locator("pre")
+    seen = "e => e.checkVisibility()"
+    assert not last.evaluate(seen) and not code.evaluate(seen), "folded on the screen"
+    page.emulate_media(media="print")
+    assert last.evaluate(seen) and code.evaluate(seen)
+    if shutil.which("pdftotext"):
+        page.pdf(path=tmp_path / "r.pdf")
+        read = ["pdftotext", str(tmp_path / "r.pdf"), "-"]
+        text = subprocess.run(read, capture_output=True, text=True, check=True).stdout
+        assert "person83" in text and "ORDER BY age" in text

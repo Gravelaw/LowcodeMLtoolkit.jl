@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import zipfile
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -372,6 +374,25 @@ class OpenBundle:
         verify(path, allow_code=allow_code)
         self.scorer = scorer
         self.baseline = read_json(path / "baseline.json")
+
+
+def extra_of(path: Path) -> str | None:
+    """The extra of the app that a model needs to answer: gpu for XGBoost. Read without loading the model."""
+    if path.is_file():
+        try:
+            with zipfile.ZipFile(path) as archive:
+                model = json.loads(archive.read("model.json"))
+        except (zipfile.BadZipFile, KeyError, ValueError) as error:
+            raise PipelineError(f"{path.name} is not a model bundle.", "integrity") from error
+    else:
+        model = read_json(path / "model.json")
+
+    def boosted(part: Any) -> bool:
+        if isinstance(part, dict):
+            return part.get("kind") == "xgboost" or any(map(boosted, part.values()))
+        return isinstance(part, list) and any(map(boosted, part))
+
+    return "gpu" if boosted(model) else None
 
 
 # ---- versions and production

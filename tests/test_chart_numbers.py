@@ -333,3 +333,17 @@ def test_one_average_has_one_range(cars):
     assert test.keys() == chart.keys()
     for name, ends in chart.items():
         assert test[name] == pytest.approx(ends)
+
+
+def test_a_range_over_repeated_rows_says_that_it_is_too_short(tmp_path):
+    p = lc.create(tmp_path / "demo")
+    rows = {
+        "video_id": [f"v{i % 100}" for i in range(400)],
+        "arm": ["a", "b"] * 200,
+        "x": [float(i % 7) for i in range(400)],
+    }
+    pl.DataFrame(rows).write_parquet(tmp_path / "t.parquet")
+    p.add(tmp_path / "t.parquet")
+    said = " ".join(p.averages("t", "x", "arm")["notes"])
+    assert "400 rows have only 100 different values of video_id" in said
+    assert "it can be far too short" in said and "p-value" not in said

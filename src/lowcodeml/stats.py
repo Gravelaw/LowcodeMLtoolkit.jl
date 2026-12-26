@@ -184,7 +184,7 @@ def _repeated_check(store: Store, table: str, columns: list[str], where: str | N
             )
             return [_check("repeated values", False, text)]
         # Few values that come back all the time, such as category_id, are labels and not things with several rows.
-        if different >= max(50, 0.01 * rows) and different / rows < worst[0]:
+        if different >= max(20, 0.01 * rows) and different / rows < worst[0]:
             text = (
                 f"{few}. Rows with the same {key} are often alike, and the test counts each of them as a separate "
                 f"answer, so its p-value can be far too small. Test a table with one row per {key} instead."

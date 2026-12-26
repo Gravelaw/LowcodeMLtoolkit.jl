@@ -20,8 +20,8 @@ function fill(node, props, children) {
   return node;
 }
 
-/** The import says when values did not fit the type of the table whose layout a file follows. They are blank until the type changes. */
-export const lostNotes = (notes, types = null) => notes.filter((n) => ((found) => found && (!types || types[found[1]] === found[2]))(n.match(/^'(.+)': [\d,]+ values? do(?:es)? not fit the type (\w+), which /)));
+/** Columns with values that were accepted as blanks, because they did not fit the type of the table before. A new type brings them back. */
+export const madeBlank = (info) => Object.entries(info.compared?.misfits ?? {}).filter(([c, f]) => (info.types[c] ?? f.type) === f.type).map(([c]) => c);
 /** Whether a column called this, such as customer_id, only tells rows apart, unlike an amount such as different_customer_id. `names_rows` in data.py asks the same. */
 const WORDS_IN_ID = /(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|rapid|hybrid|android|steroid|centroid|thyroid)$|^(aid|bid|did|hid|kid|lid|mid|rid|arid|avid|laid|maid|raid|said|skid|braid|plaid|rigid|vivid|lipid|timid|squid|orchid|pyramid|plasmid|sigmoid|opioid|asteroid|medicaid)$/;
 const inSmall = (column) => ((word) => Boolean(word) && !WORDS_IN_ID.test(word))(column.match(/(?:^|[^A-Za-z])([a-z]+id)$/)?.[1]);
@@ -703,6 +703,22 @@ export function form(label, submit, ...body) {
       }
     },
   }, body, h("div", { class: "row go" }, go, stage), said);
+}
+
+/**
+ * What to do with values that do not fit the types of the table before, asked per column. `error` is the refusal, with
+ * examples. `read` gives the settings that the same import or query needs to go through.
+ */
+export function fitting(error) {
+  const columns = [...grouped(error.details, (d) => d.column).entries()], OWN = "Use the type of the new rows";
+  const choices = columns.map(([, [{ own }]]) => select([["own", `${OWN} (${typeWords(own)})`], ["blank", "Make them blank"]], "own"));
+  const all = select([["", "Choose for each column"], ["own", OWN], ["blank", "Make them blank"]], "", () => all.value && choices.forEach((one) => { one.value = all.value; }));
+  const some = (rows) => [...new Set(rows.map((r) => `"${r.value.trim().slice(0, 40)}"`))].slice(0, 3).join(", ");
+  return {
+    node: h("fieldset", { class: "form" }, h("legend", null, "Values that do not fit"), columns.length > 3 && field("All columns", all),
+      columns.map(([column, rows], i) => field(`${column}: ${plural(rows[0].count, "value")}`, choices[i], `Expected: ${typeWords(rows[0].type)}. Found, for example: ${some(rows)}.`))),
+    read: () => ({ own_types: columns.flatMap(([c], i) => (choices[i].value === "own" ? [c] : [])), accept_blanks: columns.flatMap(([c], i) => (choices[i].value === "blank" ? [c] : [])) }),
+  };
 }
 
 /** Mark the field that `said` is about, until something else is typed there. */
