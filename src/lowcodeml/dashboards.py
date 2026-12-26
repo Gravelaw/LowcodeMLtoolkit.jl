@@ -423,7 +423,7 @@ def _remember(kept: OrderedDict, key: str, value: Any, most: int = 128) -> None:
 
 def _columns_of(settings: dict, schema: pl.Schema) -> tuple[list[str], list[str]]:
     """The columns that a chart needs, and those of them that the table does not have any more."""
-    needs = [settings.get(k) for k in ("across", "up", "colour")] + (settings.get("columns") or [])
+    needs = [settings.get(k) for k in ("across", "up", "also", "colour")] + (settings.get("columns") or [])
     out = []
     for item in filter(None, needs):
         name, _, part = item.rpartition(":")

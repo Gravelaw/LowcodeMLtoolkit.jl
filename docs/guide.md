@@ -148,19 +148,22 @@ On the command line it is `ithax-ml overview customers --understand churned`, wi
 
 | Chosen | You get | Also |
 | --- | --- | --- |
-| A date | A line of the number of rows | Bars |
-| A date and a number | A line of the average | Bars; averages with their range |
+| A date | A line of the number of rows | Bars; area; calendar |
+| A date and a number | A line of the average | Bars; averages with their range; calendar |
+| A date and a label as colour | A line for each of the three largest groups | Area, with the parts on top of each other; slope, from the first to the last whole period |
 | A number | A histogram. Zoom in for finer bars | Density curve; cumulative curve; box plot; single rows. With a colour, the two curves compare up to three groups |
-| A label | Bars | |
-| A label and a number | A box plot. With a summary: bars | Box with many steps; violins; ridgelines; single rows; averages with their range |
-| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; hexagons; contour lines |
-| Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100% |
+| A label | Bars | Dots on a line from zero, for many labels; treemap |
+| A label and a number | A box plot. With a summary: bars | Box with many steps; violins; ridgelines; single rows; averages with their range; two dots with their distance |
+| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; hexagons; contour lines; bubbles, with a third number as their size |
+| Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100%; treemap in two levels; answers around a middle; two dots with their distance |
 
-A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together" and "Groups compared on many columns" take a list of columns instead, under Options.
+A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together", "Groups compared on many columns" and "Every pair of numbers" (three to five) take a list of columns instead, under Options.
 
 If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.violin and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
 
 Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. Contour lines hold 50%, 80% and 95% of the rows.
+
+Areas and treemaps show parts of a whole, so they take the number of rows or a total and refuse averages. "Answers around a middle" is for scales such as unhappy to happy, with up to seven answers. It knows the usual words and puts the middle answer on both sides of zero; with other words, name it under "Answer in the middle". A slope leaves out a first or last month that is not complete. On a calendar a day without rows is empty, which is not the same as zero. Bubbles are single rows, at most 200.
 
 "Save this chart" keeps your choices under a name, in `charts.json` in the project. No numbers are saved, so a saved chart always shows the table as it is now, after cleaning too.
 
@@ -172,7 +175,7 @@ p.save_chart("Fares by class", c)
 p.open_chart("Fares by class")["result"]["sentence"]
 ```
 
-`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, and `method` of a clustermap. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
+`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, `method` of a clustermap, `parts` ("share" makes each period of an area 100%), `middle` of a scale of answers, and `week` ("sunday") of a calendar. `also="weight"` names the second number of bubbles and of two dots. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
 
 **Dashboards.** Under Explore, "Dashboards" shows up to eight charts side by side. Press "Add to dashboard" under any chart, or make a dashboard first and add charts and single numbers there.
 

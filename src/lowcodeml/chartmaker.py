@@ -11,10 +11,10 @@ from typing import Any
 
 import polars as pl
 
-from . import charts, cluster, explore, shapes
+from . import amounts, charts, cluster, explore, shapes
 from . import data as tables
 from .chartkinds import DATE, KINDS, LABEL, NUMBER, find_kind, fitting
-from .portable import PipelineError
+from .portable import ROW, PipelineError
 from .project import Store, file_lock, now, read_json, write_json
 from .stats import show
 
@@ -22,6 +22,8 @@ RULES = 1  # raise it when the rules below suggest another kind for the same col
 MANY_ROWS = 20_000  # from here on points hide each other
 MANY_LABELS = 6
 FEW_NUMBERS = 12  # whole numbers with so few different values are codes, such as a phase or a grade
+# What can be drawn of a yes or no: its share.
+YES_NO = ("bars", "line", "averages", "beside", "stacked", "share", "heatmap", "slope", "gaps", "lollipop")
 SAID = {
     "sum": "total",
     "mean": "average",
@@ -30,7 +32,8 @@ SAID = {
     "max": "highest value",
     "unique": "number of different values",
 }
-SETTINGS = ("kind", "across", "up", "colour", "summary", "where", "columns", "options")
+SETTINGS = ("kind", "across", "up", "also", "colour", "summary", "where", "columns", "options")
+MAPS = ("together", "groups", "matrix")  # they take a list of columns
 MOST = 30
 ORDERED = (
     "bars",
@@ -42,15 +45,21 @@ ORDERED = (
     "strip",
     "swarm",
     "averages",
+    "gaps",
+    "lollipop",
+    "lean",
 )  # they take `order` and `groups`
 OPTIONS: dict[str, tuple[str, ...]] = {
     "histogram": ("bars", "height"),
     "averages": ("shows", "order", "groups"),
     "together": ("method",),
+    "area": ("parts",),
+    "calendar": ("week",),
+    "lean": ("middle", "order", "groups"),
     "curve": ("smoothing",),
     "violin": ("smoothing", "order", "groups"),
     "ridges": ("smoothing", "order", "groups"),
-} | {kind: ("order", "groups") for kind in ORDERED if kind != "averages"}
+} | {kind: ("order", "groups") for kind in ORDERED if kind not in ("averages", "lean")}
 
 __all__ = ["chart", "delete_chart", "find_kind", "open_chart", "save_chart", "saved_charts"]
 
@@ -77,8 +86,20 @@ def _holds(lf: pl.LazyFrame, schema: pl.Schema, column: str) -> str:
     return NUMBER
 
 
+def _another_number(store: Store, table: str, schema: pl.Schema, taken: tuple) -> str | None:
+    """The first number that could be the size of a bubble or the second of two dots."""
+    roles = store.table_entry(table)["roles"]
+    for name, dtype in schema.items():
+        plain = name not in taken and name != ROW and roles.get(name) not in ("id", "ignore")
+        if plain and dtype.is_numeric() and not tables.names_rows(name):
+            return name
+    return None
+
+
 def _suggest(lf: pl.LazyFrame, s: dict, holds: dict, kinds: list[str]) -> str:
     across, up, colour = holds["across"], holds["up"], holds["colour"]
+    if s["also"] and (fits := next((k for k in ("bubbles", "gaps") if k in kinds), None)):
+        return fits
     if across == LABEL and colour:
         lf = explore.with_parts(lf, [s["across"], s["colour"]])
         sizes = lf.select(
@@ -105,13 +126,14 @@ def chart(
     where: str | None = None,
     columns: list[str] | None = None,
     options: dict[str, Any] | None = None,
+    also: str | None = None,
     loose: bool = False,
 ) -> dict:
     """The chart that fits these columns, or one of the `kind` you name, as numbers and a sentence.
 
     `across` is a label, a number, or a date with a period such as `signup:month`. `up` is a number; without it rows
     are counted. `summary` (sum, mean, median, min, max, unique) makes one figure per group. `colour` splits by a
-    label. With `loose`, a kind that does not fit gives way to the suggested one instead of being refused.
+    label. `also` is a second number: the size of a bubble, or the other one of two dots. With `loose`, a kind that does not fit gives way to the suggested one instead of being refused.
     The answer has `settings`, which draw the same chart again, and `result`, the numbers of that kind.
     """
     if kind is not None and kind not in KINDS:
@@ -121,10 +143,10 @@ def chart(
     if summary not in (None, *(k for k in explore.AGGREGATES if k != "rows")):
         raise PipelineError(f"Unknown summary '{summary}'. Use one of: {', '.join(explore.AGGREGATES)}.")
     options = {k: v for k, v in (options or {}).items() if v is not None}
-    s = {"across": across, "up": up, "colour": colour, "summary": summary if up else None}
+    s = {"across": across, "up": up, "colour": colour, "summary": summary if up else None, "also": also}
     lf, _ = explore.filtered(store, table, where)
     schema = lf.collect_schema()
-    maps = kind in ("together", "groups")
+    maps = kind in MAPS
     if not maps and across is None:
         if up is None:
             raise PipelineError("Choose a column to draw.", "column_missing")
@@ -140,12 +162,20 @@ def chart(
         ):
             raise PipelineError(f"'{s['up']}' is not a number, so it cannot be drawn upwards.")
         holds["up"] = NUMBER
+    if s["also"] and not maps:
+        if s["also"] not in schema or not schema[s["also"]].is_numeric():
+            raise PipelineError(f"'{s['also']}' is not a number of this table. Choose a number.")
+        if not s["up"] or s["also"] in (s["across"], s["up"]):
+            raise PipelineError("The second number needs another one beside it, under Up.")
     if not maps and s["colour"] and s["colour"] in (s["across"], s["up"]):
         raise PipelineError("Choose another column for the colours.")
     if not maps and s["across"] == s["up"]:
         raise PipelineError("Choose two different columns.")
     if holds["colour"] == DATE:
         raise PipelineError("Colours are for labels. Put the date across.")
+    other = None
+    if holds["up"] == NUMBER and not s["also"]:
+        other = _another_number(store, table, schema, (s["across"], s["up"]))
     yes_no = bool(s["up"]) and schema.get(s["up"]) == pl.Boolean
     if holds["across"] == NUMBER and s["up"] and (summary or yes_no):
         holds["across"] = LABEL  # one figure for each number, such as an average per age
@@ -163,9 +193,14 @@ def chart(
     ):
         kinds.append("histogram")  # few whole numbers: labels, or a number after all
     if yes_no:
-        kinds = [
-            k for k in kinds if k in ("bars", "line", "averages", "beside", "stacked", "share", "heatmap")
-        ]
+        kinds = [k for k in kinds if k in YES_NO]
+        kinds = kinds if s["colour"] else [k for k in kinds if k != "gaps"]
+    if "lean" in kinds and kind != "lean":  # a scale has few answers, and one with 20 labels is none
+        answers = explore.with_parts(lf, [s["colour"]]).select(pl.col(s["colour"]).drop_nulls().n_unique())
+        if not 2 <= answers.collect().item() <= amounts.ANSWERS:
+            kinds.remove("lean")
+    if not (s["also"] or other):  # nothing for the size of a bubble or for a second dot
+        kinds = [k for k in kinds if k != "bubbles" and (k != "gaps" or s["colour"])]
     suggested = None if maps else _suggest(lf, s, holds, kinds)
     if suggested not in kinds and kinds:
         suggested = kinds[0]
@@ -176,7 +211,12 @@ def chart(
     chosen = kind or suggested
     if chosen in ("box", "steps", *shapes.LANES):
         s["summary"] = None
-    if chosen == "averages" or (chosen in ("line", "bars") and s["up"] and not s["summary"]):
+    if chosen == "bubbles" or (chosen == "gaps" and not s["colour"]):
+        s["also"] = s["also"] or other
+    else:
+        s["also"] = None
+    one_each = ("line", "bars", "lollipop", "slope", "gaps", "calendar")
+    if chosen == "averages" or (chosen in one_each and s["up"] and not s["summary"]):
         s["summary"] = "mean"
     kept = {k: options[k] for k in OPTIONS.get(chosen, ()) if k in options}
     order, most = _arrangement(kept)
@@ -195,7 +235,7 @@ def chart(
         result["notes"] = [about, *result.get("notes", [])]
     if chosen == "beside":  # the label with few values got the colours
         s |= {"across": result["by"], "colour": result["split"]}
-    if holds["across"] == DATE:
+    if holds["across"] == DATE and "by" in result:
         s["across"] = result["by"][0] if isinstance(result["by"], list) else result["by"]
     settings = {"kind": chosen, **s, "where": where, "columns": columns if maps else None, "options": kept}
     return {
@@ -349,7 +389,7 @@ def _draw(
     options: dict,
     turn: bool,
 ) -> dict:
-    across, up, colour, summary = (s[k] for k in ("across", "up", "colour", "summary"))
+    across, up, colour, summary, also = (s[k] for k in ("across", "up", "colour", "summary", "also"))
     figure = {"how": summary or "rows", "value": up if summary else None, "where": where}
     if kind in ("line", "bars"):
         by = [across, *([colour] if colour else [])]
@@ -357,6 +397,26 @@ def _draw(
     if kind in charts.FORMS:
         turned = turn and kind == "beside"
         return charts.grouped_bars(store, table, across, colour, **figure, form=kind, turn=turned)
+    if kind == "area":
+        share = options.get("parts") == "share"
+        return amounts.area(store, table, across, colour, share=share, **figure)
+    if kind == "slope":
+        return amounts.slope(store, table, across, colour, **figure)
+    if kind in ("gaps", "lollipop"):
+        one = kind == "lollipop"
+        return amounts.gaps(
+            store, table, across, split=None if also else colour, also=also, one=one, **figure
+        )
+    if kind == "lean":
+        return amounts.lean(store, table, across, colour, middle=options.get("middle"), **figure)
+    if kind == "calendar":
+        return amounts.calendar(store, table, across, week=options.get("week", "monday"), **figure)
+    if kind == "treemap":
+        return amounts.treemap(store, table, across, colour, **figure)
+    if kind == "bubbles":
+        return amounts.bubbles(store, table, across, up, also, colour=colour, where=where)
+    if kind == "matrix":
+        return amounts.matrix(store, table, columns, where=where)
     if kind == "heatmap":
         return charts.crossing(store, table, across, colour, **figure)
     if kind == "histogram":

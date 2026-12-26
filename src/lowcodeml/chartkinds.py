@@ -95,6 +95,31 @@ KINDS: dict[str, Kind] = {
         "Columns that move together", "Which columns are alike?", "several columns",
         "clustermap correlation matrix corr dendrogram create_dendrogram",
     ),
+    "area": Kind(
+        "Area", "What makes up the total over time?", "a date, and rows or a total",
+        "area px.area mark_area stackplot stackgroup",
+    ),
+    "slope": Kind("Slope", "Who rose and who fell?", "a date and a label", "slope slopegraph pointplot"),
+    "gaps": Kind(
+        "Two dots with their distance", "How far apart are two values?",
+        "a label, and a second label or two numbers", "dumbbell ranged dot plot connected dot plot",
+    ),
+    "lollipop": Kind(
+        "Dots on a line from zero", "How large is each of many groups?", "a label", "lollipop dot plot stem"
+    ),
+    "lean": Kind(
+        "Answers around a middle", "How do answers lean?", "a label, and answers on a scale",
+        "likert diverging bars",
+    ),
+    "bubbles": Kind(
+        "Bubbles", "Do three numbers go together?", "three numbers", "bubble size scatter with size"
+    ),
+    "calendar": Kind("Calendar", "Which days stand out?", "a date", "calendar weather heatmap calmap"),
+    "treemap": Kind("Treemap", "Which parts are large?", "a label, and rows or a total", "treemap px.treemap"),
+    "matrix": Kind(
+        "Every pair of numbers", "Which pairs are worth a look?", "three to five numbers",
+        "scatter matrix pairplot pairgrid splom scatter_matrix px.scatter_matrix",
+    ),
     "groups": Kind(
         "Groups compared on many columns", "Which groups are alike?", "a label and several columns",
         "clustermap groups z-score standard_scale",
@@ -105,14 +130,6 @@ KINDS: dict[str, Kind] = {
 LATER: dict[str, tuple[str, str]] = {
     "Small multiples": ("facet facetgrid facet_row facet_col small multiples trellis row column", "beside"),
     "Distance from the line": ("residplot", "trend"),
-    "Area": ("area px.area mark_area stackplot stackgroup", "line"),
-    "Slope": ("slope slopegraph", "line"),
-    "Dumbbell or lollipop": ("dumbbell lollipop dot plot stem ranged dot plot", "averages"),
-    "Diverging bars": ("likert diverging bars", "share"),
-    "Scatter matrix": ("pairplot pairgrid splom scatter_matrix px.scatter_matrix", "together"),
-    "Bubble": ("bubble size", "scatter"),
-    "Calendar": ("calendar weather heatmap", "line"),
-    "Treemap": ("treemap px.treemap", "bars"),
     "Waterfall": ("waterfall", "bars"),
     "Funnel": ("funnel px.funnel", "bars"),
     "Pyramid": ("pyramid population pyramid", "beside"),
@@ -193,17 +210,24 @@ def find_kind(text: str) -> list[dict]:
 def fitting(across: str | None, up: str | None, colour: str | None, summary: str | None) -> list[str]:
     """The kinds that these columns can be drawn as. Each argument is what a column holds: number, label or date."""
     adds_up = up is None or summary == "sum"
+    if across == DATE and colour:
+        return ["line", *(["area"] if adds_up else []), "slope"]
     if across == DATE:
-        return ["line", *(["bars", *(["averages"] if up else [])] if not colour else [])]
+        return ["line", "bars", *(["averages"] if up else []), *(["area"] if adds_up else []), "calendar"]
     if across == LABEL and colour:
-        return ["beside", *(["stacked", "share"] if adds_up else []), "heatmap"]
+        whole = ["stacked", "share", "lean", "treemap"] if adds_up else []
+        return ["beside", *whole, "gaps", "heatmap"]
     if across == LABEL:
         return [
             "bars",
             *(["box", "steps", "violin", "ridges", "strip", "swarm", "averages"] if up == NUMBER else []),
+            *(["gaps"] if up else []),
+            "lollipop",
+            *(["treemap"] if adds_up else []),
         ]
     if across == NUMBER and up:
-        return ["scatter", *(["trend", "smooth", "density", "hexagons", "contours"] if not colour else [])]
+        alone = ["trend", "smooth", "density", "hexagons", "contours"]
+        return ["scatter", *(alone if not colour else []), "bubbles"]
     if across == NUMBER:
         return [
             "histogram",

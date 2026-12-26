@@ -63,6 +63,8 @@ def project(tmp_path, frame):
         ({"across": "shop", "colour": "brand"}, "heatmap"),
         ({"across": "at:weekday", "colour": "at:hour"}, "heatmap"),
         ({"up": "amount"}, "histogram"),
+        ({"across": "amount", "up": "size", "also": "phase"}, "bubbles"),
+        ({"across": "region", "up": "amount", "also": "size"}, "gaps"),
     ],
 )
 def test_the_kind_that_is_suggested(project, columns, kind):
@@ -113,6 +115,13 @@ def test_every_name_finds_a_kind():
         "px.density_heatmap": "density",
         "pointplot": "averages",
         "countplot": "bars",
+        "px.area": "area",
+        "px.treemap": "treemap",
+        "pairplot": "matrix",
+        "splom": "matrix",
+        "likert": "lean",
+        "dumbbell": "gaps",
+        "lollipop": "lollipop",
         "Kernel nonsense": None,
         "": None,
     }.items():

@@ -60,10 +60,31 @@ KINDS = {
     " low: i === 7 || i > 17 ? null : (i % 5) - 1, high: i === 7 || i > 17 ? null : (i % 5) + 1})), {x: 'month', y: 'average'})",
     "hexagons": "c.densityGrid(t, {x_edges: [-0.5, 10.5], y_edges: [-1, 7], field: [1, 2], most: 80, cells: many.map((i) =>"
     " { const j = Math.floor(i / 11); return [(i % 11) + (j % 2) / 2, j, i + 1]; }).filter(([a]) => a <= 10)}, {x: 'across', y: 'up'})",
+    "areas": "c.areas(t, {places: many.map(String), series: ['--c1', '--c2', '--c-rest'].map((tone, k) => ({name: `s${k}`,"
+    " tone, values: many.map((i) => (i * (k + 1)) % 9)}))}, {x: 'day', y: 'rows'})",
+    "areaShares": "c.areas(t, {places: many.map(String), share: true, series: ['--c1', '--c2'].map((tone, k) => ({name: `s${k}`,"
+    " tone, values: many.map((i) => (i * (k + 1)) % 9)}))}, {x: 'day', y: 'Percent'})",
+    "slopes": "c.slopes(t, names.slice(0, 6).map((name, i) => ({name, values: [i, 9 - 2 * i], rows: [9, 9]})),"
+    " ['May', 'June'], {by: 'city', measure: 'sales'})",
+    "dots": "c.dots(t, names.map((name, i) => ({name, values: [i, i === 4 ? null : 9 - i], n: [9, 9]})), ['before', 'after'],"
+    " {by: 'city', measure: 'sales'})",
+    "lollipop": "c.dots(t, names.map((name, i) => ({name, values: [i - 3], n: [9]})), ['sales'], {by: 'city', measure: 'sales'})",
+    "leaning": "c.leaning(t, {answers: ['bad', 'neutral', 'good'], middle: 'neutral', groups: names.slice(0, 3).map((name, i) =>"
+    " ({name, shares: [0.2, 0.1 * i, 0.8 - 0.1 * i], rows: [20, 10 * i, 80 - 10 * i], left: 0.2, right: 0.8 - 0.1 * i}))},"
+    " {by: 'city', of: 'answer'})",
+    "bubbles": "c.bubbleChart(t, many.slice(0, 20).map((i) => ({x: i, y: (i * 7) % 11, size: 20 - i, tone: '--c1', name: `n${i}`,"
+    " tip: `bubble ${i}`})), {x: 'across', y: 'up'})",
+    "calendar": "c.calendar(t, many.map((i) => [new Date(Date.UTC(2023, 11, 1) + i * 864e5).toISOString().slice(0, 10),"
+    " i === 7 ? null : i - 5, 3]), {measure: 'sales', zero: false})",
+    "treemap": "c.treemap(t, {fields: many.slice(0, 20).map((i) => ({name: `part ${i}`, upper: `u${i % 4}`, group: i % 4,"
+    " value: 20 - i, rows: 5})), groups: ['a', 'b', 'c', 'All others'], total: 210}, {by: 'city', split: 'shop'})",
+    "matrix": "c.matrix(t, {columns: ['a', 'b', 'c'], points: many.map((i) => [i, (i * 7) % 50, 80 - i]), spread: names.slice(0, 3)"
+    ".map(() => ({edges: [0, 40, 80], counts: [5, 9], rows: 14})), pairs: [['a', 'b'], ['a', 'c'], ['b', 'c']].map(([first, second], i) =>"
+    " ({first, second, value: i ? -0.9 : null, rows: 80}))})",
     "swarm": "c.swarm(t, ['age', 'city'].map((label) => ({label, points: many.map((i) => ({x: Math.sin(i),"
     " tone: i % 2 ? '--c1' : '--c2', tip: `${label} ${i}`}))})), 'push')",
 }
-FIXED = {"shares"}  # parts of a whole: there is no axis to zoom
+FIXED = {"shares", "slopes", "leaning", "calendar", "treemap", "matrix"}  # there is no axis to zoom
 
 
 @pytest.fixture
@@ -78,7 +99,7 @@ def show(page, workbench):  # noqa: F811
     def draw(code, more="{}"):
         page.evaluate(
             """async ([code, more]) => {
-              const c = await import("/charts.js"), t = "Test chart", many = Array.from({length: 80}, (_, i) => i);
+              const c = {...await import("/charts.js"), ...await import("/charts-amounts.js")}, t = "Test chart", many = Array.from({length: 80}, (_, i) => i);
               const names = many.slice(0, 12).map((i) => `column ${i}`);
               const svg = new Function("c", "t", "many", "names", `return ${code}`)(c, t, many, names);
               const extra = new Function("c", "many", `return ${more}`)(c, many);

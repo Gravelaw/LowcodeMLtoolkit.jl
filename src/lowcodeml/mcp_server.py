@@ -1111,6 +1111,17 @@ def _questions(app: Server) -> None:
             str | None,
             Field(description="Only to overrule the suggested kind. The answer lists the kinds that fit"),
         ] = None,
+        also: Annotated[
+            str | None,
+            Field(description="A second number: the size of bubbles, or the other one of two dots"),
+        ] = None,
+        options: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description="Settings of a kind: order, groups, smoothing; parts=share for area, "
+                "middle=<answer> for lean, week=sunday for calendar"
+            ),
+        ] = None,
         where: Where = None,
         saved: Annotated[str | None, Field(description="Name of a saved chart to draw instead")] = None,
     ) -> dict:
@@ -1120,6 +1131,7 @@ def _questions(app: Server) -> None:
         if not table:
             raise PipelineError("Name a table, or a saved chart.", "usage")
         asked = {"across": across, "up": up, "colour": colour, "summary": summary, "kind": kind}
+        asked |= {"also": also, "options": options}
         return app.act(project, "chart", table=table, **asked, where=where)
 
     @app.tool("List the saved charts", reads=True)

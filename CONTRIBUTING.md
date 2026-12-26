@@ -64,6 +64,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `links.py` | how strongly two columns go together, on one scale for numbers and labels |
 | `samples.py` | rows picked at random from a large table, without test rows, and more rows of a rare outcome |
 | `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
+| `amounts.py` | areas, slopes, two dots with their distance, answers around a middle, bubbles, calendar, treemap, every pair of numbers; drawn by `ui/charts-amounts.js` |
 | `shapes.py` | density curves, violins, ridgelines, single rows, cumulative curves, trend and contour lines |
 | `chartmaker.py` | the chart builder: which kind fits which columns, and saved charts |
 | `dashboards.py` | dashboards: their choices, shared filters, drawing all their charts, one number |

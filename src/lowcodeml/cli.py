@@ -182,10 +182,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("table", nargs="?", help="the table; leave it out with --open or --list")
     p.add_argument("--across", metavar="COLUMN", help="a label, a number, or a date such as signup:month")
     p.add_argument("--up", metavar="COLUMN", help="a number (default: the number of rows)")
+    p.add_argument(
+        "--also", metavar="COLUMN", help="a second number: the size of bubbles, or the other of two dots"
+    )
     p.add_argument("--colour", "--color", metavar="COLUMN", help="split by this label")
     p.add_argument("--summary", choices=("sum", "mean", "median", "min", "max", "unique"))
     p.add_argument("--kind", help="another kind than the suggested one, such as averages or share")
-    p.add_argument("--columns", nargs="+", metavar="COLUMN", help="for the kinds together and groups")
+    p.add_argument("--columns", nargs="+", metavar="COLUMN", help="for the kinds together, groups and matrix")
+    p.add_argument(
+        "--parts", choices=("amount", "share"), help="for the kind area: share makes each period 100%%"
+    )
+    p.add_argument("--middle", metavar="ANSWER", help="for the kind lean: the answer in the middle")
+    p.add_argument(
+        "--week", choices=("monday", "sunday"), help="for the kind calendar: the first day of a week"
+    )
     p.add_argument("--where", metavar="FILTER", help='only these rows, such as "age > 18"')
     p.add_argument("--order", choices=("size", "name"), help="order of the groups (default: size)")
     p.add_argument("--groups", type=int, metavar="N", help="draw at most N groups (default and most: 30)")
@@ -1473,8 +1483,8 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
         return chartmaker.open_chart(store, args.open)
     if not args.table:
         raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
-    names = ("across", "up", "colour", "summary", "kind", "where", "columns")
-    chosen = {"order": args.order, "groups": args.groups, "smoothing": args.smoothing}
+    names = ("across", "up", "also", "colour", "summary", "kind", "where", "columns")
+    chosen = {n: getattr(args, n) for n in ("order", "groups", "smoothing", "parts", "middle", "week")}
     drawn = chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
     if args.save:
         saved = chartmaker.save_chart(store, args.save, args.table, drawn["settings"])

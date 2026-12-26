@@ -7,13 +7,13 @@ export { moments, padded } from "./chart-plot.js";
 export { chart } from "./chart-view.js";
 export { picture } from "./chart-file.js";
 
-const clip = (text, length) => (text.length > length ? text.slice(0, length - 1) + "…" : text);
-const longest = (names, most) => Math.min(most, Math.max(0, ...names.map((n) => String(n).length)));
-const seen = (view, tone) => !view.hidden?.has(tone);
-const LETTER = 6.8; // about the width of one letter
+export const clip = (text, length) => (text.length > length ? text.slice(0, length - 1) + "…" : text);
+export const longest = (names, most) => Math.min(most, Math.max(0, ...names.map((n) => String(n).length)));
+export const seen = (view, tone) => !view.hidden?.has(tone);
+export const LETTER = 6.8; // about the width of one letter
 let serial = 0;
 /** Marks that must not leave a box, [left, top, right, bottom]. */
-function inside([left, top, right, bottom], ...marks) {
+export function inside([left, top, right, bottom], ...marks) {
   const id = `clip-${Date.now().toString(36)}-${++serial}`; // several charts can end up in one report
   return [s("clipPath", { id }, s("rect", { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) })), s("g", { "clip-path": `url(#${id})` }, marks)];
 }
@@ -38,7 +38,7 @@ function barPath(x, y, width, height, side) {
 }
 
 /** Lines the reader added at a value of their own. */
-const references = (view, { x, y }, [left, top, right, bottom]) => (view.refs ?? []).map((r) => {
+export const references = (view, { x, y }, [left, top, right, bottom]) => (view.refs ?? []).map((r) => {
   const at = r.axis === "x" ? x : y;
   if (!at || !(r.value >= at.low && r.value <= at.high)) return null;
   const p = at(r.value), words = r.text || short(r.value);
@@ -52,7 +52,7 @@ const references = (view, { x, y }, [left, top, right, bottom]) => (view.refs ??
  * along the horizontal axis when it counts places. `least` = {x, y}: the smallest value, when it is above zero, so that
  * the axis can be logarithmic. With `labels.dates` the horizontal values are moments in milliseconds.
  */
-function frame(view, xs, ys, usual, labels, { names, least = {}, yOf } = {}) {
+export function frame(view, xs, ys, usual, labels, { names, least = {}, yOf } = {}) {
   const t = view.text ?? 1, wide = view.wide ?? 640, second = labels.dates || moments(names) ? 14 * t : 0, height = view.tall ?? usual + second;
   const box = [58 * t, 24 * t, wide - 16, height - 44 * t - second], [left, top, right, bottom] = box;
   const spread = (key, whole) => {
@@ -102,7 +102,7 @@ export const shares = (title, rows) => plot(title, (view) => {
   return { height: rows.length * step, marks, targets, axes: {}, can: { values: true } };
 });
 
-const ORDERS = { down: (a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity), up: (a, b) => (a.value ?? Infinity) - (b.value ?? Infinity), name: (a, b) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true }) };
+export const ORDERS = { down: (a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity), up: (a, b) => (a.value ?? Infinity) - (b.value ?? Infinity), name: (a, b) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true }) };
 /** Horizontal bars. rows: [{label, value, tip, tone}]. Negative values go left of zero. */
 export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot(title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, toneOf = (r) => r.tone ?? (r.value < 0 ? "--c2" : "--c1");

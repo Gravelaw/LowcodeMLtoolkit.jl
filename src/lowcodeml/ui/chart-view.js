@@ -133,7 +133,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     let best = null, least = made.pick === "x" ? Infinity : 28 ** 2; // near enough is enough: nobody hits a small dot
     for (const t of made.targets) {
       if (t.box || t.near) continue;
-      const far = made.pick === "x" ? Math.abs(t.x - x) : (t.x - x) ** 2 + (t.y - y) ** 2;
+      const far = t.away ? t.away(x, y) : made.pick === "x" ? Math.abs(t.x - x) : (t.x - x) ** 2 + (t.y - y) ** 2;
       if (far < least) [best, least] = [t, far];
     }
     return best;
@@ -148,8 +148,9 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     else if (target.box) marks.push(s("rect", { class: "ring", x: target.box[0], y: target.box[1], width: target.box[2], height: target.box[3] }));
     else {
       const [left, top, right, bottom] = made.box;
-      marks.push(s("path", { class: "cross", d: `M${x},${top}V${bottom}${made.pick === "x" ? "" : `M${left},${y}H${right}`}` }));
-      for (const dot of target.dots ?? [{ y, tone: target.tone }]) marks.push(s("circle", { cx: x, cy: dot.y, r: 5.5, style: { fill: ink(dot.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
+      // Dots with places of their own, such as both ends of a line, need no cross.
+      if (target.dots?.[0]?.x == null) marks.push(s("path", { class: "cross", d: `M${x},${top}V${bottom}${made.pick === "x" ? "" : `M${left},${y}H${right}`}` }));
+      for (const dot of target.dots ?? [{ y, tone: target.tone }]) marks.push(s("circle", { cx: dot.x ?? x, cy: dot.y, r: 5.5, style: { fill: ink(dot.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
     }
     over.append(...marks);
     const [first, ...rest] = target.tip.split("\n");

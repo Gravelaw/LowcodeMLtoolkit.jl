@@ -3,6 +3,7 @@
 // are those that draw the same chart again, so a saved chart and a chart on a dashboard need nothing else.
 import { button, field, h, input, notice, num, pct, plural, section } from "./core.js";
 import { DASHES, bars, boxPlot, chart, contourLines, curve, densityGrid, grouped, heatmap, histogram, intervals, lanes, legendOf, line, lines, outlines, padded, scatterPlot, timeline } from "./charts.js";
+import { areas, bubbleChart, calendar, dots, leaning, matrix, slopes, treemap } from "./charts-amounts.js";
 import { openClean } from "./pages-quality.js";
 
 export const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Median", min: "Lowest", max: "Highest", unique: "Different values" };
@@ -207,4 +208,59 @@ function groupMap(app, name, r, s) {
   return shown(app, name, r, s, title, { svg, data, more: [text, "What is alike sits side by side."] });
 }
 
-export const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, contours: hills, density, hexagons: density, together, groups: groupMap };
+const figureOf = (r, s) => (r.how === "rows" ? HOW.rows : `${HOW[r.how]} of ${s.up}`);
+/** The table behind a chart whose numbers come with their columns. */
+const tableOf = (r, figure) => ({ columns: r.columns.map((key) => ({ key, label: { rows: figure, n: "rows", [r.measure]: figure }[key] ?? byWords(key), num: r.rows.some((row) => typeof row[key] === "number"), sort: true })), rows: r.rows, total: r.pairs });
+
+function overTime(app, name, r, s) {
+  const figure = figureOf(r, s), title = r.share ? `${byWords(r.split)} within each ${r.by.split(":")[1]}` : `${figure} by ${byTitle(r.by)}${r.split ? ` and ${byWords(r.split)}` : ""}`;
+  const series = r.series.map((one, k) => ({ ...one, name: !r.split ? "" : r.rest && k === r.series.length - 1 ? one.name : `${byWords(r.split)} = ${one.name}`, tone: r.rest && k === r.series.length - 1 ? "--c-rest" : TONES[k] }));
+  return shown(app, name, r, s, title, { data: tableOf(r, figure), legend: r.split && legendOf(series.map((one) => [one.name, one.tone])), svg: areas(title, { places: r.places, series, share: r.share }, { x: r.by.split(":")[0], y: r.share ? "Percent" : figure }), more: [r.split && "The part that changes least is at the bottom."] });
+}
+
+function change(app, name, r, s) {
+  const figure = figureOf(r, s), split = byWords(r.split), title = `${figure} by ${split}, ${r.ends.join(" and ")}`;
+  const data = { columns: [{ key: "name", label: split }, { key: "before", label: r.ends[0], num: true, sort: true }, { key: "after", label: r.ends[1], num: true, sort: true }, { key: "change", num: true, sort: true }], rows: r.rows.map((one) => ({ name: one.name, before: one.values[0], after: one.values[1], change: one.values[1] - one.values[0] })) };
+  return shown(app, name, r, s, title, { data, svg: slopes(title, r.lines.map((one) => ({ ...one, pick: pick([r.split, one.name]) })), r.ends, { by: split, measure: figure }), more: ["Blue rises, orange falls, grey hardly changes."] });
+}
+
+/** One dot for each label, or two with the distance between them. */
+function distances(app, name, r, s) {
+  const by = byWords(r.by), alone = r.ends.length === 1, ends = r.ends.map((end) => (r.split ? end.replace(r.split, byWords(r.split)) : r.also ? `${HOW[r.how]} of ${end}`.toLowerCase().replace(end.toLowerCase(), end) : figureOf(r, s)));
+  const title = alone ? `${ends[0]} by ${by}` : r.also ? `${HOW[r.how]} of ${s.up} and ${r.also} by ${by}` : `${figureOf(r, s)} by ${by} and ${byWords(r.split)}`;
+  const data = { columns: [{ key: "name", label: by }, ...ends.flatMap((end, k) => [{ key: `v${k}`, label: end, num: true, sort: true }, ...(r.how === "rows" ? [] : [{ key: `n${k}`, label: "rows", num: true }])]), ...(alone ? [] : [{ key: "gap", label: "difference", num: true, sort: true }])], rows: r.rows.map((g) => ({ name: g.name, v0: g.values[0], v1: g.values[1], n0: g.n[0], n1: g.n[1], gap: g.values.some((v) => v == null) ? null : g.values[1] - g.values[0] })) };
+  return shown(app, name, r, s, title, { data, legend: !alone && legendOf([[ends[0], "--c-rest"], [ends[1], "--c1"]]), svg: dots(title, r.groups.map((g) => ({ ...g, pick: pick([r.by, g.name]) })), ends, { by, measure: r.also ? HOW[r.how] : figureOf(r, s) }), more: [!alone && "The ring is the first of the two values, and the number is the second minus the first."] });
+}
+
+function answers(app, name, r, s) {
+  const by = byWords(r.by), of = byWords(r.split), title = `How ${of} leans by ${by}`;
+  return shown(app, name, r, s, title, { data: tableOf(r, figureOf(r, s)), svg: leaning(title, { ...r, groups: r.groups.map((g) => ({ ...g, pick: pick([r.by, g.name]) })) }, { by, of }), more: [r.middle == null ? "The numbers at the ends add up each side." : `Half of the answers ${r.middle} stand on each side of zero. The numbers at the ends add up each side without them.`] });
+}
+
+function bubbles(app, name, r, s) {
+  const title = `${r.y} against ${r.x}, sized by ${r.size}`, sizes = new Map(), split = r.colour && !r.named;
+  for (const p of r.points) if (split) sizes.set(word(p[r.colour]), (sizes.get(word(p[r.colour])) ?? 0) + 1);
+  const top = [...sizes].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([v]) => v).sort(), toneOf = (p) => (split ? TONES[top.indexOf(word(p[r.colour]))] ?? "--c-rest" : "--c1");
+  const points = r.points.map((p) => ({ x: p[r.x], y: p[r.y], size: p[r.size], tone: toneOf(p), name: r.named && word(p[r.colour]), tip: [r.colour && `${byWords(r.colour)} = ${word(p[r.colour])}`, ...[r.x, r.y, r.size].map((c) => `${c}: ${num(p[c])}`)].filter(Boolean).join("\n") }));
+  return shown(app, name, r, s, title, { data: { columns: [r.colour, r.x, r.y, r.size].filter(Boolean).map((key) => ({ key, num: key !== r.colour, sort: true })), rows: r.points }, svg: bubbleChart(title, points, { x: r.x, y: r.y }), action: testLink(app, name, "relate", r.x, r.y, "Test whether they go together"),
+    legend: split && legendOf([...top.map((v, i) => [`${byWords(r.colour)} = ${v}`, TONES[i]]), ...(sizes.size > 3 ? [["All others", "--c-rest"]] : [])]), more: [`The area of a circle is its ${r.size}. The largest is ${num(r.points[0][r.size])}.`] });
+}
+
+function days(app, name, r, s) {
+  const figure = figureOf(r, s), title = `${figure} on each day of ${r.column}`;
+  return shown(app, name, r, s, title, { data: { columns: [{ key: "day" }, { key: "value", label: figure, num: true, sort: true }, ...(r.how === "rows" ? [] : [{ key: "rows", num: true, sort: true }])], rows: r.days.map(([day, value, rows]) => ({ day, value, rows })) }, svg: calendar(title, r.days, { measure: r.how === "rows" ? "rows" : figure, sunday: r.week === "sunday", zero: ["rows", "sum", "unique"].includes(r.how) }) });
+}
+
+function fields(app, name, r, s) {
+  const figure = figureOf(r, s), title = `${figure} by ${byWords(r.by)}${r.split ? ` and ${byWords(r.split)}` : ""}`, TOPS = [...TONES, "--c-rest"];
+  const own = r.fields.map((f) => ({ ...f, pick: f.more ? undefined : pick(...(r.split ? [[r.by, f.upper], [r.split, f.name]] : [[r.by, f.name]])) }));
+  return shown(app, name, r, s, title, { data: tableOf(r, figure), svg: treemap(title, { ...r, fields: own }, { by: byWords(r.by), split: r.split && byWords(r.split), rows: r.how === "rows" }), legend: r.groups.length > 0 && legendOf(r.groups.map((g, k) => [k < 3 ? `${byWords(r.by)} = ${g}` : g, TOPS[k]])) });
+}
+
+function everyPair(app, name, r, s) {
+  const title = `Every pair of ${r.columns.slice(0, -1).join(", ")} and ${r.columns.at(-1)}`, best = r.pairs.filter((p) => p.value != null).sort((a, b) => Math.abs(b.value) - Math.abs(a.value))[0];
+  const action = best && h("a", { href: app.address("explore", { table: name, q: "chart", kind: "scatter", across: best.first, up: best.second }) }, `Open ${best.first} and ${best.second}`);
+  return shown(app, name, r, s, title, { action, data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: "rank correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs }, svg: matrix(title, r) });
+}
+
+export const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, matrix: everyPair };

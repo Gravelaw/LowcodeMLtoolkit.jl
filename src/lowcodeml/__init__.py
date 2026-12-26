@@ -257,7 +257,7 @@ class Project:
         colour: str | None = None,
         **more: Any,
     ) -> dict:
-        """The chart that fits these columns. Options: summary, kind, where, columns, options (see the guide)."""
+        """The chart that fits these columns. Options: summary, kind, also, where, columns, options (see the guide)."""
         from .chartmaker import chart
 
         return chart(self.store, table, across, up, colour, **more)
