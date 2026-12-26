@@ -1,0 +1,148 @@
+/* The design tokens of Ithax-ML: every colour, text size, distance, corner and shadow has its name here, and only here.
+   The note behind a token says what it is for. `scripts/design_system.py` reads this file, and tests/test_design.py
+   checks that no other style sheet brings values of its own. How to use them: docs/design-system/README.md. */
+:root,
+[data-theme="light"] {
+  /* Surfaces */
+  --page: #edf2f2; /* Behind the panels. */
+  --bg: #ffffff; /* The surface of a panel, dialog, menu or field. */
+  --panel: #edf2f2; /* A quiet fill on a panel: code, tabs, tags, the row under the pointer. */
+  --tint: #dff0f2; /* What is chosen or pointed at, and the rows to learn from. */
+  --line: #dbe4e5; /* Hairlines: the edge of a panel, between rows. Only decoration, never the only sign of a control. */
+  --control: #74898f; /* The edge of a field or button, 3:1 on --bg and --panel. */
+
+  /* Words */
+  --ink: #0f262d; /* Text and headings on any surface. */
+  --soft: #4f666d; /* Second words: hints, units, table heads. On --bg, --page, --panel and --tint. */
+
+  /* The one colour for doing */
+  --accent: #0b6a7d; /* The main button, links, focus ring and chosen edge. On --bg, --page and --tint. */
+  --on-accent: #ffffff; /* Words on --accent. */
+
+  /* Gold: only for what is predicted, blanks and test rows */
+  --gold: #f2b134; /* Fill for the target, blanks and locked test rows. Never text, never a warning. */
+  --on-gold: #2b1c00; /* Words on --gold. */
+  --gold-bg: #fdf1d6; /* A quiet gold fill: opened test rows, the tag "target". */
+  --gold-ink: #704700; /* Words on --gold-bg. */
+
+  /* Care and trouble, always with words */
+  --warn: #7a3300; /* Something needs care. On --bg and --warn-bg. Not the gold of the target. */
+  --warn-bg: #ffe6d3; /* The fill of a warning. */
+  --bad: #a5342c; /* An error, or clearly worse. On --bg and --bad-bg. */
+  --bad-bg: #fce8e7; /* The fill of an error. */
+
+  /* The dark menu, in both themes */
+  --side: #0e3038; /* The menu. */
+  --side-on: #1b4650; /* The open page or table, and work that is going on. */
+  --side-hover: rgb(255 255 255 / 10%); /* A line of the menu under the pointer. */
+  --side-ink: #ffffff; /* The strongest words of the menu: name, open page. */
+  --side-text: #c6d9dc; /* Other pages and tables. On --side and --side-on. */
+  --side-soft: #9db6bb; /* Headings, counts and keys in the menu. On --side and --side-on. */
+  --side-accent: #9fdce8; /* The icon of the open page, links and the focus ring in the menu. */
+  --side-line: #5f8a96; /* The edge of a control in the menu, 3:1 on --side. */
+
+  /* Charts. Checked for colour blindness with every pair, and apart in lightness too, so they survive a grey print. */
+  --c1: #006d99; /* First series, low, above zero. */
+  --c2: #d06c00; /* Second series, high, below zero. */
+  --c3: #8f1d62; /* Third series. A fourth is --c-rest. */
+  --c-rest: #7c8a90; /* All others, or no match. */
+  --heat: 0.8; /* The strongest cell of a clustermap: its number can still be read. */
+  --safe-1: #0072b2; /* The set "Easy to tell apart when colour blind", first series. */
+  --safe-2: #d55e00; /* The same set, second series. */
+  --safe-3: #cc79a7; /* The same set, third series. */
+  --safe-rest: #8a8a8a; /* The same set, all others. */
+  --print-1: #262626; /* The set "Greys, for printing", first series. */
+  --print-2: #767676; /* The same set, second series. */
+  --print-3: #4f4f4f; /* The same set, third series. */
+  --print-rest: #949494; /* The same set, all others. */
+
+  /* Words in a query */
+  --sql-function: #7a3fb0; /* Functions in SQL. */
+  --sql-text: #2c6e2f; /* Quoted text in SQL. */
+  --sql-number: #9a4600; /* Numbers in SQL. */
+
+  /* Shadows: only what lies over the page has one */
+  --shadow-low: 0 8px 24px rgb(4 20 26 / 18%); /* A bar or list that sticks to what it belongs to. */
+  --shadow-float: 0 12px 36px rgb(4 20 26 / 28%); /* A menu. */
+  --shadow-dialog: 0 20px 60px rgb(4 20 26 / 35%); /* A dialog. */
+  --veil: rgb(6 20 25 / 55%); /* Over the page while a dialog is open. */
+
+  /* A drawing cannot use a colour by its name, so these repeat --soft and --on-gold */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%234f666d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E"); /* The arrow of every list and fold. */
+  --chevron-on-gold: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%232b1c00' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E"); /* The same arrow on --gold. */
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --page: #0c1a1e;
+  --bg: #14272d;
+  --panel: #0f2026;
+  --tint: #17404a;
+  --line: #25404a;
+  --control: #67838b;
+  --ink: #e6f0f1;
+  --soft: #a0b6bb;
+  --accent: #6ccbdc;
+  --on-accent: #05262d;
+  --gold: #f2b134;
+  --on-gold: #2b1c00;
+  --gold-bg: #3a2f14;
+  --gold-ink: #f6cf7c;
+  --warn: #ffb88a;
+  --warn-bg: #46260f;
+  --bad: #ff9e92;
+  --bad-bg: #45211f;
+  --side: #081418;
+  --side-on: #17343c;
+  --c1: #45aac6;
+  --c2: #c9641a;
+  --c3: #8f74e8;
+  --c-rest: #7e9098;
+  --heat: 0.6;
+  --safe-1: #4ba3d9;
+  --safe-2: #d55e00;
+  --safe-3: #cc79a7;
+  --safe-rest: #8a8a8a;
+  --print-1: #ededed;
+  --print-2: #8f8f8f;
+  --print-3: #bdbdbd;
+  --print-rest: #737373;
+  --sql-function: #c9a6f5;
+  --sql-text: #9fd6a0;
+  --sql-number: #f2b27c;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23a0b6bb' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  color-scheme: dark;
+}
+:root {
+  /* Type */
+  --font: "Hanken Grotesk", system-ui, "Segoe UI", sans-serif; /* Everything that is read. */
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace; /* Code, queries and commands. */
+  --text-title: 28px; /* The title of a page. */
+  --text-title-small: 24px; /* The title of a page on a phone. */
+  --text-large: 20px; /* The answer in words above a chart, the title of a dialog or an empty page. */
+  --text-heading: 17px; /* The heading of a panel. */
+  --text-subheading: 15px; /* A heading inside a panel. */
+  --text-body: 14.5px; /* Text, buttons and fields. */
+  --text-table: 14px; /* Tables, the list of tables, queries. */
+  --text-small: 13px; /* Hints, table heads, code. */
+  --text-tiny: 12px; /* Words in charts and on the canvas. Nothing is smaller, but for the numbers of a crowded axis. */
+
+  /* Distances */
+  --space-2: 2px; /* Between words that are one thing. */
+  --space-4: 4px; /* Between an item and its hint, between lines of a list. */
+  --space-6: 6px; /* From a label to its field. */
+  --space-8: 8px; /* Between buttons, an icon and its word. */
+  --space-10: 10px; /* Inside a field or a line of a list. */
+  --space-12: 12px; /* Inside a card or notice. */
+  --space-14: 14px; /* Between the fields of a form and the parts of a panel. */
+  --space-16: 16px; /* Between cards. */
+  --space-20: 20px; /* Between panels, and inside a panel. */
+  --space-24: 24px; /* Inside a dialog, between columns of words. */
+  --space-32: 32px; /* From the edge of the page, inside an empty page. */
+
+  /* Corners: the smaller the thing, the smaller the corner */
+  --radius-4: 4px; /* Bars, text buttons. */
+  --radius-6: 6px; /* Something inside a rounded control: a tab, a line of a menu. */
+  --radius-8: 8px; /* Buttons, fields, cards to choose, notices. */
+  --radius-12: 12px; /* Panels, dialogs, menus, messages. */
+  --radius-round: 999px; /* Tags, chips, dots and numbers of steps. */
+}

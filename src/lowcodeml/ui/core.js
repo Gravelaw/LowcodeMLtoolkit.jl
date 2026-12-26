@@ -419,6 +419,27 @@ export function choice(legend, options, value, onchange) {
   } };
 }
 let choices = 0;
+/**
+ * The actions of a part that are seldom needed, behind one button "More". A head shows three buttons at most, and the
+ * others stand in here (docs/design-system). Use buttons and links as for `section`.
+ */
+export function more(...items) {
+  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, "More", h("span", { class: "arrow", "aria-hidden": "true" }));
+  const menu = h("div", { id, popover: "auto", class: "menu of-actions" }, items);
+  const place = () => beneath(menu, opener);
+  menu.addEventListener("toggle", (e) => {
+    if (e.newState === "open") place();
+    (e.newState === "open" ? addEventListener : removeEventListener)("scroll", place, true);
+    (e.newState === "open" ? addEventListener : removeEventListener)("resize", place);
+  });
+  menu.addEventListener("click", () => menu.hidePopover());
+  return [opener, menu];
+}
+/** Put an open menu below the button that opened it, or above it where the screen ends. */
+export function beneath(menu, opener) {
+  const at = opener.getBoundingClientRect(), top = at.bottom + 4 + menu.offsetHeight > innerHeight ? at.top - menu.offsetHeight - 4 : at.bottom + 4;
+  Object.assign(menu.style, { left: `${Math.max(8, Math.min(at.left, innerWidth - menu.offsetWidth - 8))}px`, top: `${Math.max(8, top)}px`, right: "auto", bottom: "auto" });
+}
 /** A model as a choice: [key, short name, why to take it]. What the engine writes in brackets goes to the second line. */
 export const modelPick = ([key, { label }], hints) => {
   const [name, more] = label.split(/ \((.*)\)$/);

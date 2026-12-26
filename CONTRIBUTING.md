@@ -36,6 +36,12 @@ The app is **Ithax-ML** and its command is `ithax-ml`. The Python package is sti
 
 The rules for the screens, and where they come from, are in [docs/design.md](docs/design.md). In short: nothing typed is lost, nothing jumps, one main action, plain words first.
 
+How a screen looks is decided by the design system. Read [docs/design-system/README.md](docs/design-system/README.md) before you add or change one; each part has its rules and an example in `docs/design-system/components/`. The same system can be [looked at in Claude](https://claude.ai/artifact/AQKSErgM32CB7xFBmpJij4).
+
+- `ui/tokens.css` is the only style sheet with colours, text sizes, distances, corners and shadows. The others use its names, and `tests/test_design.py` checks it.
+- Use a part that exists. A new part needs an example, rules, and a word on what it replaces.
+- After a change of a token or a part, run `python scripts/design_system.py build/design-system` and publish the folder to the design system in Claude.
+
 ## Where things are
 
 | File | What it does |
@@ -70,6 +76,8 @@ The rules for the screens, and where they come from, are in [docs/design.md](doc
 | `scoring.py`, `stream.py`, `serve.py` | batch, stream and HTTP scoring, one code path |
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
+| `ui/tokens.css` | the design tokens: every colour, text size, distance, corner and shadow, with what it is for |
+| `scripts/design_system.py` | writes the files of the design system in Claude from the style sheets and `docs/design-system/` |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/pages-survival.js` | time until something happens, on Explore and on Model |
