@@ -307,6 +307,7 @@ def _find(
         "seed": seed,
         "threads": threads,
         **table_rules.for_model(store, table, source["steps"], inputs, steps),
+        **table_rules.learned_signs(store, table, inputs, steps),
     }
     code = own_code.require(store.path / "steps.py").read_bytes() if source["code_sha256"] else None
     with PeakMemory() as memory:

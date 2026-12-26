@@ -32,12 +32,14 @@ from starlette.concurrency import run_in_threadpool
 from . import (
     __version__,
     alerts,
+    combine,
     data,
     formulas,
     patterns,
     registry,
     report,
     report_page,
+    reshape,
     scores,
     summary,
     training,
@@ -562,6 +564,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     return app
 
 
+MAKERS = {"combine": combine, "reshape": reshape}  # their settings, by the names of today
+
+
 def _card(name: str, path: Path) -> dict:
     try:
         manifest = Store(path).manifest()
@@ -578,7 +583,9 @@ def _card(name: str, path: Path) -> dict:
 def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
     return {
-        **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
+        **{k: meta[k] for k in ("id", "source", "imported", "notes")},
+        "options": meta["options"]
+        | {k: made.saved(store, name) for k, made in MAKERS.items() if k in meta["options"]},
         "compared": meta.get("compared"),
         "rows": log[-1]["after"] if log else meta["rows"],
         "counted": log
