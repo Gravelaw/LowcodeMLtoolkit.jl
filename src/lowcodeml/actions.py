@@ -14,6 +14,7 @@ from typing import Any
 
 from . import (
     beside,
+    charts,
     check,
     clean,
     cluster,
@@ -275,6 +276,10 @@ IMMEDIATE: dict[str, Callable] = {
     "disk_space": space.disk_space,
     "summarize": explore.summarize,
     "scatter": explore.scatter,
+    "histogram": charts.histogram,
+    "boxes": charts.boxes,
+    "grouped_bars": charts.grouped_bars,
+    "density": charts.density,
     "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
     "explain_change": explore.explain_change,
