@@ -186,7 +186,9 @@ Write a column name with spaces as `[Total due]`.
 **Fill blanks from other rows.** `fill` with `how` takes the last known value (`forward`), the next one (`backward`), or a straight line between the two (`between`). `within` keeps the rows of different patients, shops or players apart, and `order` says which row comes first:
 
 ```python
-p.steps("visits", [{"op": "fill", "columns": ["weight"], "how": "forward", "within": ["patient"], "order": "day"}])
+p.steps(
+    "visits", [{"op": "fill", "columns": ["weight"], "how": "forward", "within": ["patient"], "order": "day"}]
+)
 ```
 
 - Do this in the table that has a row per visit, before you combine it with others. In a table with one row per patient, the row before is somebody else.

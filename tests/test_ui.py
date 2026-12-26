@@ -2800,6 +2800,7 @@ def test_only_the_step_that_is_still_to_do_is_open(page, workbench, tmp_path):
     expect(page.get_by_role("group", name="File")).to_contain_text("200 rows")
     expect(bodies).to_have_count(1)
     page.get_by_role("link", name="Rows", exact=True).click()  # what somebody opened stays open
+    expect(page.get_by_role("link", name="Rows", exact=True)).to_have_attribute("aria-current", "true")
     expect(page.get_by_role("group", name="File")).to_be_visible()
     heads.nth(0).click()
     expect(bodies).to_have_count(0)

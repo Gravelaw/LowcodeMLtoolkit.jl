@@ -400,3 +400,24 @@ def test_a_copy_keeps_the_fixes_and_the_first_table_can_go_back(messy, tmp_path)
     for wrong in ("cleaned.csv", "../out.csv", "a\\b.csv", "out.txt", ".csv"):
         with pytest.raises(PipelineError):
             messy.save_file("t", wrong)
+
+
+def test_a_fix_saved_while_the_table_is_measured_mixes_nothing_up(messy, monkeypatch):
+    """Facts are kept beside the rows they belong to, so a wrong pair would stay wrong."""
+    find, fill = data.scoped_file, [{"op": "fill", "columns": ["round"], "value": 0}]
+
+    def blanks():
+        return next(c["missing"] for c in messy.profile("t")["columns"] if c["name"] == "round")
+
+    def saved_just_after(*asked):
+        found = find(*asked)
+        monkeypatch.setattr(data, "scoped_file", find)
+        messy.steps("t", fill)
+        return found
+
+    before = messy.frame("t")["round"].null_count()
+    monkeypatch.setattr(data, "scoped_file", saved_just_after)
+    assert blanks() == before > 0
+    assert blanks() == 0
+    messy.steps("t", [])
+    assert blanks() == before

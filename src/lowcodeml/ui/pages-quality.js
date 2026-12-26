@@ -54,6 +54,8 @@ function cleaning(app, name, mine) {
   const { ticked } = mine;
   let context, profile, facts = new Map(), stop = null, words = mine.said, fix = null, suggested = "", hits = null, called = "", followers = [], blanksDrawn = null, trouble = null, looking = false, again = false;
   mine.said = "";
+  // While the next page is being drawn, `app` already has the table after a fix. That one is not measured here.
+  const own = lookedAt(app, name), current = () => lookedAt(app, name) === own;
 
   // ---- what is saved, always in sight
 
@@ -545,7 +547,7 @@ function cleaning(app, name, mine) {
   /** Go on with measuring. It makes way for a job that somebody asked for, so it is asked again after each of them. */
   function look() {
     again = looking; // the one at work may be about to stop
-    if (looking || !context || lastLook(app, name)) return;
+    if (looking || !context || !current() || lastLook(app, name)) return;
     looking = true;
     trouble = null;
     measuring.replaceChildren(stage);
@@ -566,9 +568,10 @@ function cleaning(app, name, mine) {
     profile = measured;
     facts = new Map(profile.columns.map((f) => [f.name, f]));
     drawList();
+    if (!current()) return cut("Looking");
     const result = await lookThrough(app, name, (text, cancel, share) => say(text && `Looking for problems. ${text}`, cancel, share));
     say("");
-    if (!result) return cut("Looking");
+    if (!result || !current()) return cut("Looking");
     context.found = foundIn(app, name);
     drawTabs();
     next();

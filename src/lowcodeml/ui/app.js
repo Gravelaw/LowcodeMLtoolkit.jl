@@ -50,15 +50,17 @@ app.menu = async () => {
 app.runAddress = (run) => (run.task === "clustering" || run.task === "anomaly" ? app.address("explore", { q: run.task === "clustering" ? "alike" : "unusual", table: run.table, run: run.id }) : app.address("model", { run: run.id }));
 app.home = () => `projects/${url(app.id)}`;
 // How often a table was given other values, and how many of those `app.view` knows of.
-let changes = 0, known = 0;
+let changes = 0, known = 0, saving = 0;
 app.act = async (action, params) => {
   const other = ["steps", "types"].includes(action);
-  if (other) changes++;
+  if (!other) return post(`${app.home()}/actions/${action}`, params);
+  saving++;
   try {
-    return await post(`${app.home()}/actions/${action}`, params);
-  } catch (error) {
-    if (other) changes--;
-    throw error;
+    const result = await post(`${app.home()}/actions/${action}`, params);
+    changes++;
+    return result;
+  } finally {
+    saving--;
   }
 };
 /**
@@ -71,10 +73,10 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
   const mine = turn;
   const link = at ?? location.hash, before = changes;
   // Measuring belongs to the values that the page knows. Between a save and the new page it would measure others.
-  if (QUIET.has(kind) && known !== changes) return undefined;
+  if (QUIET.has(kind) && (saving || known !== changes)) return undefined;
   try {
     const { result } = await start(app.id, kind, params, title, say);
-    if (QUIET.has(kind) && before !== changes) return undefined;
+    if (QUIET.has(kind) && (saving || before !== changes)) return undefined;
     if (always || mine === turn) return result;
     toast(result ? words?.(result) ?? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
     if (stays) return result;
