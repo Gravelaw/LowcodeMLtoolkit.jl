@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import (
     __version__,
+    combine,
     data,
     forecasting,
     formulas,
@@ -38,6 +39,7 @@ from . import (
     registry,
     report,
     report_page,
+    reshape,
     scores,
     summary,
     training,
@@ -94,7 +96,7 @@ STATUS = {
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
-NOT_FROM_BROWSER = {"import": {"path"}, "export": {"out", "contract"}}
+NOT_FROM_BROWSER = {"import": {"path"}, "read_list": {"path", "options"}, "export": {"out", "contract"}}
 
 
 def problem(error: PipelineError) -> JSONResponse:
@@ -293,7 +295,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "combine": COMBINE,
             "prep": {"standard": {**DEFAULT_PREP, **MORE_PREP}, "automatic": AUTO_PREP},
             "patterns": {
-                name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()
+                name: {k: m.get(k, {}) for k in ("label", "task", "params", "choices")}
+                for name, m in PATTERNS.items()
             },
         }
 
@@ -332,6 +335,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
+            "checked": [n for n in manifest["tables"] if data.was_checked(store, n)],
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
@@ -467,7 +471,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
         if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
             raise PipelineError("Choose a table of this project.")
-        if kind == "import":
+        if kind in ("import", "read_list"):
             params = _import_source(workspace, store, dict(params))
         return runner.submit(store, kind, params, title)
 
@@ -553,6 +557,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     return app
 
 
+MAKERS = {"combine": combine, "reshape": reshape}  # their settings, by the names of today
+
+
 def _card(name: str, path: Path) -> dict:
     try:
         manifest = Store(path).manifest()
@@ -569,7 +576,9 @@ def _card(name: str, path: Path) -> dict:
 def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
     return {
-        **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
+        **{k: meta[k] for k in ("id", "source", "imported", "notes")},
+        "options": meta["options"]
+        | {k: made.saved(store, name) for k, made in MAKERS.items() if k in meta["options"]},
         "compared": meta.get("compared"),
         "rows": log[-1]["after"] if log else meta["rows"],
         "counted": log

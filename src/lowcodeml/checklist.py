@@ -1,0 +1,422 @@
+"""From flagged rows to a model with a target: a list that a person checks, and what comes back.
+
+The list holds flagged rows and, unmarked among them, random rows of the rest. Checking only flagged rows would say
+nothing about the cases the search missed. Each random row stands for many others, so a share worked out with these
+weights holds for the whole table.
+
+Lists are kept in the folder `lists/`: `list.json` says how the list was drawn and what was found, `rows.parquet`
+which rows are on it. The table and the run are never changed.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from . import data as tables
+from . import patterns, registry
+from . import portable as core
+from .portable import ROW, PipelineError
+from .project import Store, now, read_json, write_json
+from .training import Progress, get_run, raw_inputs, silent
+
+MOST = 500  # flagged rows on a list, when nobody says how many
+OTHERS = 0.2  # random rows, as a share of the flagged ones
+KINDS = (".csv",)
+LONGEST_NUMBER = 15  # digits that Excel keeps
+YES = ("yes", "y", "true", "1", "real", "x")
+NO = ("no", "n", "false", "0", "not real")
+VERDICT, STANDS_FOR, NUMBER, CHECKSUM = "verdict", "stands_for", "row", "table_checksum"
+
+
+def make_list(
+    store: Store,
+    run_id: str | int,
+    rows: int | None = None,
+    *,
+    others: float = OTHERS,
+    seed: int = 42,
+    file: str | None = None,
+    progress: Progress = silent,
+) -> dict:
+    """Write flagged rows and random others to a file with an empty column "verdict", for a person to fill in.
+
+    `rows` is how many flagged rows go on it, the most unusual first; without it all, at most 500. `others` is the
+    number of random rows as a share of that. The order is shuffled, and nothing says which rows were flagged."""
+    run = get_run(store, run_id)
+    if run["task"] != "anomaly":
+        raise PipelineError("A list to check is made from a search for unusual rows.", "usage")
+    if isinstance(others, bool) or not isinstance(others, int | float) or not 0 < others <= 1:
+        raise PipelineError(
+            "The random others must be more than 0 and at most 1 of the flagged rows, such as 0.2. Without them "
+            "nothing can be said about the rows that were not flagged.",
+            "usage",
+        )
+    learned = patterns.learned_rows(store, run)
+    scores = learned["answer"].to_numpy()
+    flagged = int((scores >= run["spec"]["threshold"]).sum())
+    count = min(flagged, MOST) if rows is None else rows
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= flagged:
+        raise PipelineError(
+            f"The list can hold 1 to {flagged:,} flagged rows. To check more, search again and say that you can "
+            "check more rows.",
+            "usage",
+        )
+    progress("Choosing the rows")
+    order = np.argsort(-scores, kind="stable")
+    rest = np.sort(order[count:])
+    drawn = min(max(1, round(count * others)), len(rest))
+    rng = np.random.default_rng([seed, 19])
+    chosen = np.concatenate([order[:count], rng.choice(rest, drawn, replace=False)])
+    random = np.arange(len(chosen)) >= count
+    mixed = rng.permutation(len(chosen))
+
+    progress("Loading the rows")
+    df = _as_searched(store, run, learned[ROW])
+    id_column, notes = run["spec"]["id"], []
+    if id_column:
+        _check_ids(df[id_column], id_column)
+        notes += _ids_at_risk(df[id_column], id_column)
+    hidden = _answers_already(store, run, df)
+    if hidden:
+        notes.append(
+            f"{patterns.listed(hidden)} {'is' if len(hidden) == 1 else 'are'} left out of the list, so that nobody "
+            "copies an answer that is already there."
+        )
+    places = pl.DataFrame({ROW: learned[ROW].gather(chosen[mixed]), "random": random[mixed]})
+    listed = places.join(df, on=ROW, how="left", maintain_order="left")
+    verdict = _fresh(VERDICT, df.columns)
+    asked = listed.drop(ROW, "random", *hidden)
+    if id_column:
+        asked = asked.select(id_column, pl.exclude(id_column))
+        keys = {"id": id_column}
+    else:
+        keys = {"number": _fresh(NUMBER, df.columns), "checksum": _fresh(CHECKSUM, df.columns)}
+        # The letter in front keeps Excel from reading a checksum such as 12e45678 as a number.
+        asked = asked.select(
+            (listed[ROW] + 1).alias(keys["number"]),
+            pl.lit(_checksum(run)).alias(keys["checksum"]),
+            pl.all(),
+        )
+    asked = asked.with_columns(pl.lit(None, dtype=pl.String).alias(verdict))
+
+    out = _target_file(store, file, f"{run['table']} to check")
+    progress("Writing the list")
+    about = {
+        "created": now(),
+        "run": run["id"],
+        "table": run["table"],
+        "method": run["model"],
+        "label": run["label"],
+        "file": out.name,
+        "rows": count,
+        "others": drawn,
+        "others_share": others,
+        "flagged": flagged,
+        "rest": len(rest),
+        "chance": drawn / len(rest),  # of a row that is not on the list by its score
+        "seed": seed,
+        "verdict": verdict,
+        **keys,
+        "notes": notes,
+        "checked": [],
+    }
+    with store.new_folder("lists") as work:
+        places.write_parquet(work / "rows.parquet")
+        write_json(work / "list.json", about)
+    number = store.last_folder
+    asked.write_csv(out, include_bom=True)  # without the mark, Excel misreads letters such as ø
+    store.audit("list to check made", list=number, run=run["id"], rows=count, others=drawn, file=out.name)
+    return {"list": number, "path": str(out), **about}
+
+
+def lists(store: Store, run_id: str | int | None = None) -> list[dict]:
+    """The lists that were made, the newest first, each with what was found on it."""
+    folder = store.path / "lists"
+    wanted = None if run_id is None else get_run(store, run_id)["id"]
+    found = (
+        [_about(store, p.name) for p in sorted(folder.glob("[0-9]*"), reverse=True)]
+        if folder.is_dir()
+        else []
+    )
+    return [one for one in found if wanted in (None, one["run"])]
+
+
+def read_list(
+    store: Store,
+    list_id: str | int,
+    path: str,
+    name: str | None = None,
+    *,
+    judge: str = "",
+    options: dict | None = None,
+    progress: Progress = silent,
+) -> dict:
+    """Take a checked list back: what it says about the search, and a new table to train a model on.
+
+    `path` is the file, or a table of the project that holds it. Rows without a verdict are left out, never counted
+    as "no". The new table has the verdict as target, and a weight: how many rows of the searched table each row
+    stands for. Scores count by it. Learning does not, unless asked: one random row can stand for a thousand."""
+    about = _about(store, list_id)
+    run, table = get_run(store, about["run"]), name or _free_name(store, f"{about['table'][:55]} checked")
+    tables.check_name(table, "table name")
+    if table in store.manifest()["tables"]:
+        raise PipelineError(f"There is already a table named '{table}'. Choose another name.", "exists")
+    places = pl.read_parquet(store.path / "lists" / about["list"] / "rows.parquet", glob=False)
+    progress("Reading the verdicts")
+    df = _as_searched(store, run, patterns.learned_rows(store, run)[ROW])
+    listed = places.join(df, on=ROW, how="left", maintain_order="left")
+    said = _verdicts(store, about, listed, str(path), options)
+
+    checked = said.is_not_null()
+    real, random = said.fill_null(False), listed["random"]
+    top = {
+        "listed": about["rows"],
+        "checked": int((checked & ~random).sum()),
+        "real": int((real & ~random).sum()),
+    }
+    low = {
+        "listed": about["others"],
+        "checked": int((checked & random).sum()),
+        "real": int((real & random).sum()),
+    }
+    if low["checked"]:
+        low |= dict(zip(("low", "high"), patterns.share_range(low["real"], low["checked"]), strict=True))
+    # A row that nobody judged hands its weight to the others of its kind. The order was shuffled, so what is left
+    # when somebody stops early is still a fair part.
+    each_top = about["rows"] / top["checked"] if top["checked"] else 0.0
+    each_low = about["rest"] / low["checked"] if low["checked"] else 0.0
+    found: dict[str, Any] = {
+        "when": now(),
+        "judge": judge.strip()[:80],
+        "from": Path(str(path)).name,
+        "flagged": top,
+        "others": low,
+        "unchecked": int((~checked).sum()),
+        "all_rows": about["rows"] + about["rest"],
+        "share": (top["real"] * each_top + low["real"] * each_low) / (about["rows"] + about["rest"])
+        if top["checked"] and low["checked"]
+        else None,
+    }
+    found["words"], found["notes"] = _words(found), _notes(found, each_low)
+
+    both = 0 < int(real.sum()) < int(checked.sum())
+    if both:
+        progress("Making the table")
+        weight = pl.Series(np.where(random.to_numpy(), each_low, each_top))
+        if (before := run_weight(store, run, df)) is not None:
+            weight = weight * listed[before]
+            found["notes"].append(f"The weights in '{before}' go into the new ones.")
+        stands_for = _fresh(STANDS_FOR, df.columns)
+        kept = listed.with_columns(
+            pl.when(said).then(pl.lit("yes")).otherwise(pl.lit("no")).alias(about["verdict"]),
+            weight.alias(stands_for),
+        )
+        kept = kept.filter(checked).drop(ROW, "random")
+        roles = {c: "ignore" for c in (*_answers_already(store, run, df), *filter(None, [before]))}
+        roles |= {about["verdict"]: "target", stands_for: "weight"}
+        source = {
+            "judged": {
+                about["verdict"]: f"written on list {about['list']}, which a person checked",
+                stands_for: f"how many rows of {run['table']} each row of list {about['list']} stands for",
+            }
+        }
+        patterns.keep_rows(store, run, table, kept, source, roles)
+        found["table"] = table
+    else:
+        found["table"] = None
+        found["notes"].append(
+            "Every checked row has the same verdict, so no table was made: a model needs rows of both kinds."
+        )
+    at = store.path / "lists" / about["list"] / "list.json"
+    kept_about = read_json(at)
+    kept_about["checked"].append(found)
+    write_json(at, kept_about)
+    # Who judged is a person's name, so it stays out of the log.
+    store.audit(
+        "checked list read", list=about["list"], run=run["id"], table=found["table"],
+        rows=int(checked.sum()), real=int(real.sum()),
+    )  # fmt: skip
+    return {"list": about["list"], "run": run["id"], "rows": int(checked.sum()), **found}
+
+
+# ---- the parts
+
+
+def _about(store: Store, list_id: str | int) -> dict:
+    number = f"{int(list_id):04d}" if str(list_id).isdigit() else str(list_id)
+    path = store.path / "lists" / number / "list.json"
+    if not number.isdigit() or not path.is_file():
+        raise PipelineError(f"There is no list {number}.", "not_found")
+    return {"list": number, **read_json(path)}
+
+
+def _as_searched(store: Store, run: dict, rows: pl.Series) -> pl.DataFrame:
+    """The rows as the search saw them, also when the table has changed since."""
+    code = store.path / "runs" / run["id"] / "steps.py"
+    raw = raw_inputs(store, run, run["types"], rows)
+    return core.apply_steps(raw, run["steps"], scoring=True, code=code)[0]
+
+
+def _checksum(run: dict) -> str:
+    return f"t{run['source_sha256'][:12]}"
+
+
+def _fresh(name: str, taken: list[str]) -> str:
+    while name in taken:
+        name += "_checked"
+    return name
+
+
+def _free_name(store: Store, name: str) -> str:
+    known, number, free = store.manifest()["tables"], 1, name
+    while free in known:
+        number += 1
+        free = f"{name} {number}"
+    return free
+
+
+def _target_file(store: Store, name: str | None, usual: str) -> Path:
+    folder = store.path / "exports"
+    folder.mkdir(exist_ok=True)
+    if name is None:
+        number, out = 1, folder / f"{usual}{KINDS[0]}"
+        while out.exists():
+            number += 1
+            out = folder / f"{usual} {number}{KINDS[0]}"
+        return out
+    if Path(name.replace("\\", "/")).name != name or name.startswith("."):
+        raise PipelineError("The file needs a plain name, without a folder.", "usage")
+    tables.check_name(Path(name).stem, "file name")
+    if Path(name).suffix.lower() not in KINDS:
+        raise PipelineError(f"The name must end in {' or '.join(KINDS)}.", "usage")
+    if (folder / name).exists():
+        raise PipelineError(f"There is already a file {folder / name}. Choose another name.", "exists")
+    return folder / name
+
+
+def _check_ids(ids: pl.Series, column: str) -> None:
+    if blank := ids.null_count():
+        raise PipelineError(
+            f"'{column}' is blank in {blank:,} rows, so a verdict could not find its row again. Take the role id "
+            "away and search again: the list then carries row numbers.",
+            "ids",
+        )
+    if ids.n_unique() < ids.len():
+        twice = ids.filter(ids.is_duplicated())[0]
+        raise PipelineError(
+            f"'{column}' repeats: {twice} stands in several rows, so a verdict could belong to any of them. Take the "
+            "role id away and search again: the list then carries row numbers.",
+            "ids",
+        )
+
+
+def _ids_at_risk(ids: pl.Series, column: str) -> list[str]:
+    """Ids that Excel changes when it opens a CSV file."""
+    text = ids.cast(pl.String)
+    digits = text.str.contains(r"^\d+$")
+    if not (digits & (text.str.contains(r"^0\d") | (text.str.len_chars() > LONGEST_NUMBER))).any():
+        return []
+    return [
+        f"Excel changes some ids in '{column}': it drops zeros in front and digits after the 15th. Open the file "
+        "there with Data, From Text/CSV, and give this column the type Text."
+    ]
+
+
+def _answers_already(store: Store, run: dict, df: pl.DataFrame) -> list[str]:
+    """Columns that may hold the answer: the known cases of the search, and what the table predicts."""
+    roles = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
+    names = [(run.get("known") or {}).get("column"), run["target"]]
+    names += [c for c, r in roles.items() if r in ("target", "event")]
+    return [c for c in dict.fromkeys(filter(None, names)) if c in df.columns]
+
+
+def run_weight(store: Store, run: dict, df: pl.DataFrame) -> str | None:
+    """The column of a survey weight in the searched table."""
+    roles = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
+    return next((c for c, r in roles.items() if r == "weight" and c in df.columns), None)
+
+
+def _verdicts(
+    store: Store, about: dict, listed: pl.DataFrame, source: str, options: dict | None
+) -> pl.Series:
+    """Yes, no or nothing for each row of the list. Refuses rows that are not on it."""
+    key, verdict, run = about.get("id") or about["number"], about["verdict"], get_run(store, about["run"])
+    kind = tables.types_after(run["steps"], run["types"]).get(key, "text") if about.get("id") else "integer"
+    with registry.open_rows(store, source, options, [key, verdict]) as lf:
+        schema = lf.collect_schema()
+        for column in filter(None, [key, about.get("checksum"), verdict]):
+            if column not in schema:
+                raise PipelineError(
+                    f"The checked list has no column '{column}'. Found: "
+                    f"{', '.join(c for c in schema if c != ROW)}.",
+                    "column_missing",
+                )
+        given = lf.select(
+            core.cast_expr(key, kind, schema[key]).alias("key"),
+            core.clean_text(verdict).str.to_lowercase().alias("said"),
+            *([core.clean_text(about["checksum"]).alias("sum")] if about.get("checksum") else []),
+        ).collect()
+    # Lines below the list, such as a total, have neither a key nor a verdict.
+    given = given.filter(~(pl.col("key").is_null() & pl.col("said").is_null()))
+    if "sum" in given.columns and (given["sum"].drop_nulls() != _checksum(run)).any():
+        raise PipelineError(
+            f"This list was made from another table than {about['table']} as it was searched. Choose the list that "
+            "belongs to it.",
+            "other_table",
+        )
+    own = listed[about["id"]] if about.get("id") else listed[ROW] + 1
+    given = given.with_columns(pl.col("key").cast(own.dtype))
+    changed = given.filter(pl.col("key").is_null() | ~pl.col("key").is_in(own.to_list()))
+    if changed.height:
+        shown = ", ".join("blank" if v is None else str(v) for v in changed["key"].head(3))
+        raise PipelineError(
+            f"{changed.height:,} row{'s' if changed.height != 1 else ''} in this file "
+            f"{'are' if changed.height != 1 else 'is'} not on list {about['list']}, by '{key}': {shown}. Excel may "
+            "have changed them, or this is another list. Nothing was read.",
+            "ids",
+        )
+    if given["key"].is_duplicated().any():
+        twice = given.filter(pl.col("key").is_duplicated())["key"][0]
+        raise PipelineError(f"'{key}' {twice} stands in this file more than once. Nothing was read.", "ids")
+    words = given["said"].drop_nulls()
+    if len(strange := words.filter(~words.is_in([*YES, *NO])).unique(maintain_order=True)):
+        raise PipelineError(
+            f"A verdict is yes or no, and blank when nobody knows. Found: {', '.join(strange.head(5))}.",
+            "verdicts",
+        )
+    if not len(words):
+        raise PipelineError(f"No row has a verdict yet. Write yes or no in the column '{verdict}'.", "empty")
+    answers = given.select("key", yes=pl.col("said").is_in(YES))
+    return pl.DataFrame({"key": own}).join(answers, on="key", how="left", maintain_order="left")["yes"]
+
+
+def _words(found: dict) -> str:
+    """What the list says, in two or three sentences."""
+    top, low = found["flagged"], found["others"]
+    were = "was" if top["real"] == 1 else "were"
+    said = f"{top['real']:,} of {top['checked']:,} flagged rows {were} real"
+    if not low["checked"]:
+        return f"{said}. No random row was checked, so nothing is known about the other rows."
+    said += f", and {low['real']:,} of {low['checked']:,} random ones. "
+    if low["real"]:
+        return f"{said}Between {low['low']:.0%} and {low['high']:.0%} of the other rows may be real."
+    return f"{said}Up to {low['high']:.0%} of the other rows may still be real."
+
+
+def _notes(found: dict, each: float) -> list[str]:
+    notes, left = [], found["unchecked"]
+    if left:
+        notes.append(
+            f"{left:,} row{'s have' if left != 1 else ' has'} no verdict and {'were' if left != 1 else 'was'} left "
+            "out. The checked rows stand for them. If the hard cases were left blank, the shares are off."
+        )
+    if each:
+        notes.append(
+            f"Each random row stands for {each:,.0f} rows. Scores count by that. Models learn from every row the "
+            "same, unless you choose to learn with the weights."
+        )
+    return notes

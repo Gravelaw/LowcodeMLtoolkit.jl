@@ -221,3 +221,10 @@ def test_several_outcomes(tmp_path):
     chance = core.predict_pipeline(fitted_of(p, run), frame)[0]
     share = [(frame["y"] == c).mean() for c in run["spec"]["classes"]]
     np.testing.assert_allclose(chance.mean(axis=0), share, atol=0.02)
+
+
+def test_a_whole_number_may_come_with_a_decimal_point():
+    """Some assistants send every number so."""
+    assert core.check_smote({"neighbours": 5.0, "share": 1}) == {"neighbours": 5, "share": 1.0}
+    with pytest.raises(PipelineError, match="whole number"):
+        core.check_smote({"neighbours": 5.5})

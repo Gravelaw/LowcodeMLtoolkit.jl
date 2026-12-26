@@ -18,7 +18,7 @@ from typing import Any
 import duckdb
 import polars as pl
 
-from . import data, in_time, renames, sql
+from . import data, in_time, origin, renames, sql
 from .explore import doubts
 from .portable import PipelineError
 from .project import Store
@@ -38,10 +38,13 @@ MEASURES = {
     "most_common": "mode({0} ORDER BY {0})",  # the first one when several are as common, so it is always the same
 }
 LAST = "last"  # only with a moment, because the order of rows in a file says nothing
-SUMMARIES = (*MEASURES, LAST)
+ROWS_BACK = (
+    "rows_back"  # not one number but several: the last rows before each row, side by side. See `in_time.py`
+)
+SUMMARIES = (*MEASURES, LAST, ROWS_BACK)
 _FITS = {
     "number": list(SUMMARIES),
-    "yes/no": ["average", "different", "most_common", LAST],
+    "yes/no": ["average", "different", "most_common", LAST, ROWS_BACK],
     "date": ["lowest", "highest", "different", LAST],
     "text": ["most_common", "different", LAST],
 }
@@ -52,6 +55,7 @@ EACH = 5  # with repeated rows, this many of each are shown, so that a sample ha
 ALIKE = 0.7  # tables of one kind share at least this part of their columns
 EXAMPLES = 5
 TOO_MANY = 100_000_000
+MOST_SIDE_BY_SIDE = 2000  # columns that the last rows may add
 # A number under such a name stands for a word, such as PTMEDNAM for a drug. NAM and TERM are usual in clinical tables.
 _CODE_NAME = re.compile(r"([Nn]ame|[Cc]ode|[Tt]ype|[Cc]ategory|NAME|NAM|CODE|TYPE|CATEGORY|TERM)$")
 _GOES_ON = ("total", "lowest", "highest")  # summaries that stay true one table further: a total of totals
@@ -79,6 +83,7 @@ def check(
     ending: str | None = None,
     sample: dict | None = None,
     progress: Progress | None = None,
+    named: dict | None = None,
     **time: Any,
 ) -> dict:
     """What a combination would give, before anything is stored. Settings left out are suggested.
@@ -93,8 +98,13 @@ def check(
     `known_by` is the column with the moment of a row, `dated` that of the other table, and `until` the end of a period.
     `delay` is how long after `dated` a value was known. `back` is how old it may be, or how much time a summary covers,
     such as "8 hours", and `back_of` holds such limits for single columns. Days without a time count from the next day,
-    or on the day itself with same_day. `age` adds a column that says how old the value is. With an empty `on`, tables
+    or on the day itself with same_day. A summary counts only what came before the moment of the row, and with same_day
+    also what came at that moment, except the target or what was made from it. `age` adds a column that says how old the value is. With an empty `on`, tables
     are matched by time alone.
+
+    `rows_back` puts that many of the last rows before each row side by side, as speed_back_1 for the last one, speed_back_2
+    for the one before it, and so on. It belongs to such a summary, for the columns that have "rows_back" among their measures,
+    or for all numbers when `measures` is left out. Drawn networks read them in order.
 
     `fill` lists columns that both tables have. Their blanks get the value of the other table, instead of a second
     column. A value that is there is never changed.
@@ -103,12 +113,12 @@ def check(
 
     `links` says the same for each table on its own, and replaces the settings above: a list of {"tables": [...],
     "to": ..., "on", "keep", "repeats", "measures", "columns", "loose", ...}. `to` is the table that it is linked to,
-    which can be one of another link. An empty list for `on` means that it is not linked yet. The answer holds the finished recipe, how many rows match, warnings, the
+    which can be one of another link. `named` belongs to a saved recipe and says which columns its names meant. An empty list for `on` means that it is not linked yet. The answer holds the finished recipe, how many rows match, warnings, the
     SQL and a preview. `sample` chooses the rows of the preview, see `_sample`.
     """
     say = progress or (lambda *_: None)
     own = _link(store, tables, None, on, keep, repeats, measures, columns, loose, False, fill, ending, **time)
-    recipe = _by_new_names(store, _recipe(store, base, how, own, alike, links))
+    recipe = _by_new_names(store, _recipe(store, base, how, own, alike, links), named)
     sample = _sample(sample)
     say("Reading the tables", None)
     with sql.workspace(store) as folder:
@@ -116,7 +126,7 @@ def check(
         with sql.session(store, names, Path(folder)) as (connection, notes, scope):
             if how == "columns" and not links and not alike:
                 recipe = _apart(connection, recipe)
-            plan = (_Rows if how == "rows" else _Columns)(connection, recipe, set(store.manifest()["tables"]))
+            plan = _plan(store, connection, recipe)
             found = plan.look(say)
             found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
             if how == "columns":
@@ -153,9 +163,14 @@ def try_sample(store: Store, sample: dict, progress: Progress | None = None, **r
     with sql.workspace(store) as folder:
         names = _names(recipe)
         with sql.session(store, names, Path(folder)) as (connection, _, _):
-            plan = _Rows if recipe["how"] == "rows" else _Columns
-            plan = plan(connection, recipe, set(store.manifest()["tables"]))
-            return _shown(connection, plan, sample, Path(folder))
+            return _shown(connection, _plan(store, connection, recipe), sample, Path(folder))
+
+
+def _plan(store: Store, connection: duckdb.DuckDBPyConnection, recipe: dict) -> _Rows | _Columns:
+    known = set(store.manifest()["tables"])
+    if recipe["how"] == "rows":
+        return _Rows(connection, recipe, known)
+    return _Columns(connection, recipe, known, *origin.answers_of(store, recipe["base"], _names(recipe)))
 
 
 def _shown(connection: duckdb.DuckDBPyConnection, plan: _Rows | _Columns, sample: dict, folder: Path) -> dict:
@@ -205,6 +220,7 @@ def save(
             **recipe,
             "links": [s for s, f in zip(recipe["links"], found["links"], strict=True) if f["linked"]],
         }
+    recipe = recipe | {"named": {t: renames.names_kept(store, t) for t in _names(recipe)}}
     parts = [n for tables in _added_tables(recipe) for n in tables]
     label = f"{recipe['base']} with {_and(parts)}" if recipe["base"] else f"{_and(parts)}, under each other"
     summary = any(s["repeats"] == "summary" for s in recipe.get("links", [recipe]))
@@ -225,7 +241,7 @@ def save(
 
 def again(store: Store, like: str, base: str, tables: list[str]) -> dict:
     """The recipe of a saved combination for other tables of the same kind, such as the rows of this month."""
-    recipe = data.table_meta(store, like)["options"].get("combine")
+    recipe = dict(data.table_meta(store, like)["options"].get("combine") or {})
     if not recipe or recipe["how"] != "columns":
         raise PipelineError(f"'{like}' was not made by adding columns in Combine tables.", "not_found")
     before = [n for names in _added_tables(recipe) for n in names]
@@ -234,6 +250,7 @@ def again(store: Store, like: str, base: str, tables: list[str]) -> dict:
             f"'{like}' was made from {recipe['base']} with {_and(before)}. Name as many tables, in that order."
         )
     now = dict(zip([recipe["base"], *before], [base, *tables], strict=True))
+    named = {now[t]: kept for t, kept in recipe.pop("named", {}).items()} if "named" in recipe else None
     links = [
         {
             **link,
@@ -244,8 +261,8 @@ def again(store: Store, like: str, base: str, tables: list[str]) -> dict:
         for link in recipe.get("links", [recipe])
     ]
     if "links" in recipe:
-        return {"how": "columns", "base": base, "links": links}
-    return {k: v for k, v in {**recipe, **links[0], "base": base}.items() if k != "to"}
+        return {"how": "columns", "base": base, "links": links, "named": named}
+    return {"named": named} | {k: v for k, v in {**recipe, **links[0], "base": base}.items() if k != "to"}
 
 
 def pairs(on: str | list | dict | None) -> list[list[str]] | None:
@@ -347,6 +364,8 @@ def _link(
             raise PipelineError(f"Unknown summary '{wrong[0]}' for {column}. Use: {', '.join(SUMMARIES)}.")
     if on is not None and any(len(pair) != 2 for pair in on):
         raise PipelineError("Each match needs two columns: one of the first table and one of the other.")
+    if repeats is None and time.get("rows_back") is not None:
+        repeats = "summary"
     if repeats is None and any(v for k, v in time.items() if k != "age"):
         repeats = "period" if time.get("until") else "latest"
     time = in_time.checked(repeats, time)
@@ -368,19 +387,32 @@ def _link(
     }
 
 
-def _by_new_names(store: Store, recipe: dict) -> dict:
-    """A combination that was saved before a column of its tables was renamed uses the new name."""
+def saved(store: Store, name: str) -> dict | None:
+    """The recipe of a saved table, by the names that the columns of its tables have today."""
+    recipe = data.table_meta(store, name)["options"].get("combine")
+    if not recipe or not {*_names(recipe)} <= store.manifest()["tables"].keys():
+        return recipe
+    # Older recipes do not say what their names stood for. There were no new names then.
+    return _by_new_names(store, {k: v for k, v in recipe.items() if k != "named"}, recipe.get("named", {}))
+
+
+def _by_new_names(store: Store, recipe: dict, named: dict | None = None) -> dict:
+    """A combination that was saved before a column of its tables was renamed uses the new name. `named` is what
+    `renames.names_kept` said about its tables then."""
+    new = {
+        t: renames.since(store, t, (named or {}).get(t, {} if named == {} else None)) for t in _names(recipe)
+    }
 
     def of_link(link: dict) -> dict:
-        ours = renames.older_names(store, link.get("to") or recipe["base"]) if recipe["base"] else {}
-        theirs = {a: b for t in link["tables"] for a, b in renames.older_names(store, t).items()}
+        ours = new.get(link.get("to") or recipe["base"], {}) if recipe["base"] else {}
+        theirs = {a: b for t in link["tables"] for a, b in new[t].items()}
         if not ours and not theirs:
             return link
         out = dict(link)
         if link["on"]:
             out["on"] = [[ours.get(a, a), theirs.get(b, b)] for a, b in link["on"]]
-        for key, new in (("known_by", ours), ("dated", theirs), ("until", theirs)):
-            out[key] = new.get(link[key], link[key])
+        for key, now in (("known_by", ours), ("dated", theirs), ("until", theirs)):
+            out[key] = now.get(link[key], link[key])
         for key in ("columns", "fill"):
             if link[key]:
                 out[key] = [theirs.get(c, c) for c in link[key]]
@@ -427,7 +459,9 @@ def summarised_together(recipe: dict, target: str | None, columns: list[str]) ->
         passes = any(x.get("to") in link["tables"] for x in links)
         names = {f"number_of_{behind[0]}"}
         for column, measures in (link.get("measures") or {}).items():
-            names |= {f"{m}_{column}" for m in measures}
+            names |= {f"{m}_{column}" for m in measures if m != ROWS_BACK}
+            if ROWS_BACK in measures:
+                names |= {f"{column}_back_{i}" for i in range(1, (link.get("rows_back") or 0) + 1)}
             # `_called` keeps the name of a total that comes from a table further on.
             if passes and column.startswith(("number_of_", *(f"{m}_" for m in measures if m in _GOES_ON))):
                 names.add(column)
@@ -837,6 +871,9 @@ class _Table:
         self.wide = self.kinds  # also with the columns that its links add
         self.origin = {c: (names[0], c) for c in self.kinds}
         self.made = _from(connection, names, self.kinds)
+        self.answers: set[str] = set()  # the target, or made from it
+        self.targets: set[str] = set()  # by their use in this table
+        self.asked = False  # whether the first table of all has a target
         self.links: list[_Link] = []
         self.steady = True  # its links neither repeat rows nor leave some out
 
@@ -865,7 +902,12 @@ class _Table:
                 name = _free(f"{name}_{link.other.ending}" if name.lower() in twice else name, taken)
                 taken.add(name.lower())
                 link.added.append((name, column, how))
-                if column in link.other.origin and how in (None, "most_common", LAST):
+                if column in link.other.origin and (how or "").split(" ")[0] in (
+                    "",
+                    "most_common",
+                    LAST,
+                    ROWS_BACK,
+                ):
                     self.origin[name] = link.other.origin[column]
                 behind = link.other.made.get(column) or {
                     "from": [[n, None] for n in link.other.names],
@@ -873,8 +915,10 @@ class _Table:
                 }
                 self.made[name] = behind | {"how": [how or "rows" if column is None else how, *behind["how"]]}
                 self.made[name]["how"] = [h for h in self.made[name]["how"] if h]
-                if link.recipe["repeats"] in ("latest", "summary") and link.time:
-                    self.made[name]["earlier"] = True  # only values that were known at the moment of the row
+                if link.time and link.time.earlier(column):  # only what came before the moment of the row
+                    self.made[name]["earlier"] = "before"
+                elif column in link.answers:
+                    self.answers.add(name)
             for column in link.recipe["fill"] or []:
                 own, more = self.made[column], link.other.made[link.fills[column]]
                 self.made[column] = own | {"from": [*own["from"], *more["from"]], "filled": True}
@@ -894,7 +938,7 @@ class _Table:
             if link.repeated:  # a repeated total would count twice
                 before = {c: "repeated" if how == "total" else how for c, how in before.items()}
             for name, column, how in link.added:
-                if how == "age":  # no figure that could be summed up
+                if how and how.split()[0] in ("age", ROWS_BACK):  # no figure that could be summed up
                     how = None
                 elif column is None:
                     how = "total"  # the number of rows
@@ -908,6 +952,15 @@ class _Table:
         if self.links:
             return self.query()
         return "\n  UNION ALL BY NAME\n  ".join(f"SELECT * FROM {quoted(n)}" for n in self.names)
+
+    @staticmethod
+    def _in(link: _Link, i: int, count: str, first: str, joined: str) -> str:
+        """One new column of a summary of the time before each row."""
+        _, column, how = link.added[i]
+        if column is None:
+            return count
+        several = " " in (how or "")
+        return link.time.beside(column, how, first, joined) if several else f"{joined}.v{i}"
 
     def numbered(self) -> str:
         if self.links:
@@ -957,17 +1010,15 @@ class _Table:
                 continue
             elif link.time:
                 rows = some or link.other.rows()
-                if any(
-                    how == LAST for *_, how in link.added
-                ):  # the order in the file decides between equal moments
+                if in_time.ordered(link.added):  # the order in the file decides between equal moments
                     rows = f"SELECT row_number() OVER () AS {_NR}, * FROM (\n  {rows}\n  )"
                 joined = part("before", at, link.time.before(first, part("other", at, rows)))
                 # Nothing in that time is a count of 0. Without a moment, nobody can say.
                 moment = f"{first}.{quoted(link.recipe['known_by'])}"
                 count = f"CASE WHEN {moment} IS NOT NULL THEN coalesce({joined}.v0, 0) END"
                 chosen += [
-                    f"{count if c is None else f'{joined}.v{i}'} AS {quoted(n)}"
-                    for i, (n, c, _) in enumerate(link.added)
+                    f"{self._in(link, i, count, first, joined)} AS {quoted(n)}"
+                    for i, (n, *_) in enumerate(link.added)
                 ]
                 how = "LEFT JOIN" if link.recipe["keep"] == "all" else "JOIN"
                 joins.append(f"{how} {joined} ON {first}.{_NR} = {joined}.nr")
@@ -1018,6 +1069,17 @@ class _Link:
             for column, side in ((a, table), (b, other)):
                 if column not in side.kinds:
                     raise PipelineError(f"{side.label} has no column named '{column}'.", "column_missing")
+
+    @property
+    def answers(self) -> set[str]:
+        """The columns of the other table that hold what the project wants to find out, or were made from it. Without
+        a target in the first table, one row of the other table may be just where people get it from."""
+        return self.other.answers if self.other.asked or self.recipe["repeats"] == "summary" else set()
+
+    @property
+    def targets(self) -> set[str]:
+        """The target, and the event, of the table that gets the new columns."""
+        return self.table.targets
 
     @property
     def pairs(self) -> list[list[str] | None]:
@@ -1314,6 +1376,8 @@ class _Link:
         if self.recipe.get("renew"):
             self._renew()
         self.recipe["measures"] = self._valid_measures(self.recipe["measures"]) if summary else None
+        if self.time:
+            self.time.settle()
 
     def _renew(self) -> None:
         recipe, own = self.recipe, self.other.kinds
@@ -1405,8 +1469,12 @@ class _Link:
         rows = f"{self.other.label}{f' with the same {same}' if same else ''}{f', {self.time.rule()}' if self.time else ''}"
         out = {}
         for name, column, how in self.added:
+            way, _, place = (how or "").partition(" ")
             what = "how old the value is" if how == "age" else "number of rows" if column is None else column
-            if how and how != "age" and column:
+            if place:
+                which = "the last row" if place == "1" else f"row {place} counted back"
+                what = f"{'how old it is' if way == 'age' else column} in {which}"
+            elif how and how != "age" and column:
                 what = f"{how.replace('_', ' ')} of {column}"
             out[name] = (
                 f"{what}{' in' if (how and how != 'age') or (column is None and how is None) else ', from'} {rows}"
@@ -1618,7 +1686,13 @@ class _Link:
 
     def _valid_measures(self, asked: dict[str, list[str]] | None) -> dict[str, list[str]]:
         if asked is None:
-            return self._suggest_measures()
+            if not self.recipe["rows_back"]:
+                return self._suggest_measures()
+            asked = {
+                c: [ROWS_BACK]
+                for c, kind in self.right.items()
+                if ROWS_BACK in _FITS[kind] and not self._says_which(c)
+            }
         out = {}
         for column, wanted in asked.items():
             if column not in self.right:
@@ -1635,16 +1709,43 @@ class _Link:
                 )
             if wanted:
                 out[column] = list(dict.fromkeys(wanted))
+        several = [c for c, wanted in out.items() if ROWS_BACK in wanted]
+        if several and not self.time:
+            raise PipelineError(
+                "The last rows side by side need to know what came last. Say known_by and dated, the two columns with "
+                "the moments."
+            )
+        if self.time:
+            self.recipe["rows_back"] = (self.recipe["rows_back"] or in_time.USUAL_BACK) if several else None
+        if several and (wide := (len(several) + 1) * self.recipe["rows_back"]) > MOST_SIDE_BY_SIDE:
+            raise PipelineError(
+                f"This would add {wide:,} columns. Choose fewer rows side by side, or fewer columns.",
+                "too_large",
+            )
         return out
+
+    def _says_which(self, column: str) -> bool:
+        """Whether a column only names things or says what belongs together, so that it is nothing to measure."""
+        return _is_id(column) or column in ({b for _, b in self.recipe["on"]} | {self.recipe["dated"]})
 
     def wanted(self) -> list[tuple[str, str | None, str | None]]:
         """New columns: their name, the column they come from and the summary. No column means the row count."""
         if self.recipe["repeats"] == "summary":
-            return [(f"number_of_{self.other.ending}", None, None)] + [
-                (self._called(column, measure), column, measure)
-                for column, measures in self.recipe["measures"].items()
-                for measure in measures
-            ]
+            out = [(f"number_of_{self.other.ending}", None, None)]
+            places = range(1, (self.recipe["rows_back"] or 0) + 1)
+            for column, measures in self.recipe["measures"].items():
+                for measure in measures:
+                    if (
+                        measure == ROWS_BACK
+                    ):  # 1 is the last one, so the names stay true however many there are
+                        out += [(f"{column}_back_{i}", column, f"{ROWS_BACK} {i}") for i in places]
+                    else:
+                        out.append((self._called(column, measure), column, measure))
+            if self.recipe["age"]:
+                out += [
+                    (f"{self.time.age_name()}_back_{i}", self.recipe["dated"], f"age {i}") for i in places
+                ]
+            return out
         keys, chosen = {b for _, b in self.recipe["on"]}, self.recipe["columns"]
         keys |= self.time.not_added() if self.time else set()
         chosen = chosen if chosen is not None else [c for c in self.right if c not in keys]
@@ -1723,14 +1824,25 @@ class _Link:
 class _Columns:
     """One table, and others that are linked to it or to each other."""
 
-    def __init__(self, connection: duckdb.DuckDBPyConnection, recipe: dict, known: set[str]):
+    def __init__(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        recipe: dict,
+        known: set[str],
+        answers: dict[str, set[str]] | None = None,
+        targets: dict[str, set[str]] | None = None,
+    ):
         self.db, self.asked, self.known = connection, recipe, known
         self.root = _Table(connection, [recipe["base"]])
+        self.root.targets = (targets or {}).get(recipe["base"], set())
         # A short recipe describes its only link itself.
         self.specs = recipe["links"] if "links" in recipe else [{"to": None} | {k: recipe[k] for k in _LINK}]
         self.others = [_Table(connection, spec["tables"]) for spec in self.specs]
         for spec, other in zip(self.specs, self.others, strict=True):
             other.ending = _ending(spec)
+            other.answers = {c for name in other.names for c in (answers or {}).get(name, ())}
+            other.targets = {c for name in other.names for c in (targets or {}).get(name, ())}
+            other.asked = bool(self.root.targets)
         self.found: dict[int, _Link] = {}  # the links by their place in the recipe
 
     @property

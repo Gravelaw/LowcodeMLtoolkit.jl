@@ -9,7 +9,7 @@ import { sqlFrom } from "./pages-sql.js";
  * What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. `idea`: the last suggestion and the
  * share of rows that it matched on both sides. Neither is part of the recipe.
  */
-const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true };
+const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true, rows_back: null };
 const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, auto: false, ...TIME };
 const LINK = { to: null, keep: "all", ...LATER };
 const WEAK = 0.5; // a chosen match is much weaker when it finds less than half of what the suggested one finds
@@ -328,7 +328,7 @@ export function combinePage(app) {
   /** One button per added table, with what it adds, so that none seems to be gone when the next one is ticked. */
   function drawTurns() {
     const many = (l, info) => {
-      if (l.repeats === "summary") return 1 + Object.values(l.measures ?? {}).reduce((n, m) => n + m.length, 0);
+      if (l.repeats === "summary") return 1 + Object.values(l.measures ?? {}).flat().reduce((n, m) => n + (m === "rows_back" ? l.rows_back : 1), 0) + (l.rows_back && l.age ? l.rows_back : 0);
       return (l.columns ?? Object.keys(info.options.right).filter((c) => !l.on.some(([, b]) => b === c))).length;
     };
     const lines = state.how === "columns" && state.links.length > 1 && found?.links ? state.links : [];
@@ -442,7 +442,7 @@ export function combinePage(app) {
       usual != null && button(`Use ${usual}`, () => set({ back: usual }), "text"),
       ["latest", "summary"].includes(now.repeats) && fold("More about the time",
         long("delay", "Known this much later", `Such as 2 hours, if ${now.dated} says when a sample was taken.`, "at once"),
-        facts?.by_day && tick("A day counts on the day itself", checkbox(now.same_day, { onchange: (e) => set({ same_day: e.target.checked }) })),
+        (before || facts?.by_day) && tick(facts?.by_day ? "The same day counts too" : "The same moment counts too", checkbox(now.same_day, { onchange: (e) => set({ same_day: e.target.checked }) })),
         !before && h("div", { class: "form" }, h("small", null, "A limit for one column, where values stay true for longer or shorter:"),
           limits.map(([c, v]) => field(c, input(v, { onchange: (e) => limit(c, span(e.target.value)) }), facts?.gaps_of?.[c] && `Usually ${facts.gaps_of[c].words[0]} apart.`)),
           rest.length > 0 && select([["", "Add a column…"], ...rest], "", (c) => c && limit(c, facts?.gaps_of?.[c]?.suggest ?? now.back ?? usual ?? (facts?.dates ? "1 day" : 1)), { "aria-label": "Add a limit for a column" }))),
@@ -572,13 +572,18 @@ export function combinePage(app) {
     const { right, fits, other } = info.options, used = new Set([...now.on.map(([, b]) => b), now.dated, now.until]);
     const columns = Object.keys(right).filter((c) => !used.has(c));
     if (now.repeats === "summary") {
-      const measures = { ...now.measures }, WORDS = byTime(now) ? { last: "last", ...SUMMARIES } : SUMMARIES, all = Object.keys(WORDS);
+      const measures = { ...now.measures }, WORDS = byTime(now) ? { last: "last", ...SUMMARIES, rows_back: "the last ones" } : SUMMARIES, all = Object.keys(WORDS), side = () => Object.values(measures).some((m) => m.includes("rows_back"));
       const toggle = (c, m, on) => {
         const now = all.filter((x) => (x === m ? on : measures[c]?.includes(x)));
         now.length ? (measures[c] = now) : delete measures[c];
-        relink({ measures: { ...measures } });
+        several.hidden = !side();
+        relink({ measures: { ...measures }, rows_back: side() ? number() : null });
       };
-      adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column. The number of rows is always added.`)),
+      // As many as are typed, within what is possible.
+      const many = input(now.rows_back ?? 20, { type: "number", min: 1, max: 100, onchange: () => relink({ rows_back: number() }) }), number = () => (many.value = Math.min(100, Math.max(1, Math.round(Number(many.value)) || 20)), Number(many.value));
+      const several = h("div", { class: "row", hidden: !side() }, field("How many side by side", many, "The last one is number 1. Up to 100."), tick("Add how long ago each one was", checkbox(now.age, { onchange: (e) => relink({ age: e.target.checked }) })));
+      adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column. The number of rows is always added.${byTime(now) ? ' "The last ones" puts the last rows before each row side by side, so that a network can read them in order.' : ""}`)),
+        several,
         table([{ key: "column", label: "Column" }, ...all.map((m) => ({ key: m, label: WORDS[m], render: (r) => fits[r.column].includes(m) ? checkbox(measures[r.column]?.includes(m), { "aria-label": `${WORDS[m]} of ${r.column}`, onchange: (e) => toggle(r.column, m, e.target.checked) }) : h("i", { "aria-hidden": "true" }, "–") }))], columns.map((column) => ({ column })), { label: `How to summarize ${other}` })));
     } else {
       const filled = new Set(now.fill ?? []), same = (a, b) => a.toLowerCase() === b.toLowerCase(), isFilled = (c) => [...filled].some((f) => same(f, c));

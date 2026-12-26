@@ -241,6 +241,15 @@ def check_fitted(fitted: dict) -> None:
             for entry in part.get("prep") or []:
                 if entry["kind"] in ("group", "unusual"):  # they hold a small model of their own
                     _check_model(entry["model"], len(core.prep_names(entry["inner"])))
+                if entry["kind"] == "squeezed":
+                    size = len(core.prep_names(entry["inner"]))
+                    for layer in entry["layers"]:
+                        size = _finite(layer["weights"], (size, None)).shape[1]
+                        _finite(layer["shift"], (size,))
+                    for name in ("center", "spread"):
+                        _finite(entry[name], (size,))
+                    if size != entry["columns"]:
+                        raise ValueError("the squeezed columns do not fit")
                 if entry["kind"] == "pieces":
                     _finite(core._unpack(entry["matrix"]), (len(entry["pieces"]), entry["columns"]))
                     _finite(entry["idf"], (len(entry["pieces"]),))
@@ -332,6 +341,9 @@ def _check_model(model: dict, width: int | None) -> None:
     elif kind in ("lightgbm", "xgboost"):
         if not isinstance(model["text"], str):
             raise ValueError("the trees are missing")
+    elif kind == "rebuilt":
+        portable_network.check(model["network"], width, width)
+        _finite(model["usual"], (width,))
     elif kind == "seeds":
         if model["of"] not in core.AVERAGED or model["link"] not in ("identity", "log", "logit", "softmax"):
             raise ValueError("the kind of the averaged models is unknown")

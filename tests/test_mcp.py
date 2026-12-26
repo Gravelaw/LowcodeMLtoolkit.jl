@@ -5,6 +5,7 @@ import sys
 import time
 
 import anyio
+import polars as pl
 import pytest
 from conftest import PATIENCE, people
 from mcp import Client, StdioServerParameters
@@ -388,6 +389,13 @@ async def test_questions_and_the_report(home):
         odd = await call("find_unusual", **at, share=0.02)
         assert odd["result"]["top"][0]["reasons"]
         assert await call("get_run", project="demo", run=odd["id"]) == odd
+        made = await call("make_check_list", project="demo", run=odd["id"], rows=3)
+        sheet = pl.read_csv(made["path"], infer_schema=False)
+        sheet.with_columns(verdict=pl.Series(["yes", *["no"] * (sheet.height - 1)])).write_csv(made["path"])
+        where = {"folder": "work", "file": f"demo/exports/{made['file']}"}
+        back = await call("read_check_list", project="demo", number=made["list"], **where)
+        assert back["words"].endswith("real.") and back["table"] == "people checked" and "judge" not in back
+        assert (await call("check_lists", project="demo"))[0]["checked"][0]["words"] == back["words"]
 
         report = {"project": "demo", "title": "Income rises 900%", "comment": "People who left earn more."}
         arguments = {"table": "people", **test}

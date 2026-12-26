@@ -19,8 +19,10 @@ if TYPE_CHECKING:
     from .combine import _Link
 
 ONE = ("latest", "nearest", "period")  # ways that give each row one row of the other table
-SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age")
+SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age", "rows_back")
 ORIGINAL = dict.fromkeys(SETTINGS) | {"same_day": False, "age": True}
+USUAL_BACK = 20  # readings side by side when nobody says how many
+MOST_BACK = 100
 NR = '"__nr"'  # no column of a table can start with two underscores
 THEN, _AT, _ONE = '"__then"', '"__at"', '"__one"'
 MOST_PAIRS = 100_000_000  # for what cannot be worked out in the order of time
@@ -68,6 +70,14 @@ def checked(repeats: str | None, given: dict) -> dict:
         raise PipelineError(f"repeats='{repeats}' has no {'delay' if out['delay'] else 'back'}.")
     if out["back_of"] and repeats not in (None, "latest", "nearest"):
         raise PipelineError("back_of belongs to repeats='latest' or 'nearest'.")
+    if out["rows_back"] is not None:
+        if repeats != "summary":
+            raise PipelineError(
+                "rows_back puts several rows side by side, so it belongs to repeats='summary'."
+            )
+        number = out["rows_back"]
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= MOST_BACK:
+            raise PipelineError(f"rows_back is a whole number from 1 to {MOST_BACK}. Got: {number!r}.")
     spans = [("back", out["back"]), ("delay", out["delay"]), *(out["back_of"] or {}).items()]
     for name, span in spans:
         if isinstance(span, str) and not _SPAN.fullmatch(span):
@@ -112,6 +122,16 @@ def rough(seconds: float) -> str:
 def rounded(seconds: float) -> str:
     """The next usual length that is not shorter, such as 8 hours."""
     return rough(next((n for n in _ROUND if n >= seconds * 0.999), seconds))
+
+
+def _place(how: str | None) -> int:
+    """3 for the measures "rows_back 3" and "age 3" of rows side by side, 0 for all others."""
+    return int((how or "").partition(" ")[2] or 0)
+
+
+def ordered(added: list) -> bool:
+    """Whether a summary asks which row came last. Then the order in the file decides between equal moments."""
+    return any(how == "last" or _place(how) for *_, how in added)
 
 
 class InTime:
@@ -159,8 +179,9 @@ class InTime:
             or self.day_there
             or (self.dates and self.how == "period" and link.other.only_days(recipe["until"]))
         )
-        if not self.by_day or self.how in ("nearest", "period"):
+        if self.how in ("nearest", "period") or (self.how == "latest" and not self.by_day):
             recipe["same_day"] = False
+        self.held: list[str] = []  # answers that would have counted for their own moment
         self.back, self.delay = length(recipe["back"], self.dates), length(recipe["delay"], self.dates) or 0
         if self.how == "summary" and self.back == 0:
             raise PipelineError("The time before each row has to be longer than 0.")
@@ -185,6 +206,29 @@ class InTime:
                 ask = ", ".join(f"count({quoted(c)}) < count(*)" for c in rest)
                 blank = link.db.execute(f"SELECT {ask} FROM {link.from_other()}").fetchall()[0]
                 self.gappy = {c for c, is_blank in zip(rest, blank, strict=True) if is_blank}
+
+    def settle(self) -> None:
+        """A row never gets the answer of its own moment, whatever was asked for."""
+        if self.how == "summary" and self.recipe["same_day"]:
+            self.held = [c for c in self.recipe["measures"] or {} if c in self.link.answers]
+            self.recipe["same_day"] = not self.held
+
+    @property
+    def strict(self) -> bool:
+        """Whether moments are compared and the same one does not count."""
+        return self.how == "summary" and not (self.by_day or self.recipe["same_day"] or self.delay)
+
+    def _whole(self) -> bool:
+        """Whether the row that lies exactly `back` away counts, because the one of the same moment does not."""
+        return self.strict or (self.by_day and not self.recipe["same_day"])
+
+    def earlier(self, column: str | None) -> bool:
+        """Whether a new column made from this one holds only what came before the moment of the row."""
+        if self.how == "summary" and not self.recipe["same_day"]:
+            return True
+        if self.how not in ("latest", "summary"):
+            return False
+        return self.delay >= 86400 or (not self.recipe["same_day"] if self.by_day else self.delay > 0)
 
     @staticmethod
     def moments(link: _Link) -> tuple[list[str], list[str]]:
@@ -361,7 +405,7 @@ class InTime:
         if not self.dates:
             return None
         if not self.by_day:
-            waits, short = self.delay, 1e-6
+            waits, short = self.delay, 0 if self.strict else 1e-6
         elif self.day_there or not self.delay % 86400:
             waits = self.delay // 86400 * 86400 + (0 if self.recipe["same_day"] else 86400)
             # Eight hours are the moments after 6:00 up to 14:00. Without the day itself, 90 days are the 90 before it.
@@ -376,10 +420,16 @@ class InTime:
         link, now, known = self.link, self._now(first), self._known(quoted(self.recipe["dated"]))
         mine, theirs = link.keys(0, f"{first}."), link.keys(1)
         names = [f"key{i}" for i in range(1, len(mine) + 1)]
-        used = list(dict.fromkeys(c for _, c, _ in added if c is not None))
-        order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}", NR] if self._last(added) else []
+        used = {c: None for _, c, _ in added if c is not None}
+        if any(_place(how) for *_, how in added):
+            used[self.recipe["dated"]] = None
+        order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}", NR] if ordered(added) else []
+        # Strictly before is the same as a microsecond later and not after. A window that ends with the row itself takes
+        # a third less time than one that ends before it.
+        later = self.strict and self.dates
+        counts = f"{known} + to_microseconds(1)" if later else known
         rows = ", ".join([
-            *(f"{k} AS {n}" for k, n in zip(theirs, names, strict=True)), f"{known} AS {_AT}", f"1 AS {_ONE}",
+            *(f"{k} AS {n}" for k, n in zip(theirs, names, strict=True)), f"{counts} AS {_AT}", f"1 AS {_ONE}",
             *(f"{quoted(c)} AS {quoted(c)}" for c in used), *order,
         ])  # fmt: skip
         asking = [f"{k} AS {n}" for k, n in zip(mine, names, strict=True)]
@@ -387,19 +437,20 @@ class InTime:
         lines = [
             f"{'count(' + _ONE + ')' if column is None else link.calculated(column, measure)} OVER earlier AS v{i}"
             for i, (_, column, measure) in enumerate(added)
+            if not _place(measure)
         ]
-        far = "UNBOUNDED" if reach == math.inf else f"to_microseconds({round(reach * 1e6)})"
+        lines += [line.replace(" AS latest", " OVER earlier AS latest") for line in self._latest(added)]
+        far = "UNBOUNDED" if reach == math.inf else f"to_microseconds({round(reach * 1e6) - later})"
         there = [" AND ".join(f"{x} IS NOT NULL" for x in side) for side in ([*theirs, known], [*mine, now])]
+        order_by = _AT  # the current row has all rows of its moment with it
+        if self.strict and not self.dates:  # of the same number, the rows that ask come first
+            order_by = f"{_AT}, nr IS NULL"
         return (
             "SELECT * EXCLUDE (found) FROM (SELECT\n    " + ",\n    ".join(["nr", f"count({_ONE}) OVER earlier AS found", *lines])
             + f"\n  FROM (SELECT {rows} FROM {source} WHERE {there[0]}\n    UNION ALL BY NAME SELECT {', '.join(asking)} "
-            f"FROM {first} WHERE {there[1]})\n  WINDOW earlier AS (PARTITION BY {', '.join(names)} ORDER BY {_AT} "
+            f"FROM {first} WHERE {there[1]})\n  WINDOW earlier AS (PARTITION BY {', '.join(names)} ORDER BY {order_by} "
             f"RANGE BETWEEN {far} PRECEDING AND CURRENT ROW))\n  WHERE nr IS NOT NULL AND found > 0"
         )  # fmt: skip
-
-    @staticmethod
-    def _last(added: list) -> bool:
-        return any(how == "last" for *_, how in added)
 
     def _before_by_pairs(self, first: str, source: str, added: list) -> str:
         link, dated = self.link, quoted(self.recipe["dated"])
@@ -408,17 +459,18 @@ class InTime:
         )
         now, then = self._now(first), self._then(f"o.{dated}")
         more = "" if self.back is None else f", unnest([0, 1]) AS {quoted('__s')}"
-        more += f", {self._moment(dated)} AS {THEN}" if self._last(added) else ""
-        when = [keys, f"{now} >= {self._known(f'o.{dated}')}"]
+        more += f", {self._moment(dated)} AS {THEN}" if ordered(added) else ""
+        when = [keys, f"{now} {'>' if self.strict else '>='} {self._known(f'o.{dated}')}"]
         if self.back is not None:
             when.append(f"{self._bucket(now)} = {self._bucket(then)} + o.{quoted('__s')}")
-            apart = "<=" if self.by_day and not self.recipe["same_day"] else "<"
+            apart = "<=" if self._whole() else "<"
             when.append(f"{now} {apart} {then} + {self._span(self.back)}")
         lines = [f"{first}.{NR} AS nr"]
         for i, (_, column, measure) in enumerate(added):
-            lines.append(
-                f"{'count(*)' if column is None else link.calculated(column, measure, 'o.')} AS v{i}"
-            )
+            if not _place(measure):
+                value = "count(*)" if column is None else link.calculated(column, measure, "o.")
+                lines.append(f"{value} AS v{i}")
+        lines += self._latest(added, "o.")
         return (
             "SELECT\n    " + ",\n    ".join(lines) + f"\n  FROM {first}\n  JOIN (SELECT *{more} FROM {source}) o\n    ON "
             + "\n    AND ".join(when) + f"\n  GROUP BY {first}.{NR}"
@@ -432,7 +484,7 @@ class InTime:
         theirs = ", ".join(f"{k} AS {n}" for k, n in zip(link.keys(1), names, strict=True))
         near = ""
         if self.back is not None:  # the first row that could count it is the nearest one, so no other can
-            apart = "<=" if self.by_day and not self.recipe["same_day"] else "<"
+            apart = "<=" if self._whole() else "<"
             near = f" AND l.now {apart} r.then + {self._span(self.back)}"
         same = " AND ".join(f"r.{n} = l.{n}" for n in names)
         return link.db.execute(
@@ -440,7 +492,7 @@ class InTime:
             f"r AS (SELECT {theirs}, {self._known(dated)} AS known, {self._then(dated)} AS then "
             f"FROM {link.from_other()} WHERE {dated} IS NOT NULL) "
             f"SELECT count(*) FROM (SELECT * FROM r SEMI JOIN l USING ({', '.join(names)})) r "
-            f"ASOF LEFT JOIN l ON {same} AND l.now >= r.known WHERE NOT coalesce(l.now IS NOT NULL{near}, false)"
+            f"ASOF LEFT JOIN l ON {same} AND l.now {'>' if self.strict else '>='} r.known WHERE NOT coalesce(l.now IS NOT NULL{near}, false)"
         ).fetchall()[0][0]
 
     def pairs(self) -> int:
@@ -575,6 +627,29 @@ class InTime:
 
     # -- in words
 
+    def _latest(self, added: list, alias: str = "") -> list[str]:
+        """The latest rows before each row, the last one first. A blank keeps its place, so that every new column shows
+        the same row at the same place."""
+        if not (columns := {c for _, c, how in added if _place(how)}):
+            return []
+        kept = ", ".join(
+            f"{quoted(c)} := {alias}{quoted(c)}" for c in sorted(columns | {self.recipe["dated"]})
+        )
+        order = f"struct_pack(at := {alias}{THEN}, nr := {alias}{NR})"
+        there = f" FILTER ({alias}{THEN} IS NOT NULL)"
+        return [f"arg_max(struct_pack({kept}), {order}, {self.recipe['rows_back']}){there} AS latest"]
+
+    def beside(self, column: str, how: str, first: str, joined: str) -> str:
+        """One of the latest rows: what it holds in a column, or how long before the row it was."""
+        value = f"{joined}.latest[{_place(how)}].{quoted(column)}"
+        if not how.startswith("age"):
+            return value
+        now, then = self._now(first), self._then(value)
+        if not self.dates:
+            return f"{now} - {then}"
+        unit, parts = ("day", "") if self.by_day else ("millisecond", " / 3600000.0")
+        return f"date_diff('{unit}', {then}, {now}){parts}"
+
     def rule(self) -> str:
         """Which row of the other table counts, for somebody who has to prepare new rows in the same way."""
         recipe, known_by = self.recipe, self.recipe["known_by"]
@@ -584,6 +659,8 @@ class InTime:
         )
         if self.by_day and self.how in ("latest", "summary"):
             after += f", {'also on' if recipe['same_day'] else 'not on'} the day itself"
+        elif self.how == "summary" and not self.delay:
+            after += f", {'also at' if recipe['same_day'] else 'not at'} the moment itself"
         return {
             "latest": f"the last one by {recipe['dated']} that was known at {known_by}{after}",
             "nearest": f"the one whose {recipe['dated']} is nearest to {known_by}",
@@ -665,12 +742,18 @@ class InTime:
                     f"{counted(facts['overlaps'], 'period')} of {other} {'starts' if facts['overlaps'] == 1 else 'start'} "
                     "before an earlier one has ended. There, only the one that started last counts."
                 )
+        if self.held:
+            one = len(self.held) == 1
+            out.append(
+                f"{few(self.held)} {'is' if one else 'are'} what the project wants to find out, or made from it. So the "
+                f"same {'day' if self.by_day else 'moment'} does not count here, whatever is ticked."
+            )
         if self.by_day and self.how in ("latest", "summary"):
             days = [c for c, day in ((known_by, self.day_here), (dated, self.day_there)) if day]
             then = (
                 "A row counts from the start of its own day, also where it came later that day."
                 if recipe["same_day"]
-                else "A row counts from the day after."
+                else "The same day is the same moment, so a row counts from the day after."
             )
             out.append(
                 f"{listed(days)} {'has' if len(days) == 1 else 'have'} no time of day, so days are compared. {then}"
