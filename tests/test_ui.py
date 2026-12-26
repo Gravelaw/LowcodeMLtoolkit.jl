@@ -3866,7 +3866,7 @@ def test_the_first_table_of_a_study(page, workbench, tmp_path):
     assert "arm = a (20)" in got.value.path().read_text(encoding="utf-8")
     page.get_by_role("button", name="Add to report").first.click()
     page.goto(f"{page.url.split('#')[0]}#/study/report")
-    page.get_by_text("Numbers", exact=True).click()
+    page.get_by_text("Table 1", exact=True).click()
     expect(page.get_by_role("cell", name="score, median (quartiles)")).to_be_visible()
 
 

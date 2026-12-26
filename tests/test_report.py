@@ -90,7 +90,7 @@ def test_the_file_is_the_same_from_every_door(kept, tmp_path, capsys):
         assert text in python
     capsys.readouterr()
     assert main(["report", "-p", str(kept.store.path), "--order", "2,1,3"]) == 0
-    assert re.search(r"1  Cities\n +2  Income by left", capsys.readouterr().out)
+    assert re.search(r"1  Cities\n(?: {5}.*\n)+ +2  Income by left", capsys.readouterr().out)
     with pytest.raises(PipelineError, match=r"\.html"):
         kept.report(tmp_path / "march.pdf")
     with pytest.raises(PipelineError, match="every number"):
@@ -142,7 +142,7 @@ def test_only_shapes_of_a_drawing_get_into_the_file():
     )
     svg = report_page.drawing(bad, 'Say "hi"')
     assert svg == (
-        '<svg viewBox="0 0 9 9" role="img" aria-label="Chart: Say &quot;hi&quot;" class="kept">'
+        '<svg viewBox="0 0 9 9" role="img" aria-label="Say &quot;hi&quot;" class="kept">'
         '<rect width="3"></rect><text>a &lt; b</text></svg>'
     )
     for wrong in (None, "no xml", "<g/>", '<!DOCTYPE svg [<!ENTITY a "b">]><svg>&a;</svg>'):

@@ -15,7 +15,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from . import data, holds, scores, sql, training
+from . import captions, data, holds, scores, sql, training
 from .portable import PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
 from .words import listed, num, plural
@@ -23,7 +23,7 @@ from .words import listed, num, plural
 FILE = "findings.json"
 KEPT = 200  # rows of a result that go along
 DRAWN = 25  # bars of a drawing that the browser makes for a result from elsewhere
-_NOT_THE_RESULT = ("id", "created", "comment", "changed", "said", "request", "facts")
+_NOT_THE_RESULT = ("id", "created", "comment", "changed", "said", "about", "request", "facts", "caption")
 _CLIP = re.compile(r"clip-\w+-\d+")  # a drawing gets new names for its parts every time it is made
 
 
@@ -165,7 +165,12 @@ def findings(store: Store) -> list[dict]:
 
 def shown(store: Store) -> list[dict]:
     """The kept results, each with a line when its table is not the same any more."""
-    return [{**f, "changed": changed(store, f), "said": cautions_of(f)} for f in findings(store)]
+    kept = findings(store)
+    abouts = captions.numbered(kept)
+    return [
+        {**f, "changed": changed(store, f), "said": cautions_of(f), "about": about}
+        for f, about in zip(kept, abouts, strict=True)
+    ]
 
 
 def cautions_of(finding: dict) -> dict | None:
@@ -192,7 +197,7 @@ def keep_finding(
     """Put a result in the report, with the state of its tables. One that is there already is not added again.
     `name`: the question, when the program has to write the title."""
     finding = {
-        k: v for k, v in finding.items() if k not in ("changed", "said")
+        k: v for k, v in finding.items() if k not in ("changed", "said", "about")
     }  # said anew each time, never stored
     # One that comes back with its date was kept before: what it was made from is not how the tables are now.
     if "created" not in finding:
@@ -283,6 +288,22 @@ def comment_on(store: Store, key: str, comment: str, before: str | None = None) 
     return _one(store, key, write)
 
 
+def caption_on(store: Store, key: str, caption: str, part: int | None = None) -> dict:
+    """Put another sentence in the place of the program's caption. An empty one brings the program's back."""
+
+    def write(finding: dict) -> None:
+        if part is not None:
+            more = finding.get("more") or []
+            if not 0 <= part < len(more):
+                raise PipelineError("This part is no longer in the report.", "not_found")
+            finding = more[part]
+        finding.pop("caption", None)
+        if caption.strip():
+            finding["caption"] = caption.strip()
+
+    return _one(store, key, write)
+
+
 def add_picture(store: Store, key: str, image: str, part: int | None = None) -> dict:
     """The drawing that a page made for a result from outside the browser, or for one of its parts. One that is there
     stays."""
@@ -311,9 +332,13 @@ def save_words(
     summary: str | None = None,
     before: dict | None = None,
     assistant: bool = False,
+    style: str | None = None,
 ) -> dict:
     """Save the title and the summary; what is left out stays. `before`: what the writer saw, see `comment_on`.
-    What an assistant writes is marked, until a person writes something else."""
+    What an assistant writes is marked, until a person writes something else. `style`: "plain", or "paper" for the
+    way that journals write counts, ranges and p-values."""
+    if style is not None and style not in captions.STYLES:
+        raise PipelineError(f"style must be one of: {', '.join(captions.STYLES)}.", "usage")
     new = {k: v for k, v in (("title", title), ("summary", summary)) if v is not None}
     with file_lock(store.path / ".findings.lock"):
         stored = words(store)
@@ -323,6 +348,8 @@ def save_words(
                 _check_unchanged(f"The {name}", stored.get(name, ""), (before or {}).get(name))
                 marked = marked | {name} if assistant and text else marked - {name}
         stored = {k: v for k, v in stored.items() if k != "by_assistant"} | new
+        if style is not None:
+            stored["style"] = style
         if marked:
             stored["by_assistant"] = sorted(marked)
         write_json(store.path / "report.json", stored)

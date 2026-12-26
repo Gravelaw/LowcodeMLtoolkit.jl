@@ -498,6 +498,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def comment(project: str, key: str, comment: str = Body(), before: str | None = Body(None)) -> dict:
         return report.comment_on(workspace.store(project), key, comment, before)
 
+    @app.put("/api/projects/{project}/findings/{key}/caption")
+    def caption(project: str, key: str, caption: str = Body(), part: int | None = Body(None)) -> dict:
+        """The sentence under a picture or above a table. An empty one brings the program's own back."""
+        return report.caption_on(workspace.store(project), key, caption, part)
+
     @app.put("/api/projects/{project}/findings/{key}/image")
     def picture(project: str, key: str, image: str = Body(), part: int | None = Body(None)) -> dict:
         """The drawing of a result that was added outside the browser."""
@@ -517,8 +522,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         title: str | None = Body(None),
         summary: str | None = Body(None),
         before: dict | None = Body(None),
+        style: str | None = Body(None),
     ) -> dict:
-        return report.save_words(workspace.store(project), title, summary, before)
+        return report.save_words(workspace.store(project), title, summary, before, style=style)
 
     @app.get("/api/projects/{project}/holds")
     def what_it_holds(project: str) -> dict:

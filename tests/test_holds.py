@@ -223,6 +223,8 @@ def test_the_page_says_what_the_file_holds_before_it_is_saved(page, workbench, s
     for name, choice in (("Across", "income"), ("Up", "age"), ("Kind of chart", "scatter")):
         page.locator(f'label.field:has(> span:text-is("{name}")) > select').select_option(choice)
     expect(page.get_by_role("figure", name="age against income")).to_be_visible()
+    expect(page.get_by_text("600 of 600 points drawn")).to_be_visible()
+    page.wait_for_load_state("networkidle")  # the drawing before it had the same name
     cloud = page.locator(".chart-box").first
     cloud.get_by_role("button", name="Download").click()
     expect(cloud.get_by_text("Holds 600 single rows with 2 values each.")).to_be_visible()

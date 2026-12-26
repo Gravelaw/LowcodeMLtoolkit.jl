@@ -3,13 +3,37 @@ import { ApiError, blob, button, checkbox, closer, copyText, del, dialog, empty,
 import { bars } from "./charts.js";
 import { drawn, enliven, picture } from "./chart-file.js";
 
-const imageOf = (f) => drawn(f.image, f.title);
-
-const liveImage = (f) => {
-  const svg = imageOf(f);
+const liveImage = (f, about) => {
+  const svg = drawn(f.image, about?.alt ?? f.title);
   if (svg) enliven(svg);
   return svg;
 };
+
+/** The number and sentence of a picture, or of a table without one. "Change" puts your own sentence in its place. */
+function caption(app, f, part, about) {
+  const name = about.figure ?? about.table, box = h("div", { class: "form" });
+  const show = (sentence) => {
+    const change = button("Change", edit, "text", { "aria-label": `Change the caption of ${name}` });
+    box.replaceChildren(h("p", null, h("small", null, h("b", null, `${name}.`), ` ${sentence} `), change));
+    return change;
+  };
+  function edit() {
+    const words = input(sentence()), of = part < 0 ? {} : { part };
+    const keep = async (text) => {
+      await put(`${app.home()}/findings/${url(f.id)}/caption`, { caption: text, ...of });
+      const { findings, focus } = { findings: await get(`${app.home()}/findings`), focus: box.contains(document.activeElement) };
+      Object.assign(about, findings.find((one) => one.id === f.id)?.about[part + 1]);
+      const change = show(sentence());
+      if (focus) change.focus();
+      tell(`Caption of ${name}: ${sentence()}`);
+    };
+    box.replaceChildren(form("Save the caption", () => keep(words.value), field(`Caption of ${name}`, words, "One sentence with the main message."), button("Use the program's caption", () => keep(""), "text")));
+    words.focus();
+  }
+  const sentence = () => (about.figure ? about.about : about.caption);
+  show(sentence());
+  return box;
+}
 
 /** Words that were typed and are not saved yet, by box. They outlast a page that is drawn again. */
 const typed = new Map();
@@ -55,7 +79,10 @@ const cautions = (f) => (f.said ? [...f.said.shown.map((one) => h("p", { class: 
 
 export async function reportPage(app) {
   await saving; // words from the visit before, or the page would show the ones they replace
-  const home = app.home(), [findings, words] = await Promise.all([get(`${home}/findings`), get(`${home}/report`)]);
+  const home = app.home(), [first, words] = await Promise.all([get(`${home}/findings`), get(`${home}/report`)]);
+  const missing = first.flatMap((f) => [f, ...(f.more ?? [])].flatMap((part, i) => (!part.image && part.draw ? [draw(app, f, part, i - 1)] : [])));
+  // A new picture gets a number, and every one after it another number.
+  const findings = missing.length && (await Promise.all(missing)).every(Boolean) ? await get(`${home}/findings`) : first;
   if (!findings.length) return { title: "Report", body: empty("Your report is empty", h("p", null, "Press “Add to report” on a chart or a test in ", h("a", { href: app.address("explore") }, "Explore"), " to keep it here.")) };
   const title = input(), summary = h("textarea", { rows: 5 }), usual = `${app.id}: findings`;
   let known = words;
@@ -65,24 +92,27 @@ export async function reportPage(app) {
   saved(title, [app.id, "title"], words.title || usual, keep("title"));
   saved(summary, [app.id, "summary"], words.summary ?? "", keep("summary"));
   const theirs = (name) => (words.by_assistant?.includes(name) ? "Written by an assistant, and marked as such in the file until you change it." : undefined);
+  const style = select([["plain", "Plain"], ["paper", "As in a paper"]], words.style ?? "plain", async (now) => {
+    await put(`${home}/report`, { style: now });
+    toast("Saved.");
+  });
   const small = (text) => text && h("p", null, h("small", null, text));
-  const numbers = (f) => f.rows && fold(f.rows_total > f.rows.length ? `Numbers, the first ${num(f.rows.length)} of ${num(f.rows_total)} rows` : "Numbers", table(f.columns.map((c) => (c.each ? { ...c, render: (r) => num(r[c.key]) } : c)), f.rows, { label: f.title }));
+  const numbers = (f, about) => f.rows && fold(`${about.table ?? "Numbers"}${f.rows_total > f.rows.length ? `, the first ${num(f.rows.length)} of ${num(f.rows_total)} rows` : about.figure ? `: the numbers behind ${about.figure}` : ""}`, table(f.columns.map((c) => (c.each ? { ...c, render: (r) => num(r[c.key]) } : c)), f.rows, { label: f.title }));
   return {
     title: "Report",
     about: "The results you kept, with your comments, as one file to send.",
     body: split(form("Save as HTML", async () => {
       await saving;
       await whatItHolds(app, `${title.value.replace(/[^\w -]+/g, "").trim() || "report"}.html`);
-    }, field("Title", title, theirs("title")), field("Summary", summary, theirs("summary") ?? "For people who read nothing else."), h("small", null, "Both are saved when you leave the box. The file opens in any browser, works offline and prints to PDF.")),
+    }, field("Title", title, theirs("title")), field("Summary", summary, theirs("summary") ?? "For people who read nothing else."), field("Numbers in the file", style, "As in a paper: 12 of 48 (25%), mean (SD), P = 0.03."), h("small", null, "All are saved when you leave the box. The file opens in any browser, works offline and prints to PDF.")),
     findings.map((f, place) => {
       const comment = saved(h("textarea", { rows: 2 }), [app.id, f.id], f.comment ?? "", async (now, before) => {
         await put(`${home}/findings/${url(f.id)}/comment`, { comment: now, before });
         f.comment = now;
       });
-      for (const [i, part] of [f, ...(f.more ?? [])].entries()) if (!part.image && part.draw) draw(app, f, part, i - 1);
       const by = (step, words) => findings[place + step] && button(words, () => move(app, findings, place, step), "text", { "aria-label": `Move ${f.title} ${words.toLowerCase()}` });
-      return section(f.title, [by(-1, "Up"), by(1, "Down"), button("Remove", () => remove(app, f, place), "text", { "aria-label": `Remove ${f.title}` })].filter(Boolean), f.changed && h("p", { class: "warn" }, f.changed), h("p", null, f.text), ...cautions(f), f.image && liveImage(f), small(f.note), numbers(f),
-        (f.more ?? []).map((part) => h("div", { class: "form" }, h("h3", null, part.title), part.text && h("p", null, part.text), part.image && liveImage(part), small(part.note), numbers(part))),
+      return section(f.title, [by(-1, "Up"), by(1, "Down"), button("Remove", () => remove(app, f, place), "text", { "aria-label": `Remove ${f.title}` })].filter(Boolean), f.changed && h("p", { class: "warn" }, f.changed), h("p", null, f.text), ...cautions(f), f.image && liveImage(f, f.about[0]), small(f.note), (f.about[0].figure ?? f.about[0].table) && caption(app, f, -1, f.about[0]), numbers(f, f.about[0]),
+        (f.more ?? []).map((part, i) => h("div", { class: "form" }, h("h3", null, part.title), part.text && h("p", null, part.text), part.image && liveImage(part, f.about[i + 1]), small(part.note), (f.about[i + 1].figure ?? f.about[i + 1].table) && caption(app, f, i, f.about[i + 1]), numbers(part, f.about[i + 1]))),
         small(sourceOf(f)), f.code && fold("Code to repeat it", h("pre", null, f.code), h("p", null, button("Copy code", () => copyText(f.code), "text"))),
         h("div", { style: { "max-width": "640px" } }, field("Your comment", comment, "Saved when you leave the box.")));
     })),
@@ -138,7 +168,7 @@ function draw(app, f, part, at) {
   const svg = bars(name, part.rows.map((r) => ({ label: String(r[label] ?? "blank"), value: r[value] })));
   part.image = picture(svg, null, { wide: 640, tips: true });
   part.note ??= part.draw.note;
-  put(`${app.home()}/findings/${url(f.id)}/image`, { image: part.image, ...(at >= 0 && { part: at }) }).catch(() => {}); // it is drawn again next time
+  return put(`${app.home()}/findings/${url(f.id)}/image`, { image: part.image, ...(at >= 0 && { part: at }) }).catch(() => null); // it is drawn again next time
 }
 
 async function move(app, findings, place, step) {

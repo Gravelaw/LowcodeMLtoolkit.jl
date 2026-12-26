@@ -42,6 +42,16 @@ p.add_to_report("Income by left", "compare_groups", table="people", value="incom
 p.report("march.html", title="March", summary="People who left earn less.")
 ```
 
+**What this file holds.** Before a report or a dashboard is saved, a window says what it gives away: "age against income: 600 single rows with 2 values each" or "By branch: 1 group with fewer than 5 rows (island: 3)". Beside each is one choice. If you change nothing, the values of single rows and the numbers of small groups are left out, together with those of other groups from which they could be worked out. A picture of single rows keeps its marks, so their place can still be read roughly. A picture of small groups is left out. Under "More choices" you set the smallest group (5, from 3 to 20) and can leave out the text of cleaning steps and SQL. Where a column of the table has the use Group, people are counted, not rows. The choices stay with the project, and the file states them at its end. Your own title, summary and comments are not checked, so nobody can call a file anonymous because of this list.
+
+```
+ithax-ml report --out march.html --single-rows hide --small-groups hide
+```
+
+The file is refused as long as a result has no choice, so a report that is made every night never gives away something new unseen. In Python: `p.report("march.html", single_rows="hide", small_groups="hide", smallest=5, steps="keep", sql="keep")`. An assistant is told what a file holds, and only you can choose.
+
+**Figures, tables and numbers.** Every picture and table of a report has a number and a caption. "Change" beside a caption puts your own sentence there, and "Use the program's caption" takes it back. For people who cannot see a picture, its description names the kind, the columns, the number of rows and the sentence about it. "Numbers in the file" is "Plain" or "As in a paper". A paper gets "12 of 48 (25%)", "mean (SD)", ranges in one column, and p-values with two digits, from "P < 0.001". Below 20 rows, both show the count beside a percentage. The command is `ithax-ml report --style paper`, and in Python `p.report(style="paper")`.
+
 **The whole result of a run.** Under the sentence that says what a run is worth, "Add to report…" takes everything along: that sentence, the cautions, how it was tested, its scores beside the simple guess, the other runs, the columns it relies on and those that new rows need. Untick what you leave out; the cautions always stay. A run that is no better than a simple guess says so first. The test rows are not opened for it.
 
 ```

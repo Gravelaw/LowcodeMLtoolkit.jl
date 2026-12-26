@@ -377,11 +377,25 @@ class _Gone:
         return re.compile(rf"(?<![\w.])(?:{'|'.join(map(re.escape, words))})(?!\w)") if words else None
 
 
-def _said(text: str | None, gone: re.Pattern | None) -> str | None:
-    """A text without the sentences that name something hidden."""
+def _said(text: str | None, gone: re.Pattern | None, smallest: int = 0) -> str | None:
+    """A text without the sentences that name something hidden. With `smallest`, a value that so many rows share,
+    as in "score is 999 in 8 rows", is no secret of one of them."""
     if not text or gone is None or not gone.search(text):
         return text
-    return " ".join(s for s in re.split(r"(?<=[.!?;\n]) +|\n", text) if not gone.search(s))
+
+    def shared(match: re.Match) -> str:
+        return "" if int(match[1].replace(",", "")) >= smallest else match[0]
+
+    def names(sentence: str) -> bool:
+        rest = re.sub(r" is \S+ in ([\d,]+) rows\b", shared, sentence) if smallest else sentence
+        return bool(gone.search(rest))
+
+    return " ".join(s for s in re.split(r"(?<=[.!?;\n]) +|\n", text) if not names(s))
+
+
+def _no_picture(note: str | None) -> str | None:
+    """The note under a picture without what it says about marks that are gone."""
+    return re.sub(r"\bThe bars show [^.]*\. ?", "", note).strip() or None if note else note
 
 
 def _picture(markup: str, gone: re.Pattern | None) -> str:
@@ -414,6 +428,7 @@ def _without_lines(finding: dict, part: dict, look: dict, smallest: int, gone: _
     if look["shape"] != "bins":
         gone.words |= {keys[i][-1] if len(names) == 1 else ", ".join(keys[i]) for i in places}
         part.pop("image", None)
+        part["note"] = _no_picture(part.get("note"))
     figures = [c["key"] for c in part["columns"] if c["key"] not in names]
     part["rows"] = [
         {**r, **dict.fromkeys(figures, HIDDEN)} if i in places else r for i, r in enumerate(part["rows"])
@@ -520,6 +535,7 @@ def _without_cells(finding: dict, part: dict, smallest: int, gone: _Gone) -> boo
             ]
     gone.words |= {_words(part["rows"][i]["row"]) for i in lost}
     part.pop("image", None)
+    part["note"] = _no_picture(part.get("note"))
     return True
 
 
@@ -555,6 +571,8 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
             if look["shape"] == "rows":
                 if part.get("rows"):
                     gone.words |= _values(part, range(len(part["rows"])), _about_columns(part))
+                if part.get("image"):  # its description still names what it shows
+                    part["heads"] = [str(c.get("label") or c["key"]) for c in part.get("columns") or []]
                 for key in ("columns", "rows", "rows_total", "draw"):
                     part.pop(key, None)
             elif look["ends"]:
@@ -579,9 +597,11 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
             if part.get(key):
                 part[key] = _said(part[key], pattern)
     if out.get("notes"):
-        out["notes"] = [n for n in (_said(n, pattern) for n in out["notes"]) if n]
+        out["notes"] = [n for n in (_said(n, pattern, smallest) for n in out["notes"]) if n]
     if said := out.get("said"):
-        out["said"] = {k: [n for n in (_said(n, pattern) for n in lines) if n] for k, lines in said.items()}
+        out["said"] = {
+            k: [n for n in (_said(n, pattern, smallest) for n in lines) if n] for k, lines in said.items()
+        }
     if pattern and pattern.search(out.get("title") or ""):
         out["title"] = "A result with hidden values"
     out["left_out"] = " ".join(told)

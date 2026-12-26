@@ -742,13 +742,14 @@ class Project:
         smallest: int | None = None,
         steps: str | None = None,
         sql: str | None = None,
+        style: str | None = None,
     ) -> dict:
         """What is in the report. With `out`, write it as one HTML file, the same as from the workbench.
 
         `holds` in the answer says which single rows and small groups the file would give away. `single_rows` and
         `small_groups` are "hide" or "keep", for results without a choice so far; the choice is saved. A group is
         small with fewer than `smallest` rows, 5 if not chosen. `steps="hide"` leaves out the values typed in table
-        steps, and `sql="hide"` the text of queries.
+        steps, and `sql="hide"` the text of queries. `style="paper"` writes numbers as journals do, such as "12 of 48 (25%)".
 
         `title` and `summary` are saved with the project. `order` lists the numbers of the results as they are now,
         in the order they should get, such as [2, 1, 3].
@@ -757,8 +758,8 @@ class Project:
         from . import report as kept
         from .report_page import save_page, usual_title
 
-        if title is not None or summary is not None:
-            kept.save_words(self.store, title, summary)
+        if title is not None or summary is not None or style is not None:
+            kept.save_words(self.store, title, summary, style=style)
         if order is not None:
             kept.renumber(self.store, order)
         chosen = {
@@ -773,7 +774,7 @@ class Project:
         file = save_page(self.store, out) if out is not None else None
         words = kept.words(self.store)
         results = [
-            {"number": i, "title": f.get("title"), "changed": f["changed"]}
+            {"number": i, "title": f.get("title"), "changed": f["changed"], "about": f["about"]}
             for i, f in enumerate(kept.shown(self.store), 1)
         ]
         said = {"title": words.get("title") or usual_title(self.store), "summary": words.get("summary", "")}
