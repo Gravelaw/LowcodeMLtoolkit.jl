@@ -186,6 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--also", metavar="COLUMN", help="a second number: the size of bubbles, or the other of two dots"
     )
     p.add_argument("--colour", "--color", metavar="COLUMN", help="split by this label")
+    p.add_argument("--panels", metavar="COLUMN", help="the same chart for each value of this label")
     p.add_argument("--summary", choices=("sum", "mean", "median", "min", "max", "unique"))
     p.add_argument("--kind", help="another kind than the suggested one, such as averages or share")
     p.add_argument("--columns", nargs="+", metavar="COLUMN", help="for the kinds together, groups and matrix")
@@ -1483,7 +1484,7 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
         return chartmaker.open_chart(store, args.open)
     if not args.table:
         raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
-    names = ("across", "up", "also", "colour", "summary", "kind", "where", "columns")
+    names = ("across", "up", "also", "colour", "panels", "summary", "kind", "where", "columns")
     chosen = {n: getattr(args, n) for n in ("order", "groups", "smoothing", "parts", "middle", "week")}
     drawn = chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
     if args.save:
@@ -1533,6 +1534,8 @@ def show_chart(drawn: dict) -> str:
     elif isinstance(r.get("groups"), list):
         keys = ("name", "rows", "values", "low", "q1", "median", "q3", "mean", "high")
         lines += ["", *("  ".join(f"{k}={g[k]}" for k in keys if k in g) for g in r["groups"])]
+    if panels := r.get("panels"):
+        lines = [lines[0], "", *(f"{r['panels_of']} = {p['name']}: {p['sentence']}" for p in panels)]
     lines += ["", f"note: {r['scope']['note']}", *(f"note: {n}" for n in r["notes"])]
     lines += [f"note: {r['doubt']}"] if r.get("doubt") else []
     lines += [f"other kinds: {', '.join(others)}"] if others else []

@@ -159,6 +159,8 @@ On the command line it is `ithax-ml overview customers --understand churned`, wi
 
 A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together", "Groups compared on many columns" and "Every pair of numbers" (three to five) take a list of columns instead, under Options.
 
+**One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points.
+
 If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.violin and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
 
 Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. Contour lines hold 50%, 80% and 95% of the rows.
@@ -175,7 +177,7 @@ p.save_chart("Fares by class", c)
 p.open_chart("Fares by class")["result"]["sentence"]
 ```
 
-`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, `method` of a clustermap, `parts` ("share" makes each period of an area 100%), `middle` of a scale of answers, and `week` ("sunday") of a calendar. `also="weight"` names the second number of bubbles and of two dots. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
+`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, `method` of a clustermap, `parts` ("share" makes each period of an area 100%), `middle` of a scale of answers, and `week` ("sunday") of a calendar. `also="weight"` names the second number of bubbles and of two dots. `panels="region"` draws the chart for each region, and the option `axes="own"` gives each its own axes. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
 
 **Dashboards.** Under Explore, "Dashboards" shows up to eight charts side by side. Press "Add to dashboard" under any chart, or make a dashboard first and add charts and single numbers there.
 

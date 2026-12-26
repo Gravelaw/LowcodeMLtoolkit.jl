@@ -269,8 +269,9 @@
   .sideways .plot {
     min-width: 600px;
   }
-  /* A tile of a dashboard draws its chart for its own width. */
-  .dashboard .sideways .plot {
+  /* A tile of a dashboard draws its chart for its own width, and panels stand below each other. */
+  .dashboard .sideways .plot,
+  .sideways .plot.of-panels {
     min-width: 0;
   }
 }

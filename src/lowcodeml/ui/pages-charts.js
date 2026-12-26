@@ -1,9 +1,10 @@
 // The charts of Explore, one function per kind: (app, name of the table, result, settings) => what to show.
 // The server counts all rows, chooses the kind (chartmaker.py) and writes the sentence above the chart. The settings
 // are those that draw the same chart again, so a saved chart and a chart on a dashboard need nothing else.
-import { button, field, h, input, notice, num, pct, plural, section } from "./core.js";
+import { button, field, fold, h, input, notice, num, pct, plural, section } from "./core.js";
 import { DASHES, bars, boxPlot, chart, contourLines, curve, densityGrid, grouped, heatmap, histogram, intervals, lanes, legendOf, line, lines, outlines, padded, scatterPlot, timeline } from "./charts.js";
 import { areas, bubbleChart, calendar, dots, leaning, matrix, slopes, treemap } from "./charts-amounts.js";
+import { panels } from "./charts-panels.js";
 import { openClean } from "./pages-quality.js";
 
 export const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Median", min: "Lowest", max: "Highest", unique: "Different values" };
@@ -17,6 +18,7 @@ const TONES = ["--c1", "--c2", "--c3"];
 
 /** Heading, sentence and chart. `more` are further words for the note, `rest` goes to the chart. */
 function shown(app, name, r, s, title, { more = [], action, ...rest }) {
+  if (app.bare) return { title, ...rest }; // one of several panels
   const note = [`${sentence(r.scope.note)}.`, r.blank && `${plural(r.blank, "row")} without a value ${r.blank === 1 ? "is" : "are"} left out.`, ...more, ...(r.notes ?? [])].filter(Boolean).join(" ");
   const keep = (extra) => app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
   return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), chart({ title, note, keep, board: app.board && (() => app.board(name, s)), choose: app.choose, ...rest }))];
@@ -79,7 +81,7 @@ function scatter(app, name, r, s) {
   const title = `${r.y} against ${r.x}`, counts = new Map();
   for (const p of r.points) if (r.color) counts.set(String(p[r.color]), (counts.get(String(p[r.color])) ?? 0) + 1);
   // The three largest groups get their own colour; the rest share grey, so colours stay easy to tell apart.
-  const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([v]) => v).sort(), tones = ["--c1", "--c2", "--c3"];
+  const top = r.colours ?? [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([v]) => v).sort(), tones = ["--c1", "--c2", "--c3"];
   const legend = r.color ? legendOf([...top.map((v, i) => [`${byWords(r.color)} = ${v === "null" ? "(blank)" : v}`, tones[i], i]), ...(counts.size > 3 ? [["All others", "--c-rest"]] : [])]) : null;
   const pointsOf = (all) => all.map((p) => ({ x: p[r.x], y: p[r.y], tone: r.color ? tones[top.indexOf(String(p[r.color]))] ?? "--c-rest" : "--c1", shape: r.color ? Math.max(0, top.indexOf(String(p[r.color]))) : 0, tip: `${r.x}: ${num(p[r.x])}\n${r.y}: ${num(p[r.y])}${r.color ? `\n${r.color}: ${p[r.color] ?? "(blank)"}` : ""}` })), points = pointsOf(r.points);
   // Only a sample is drawn of a large table, so zooming in asks for the rows of that area.
@@ -88,7 +90,7 @@ function scatter(app, name, r, s) {
     return { points: pointsOf(part.points), note: `In this area: ${part.note}.` };
   });
   return shown(app, name, r, s, title, {
-    legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }, { trend: r.trend }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
+    top, legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }, { trend: r.trend }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
     more: [`${r.note}.`, r.points.length > 500 && "The table shows the first 500 points.", r.trend && !r.smooth && "The band is the 95% range of the line, not of the points."], action: testLink(app, name, "relate", r.x, r.y, "Test whether they go together"),
   });
 }
@@ -263,4 +265,17 @@ function everyPair(app, name, r, s) {
   return shown(app, name, r, s, title, { action, data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: "rank correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs }, svg: matrix(title, r) });
 }
 
-export const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, matrix: everyPair };
+const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, matrix: everyPair };
+
+/** A chart of any kind, or the same chart for each group. `drawn` = {kind, result, settings}. */
+export function drawChart(app, name, { kind, result: r, settings: s }) {
+  if (!r.panels) return DRAW[kind](app, name, r, s);
+  const bare = { ...app, bare: true }, whole = DRAW[kind](bare, name, r, s), column = r.panels_of;
+  // The colours belong to the same groups in every panel, also in one where another group is larger.
+  const parts = r.panels.map((p) => ({ ...p, ...DRAW[kind](bare, name, { ...p.result, colours: whole.top }, s) }));
+  const [first] = parts, title = `${whole.title}, for each ${column}`;
+  const data = { columns: [{ key: "panel_of", label: column }, ...first.data.columns], rows: parts.flatMap((p) => p.data.rows.map((row) => ({ panel_of: p.name, ...row }))) };
+  const svg = panels(title, parts, { column, own: s.options?.axes === "own" });
+  const words = fold("Each panel in words", h("ul", null, r.panels.map((p) => h("li", null, h("b", null, `${column} = ${p.name}: `), p.sentence))));
+  return [...shown(app, name, r, s, title, { svg, data, legend: whole.legend }), words];
+}

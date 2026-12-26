@@ -223,7 +223,12 @@ def _link_view(link: dict) -> dict:
 
 
 # Outlines, which only a drawing needs. The quartiles and shares beside them stay.
-_CHART_CUT = ("result.groups.*.shape", "result.groups.*.marks", "result.rings.*.lines")
+_CHART_CUT = (
+    "result.groups.*.shape",
+    "result.groups.*.marks",
+    "result.rings.*.lines",
+    "result.panels.*.result",
+)
 
 _IMPORT_CUT = (
     "source.sha256",
@@ -1115,6 +1120,9 @@ def _questions(app: Server) -> None:
             str | None,
             Field(description="A second number: the size of bubbles, or the other one of two dots"),
         ] = None,
+        panels: Annotated[
+            str | None, Field(description="The same chart for each of up to 12 values of this label")
+        ] = None,
         options: Annotated[
             dict[str, Any] | None,
             Field(
@@ -1131,7 +1139,7 @@ def _questions(app: Server) -> None:
         if not table:
             raise PipelineError("Name a table, or a saved chart.", "usage")
         asked = {"across": across, "up": up, "colour": colour, "summary": summary, "kind": kind}
-        asked |= {"also": also, "options": options}
+        asked |= {"also": also, "panels": panels, "options": options}
         return app.act(project, "chart", table=table, **asked, where=where)
 
     @app.tool("List the saved charts", reads=True)

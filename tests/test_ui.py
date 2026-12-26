@@ -3950,6 +3950,45 @@ def test_averages_many_steps_hexagons_and_swap_on_explore(page, workbench, tmp_p
     assert not problems
 
 
+def test_the_same_chart_for_each_group(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    pl.DataFrame(
+        {
+            "arm": rng.choice(["placebo", "low", "high"], 900),
+            "sex": rng.choice(["f", "m"], 900),
+            "weight": rng.normal(70, 9, 900).round(1),
+        }
+    ).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "each").add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/each/explore?table=t&q=chart&across=weight&colour=sex")
+    title = page.get_by_role("heading", name="How weight is spread by sex")
+    expect(title).to_be_visible()
+    expect(page.get_by_label("Axes")).to_be_hidden()
+    page.get_by_label("A chart for each").select_option("arm")
+    expect(page.get_by_role("heading", name="How weight is spread by sex, for each arm")).to_be_visible()
+    assert page.evaluate("document.querySelector('.stage-plot svg').plot.made.frames.length") == 3
+    page.get_by_text("Each panel in words").click()
+    expect(page.get_by_text("arm = placebo:")).to_be_visible()
+    page.get_by_role("button", name="Table", exact=True).click()
+    expect(page.get_by_role("columnheader", name="arm")).to_be_visible()
+    page.get_by_label("Axes").select_option("own")
+    expect(page.get_by_text("Each panel has axes of its own")).to_be_visible()
+
+    # It stays when it is saved, and a kind without panels takes the choice away.
+    page.get_by_role("button", name="Save this chart").click()
+    page.get_by_role("dialog").get_by_label("Name").fill("Weights")
+    page.get_by_role("button", name="Save", exact=True).click()
+
+    page.get_by_text("Saved charts (1)").click()
+    page.get_by_role("link", name="Weights").click()
+    expect(page.get_by_label("A chart for each")).to_have_value("arm")
+    expect(page.get_by_label("Axes")).to_have_value("own")
+    assert not problems
+
+
 def test_a_chart_is_made_found_saved_and_opened_again(page, workbench, tmp_path):
     rng = np.random.default_rng(4)
     n = 900

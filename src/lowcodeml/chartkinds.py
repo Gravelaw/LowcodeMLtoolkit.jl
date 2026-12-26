@@ -128,7 +128,6 @@ KINDS: dict[str, Kind] = {
 
 # Kinds that come later: what to use until then.
 LATER: dict[str, tuple[str, str]] = {
-    "Small multiples": ("facet facetgrid facet_row facet_col small multiples trellis row column", "beside"),
     "Distance from the line": ("residplot", "trend"),
     "Waterfall": ("waterfall", "bars"),
     "Funnel": ("funnel px.funnel", "bars"),
@@ -161,6 +160,15 @@ LEFT_OUT: dict[str, tuple[str, str, str]] = {
     "Streamgraph": ("streamgraph stream graph", "it has no base line", "line"),
     "Ternary and physics": ("ternary smith carpet quiver streamline", "it is made for physics", "scatter"),
     "Network graph": ("network graph node link force directed", "it cannot be read when it is large", "together"),
+}  # fmt: skip
+
+
+# What is no kind of its own but a setting of the others: where to find it.
+SETTINGS: dict[str, tuple[str, str, str]] = {
+    "Small multiples": (
+        "facet facetgrid facet_row facet_col small multiples trellis row column", "bars",
+        "Choose a column under “A chart for each”. It works with most kinds.",
+    ),
 }  # fmt: skip
 
 
@@ -202,6 +210,8 @@ def find_kind(text: str) -> list[dict]:
     for title, (names, reason, instead) in LEFT_OUT.items():
         why = f"Left out, because {reason}. Instead: {KINDS[instead].title.lower()}."
         found.append((_fit(asked, title, names), 0, {"kind": instead, "title": title, "why": why}))
+    for title, (names, kind, why) in SETTINGS.items():
+        found.append((_fit(asked, title, names), 0, {"kind": kind, "title": title, "why": why}))
     best = sorted((f for f in found if f[0]), key=lambda f: (-f[0], -f[1]))
     exact = [f for f in best if f[0] == 3]
     return [one for *_, one in (exact or best)[:6]]

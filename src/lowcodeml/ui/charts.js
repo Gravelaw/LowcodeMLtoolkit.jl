@@ -64,11 +64,11 @@ export function frame(view, xs, ys, usual, labels, { names, least = {}, yOf } = 
   const x = axis(...(view.x ?? allX), left, right, logX), y = axis(...(view.y ?? (view.x && yOf && !logY ? yOf(view.x) : null) ?? allY), bottom, top, logY);
   Object.assign(x, { whole: allX, kind: names ? "place" : "number", names, dates: Boolean(labels.dates), canLog: least.x > 0, words: view.xLabel ?? labels.x });
   Object.assign(y, { whole: allY, kind: "number", canLog: least.y > 0, words: view.yLabel ?? labels.y });
-  const many = Math.max(3, Math.round((right - left) / (92 * t)));
+  const many = Math.max(4, Math.round((right - left) / (92 * t)));
   const along = names ? placeTicks(names, x, t, wide - 2) : labels.dates ? momentTicks(x, t, wide - 2) : (!view.x && labels.xTicks) || ticks(x, many).map((v) => [v, short(v)]);
   const grid = view.grid !== false;
   const parts = [
-    ticks(y, Math.max(3, Math.round((bottom - top) / 52))).map((v) => [grid && s("path", { class: "grid", d: `M${left},${y(v)}H${right}` }), s("text", { x: left - 7, y: y(v) + 4 * t, "text-anchor": "end" }, short(v))]),
+    ticks(y, Math.max(4, Math.round((bottom - top) / 52))).map((v) => [grid && s("path", { class: "grid", d: `M${left},${y(v)}H${right}` }), s("text", { x: left - 7, y: y(v) + 4 * t, "text-anchor": "end" }, short(v))]),
     apart(along, x, t, wide - 2).map((one) => [s("text", { x: one.x + (one.text.length * LETTER * t) / 2, y: bottom + 17 * t, "text-anchor": "middle" }, one.text), one.below && s("text", { class: "when", x: one.belowAt, y: bottom + 31 * t }, one.below)]),
     s("path", { class: "axis", d: `M${left},${bottom}H${right}` }),
     s("text", { class: "name", x: (left + right) / 2, y: height - 8, "text-anchor": "middle" }, x.words),
@@ -629,7 +629,7 @@ export const grouped = (title, groups, series, { by, measure, form = "beside" })
  * The strength follows the logarithm. After a zoom the chart can be given a finer grid of that part.
  */
 export const densityGrid = (title, given, labels) => plot(title, (view) => {
-  const { x_edges: across, y_edges: up, cells: fields, field } = view.points ?? given, t = view.text ?? 1, most = Math.max(...fields.map((f) => f[2]), 1), strength = (n) => 0.12 + (0.88 * Math.log(n)) / (Math.log(most) || 1);
+  const { x_edges: across, y_edges: up, cells: fields, field } = view.points ?? given, t = view.text ?? 1, most = given.fullest ?? Math.max(...fields.map((f) => f[2]), 1), strength = (n) => 0.12 + (0.88 * Math.log(n)) / (Math.log(most) || 1);
   const made = frame(view, [given.x_edges[0], given.x_edges.at(-1)], [given.y_edges[0], given.y_edges.at(-1)], 400, labels), { x, y, box, parts, within } = made;
   const spans = field ? null : [binEnds(across), binEnds(up)].map((all) => all.map((ends) => [...new Set(ends)].map((v) => num(v)).join(" to "))), targets = [], shade = (n) => ({ fill: ink("--c1"), "fill-opacity": `calc(${strength(n).toFixed(3)} * var(--heat))` });
   const tipOf = (n, a, b) => `${num(n)} row${n === 1 ? "" : "s"}\n${labels.x}: ${a}\n${labels.y}: ${b}`, rows = field && [...new Set(fields.map((f) => f[1]))].sort((a, b) => b - a);
@@ -643,11 +643,11 @@ export const densityGrid = (title, given, labels) => plot(title, (view) => {
     if (within((a + b) / 2, (top + bottom) / 2)) targets.push({ box: [a, top, b - a, bottom - top], tip: tipOf(n, spans[0][i], spans[1][j]), tone: "--c1", row: up.length - j, col: i });
     return s("rect", { x: a, y: top, width: Math.max(b - a - 0.5, 0.5), height: Math.max(bottom - top - 0.5, 0.5), style: shade(n) });
   });
-  const foot = made.height + 26 * t, steps = 9, wide = 16;
+  const foot = made.height + 26 * t, steps = 9, narrow = box[2] - box[0] < 300 * t, wide = narrow ? 8 : 16;
   return {
     height: foot, box, targets, axes: { x, y }, tones: [["Fields", "--c1"]], can: { tall: true },
     marks: [parts, inside(box, marks), Array.from({ length: steps }, (_, k) => s("rect", { x: box[0] + k * wide, y: foot - 22 * t, width: wide, height: 10, style: shade(Math.exp((Math.log(most) * k) / (steps - 1))) })),
-      s("text", { x: box[0], y: foot - 1 }, "1 row"), s("text", { x: box[0] + steps * wide + 8, y: foot - 22 * t + 9 }, `${short(most)} rows in the fullest field`), made.most],
+      s("text", { x: box[0], y: foot - 1 }, "1 row"), s("text", { x: box[0] + steps * wide + 8, y: foot - 22 * t + 9 }, `${short(most)} rows${narrow ? "" : " in the fullest field"}`), made.most],
   };
 });
 

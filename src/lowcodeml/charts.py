@@ -194,11 +194,12 @@ def histogram(
     bars: int | None = None,
     where: str | None = None,
     within: dict | None = None,
+    like: dict | None = None,
 ) -> dict:
     """How the values of a number are spread: the rows in classes of equal width.
 
     With `by` the three largest groups are counted apart, in the same classes. `within` = {"x": [low, high]} looks
-    at a part of the axis with finer classes.
+    at a part of the axis with finer classes. `like` is a histogram of more rows, whose classes are used again.
     """
     lf, scope = filtered(store, table, where)
     lf = with_parts(lf, [by])
@@ -214,7 +215,7 @@ def histogram(
     if not df.height:
         raise PipelineError(f"{column} has no values in these rows.", "empty")
     values = df[column].cast(pl.Float64).to_numpy()
-    edges = class_edges(values, whole, bars)
+    edges = np.array(like["edges"]) if like else class_edges(values, whole, bars)
     if part:
         inside = values[(values >= part[0]) & (values <= part[1])]
         if len(inside):
@@ -864,11 +865,13 @@ def density(
     form: str = "squares",
     where: str | None = None,
     within: dict | None = None,
+    like: dict | None = None,
 ) -> dict:
     """Where most rows lie for two numbers: how many rows are in each field of a grid of at most 50 by 50.
 
     `within` = {"x": [low, high], "y": [low, high]} makes a finer grid of a part. Only fields with rows are listed.
     With `form="hexagons"` the fields are hexagons, listed by their middle, and `field` has their width and height.
+    `like` is such a grid of more rows, whose fields are used again.
     """
     if form not in ("squares", "hexagons"):
         raise PipelineError("form must be squares or hexagons.")
@@ -897,10 +900,13 @@ def density(
     shared["usable"] = used = usable if usable is not None else n
     shared["blank"] = scope["total"] - used
     if form == "hexagons":
-        return shared | _hexagons(rows, n, ends, (x, y))
+        return shared | _hexagons(rows, n, ends, (x, y), like)
     edges = {}
     for axis, column, (low, high) in (("x", x, ends[:2]), ("y", y, ends[2:])):
         whole = _whole(schema, column)
+        if like:
+            edges[axis] = np.array(like[f"{axis}_edges"])
+            continue
         if low == high:
             edges[axis] = class_edges(np.array([low]), whole)
             continue
@@ -935,12 +941,16 @@ def density(
     }
 
 
-def _hexagons(rows: pl.LazyFrame, n: int, ends: list[float], names: tuple[str, str]) -> dict:
+def _hexagons(
+    rows: pl.LazyFrame, n: int, ends: list[float], names: tuple[str, str], like: dict | None
+) -> dict:
     """Each row goes to the nearest middle of two grids of points that lie half a step apart: that makes hexagons."""
     steps, middles = [], []
     for (low, high), across in zip((ends[:2], ends[2:]), HEXAGONS, strict=True):
         steps.append((high - low) / across or abs(low) * 0.1 or 1.0)
         middles.append(low if high > low else low - steps[-1])
+    if like:  # the middle of any hexagon begins the same grid
+        steps, middles = like["field"], like["cells"][0][:2]
     a, b = ((pl.col(c) - start) / step for c, start, step in zip("xy", middles, steps, strict=True))
     i, j, halfway_i, halfway_j = a.round(), b.round(), a.floor() + 0.5, b.floor() + 0.5
     nearer = (a - i) ** 2 + 3 * (b - j) ** 2 < (a - halfway_i) ** 2 + 3 * (b - halfway_j) ** 2
