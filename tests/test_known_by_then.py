@@ -554,3 +554,41 @@ def test_the_answer_never_comes_from_the_same_moment(tmp_path, how, days):
     assert found["rules"]["y_w"].endswith(f"never from the same {unit}")
     if how == "latest":
         assert "same" not in " ".join(p.combine("v", "w", **asked | {"columns": ["x"]})["warnings"])
+
+
+@pytest.mark.parametrize("days", [False, True])
+def test_a_period_that_starts_at_the_same_moment_does_not_give_the_answer(tmp_path, days):
+    chance, rows = random.Random(7), []
+    for who in range(12):
+        moment = 0.0
+        for _ in range(20):
+            moment += chance.choice([1, 5, 26, 60])
+            until = None if chance.random() < 0.2 else at(moment + chance.choice([2, 30, 90]))
+            rows.append((who, at(moment), until, chance.random(), chance.randint(0, 1)))
+    stays = pl.DataFrame(
+        rows,
+        schema={"who": pl.Int64, "at": pl.Datetime, "until": pl.Datetime, "x": pl.Float64, "y": pl.Int64},
+        orient="row",
+    )
+    if days:
+        stays = stays.with_columns(pl.col("at", "until").dt.date())
+    p = project(tmp_path, task="classification", v=stays.drop("until"), w=stays)
+    p.roles("v", y="target")
+    asked = {"on": "who", "repeats": "period", "known_by": "at", "dated": "at", "until": "until"}
+    p.combine("v", "w", **asked, columns=["x", "y"], save="t")
+
+    def day(moment):
+        return moment.date() if days and moment else moment
+
+    def last(row, same):
+        """The period that started last, if it has not ended."""
+        begun = [
+            r
+            for r in rows
+            if r[0] == row[0] and (day(r[1]) < day(row[1]) or (same and day(r[1]) == day(row[1])))
+        ][-1:]
+        return begun[0] if begun and (begun[0][2] is None or day(row[1]) <= day(begun[0][2])) else None
+
+    t = read(p, "t")
+    assert t["x_w"].to_list() == [(r := last(row, True)) and r[3] for row in rows]
+    assert t["y_w"].to_list() == [(r := last(row, False)) and r[4] for row in rows]
