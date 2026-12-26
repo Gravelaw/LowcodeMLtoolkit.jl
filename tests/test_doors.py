@@ -98,7 +98,8 @@ async def test_a_connection_that_only_reads_changes_nothing(tmp_path):
         "report",
     }
     assert [bool(a.is_error) for a in answers] == [False, True, True, True]
-    assert "only reads" in answers[2].content[0].text
+    assert "only reads" in answers[2].content[0].text and "disk space" in server.mcp.instructions
+    assert not listed & {"train_model", "tune_model", "compare_models"}
     after = {f: f.read_bytes() for f in p.store.path.rglob("*") if f.is_file()}
     changed = {f.relative_to(p.store.path) for f in after if after[f] != before.get(f)}
     # What it worked out is kept to be faster next time, and the overview was a job.

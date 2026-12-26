@@ -188,7 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", action="append", default=[], help="another folder whose files may be imported")
     p.add_argument("--setup", action="store_true", help="show how to connect Claude and other apps")
     p.add_argument(
-        "--read-only", action="store_true", help="offer only tools that change nothing in a project"
+        "--read-only", action="store_true", help="offer only tools that change no table, model or report"
     )
     p.add_argument(
         "--tools", metavar="GROUPS", help="offer only these groups of tools, such as data,explore,report"

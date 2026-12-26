@@ -758,7 +758,7 @@ class Server:
             "ithax-ml",
             title="Ithax-ML",
             version=__version__,
-            instructions=INSTRUCTIONS,
+            instructions=f"{doors.READS_ONLY}\n\n{INSTRUCTIONS}" if read_only else INSTRUCTIONS,
             lifespan=self._life,
             log_level="WARNING",
         )

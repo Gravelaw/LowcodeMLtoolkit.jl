@@ -421,11 +421,17 @@ def count(group: str) -> dict[str, int]:
     return {"all": len(names), "reading": sum(t not in CHANGES for t in names)}
 
 
+READS_ONLY = (
+    "This connection only reads: no table, model or report changes, and nothing is trained. Ithax-ML still keeps "
+    "what it worked out, to be faster next time, and a record of the calls. Both count toward disk space."
+)
+
+
 def left_out(tool: str, read_only: bool, offered: list[str] | None) -> str | None:
     """Why a connection does not offer a tool, or None."""
     group = TOOLS[tool][0] if tool in TOOLS else None
     if read_only and tool in CHANGES:
-        return "This connection only reads, so nothing can be changed or tested through it"
+        return "This connection only reads, so nothing can be changed, trained or tested through it"
     if offered is not None and group not in offered:
         titles = ", ".join(offered)
         return f"This connection only has the tools for: {titles}"

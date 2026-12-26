@@ -25,7 +25,7 @@ function connect({ connect: whole, seen, groups }, home) {
       ...rest.map((words, i) => h("li", null, words, i === rest.length - 1 && [" For example: ", h("q", null, how.try)])));
   };
   show();
-  const fewer = fold("Give it fewer tools", h("div", { class: "form" }, tick("It may only read: nothing in a project changes", reads), kinds, h("small", null, "The choice is part of the text above, so copy it again. What is left out does not exist for the assistant, and its instructions get shorter.")));
+  const fewer = fold("Give it fewer tools", h("div", { class: "form" }, tick("It may only read", reads), h("small", null, "No table, model or report changes, and nothing is trained. What was worked out is still kept, to be faster next time, and so is the list of what it did. Both count toward disk space."), kinds, h("small", null, "The choice is part of the text above, so copy it again. What is left out does not exist for the assistant, and its instructions get shorter.")));
   fewer.addEventListener("change", async () => {
     const chosen = kinds.chosen;
     if (!chosen.length) return toast("Leave at least one kind of tool.", true);

@@ -1385,7 +1385,7 @@ In Python: `p.assistants(send="results", never=["salary"])`.
 
 **What it did.** Each call is written into `assistant.jsonl` in the project: when, which app, which tool, the tables, columns and runs it named, how many rows it got from SQL, and whether it was refused. No values, formulas or SQL are kept. You see the list under **Project settings and log**, with `ithax-ml log --assistant`, or with `p.log(by="assistant")`. After 90 days a line is deleted; `--keep-days` changes that. If the line cannot be written, nothing is changed. In the audit log and the list of tests, whatever an assistant did is marked.
 
-**Fewer tools.** Under **Project settings and log**, "Give it fewer tools" changes the text that you copy: an assistant that may only read, or one that gets only some kinds of tools. What is left out does not exist for it, and its instructions get shorter. In the terminal:
+**Fewer tools.** Under **Project settings and log**, "Give it fewer tools" changes the text that you copy: an assistant that may only read, or one that gets only some kinds of tools. What is left out does not exist for it, and its instructions get shorter. One that may only read changes no table, model or report and trains nothing. Ithax-ML still keeps what it worked out, to be faster next time, and the list of what the assistant did; both count toward disk space. In the terminal:
 
 ```
 ithax-ml mcp my-projects --read-only

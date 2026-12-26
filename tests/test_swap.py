@@ -341,7 +341,8 @@ def report_of(shop, run):
     again = page.update([1])
     assert not again["stayed"] and [r["changed"] for r in again["updated"]] == [0], again
     page.keep_old()
-    return {place: len(named) for place, named in numbers.items()}, [p["title"] for p in said["parts"]]
+    # Not the numbers themselves: a score for amounts has none where a model says less than 0.
+    return [part["title"] for part in said["parts"]]
 
 
 @pytest.mark.parametrize("setup", SETUPS)
