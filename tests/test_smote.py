@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 from test_trust import BOOSTED, project
 
-from lowcodeml import cli, training
+from lowcodeml import cli, networks, portable_network, training
 from lowcodeml import portable as core
 from lowcodeml.portable import PipelineError
 
@@ -70,6 +70,20 @@ def test_chances_are_real_shares_again(rare, model):
     assert counts["real"][1] + counts["made_up"][1] == counts["real"][0] and counts["made_up"][0] == 0
     assert any("Validation and test: real rows only" in n for n in run["notes"])
     assert run["threshold_rule"] == "weights" and 0 < run["spec"]["threshold"] < 0.1
+
+
+@pytest.mark.parametrize("how", [{"smote": True}, {"params": {"class_weight": "balanced"}}])
+def test_several_networks_in_one_drawing_give_real_shares_too(rare, how):
+    if missing := portable_network.installed():
+        pytest.skip(missing)
+    graph = networks.template("simple")
+    next(n for n in graph["nodes"] if n["kind"] == "output").setdefault("settings", {})["members"] = 4
+    networks.save_network(rare.store, "four", graph)
+    params = {"network": "four", "max_epochs": 15, **how.get("params", {})}
+    run = rare.train("custom_network", params=params, smote=how.get("smote"))
+    chance = np.clip(core.predict_pipeline(fitted_of(rare, run), NEW)[0], 1e-6, 1 - 1e-6)
+    assert chance.mean() == pytest.approx(REAL.mean(), abs=0.005)
+    assert 0.8 < slope(chance) < 1.25
 
 
 def spec_of(**more):

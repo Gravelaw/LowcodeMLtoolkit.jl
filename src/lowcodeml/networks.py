@@ -1016,7 +1016,7 @@ def _bend_code(settings: dict, key: str) -> str | None:
 def _more_code(me: str, step: dict) -> list[str]:
     """How the weights of a block start, and what the optimizer has to be told about them."""
     s, out = step["settings"], []
-    if way := _STARTS.get(s.get("start", "auto")):
+    if s.get("members", 1) == 1 and (way := _STARTS.get(s.get("start", "auto"))):
         names = ["in_proj_weight", "out_proj.weight"] if step["kind"] == "attention" else ["weight"]
         out += [way.format(f"self.{me}.{name}") for name in names]
     usual = {k: rule["standard"] for k, rule in pn.BLOCKS[step["kind"]]["settings"].items()}
@@ -1076,6 +1076,32 @@ _LOSS_CODE = {
 }
 
 
+_APART_CODE = '''
+def apart(x, factors):
+    """Each member of the network has its own factors. The rows come once for each member, one after the other."""
+    return (x.reshape(-1, *factors.shape) * factors).flatten(0, 1)
+
+
+'''
+
+
+def _together_code(answer: dict, task: str) -> list[str]:
+    """How the answers of several members become one."""
+    s, members, many = answer["settings"], answer["settings"]["members"], answer["out"][0] > 1
+    loss = pn.LOSSES[task][0] if s["loss"] == "auto" else s["loss"]
+    if task == "classification":
+        way, what = (".softmax(-1)", "chances") if many else (".sigmoid()", "chances")
+    else:
+        way, what = (".exp()", "answers") if loss in core.LOG_OBJECTIVES else ("", "answers")
+    return [
+        "",
+        "",
+        "def together(said):",
+        f'    """The average of the {what} of the {members} members, one row for each row of x."""',
+        f"    return said.reshape(-1, {members}, {answer['out'][0]}){way}.mean(dim=1)",
+    ]
+
+
 def _loss_code(answer: dict, task: str) -> list[str]:
     """The loss of a drawing as a function."""
     s, many = answer["settings"], answer["out"][0] > 1
@@ -1085,7 +1111,11 @@ def _loss_code(answer: dict, task: str) -> list[str]:
     about = f"What it learns to get right: {loss.replace('_', '-')}."
     if loss in core.LOG_OBJECTIVES:
         about += " The network gives the logarithm of the answer."
+    if s["members"] > 1:
+        about += " Every member learns by itself."
     lines += [f'    """{about}"""'] + ([] if many else ["    said = said[:, 0]"])
+    if s["members"] > 1:
+        lines.append(f"    truth = truth.repeat_interleave({s['members']}, dim=0)")
     if loss == "focal":
         lines.append(f'    each = nn.functional.{entropy}(said, truth, reduction="none")')
     kept = {k: v for k, v in s.items() if isinstance(v, int | float)}
@@ -1099,13 +1129,22 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
         while plain in names.values() or not plain[0].isalpha():
             plain = f"x_{plain}" if not plain[0].isalpha() else f"{plain}_"
         names[step["id"]] = plain
-    make, run = [], []
+    make, run, members = [], [], pn.members_of(steps)
+    if members > 1:
+        run.append(f"x = x.repeat_interleave({members}, dim=0)  # each row once for each member")
     lines = any(
         len(s["out"]) == 2 and s["kind"] == "normalize" and s["settings"]["over"] == "batch" for s in steps
     )
     for step in steps:
         me, kind, s = names[step["id"]], step["kind"], step["settings"]
         got = [names[f] for f in step["from"]]
+        own = step["weights"].get("apart")
+        if own:
+            first = ", 1" if len(own) == 3 else ""  # a line begins with one factor for all its numbers
+            begin = "torch.randn({}).sign()" if kind == "input" else "torch.randn({})"
+            shape = f"{own[0]}, {own[1]}{first}"
+            begin = begin.format(shape) + (f".repeat(1, 1, {own[2]})" if first else "")
+            make.append(f"self.{me}_apart = nn.Parameter({begin})")
         come, size = got[0] if got else "x", step["in"][0][-1] if step["in"] else 0
         if kind in ("input", "embedding", "tokens"):
             numbers, labels = step["reads"]["numbers"], step["reads"]["labels"]
@@ -1129,6 +1168,8 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
                 make += _more_code(me, step)
                 if kind == "embedding":
                     run.append(f"{me} = torch.cat({looked}, dim=1)")
+                    if own:
+                        run.append(f"{me} = apart({me}, self.{me}_apart)")
                     continue
                 parts = []
                 if numbers:
@@ -1161,6 +1202,21 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
                     parts.append(f"torch.stack({looked}, dim=1)")
             run.append(
                 f"{me} = " + (parts[0] if len(parts) == 1 else f"torch.cat([{', '.join(parts)}], dim=1)")
+            )
+            if own:
+                run.append(f"{me} = apart({me}, self.{me}_apart)")
+        elif kind == "output" and members > 1:
+            units = step["out"][-1]
+            wide = {"he": f"(2 / {size})**0.5", "glorot": f"(2 / {size + units})**0.5"}
+            wide = wide.get(s["start"], f"0.1 / {size}**0.5")
+            make.append(f"self.{me}_weights = nn.Parameter(torch.randn({members}, {size}, {units}) * {wide})")
+            shift = ""
+            if s["bias"] == "yes":
+                make.append(f"self.{me}_shift = nn.Parameter(torch.zeros({members}, {units}))")
+                shift = f" + self.{me}_shift"
+            run.append(f"{come} = {come}.reshape(-1, {members}, {size})")
+            run.append(
+                f'{me} = (torch.einsum("nmd,mdo->nmo", {come}, self.{me}_weights){shift}).flatten(0, 1)'
             )
         elif kind in ("dense", "output"):
             bias = "" if s["bias"] == "yes" else ", bias=False"
@@ -1223,6 +1279,8 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
     )
     if any(s["settings"].get("numbers") == "ranges" and s["reads"]["numbers"] for s in steps):
         helper += _RANGES_CODE.splitlines()
+    if members > 1:
+        helper += _APART_CODE.splitlines()[1:]
     return "\n".join(
         [
             '"""A network drawn in Ithax-ML. It gives raw scores: use a sigmoid or softmax to get chances."""',
@@ -1244,6 +1302,7 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             *(f"        {line}" for line in run),
             f"        return {names[steps[-1]['id']]}",
             *_loss_code(steps[-1], task),
+            *(_together_code(steps[-1], task) if members > 1 else []),
             "",
         ]
     )

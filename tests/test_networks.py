@@ -1,6 +1,7 @@
 """Networks that the user draws: what a drawing means, own blocks, versions, and that every answer without PyTorch is the
 one PyTorch gives."""
 
+import copy
 import itertools
 import json
 import subprocess
@@ -332,7 +333,7 @@ def test_the_example_leaves_no_setting_out():
     }
     never = {("attention", "learns"), ("embedding", "learns")}  # dense_2 stands for them
     never |= {("tokens", "ranges")}  # it takes the place of waves, see `ranged`
-    never |= {("output", k) for k in pn._LOSS}  # each loss has tests of its own
+    never |= {("output", k) for k in [*pn._LOSS, "members"]}  # these have tests of their own
     assert seen == every - never
 
 
@@ -383,6 +384,76 @@ def test_every_setting_counts_in_training_answers_and_code(torch, kind):
         np.testing.assert_allclose((net(torch.tensor(x)) + middle).numpy(), said, atol=1e-5)
     assert net.attention_1.dropout == 0.3 and net.normalize_2.momentum == 0.5
     assert not net.dense_2.weight.requires_grad and net.dense_1.weight.requires_grad
+
+
+def several(graph, members=3):
+    next(n for n in graph["nodes"] if n["kind"] == "output").setdefault("settings", {})["members"] = members
+    return graph
+
+
+@pytest.mark.parametrize("name", ["simple", "attention", "labels"])
+@pytest.mark.parametrize("kind", ["numbers", "two", "three"])
+def test_several_members_say_the_same_in_training_answers_and_code(torch, kind, name):
+    graph = several(networks.template(name))
+    df, fitted = trained(graph, kind, max_epochs=3)
+    model, x = fitted["model"], core.apply_prep(df, fitted["prep"])[0]
+    pn.check(model, x.shape[1], 3 if kind == "three" else 1)
+    weights = [{k: torch.tensor(v) for k, v in one.items()} for one in pn._weights(model)]
+    assert all("apart" in one for one, s in zip(weights, model["steps"], strict=True) if not s["from"])
+    each = pn._forward(torch, model["steps"], weights, torch.tensor(x).repeat_interleave(3, 0), False)
+    said = pn.predict(model, x)
+    np.testing.assert_allclose(
+        pn._say(model["steps"], pn._weights(model), x, False).reshape(each.shape), each
+    )
+    one = core._linked(pn._together(torch, each, 3, model["link"]).numpy(), model["link"])
+    np.testing.assert_allclose(one if kind == "three" else one[:, 0], said)
+    np.testing.assert_array_equal(pn.predict(model, x[:1]), said[:1])  # a row alone gets the same answer
+
+    inputs = pn.matrix_inputs(fitted["prep"])
+    steps = pn.measure(pn.take_apart(graph), inputs, 3 if kind == "three" else 1)
+    made: dict = {}
+    exec(networks.code_of(steps, inputs, "regression" if kind == "numbers" else "classification"), made)
+    net = made["Network"]().double().eval()
+    assert sum(p.numel() for p in net.parameters()) == model["count"] == sum(s["count"] for s in steps)
+    with torch.no_grad():
+        for step, own in zip(steps, weights, strict=True):
+            if "apart" in own:
+                begun = getattr(net, step["id"] + "_apart")
+                assert begun.shape == own["apart"].shape
+                assert step["kind"] != "input" or (begun.abs() == 1).all()
+                begun.copy_(own["apart"])
+        last = weights[-1]
+        assert (
+            net.output_weights.shape == last["weights"].shape
+            and net.output_shift.shape == last["shift"].shape
+        )
+        if name == "simple":
+            net.dense_1.weight.copy_(weights[1]["weights"].T), net.dense_1.bias.copy_(weights[1]["shift"])
+            net.dense_2.weight.copy_(weights[2]["weights"].T), net.dense_2.bias.copy_(weights[2]["shift"])
+            net.output_weights.copy_(last["weights"]), net.output_shift.copy_(last["shift"])
+            theirs = made["together"](net(torch.tensor(x))).numpy()
+            np.testing.assert_allclose(theirs if kind == "three" else theirs[:, 0], said, atol=1e-6)
+        truth = torch.zeros(len(x), dtype=torch.long if kind == "three" else torch.float64)
+        assert made["loss"](net(torch.tensor(x)), truth).isfinite()
+
+
+def test_members_differ_and_their_average_is_watched(torch):
+    df, fitted = trained(several(networks.template("simple"), 4), max_epochs=20, refit="no")
+    model, x = fitted["model"], core.apply_prep(df, fitted["prep"])[0]
+    each = pn._say(model["steps"], pn._weights(model), x, False)[:, :, 0]
+    assert (each.std(axis=1) > 0).all()
+    truth = df["amount"].to_numpy()  # the average is never worse than its members are on average
+    assert np.square(each.mean(axis=1) - truth).mean() < np.square(each - truth[:, None]).mean()
+
+
+def test_a_stored_network_with_a_wrong_number_of_members_is_refused(torch):
+    df, fitted = trained(several(networks.template("simple")), max_epochs=1)
+    model, width = fitted["model"], core.apply_prep(df, fitted["prep"])[0].shape[1]
+    for wrong in (1, 2, 65, "3"):
+        broken = copy.deepcopy(model)
+        broken["steps"][-1]["settings"]["members"] = wrong
+        with pytest.raises(ValueError):
+            pn.check(broken, width, 1)
 
 
 def test_what_is_not_learned_stays(torch):
