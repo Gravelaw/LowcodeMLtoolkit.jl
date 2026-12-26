@@ -1,0 +1,433 @@
+"""The stored rows of a project. No other module knows whether they lie in a Parquet or in a DuckDB file.
+
+A place is a path without an ending, such as data/<id>/source. `write` puts rows there in the form that the project
+uses, `find` gives the file. A stored file is never changed or replaced, so any number of programs can read it. New
+rows get a new place.
+
+A DuckDB file holds the rows in `table_rows`, and in `ithax_rows` the exact names and types. DuckDB has no word for
+some types, such as labels in a fixed order, and tells no column `x` from `X`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import hashlib
+import io
+import itertools
+import json
+import os
+import shutil
+import threading
+import uuid
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import numpy as np
+import polars as pl
+import psutil
+from polars.io.plugins import register_io_source
+
+from .project import Store, patiently
+
+FORMS = {"duckdb": ".duckdb", "parquet": ".parquet"}
+BLOCK = 122_880  # rows that DuckDB keeps together
+STEP = 4 * BLOCK  # rows at a time when a DuckDB file is read bit by bit
+CELLS = 30_000_000  # values that are written together. More would not fit in the memory below for very wide tables
+MEMORY = 2**30  # what DuckDB may use while it writes
+SMALL = 500_000  # bytes. Below this a file gets small blocks, else 100 rows would take 0.8 MB
+
+
+# ---- where rows lie
+
+
+def form(store: Store) -> str:
+    """How the project stores new rows. A project from before there was a choice has Parquet files."""
+    return store.manifest().get("storage", "parquet")
+
+
+def find(place: Path) -> Path | None:
+    """The file with the rows of a place, in either form. Takes the place, or a file name with one of the endings."""
+    if place.suffix in FORMS.values():
+        place = place.with_suffix("")
+    files = (place.with_name(place.name + ending) for ending in FORMS.values())
+    return next((f for f in files if f.is_file()), None)
+
+
+def _is_duckdb(path: Path) -> bool:
+    with open(path, "rb") as handle:
+        return handle.read(12)[8:] == b"DUCK"
+
+
+# ---- reading
+
+
+def scan(path: Path) -> pl.LazyFrame:
+    """The rows of a stored file, read when they are needed."""
+    if not _is_duckdb(path):
+        return pl.scan_parquet(path, glob=False)
+
+    def some(
+        columns: list[str] | None, predicate: pl.Expr | None, most: int | None, _size: int | None
+    ) -> Iterator[pl.DataFrame]:
+        with _opened(path) as rows:
+            wanted = rows.height if most is None else min(most, rows.height)
+            for start in range(0, max(wanted, 1), STEP):
+                part = rows.read(columns, start, min(start + STEP, wanted))
+                yield part if predicate is None else part.filter(predicate)
+
+    return register_io_source(some, schema=schema(path), is_pure=True)
+
+
+def read(path: Path, columns: list[str] | None = None) -> pl.DataFrame:
+    """The rows of a stored file at once."""
+    if not _is_duckdb(path):
+        return pl.read_parquet(path, columns=columns, glob=False)
+    with _opened(path) as rows:
+        return rows.read(columns).rechunk()  # in one piece, so that sums agree to the last digit
+
+
+def schema(path: Path) -> pl.Schema:
+    """Names and types of the columns."""
+    if not _is_duckdb(path):
+        return pl.Schema(pl.read_parquet_schema(path))
+    return pl.Schema(_about(*_state(path))[0])
+
+
+def count(path: Path) -> int:
+    """The number of rows."""
+    if not _is_duckdb(path):
+        return pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
+    return _about(*_state(path))[2]
+
+
+def _state(path: Path) -> tuple[str, int, int]:
+    found = path.stat()
+    return str(path), found.st_mtime_ns, found.st_size
+
+
+@functools.lru_cache(maxsize=256)
+def _about(path: str, _changed: int, _size: int) -> tuple[pl.Schema, dict[str, str], int]:
+    """The true names and types, the name of each column inside the file, and the number of rows."""
+    with _attached(Path(path)) as (connection, name):
+        blob, names, height = connection.execute(
+            f"SELECT types, names, height FROM {name}.ithax_rows"
+        ).fetchall()[0]
+    types = pl.read_ipc(io.BytesIO(blob)).schema
+    return types, dict(zip(types, json.loads(names), strict=True)), height
+
+
+class _Rows:
+    """The rows of one open DuckDB file."""
+
+    def __init__(self, path: Path, connection: duckdb.DuckDBPyConnection, name: str):
+        self.types, self.names, self.height = _about(*_state(path))
+        self.connection, self.table = connection, f"{name}.table_rows"
+
+    def read(self, columns: list[str] | None = None, start: int = 0, end: int | None = None) -> pl.DataFrame:
+        columns = list(self.types) if columns is None else list(dict.fromkeys(columns))
+        if missing := [c for c in columns if c not in self.types]:
+            raise pl.exceptions.ColumnNotFoundError(f'unable to find column "{missing[0]}"')
+        end = self.height if end is None else end
+        if not columns:
+            return pl.DataFrame(height=end - start)
+        asked = ", ".join(f"{quoted(self.names[c])} AS c{i}" for i, c in enumerate(columns))
+        where = "" if (start, end) == (0, self.height) else f" WHERE rowid >= {start} AND rowid < {end}"
+        df = pl.DataFrame(self.connection.sql(f"SELECT {asked} FROM {self.table}{where}"))
+        df.columns = columns
+        changed = {c: t for c, t in zip(columns, df.dtypes, strict=True) if t != self.types[c]}
+        return df.with_columns(_as_was(c, t, self.types[c]) for c, t in changed.items()) if changed else df
+
+
+def _as_was(column: str, now: pl.DataType, was: pl.DataType) -> pl.Expr:
+    value = pl.col(column)
+    if isinstance(now, pl.Datetime) and isinstance(was, pl.Datetime) and was.time_zone:
+        value = value.dt.convert_time_zone(was.time_zone)
+    return value.cast(was)
+
+
+@contextlib.contextmanager
+def _opened(path: Path) -> Iterator[_Rows]:
+    with _attached(path) as (connection, name):
+        yield _Rows(path, connection, name)
+
+
+# Starting DuckDB takes about 17 ms, opening one more file in it 1 ms. So each process starts it once.
+_engines: dict[int, duckdb.DuckDBPyConnection] = {}
+_STARTING = threading.Lock()
+_numbers = itertools.count()
+
+
+def _engine() -> duckdb.DuckDBPyConnection:
+    with _STARTING:
+        if os.getpid() not in _engines:
+            _engines[os.getpid()] = duckdb.connect(config=_settings(threads=pl.thread_pool_size()))
+        return _engines[os.getpid()].cursor()
+
+
+def _settings(**more: Any) -> dict[str, Any]:
+    return {"autoinstall_known_extensions": False, "autoload_known_extensions": False, **more}
+
+
+@contextlib.contextmanager
+def _attached(path: Path) -> Iterator[tuple[duckdb.DuckDBPyConnection, str]]:
+    connection, name = _engine(), f"file_{next(_numbers)}"
+    try:
+        connection.execute(f"ATTACH {text(path)} AS {name} (READ_ONLY)")
+        try:
+            yield connection, name
+        finally:
+            connection.execute(f"DETACH {name}")  # Windows deletes no file that is open
+    finally:
+        connection.close()
+
+
+# ---- SQL
+
+
+def query_of(connection: duckdb.DuckDBPyConnection, path: Path, hidden: list[str] = ()) -> str:
+    """A query for all rows of a stored file without the `hidden` columns, for a view in this connection. Call it
+    before the connection is locked: a DuckDB file is opened here, for reading."""
+    if not _is_duckdb(path):
+        without = f" EXCLUDE ({', '.join(map(quoted, hidden))})" if hidden else ""
+        return f"SELECT *{without} FROM read_parquet({text(path)})"
+    name = f"file_{uuid.uuid4().hex}"
+    connection.execute(f"ATTACH {text(path)} AS {name} (READ_ONLY)")
+    inside = _about(*_state(path))[1]
+    taken = {inside[c].lower() for c in inside if c.lower() != "rowid"}
+    columns = [
+        f"{quoted(kept)} AS {quoted(c)}" if c.lower() == "rowid" and c.lower() not in taken else quoted(kept)
+        for c, kept in inside.items()
+        if c not in hidden
+    ]
+    return f"SELECT {', '.join(columns)} FROM {name}.table_rows"
+
+
+def quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def text(value: Path | str) -> str:
+    return "'" + Path(value).as_posix().replace("'", "''") + "'"
+
+
+# ---- writing
+
+
+def write(store: Store, rows: pl.DataFrame | pl.LazyFrame, place: Path) -> Path:
+    """Write rows in the form that the project uses, and return the file. Until it is complete nobody sees it.
+
+    When another program was faster with the same place, its file stays and this one is thrown away."""
+    with _work(store) as work:
+        file = work / "rows.parquet"
+        if isinstance(rows, pl.DataFrame):
+            rows.write_parquet(file, row_group_size=_together(rows.width))
+        else:
+            rows.sink_parquet(file, row_group_size=_together(len(rows.collect_schema())))
+        return _keep(file, place, work, form(store))
+
+
+def take(store: Store, file: Path, place: Path) -> Path:
+    """Make a finished Parquet or DuckDB file of ours the stored rows of a place, in the form that the project uses.
+    The file is moved, and may already lie at the place."""
+    with _work(store) as work:
+        file = Path(shutil.move(file, work / f"given{file.suffix}"))
+        if not _is_duckdb(file):
+            return _keep(file, place, work, form(store))
+        return _name_it(file, place, "duckdb") if form(store) == "duckdb" else write(store, scan(file), place)
+
+
+@contextlib.contextmanager
+def _work(store: Store) -> Iterator[Path]:
+    work = store.path / ".tmp" / uuid.uuid4().hex
+    work.mkdir(parents=True)
+    try:
+        yield work
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _together(columns: int) -> int:
+    """How many rows are written together."""
+    return min(BLOCK, max(2048, CELLS // max(columns, 1) // 2048 * 2048))
+
+
+def _keep(file: Path, place: Path, work: Path, wanted: str) -> Path:
+    if wanted == "duckdb" and (made := _to_duckdb(file, work)):
+        return _name_it(made, place, "duckdb")
+    return _name_it(file, place, "parquet")  # also a table that a DuckDB file cannot hold
+
+
+def _name_it(file: Path, place: Path, kind: str) -> Path:
+    return find(place) or give_name(file, place.with_name(place.name + FORMS[kind]))
+
+
+def _to_duckdb(file: Path, work: Path) -> Path | None:
+    """The rows of a Parquet file as a DuckDB file. None when DuckDB cannot hold them just as they are, such as whole
+    numbers of 128 bits."""
+    types, height = pl.Schema(pl.read_parquet_schema(file)), count(file)
+    if not types:
+        return None
+    for threads in (min(4, os.cpu_count() or 1), 1):  # one thread needs the least memory
+        made = work / f"rows-{threads}.duckdb"
+        try:
+            _fill(file, made, types, height, work, threads)
+            if _reads_back(file, made, types, height):
+                return made
+            return None
+        except duckdb.OutOfMemoryException:
+            continue
+        except (duckdb.Error, pl.exceptions.PolarsError):
+            return None
+    return None
+
+
+def _fill(file: Path, made: Path, types: pl.Schema, height: int, work: Path, threads: int) -> None:
+    memory = min(MEMORY, psutil.virtual_memory().total // 2) // 2**20
+    empty = io.BytesIO()
+    pl.DataFrame(schema=types).write_ipc(empty)
+    names = _inside(list(types))
+    columns = ", ".join(f"#{i} AS {quoted(name)}" for i, name in enumerate(names, 1))
+    options = [f"ROW_GROUP_SIZE {_together(len(types))}"]
+    if file.stat().st_size < SMALL:
+        options.append("BLOCK_SIZE 16384")
+    settings = _settings(memory_limit=f"{memory}MiB", threads=threads, temp_directory=str(work / "spill"))
+    with duckdb.connect(config=settings) as connection:
+        connection.execute(f"ATTACH {text(made)} AS made ({', '.join(options)})")
+        connection.execute(
+            f"CREATE TABLE made.table_rows AS SELECT {columns} FROM read_parquet({text(file)})"
+        )
+        connection.execute(
+            "CREATE TABLE made.ithax_rows (version INTEGER, types BLOB, names VARCHAR, height BIGINT)"
+        )
+        connection.execute(
+            "INSERT INTO made.ithax_rows VALUES (1, ?, ?, ?)",
+            [empty.getvalue(), json.dumps(names, ensure_ascii=False), height],
+        )
+        connection.execute("DETACH made")
+
+
+def _inside(names: list[str]) -> list[str]:
+    """Names that DuckDB can tell apart. It calls the number of a row `rowid`."""
+    taken, out = {"rowid"}, []
+    for name in names:
+        free = (f"{name or 'column'}_{i}" if i else name or "column" for i in itertools.count())
+        out.append(next(n for n in free if n.lower() not in taken))
+        taken.add(out[-1].lower())
+    return out
+
+
+def _reads_back(file: Path, made: Path, types: pl.Schema, height: int) -> bool:
+    """Whether the first and last rows come back with the same types and values."""
+    before, ends = pl.scan_parquet(file, glob=False), {0, max(height - 100, 0)}
+    with _opened(made) as rows:
+        if rows.types != types or rows.height != height:
+            return False
+        found = rows.connection.sql(f"SELECT count(*) FROM {rows.table}").fetchall()[0][0]
+        return found == height and all(
+            rows.read(None, at, min(at + 100, height)).equals(before.slice(at, 100).collect()) for at in ends
+        )
+
+
+def give_name(new: Path, to: Path) -> Path:
+    """Give a finished file its name, but never over another file: that one holds the same rows and stays."""
+    try:
+        if os.name == "nt":
+            patiently(lambda: os.rename(new, to))  # refuses a name that is taken
+        else:
+            os.link(new, to)
+            new.unlink()
+    except FileExistsError:
+        new.unlink(missing_ok=True)
+    except OSError:  # a drive that knows no second name for a file
+        if to.exists():
+            new.unlink(missing_ok=True)
+        else:
+            patiently(lambda: os.replace(new, to))
+    return to
+
+
+# ---- what makes rows the same rows
+
+
+def rows_sha256(rows: Path | pl.DataFrame) -> str:
+    """A checksum of names, types and values in their order. Neither the form, the file, the computer nor the size of
+    the pieces changes it. A table that the app made is known by it.
+
+    What goes in is written down here and starts with a version, because the ids of tables depend on it."""
+    types = schema(rows) if isinstance(rows, Path) else rows.schema
+    height = count(rows) if isinstance(rows, Path) else rows.height
+    names, sums = list(types), []
+    many = max(1, min(len(names), 20_000_000 // max(height, 1)))  # columns that are in memory together
+    with ThreadPoolExecutor(pl.thread_pool_size()) as pool:
+        for at in range(0, len(names), many):
+            part = names[at : at + many]
+            df = read(rows, part) if isinstance(rows, Path) else rows.select(part)
+            sums += pool.map(_column_sum, [df[c] for c in part])
+    head = ["ithax-rows-1", height, [[c, _kind(t)] for c, t in types.items()]]
+    whole = hashlib.sha256(json.dumps(head, ensure_ascii=False).encode())
+    for one in sums:
+        whole.update(one)
+    return whole.hexdigest()
+
+
+def _kind(t: pl.DataType) -> list:
+    """Our own words for types. Another version of Polars may print them in another way."""
+    match t:
+        case pl.Enum():
+            return ["enum", t.categories.to_list()]
+        case pl.Struct():
+            return ["struct", [[f.name, _kind(f.dtype)] for f in t.fields]]
+        case pl.List():
+            return ["list", _kind(t.inner)]
+        case pl.Array():
+            return ["array", t.size, _kind(t.inner)]
+        case pl.Datetime():
+            return ["datetime", t.time_unit, t.time_zone]
+        case pl.Duration():
+            return ["duration", t.time_unit]
+        case pl.Decimal():
+            return ["decimal", t.precision, t.scale]
+    return [t.base_type().__name__.lower()]
+
+
+def _column_sum(values: pl.Series) -> bytes:
+    found = hashlib.sha256()
+    for at in range(0, len(values), BLOCK):
+        _feed(found, values.slice(at, BLOCK))
+    return found.digest()
+
+
+def _feed(found: Any, values: pl.Series) -> None:
+    present = values.is_not_null()
+    found.update(len(values).to_bytes(8, "little") + np.packbits(present.to_numpy()).tobytes())
+    values = values.filter(present).rechunk()
+    if not len(values) or values.dtype == pl.Null:
+        return
+    if isinstance(values.dtype, pl.Array):
+        values = values.arr.to_list()
+    kind = values.dtype
+    if isinstance(kind, pl.List):
+        lengths = values.list.len()
+        found.update(_plain(lengths))
+        _feed(found, values.filter(lengths > 0).explode())
+    elif isinstance(kind, pl.Struct):
+        for field in kind.fields:
+            _feed(found, values.struct.field(field.name))
+    elif kind == pl.Binary:
+        found.update(_plain(values.bin.size()) + b"".join(values.to_list()))
+    elif isinstance(kind, pl.Enum | pl.Decimal) or kind in (pl.String, pl.Categorical, pl.Int128):
+        values = values.cast(pl.String)
+        found.update(_plain(values.str.len_bytes()) + values.str.join("").item().encode())
+    elif kind == pl.Boolean:
+        found.update(np.packbits(values.to_numpy()).tobytes())
+    else:
+        numbers = values.to_physical().to_numpy()
+        found.update(numbers.astype(numbers.dtype.newbyteorder("<")).tobytes())
+
+
+def _plain(lengths: pl.Series) -> bytes:
+    return lengths.to_numpy().astype("<u4").tobytes()
