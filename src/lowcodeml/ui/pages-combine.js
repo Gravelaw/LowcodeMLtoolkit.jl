@@ -9,8 +9,7 @@ import { sqlFrom } from "./pages-sql.js";
  * What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. `idea`: the last suggestion and the
  * share of rows that it matched on both sides. Neither is part of the recipe.
  */
-const WORDS = { ...SUMMARIES, last: "the last ones" };
-const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true, last: null };
+const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true, rows_back: null };
 const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, auto: false, ...TIME };
 const LINK = { to: null, keep: "all", ...LATER };
 const WEAK = 0.5; // a chosen match is much weaker when it finds less than half of what the suggested one finds
@@ -43,19 +42,27 @@ function pages(columns, rows, label) {
   return box;
 }
 
+/** The three things this page can do, with a small picture of each. */
+export const wants = (now, onchange) => h("fieldset", { class: "pictured", "aria-label": "What do you want?" },
+  [["columns", "Add columns from other tables", "More facts about the same people or things"], ["rows", "Put tables under each other", "More rows, such as a file per year"],
+    ["reshape", "Turn columns into rows, or back", "One table, such as visit_1 to visit_40"]].map(([how, label, hint]) =>
+    h("label", { class: "pick" }, h("input", { type: "radio", name: "how", checked: now === how, onchange: () => onchange(how) }), h("b", null, label), " ", h("small", null, hint), picture(how))));
+
 /** Two small tables and what becomes of them. */
 function picture(how) {
   const block = (x, y, width, height, tone) => s("rect", { x, y, width, height, rx: 2, fill: `var(${tone})` });
-  const lines = (x, y, rows, tone) => Array.from({ length: rows }, (_, i) => block(x, y + i * 7, 24, 5, tone));
+  const lines = (x, y, rows, tone, width = 24) => Array.from({ length: rows }, (_, i) => block(x, y + i * 7, width, 5, tone));
   return s("svg", { viewBox: "0 0 120 40", width: 120, height: 40, "aria-hidden": "true" },
     how === "columns" ? [lines(0, 7, 4, "--c1"), lines(30, 7, 4, "--c2"), lines(70, 7, 4, "--c1"), lines(95, 7, 4, "--c2")]
+      : how === "reshape" ? [["--c1", "--c2", "--c3"].map((tone, i) => lines(i * 18, 14, 2, tone, 15)), ["--c1", "--c2", "--c3"].map((tone, i) => lines(83, i * 14, 2, tone))]
       : [lines(0, 0, 2, "--c1"), lines(0, 24, 2, "--c2"), lines(83, 7, 2, "--c1"), lines(83, 21, 2, "--c2")],
     s("path", { d: "M58,20h6m-3,-3l3,3l-3,3", stroke: "var(--soft)", fill: "none", "stroke-width": 1.5 }));
 }
 
 export function combinePage(app) {
   const { tables } = app.view, names = Object.keys(tables);
-  if (names.length < 2) return empty("One more table is needed", h("p", null, "This needs two tables. Press “Add data…” in the menu, where you can add several files at once, then come back."));
+  if (names.length < 2) return empty("One more table is needed", h("p", null, "This needs two tables. Press “Add data…” in the menu, where you can add several files at once, then come back."),
+    h("p", null, h("a", { href: app.address("data", { view: "combine", how: "reshape", table: names[0] }) }, "Turn columns into rows, or back"), " needs only one."));
   const from = tables[app.query.from]?.options.combine ? app.query.from : null;
   const under = (app.query.under ?? "").split(",").filter((n) => tables[n]); // files that were just added together
   const key = JSON.stringify([app.id, from, under]);
@@ -65,7 +72,7 @@ export function combinePage(app) {
     const base = names.includes(app.query.table) ? app.query.table : names[0];
     const links = names.length === 2 ? [{ ...LINK, tables: names.filter((n) => n !== base) }] : [];
     const fresh = { how: "columns", base, tables: [], links, sample: SAMPLE, picked: 0 };
-    state = under.length > 1 ? { ...fresh, how: "rows", tables: under } : fresh;
+    state = under.length > 1 || app.query.how === "rows" ? { ...fresh, how: "rows", tables: under, links: [] } : fresh;
     const made = from && tables[from].options.combine;
     if (made) state = { ...fresh, how: made.how, base: made.base ?? base, tables: made.how === "rows" ? made.tables : [], links: linksOf(made) };
     if (inUse(state).some((n) => !tables[n])) state = { ...fresh, links: [] };
@@ -321,7 +328,7 @@ export function combinePage(app) {
   /** One button per added table, with what it adds, so that none seems to be gone when the next one is ticked. */
   function drawTurns() {
     const many = (l, info) => {
-      if (l.repeats === "summary") return 1 + Object.values(l.measures ?? {}).flat().reduce((n, m) => n + (m === "last" ? l.last : 1), 0) + (l.last && l.age ? l.last : 0);
+      if (l.repeats === "summary") return 1 + Object.values(l.measures ?? {}).flat().reduce((n, m) => n + (m === "rows_back" ? l.rows_back : 1), 0) + (l.rows_back && l.age ? l.rows_back : 0);
       return (l.columns ?? Object.keys(info.options.right).filter((c) => !l.on.some(([, b]) => b === c))).length;
     };
     const lines = state.how === "columns" && state.links.length > 1 && found?.links ? state.links : [];
@@ -435,7 +442,7 @@ export function combinePage(app) {
       usual != null && button(`Use ${usual}`, () => set({ back: usual }), "text"),
       ["latest", "summary"].includes(now.repeats) && fold("More about the time",
         long("delay", "Known this much later", `Such as 2 hours, if ${now.dated} says when a sample was taken.`, "at once"),
-        facts?.by_day && tick("A day counts on the day itself", checkbox(now.same_day, { onchange: (e) => set({ same_day: e.target.checked }) })),
+        (before || facts?.by_day) && tick(facts?.by_day ? "The same day counts too" : "The same moment counts too", checkbox(now.same_day, { onchange: (e) => set({ same_day: e.target.checked }) })),
         !before && h("div", { class: "form" }, h("small", null, "A limit for one column, where values stay true for longer or shorter:"),
           limits.map(([c, v]) => field(c, input(v, { onchange: (e) => limit(c, span(e.target.value)) }), facts?.gaps_of?.[c] && `Usually ${facts.gaps_of[c].words[0]} apart.`)),
           rest.length > 0 && select([["", "Add a column…"], ...rest], "", (c) => c && limit(c, facts?.gaps_of?.[c]?.suggest ?? now.back ?? usual ?? (facts?.dates ? "1 day" : 1)), { "aria-label": "Add a limit for a column" }))),
@@ -565,15 +572,15 @@ export function combinePage(app) {
     const { right, fits, other } = info.options, used = new Set([...now.on.map(([, b]) => b), now.dated, now.until]);
     const columns = Object.keys(right).filter((c) => !used.has(c));
     if (now.repeats === "summary") {
-      const measures = { ...now.measures }, all = Object.keys(WORDS).filter((m) => m !== "last" || byTime(now)), side = () => Object.values(measures).some((m) => m.includes("last"));
+      const measures = { ...now.measures }, WORDS = byTime(now) ? { last: "last", ...SUMMARIES, rows_back: "the last ones" } : SUMMARIES, all = Object.keys(WORDS), side = () => Object.values(measures).some((m) => m.includes("rows_back"));
       const toggle = (c, m, on) => {
         const now = all.filter((x) => (x === m ? on : measures[c]?.includes(x)));
         now.length ? (measures[c] = now) : delete measures[c];
         several.hidden = !side();
-        relink({ measures: { ...measures }, last: side() ? number() : null });
+        relink({ measures: { ...measures }, rows_back: side() ? number() : null });
       };
       // As many as are typed, within what is possible.
-      const many = input(now.last ?? 20, { type: "number", min: 1, max: 100, onchange: () => relink({ last: number() }) }), number = () => (many.value = Math.min(100, Math.max(1, Math.round(Number(many.value)) || 20)), Number(many.value));
+      const many = input(now.rows_back ?? 20, { type: "number", min: 1, max: 100, onchange: () => relink({ rows_back: number() }) }), number = () => (many.value = Math.min(100, Math.max(1, Math.round(Number(many.value)) || 20)), Number(many.value));
       const several = h("div", { class: "row", hidden: !side() }, field("How many side by side", many, "The last one is number 1. Up to 100."), tick("Add how long ago each one was", checkbox(now.age, { onchange: (e) => relink({ age: e.target.checked }) })));
       adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column. The number of rows is always added.${byTime(now) ? ' "The last ones" puts the last rows before each row side by side, so that a network can read them in order.' : ""}`)),
         several,
@@ -598,12 +605,11 @@ export function combinePage(app) {
   look();
   drawDiagram();
   return split([
-    h("div", { class: "part" }, step(1, "What do you want?", wanting), h("fieldset", { class: "pictured", "aria-label": "What do you want?" },
-      [["columns", "Add columns from other tables", "More facts about the same people or things"], ["rows", "Put tables under each other", "More rows, such as a file per year"]].map(([how, label, hint]) =>
-        h("label", { class: "pick" }, h("input", { type: "radio", name: "how", checked: state.how === how, onchange: () => {
-          change({ how, tables: [], links: [], sample: { ...state.sample, column: null, values: [] } }, true);
-          drawPick();
-        } }), h("b", null, label), " ", h("small", null, hint), picture(how))))),
+    h("div", { class: "part" }, step(1, "What do you want?", wanting), wants(state.how, (how) => {
+      if (how === "reshape") return app.go("data", { view: "combine", how, table: state.base });
+      change({ how, tables: [], links: [], sample: { ...state.sample, column: null, values: [] } }, true);
+      drawPick();
+    })),
     h("div", { class: "part" }, step(2, "Which tables?", using), pick), match, keepAs,
   ], [status, guide, drawing, answer, added, trying, first]);
 }

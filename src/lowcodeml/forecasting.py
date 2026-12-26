@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import kept, own_code, scores, tuning
+from . import kept, own_code, renames, scores, tuning
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -96,7 +96,7 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     first = np.where(np.isnan(y).all(axis=1), periods, np.argmax(~np.isnan(y), axis=1))
     started = np.arange(periods) >= first[:, None]
     gaps = int((np.isnan(y) & started).sum())
-    if gaps:
+    if gaps and settings["gaps"] != "zero":  # else only blanks are left, and those have a note of their own
         notes.append(
             f"{gaps:,} of {int(started.sum()):,} periods have no value. They count as unknown. If no rows means "
             "nothing happened, count gaps as zero."
@@ -130,6 +130,11 @@ def history_plan(steps: list[dict], needed: set[str], types: dict[str, str]) -> 
     needed, everything = set(needed), False
     for step in reversed(steps):
         reads = core.step_columns(step)
+        if step["op"] == "rename":
+            if everything or set(step["names"].values()) & needed:
+                kept.append(step if everything else core.only_for(step, needed))
+            needed = core.back_through(step, needed)
+            continue
         if reads is None or (step["op"] == "dedupe" and not reads):  # may depend on any column
             needed |= set(types)
             everything = True
@@ -184,7 +189,7 @@ def train(
     spec = {
         "task": "forecasting",
         "target": target,
-        "target_type": split["types"].get(target, "number"),
+        "target_type": tables.types_after(split["steps"], split["types"]).get(target, "number"),
         "classes": None,
         "labels": None,
         "id": None,
@@ -696,7 +701,10 @@ def forecast_view(
     if not scorer.forecasts:
         raise PipelineError("This model does not forecast.", "usage")
     settings = scorer.spec["split"]
-    out, panel, notes = pf.forecast_rows(scorer.fitted, scorer.frame(tables.source_scan(store, source)))
+    lf = tables.source_scan(store, source).rename(
+        renames.for_model(store, source, core.read_inputs(scorer.spec))
+    )
+    out, panel, notes = pf.forecast_rows(scorer.fitted, scorer.frame(lf))
     if not panel["names"]:
         raise PipelineError("No series has recent values, so there is nothing to forecast.", "empty")
     place, names = _pick(panel["names"], panel["y"], series)

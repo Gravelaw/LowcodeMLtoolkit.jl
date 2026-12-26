@@ -21,6 +21,7 @@ import inspect
 import json
 import logging
 import sys
+import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -45,10 +46,13 @@ from . import (
     check,
     combine,
     data,
+    formulas,
     notes,
+    origin,
     registry,
     report,
     report_page,
+    reshape,
     scores,
     space,
     summary,
@@ -275,12 +279,30 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
         | ({"links": [_link_view(x) for x in r["links"]]} if len(r.get("links", [])) > 1 else {})
         | ({"preview": rows_view(r["preview"])} if "preview" in r else {"options": r.get("options")})
     ),
+    "save_reshape": lambda r: prune(r, *_IMPORT_CUT),
+    "reshape": lambda r: (
+        {k: v for k, v in r.items() if k not in ("sql", "came_from", "made", "before", "after", "scope")}
+        | {k: rows_view(r[k]) for k in ("before", "after") if k in r}
+    ),
     "query": rows_view,
     "profile": lambda r: prune(r, "columns.*.histogram"),
     "overview": lambda r: prune(r, "columns", "links", "with", "findings.*.weight", "findings.*.amounts"),
     "split": lambda r: {
-        k: r[k]
-        for k in ("id", "table", "target", "event", "labels", "settings", "rows", "excluded", "warnings")
+        k: r.get(k)
+        for k in (
+            "id",
+            "table",
+            "target",
+            "event",
+            "labels",
+            "settings",
+            "rows",
+            "outcomes",
+            "outcome_rows",
+            "related",
+            "excluded",
+            "warnings",
+        )
     },
     "preview_prep": lambda r: {
         k: r[k] for k in ("model", "rows", "columns", "matrix_columns", "notes", "suggested")
@@ -380,6 +402,16 @@ Outcome = Annotated[str | None, Field(description="With three or more classes: t
 Replace = Annotated[
     bool, Field(description="Needed when a table of this name exists. The user is asked first")
 ]
+Rules = Annotated[
+    list[dict[str, Any]],
+    Field(
+        description='What must be true, one rule each: {"formula":"discharged >= admitted"}, '
+        '{"column":"age","min":0,"max":120}, {"column":"state","allowed":["open","paid"]}, '
+        '{"column":"code","pattern":"[A-Z]{2}[0-9]+"} (the whole text), {"unique":["patient","visit"]}. Each may '
+        'have "when" (a formula: only these rows), "level" ("warn", or "stop") and "share" (percent of rows '
+        "that may break it)"
+    ),
+]
 Prep = Annotated[
     dict[str, Any] | Literal["auto"] | None,
     Field(
@@ -406,7 +438,12 @@ class InTime(BaseModel):
         Field(description="In time: when a row of the other table was known, or its period starts"),
     ] = None
     until: Annotated[str | None, Field(description="With period: the column with its end")] = None
-    same_day: Annotated[bool, Field(description="Days without a time count on the day itself")] = False
+    same_day: Annotated[
+        bool,
+        Field(
+            description="A value of the same day counts too, and in a summary one of the same moment. Never the target"
+        ),
+    ] = False
     back: Annotated[
         str | float | None,
         Field(description="How old a value may be, or how much time a summary covers, such as '8 hours'"),
@@ -418,11 +455,11 @@ class InTime(BaseModel):
         str | float | None, Field(description="How long after `dated` a value was known. Ask the user")
     ] = None
     age: Annotated[bool, Field(description="Add a column that says how old the value is")] = True
-    last: Annotated[
+    rows_back: Annotated[
         int | None,
         Field(
             description="With summary, known_by and dated: put this many of the last rows before each row side by side, as "
-            "speed_back_1 (the last), speed_back_2 and so on, for the columns with the measure last. For drawn networks "
+            "speed_back_1 (the last), speed_back_2 and so on, for the columns with the measure rows_back. For drawn networks "
             "that read in order"
         ),
     ] = None
@@ -489,7 +526,9 @@ class Recipe(InTime):
     ] = None
     measures: Annotated[
         dict[str, list[str]] | None,
-        Field(description=f"With summary, column to a list of: {', '.join(combine.WAYS)}"),
+        Field(
+            description=f"With summary, column to a list of: {', '.join(combine.SUMMARIES)}. last and rows_back need known_by and dated"
+        ),
     ] = None
     columns: Annotated[list[str] | None, Field(description="With each: columns to add; all if left out")] = (
         None
@@ -507,6 +546,42 @@ class Recipe(InTime):
             description="True: the added tables are of one kind although their columns differ. Ask the user"
         ),
     ] = None
+
+
+class Shape(BaseModel):
+    """How to turn columns into rows, or rows into columns."""
+
+    table: str
+    way: Annotated[
+        Literal["rows", "columns"],
+        Field(
+            description="rows: one row for each of visit_1 to visit_40. columns: one new column per value of `names`"
+        ),
+    ] = "rows"
+    families: Annotated[
+        list[str] | dict[str, list[str]] | None,
+        Field(
+            description="With rows: numbered columns to fold, as listed in `found`, or {new name: [columns]}"
+        ),
+    ] = None
+    counter: Annotated[str | None, Field(description="With rows: name of the column with the number")] = None
+    drop_blank: Annotated[
+        bool, Field(description="With rows: leave out rows where all folded values are blank")
+    ] = False
+    row: Annotated[
+        list[str] | None, Field(description="With columns: what names one row of the new table")
+    ] = None
+    names: Annotated[
+        str | None, Field(description="With columns: the column whose values become column names")
+    ] = None
+    values: Annotated[list[str] | None, Field(description="With columns: what fills the new columns")] = None
+    summary: Annotated[
+        Literal["first", "average", "total", "lowest", "highest"] | None,
+        Field(description="With columns, when several values fall into one place. Ask the user which"),
+    ] = None
+    most: Annotated[
+        int, Field(ge=1, le=reshape.HIGHEST, description="With columns: how many new ones are allowed")
+    ] = reshape.MOST_COLUMNS
 
 
 class Sample(BaseModel):
@@ -940,6 +1015,16 @@ def _projects_and_data(app: Server) -> None:
         not_known_before: Annotated[
             list[str] | None, Field(description="Take that answer back, so that it is asked again")
         ] = None,
+        independent: Annotated[
+            list[str] | None,
+            Field(
+                description="Columns under 'related' of a split of which the user says that rows with the same value, "
+                "or later rows, have nothing to do with each other. Ask the user. If they do, set the role in 'use'"
+            ),
+        ] = None,
+        not_independent: Annotated[
+            list[str] | None, Field(description="Take that answer back, so that it is asked again")
+        ] = None,
         each_id_once: Annotated[
             bool | None,
             Field(
@@ -965,6 +1050,10 @@ def _projects_and_data(app: Server) -> None:
             out |= app.act(project, "known_before", table=table, columns=known_before, by=by)
         if not_known_before:
             out |= app.act(project, "known_before", table=table, columns=not_known_before, known=False)
+        if independent:
+            out |= app.act(project, "independent", table=table, columns=independent)
+        if not_independent:
+            out |= app.act(project, "independent", table=table, columns=not_independent, independent=False)
         if each_id_once is not None:
             run_action(store, "count_once", {"table": table, "on": each_id_once})
         spread = data.rows_per_id(store, table) if roles or each_id_once is not None else None
@@ -999,9 +1088,34 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Suggest cleaning", reads=True)
     async def suggest_cleaning(project: Project, table: Table, ctx: Context) -> dict:
         """Look for repeated rows, blanks, stand-ins for "unknown", different spellings and numbers kept as
-        text. `steps` go to set_table_steps, `types` and `roles` to set_columns. Ask the user before fixing. A
-        finding without any of these is a question for the user. `limits` says what the search cannot see."""
+        text. `steps` go to set_table_steps, `types` and `roles` to set_columns. Ask the user before fixing, and
+        which of the `choices` is right, such as the day or the month first. A finding without any of these is a question for the user. `limits` says what the search cannot see."""
         return await app.job(ctx, project, "suggest_cleaning", table=table)
+
+    @app.tool("Find similar spellings", reads=True)
+    async def similar_spellings(
+        project: Project,
+        table: Table,
+        column: Annotated[str, Field(description="A column with text")],
+        ctx: Context,
+        alike: Annotated[
+            Literal["normal", "strict", "loose"],
+            Field(
+                description="strict: only capitals, spaces, accents and punctuation. loose: more typing errors"
+            ),
+        ] = "normal",
+        times: Annotated[
+            float, Field(ge=1, le=100, description="Rows of the common spelling for each row of the rare one")
+        ] = 10,
+        accept_time: Annotated[
+            bool, Field(description="Also compare very many values, which takes long")
+        ] = False,
+    ) -> dict:
+        """Values that may be spellings of the same, such as Trondheim and Trondhiem. Nothing is changed. Ask the user
+        which groups are the same: "hyperthyroidism" and "hypothyroidism" are not. Then put the pairs of `replace`
+        into a replace step for set_table_steps."""
+        options = {"alike": alike, "times": times, "accept_time": accept_time}
+        return await app.job(ctx, project, "similar", table=table, column=column, **options)
 
     @app.tool("Overview of a table", reads=True)
     async def overview(
@@ -1053,7 +1167,8 @@ def _projects_and_data(app: Server) -> None:
                 '{"op":"derive","name":"family","formula":"SibSp + Parch + 1"}, '
                 '{"op":"replace","column":"port","values":{"S":"Southampton"}} (or "columns":[...]), {"op":"dedupe","columns":["id"]}, '
                 '{"op":"fill","columns":["age"],"value":0}, {"op":"blank","columns":["age"],"values":[999],"below":0}, '
-                '{"op":"tidy","columns":["city"],"case":"title"}, {"op":"drop_missing","columns":["price"]}. '
+                '{"op":"tidy","columns":["city"],"case":"title"}, {"op":"drop_missing","columns":["price"]}, '
+                '{"op":"rename","names":{"Income":"income"}}. '
                 'fill takes a fixed value, or "how" in place of it: forward, backward or between (a straight line), with '
                 '"within":["patient"] and "order":"day", or several in "order":["year","visit"]; or same, the one known value of the same patient, for facts that never change. Only in a project without models also mean, median and common; '
                 "elsewhere averages belong to the preparation"
@@ -1063,6 +1178,20 @@ def _projects_and_data(app: Server) -> None:
         """Replace all cleaning steps of a table. describe_project shows the current ones; include those that
         should stay. Returns the number of rows before and after each step."""
         return app.act(project, "steps", table=table, steps=steps)
+
+    @app.tool("Rename columns")
+    def rename_columns(
+        project: Project,
+        table: Table,
+        names: Annotated[dict[str, str] | None, Field(description='{"Income": "income"}')] = None,
+        tidy: Annotated[
+            bool, Field(description="Small letters without spaces and signs, for all other names")
+        ] = False,
+        save: Annotated[bool, Field(description="false: only say what the new names would touch")] = True,
+    ) -> dict:
+        """Give columns new names. Uses, types, rules and later steps follow, models keep the names they learned, and
+        the next file may have the old names. Tell the user what `by_hand` lists: it still uses the old names."""
+        return app.act(project, "rename", table=table, names=names, tidy=tidy, save=save)
 
     @app.tool("Query with SQL", reads=True)
     async def query(
@@ -1116,6 +1245,29 @@ def _projects_and_data(app: Server) -> None:
         approved(answer)
         fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump(), **fits)
+
+    @app.tool("Try columns as rows, or back", reads=True)
+    async def try_reshape(project: Project, shape: Shape, ctx: Context) -> dict:
+        """Turn numbered columns such as visit_1 to visit_40 into rows, or rows into columns. Without settings it
+        lists the numbered columns. With them it shows the size and rows before and after; nothing is saved."""
+        return await app.job(ctx, project, "reshape", **shape.model_dump())
+
+    @app.tool("Save a reshaped table", risky=True)
+    async def save_reshape(
+        project: Project,
+        shape: Shape,
+        table: Annotated[str, Field(description="Name for the new table")],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_save)],
+        replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
+    ) -> dict:
+        """Keep the reshaped rows as a table. Use try_reshape first and pass on its warnings."""
+        approved(answer)
+        settings = shape.model_dump()
+        settings |= {"accept_blanks": accept_blanks or False, "own_types": own_types or False}
+        return await app.job(ctx, project, "save_reshape", name=table, **settings)
 
     def may_remove(project: str, table: str, ctx: Context) -> Elicit[Approval]:
         app.store(project).table_entry(table)
@@ -2076,7 +2228,7 @@ def _models(app: Server) -> None:
             ),
         ] = None,
         smote: Annotated[
-            bool | dict[str, float] | None,
+            bool | dict[str, int | float] | None,
             Field(
                 description="Add made-up rows of a rare outcome while learning: true, or {neighbours: 5, share: 1.0}. "
                 "Seldom better than class_weight or handle, so only when the user asks. Not together with class_weight"
@@ -2304,11 +2456,18 @@ def _operations(app: Server) -> None:
         live: Annotated[
             bool, Field(description="Count these rows as real use of the model, for model_in_use")
         ] = False,
+        rename: Annotated[
+            dict[str, str] | None,
+            Field(
+                description='Columns that the model knows under another name, if the user says so: {"Income": "income"}'
+            ),
+        ] = None,
     ) -> dict:
         """Write predictions for every row of a table to a file in the project's exports folder."""
         if (app.store(project).path / "exports" / Path(out).name).exists():
             raise PipelineError(f"{out} already exists in the exports folder. Choose another name.", "exists")
         options = {"run": run, "model": model, "output": output, "reasons": reasons, "live": live}
+        options["rename"] = rename
         return await app.job(ctx, project, "score", source=table, name=out, **options)
 
     @app.tool("Export a run")
@@ -2419,10 +2578,14 @@ def _operations(app: Server) -> None:
         model: Annotated[str, Field(description="Registered model, such as churn@production")],
         table: Annotated[str, Field(description="Table with newer rows")],
         ctx: Context,
+        rename: Annotated[
+            dict[str, str] | None,
+            Field(description='Columns with another name in the model: {"Income": "income"}'),
+        ] = None,
     ) -> dict:
         """Do newer rows still look like the rows the model learned from? For a forecaster: is it still as
         accurate? Fewer than 1,000 rows give no verdict."""
-        return await app.job(ctx, project, "drift", model=model, source=table)
+        return await app.job(ctx, project, "drift", model=model, source=table, rename=rename)
 
     @app.tool("See how a model does in use", reads=True)
     def model_in_use(
@@ -2447,6 +2610,60 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """Tell what really happened to rows that a watched model answered, to see its accuracy in use."""
         return await app.job(ctx, project, "add_outcomes", model=model, source=table, key=key, actual=actual)
+
+    @app.tool("Say where a column comes from", reads=True)
+    def column_origin(
+        project: Project,
+        table: Table,
+        column: Annotated[str, Field(description="Empty: one sentence for each column of the table")] = "",
+    ) -> dict:
+        """The way of a column from its file through fixes, combined tables and copies, the columns made from it, and
+        the runs and models that use it. `reads_target` names the target that went into it: a model that gets such a
+        column can look better than it is. `unknown` says where the trail ends, such as at a typed query."""
+        if not column.strip():
+            return {c: o["sentence"] for c, o in origin.origins(app.store(project), table).items()}
+        return app.act(project, "origin", table=table, column=column)
+
+    @app.tool("Try a formula", reads=True)
+    def check_formula(
+        project: Project,
+        table: Table,
+        formula: Annotated[
+            str, Field(description="Such as years_between(born, admitted). Empty: list all functions")
+        ] = "",
+    ) -> dict:
+        """What a formula for a derive or filter step gives in the first rows: kind and examples, or `wrong` with what
+        to change. Nothing is saved. A formula sees one row at a time."""
+        if not formula.strip():
+            return {"functions": formulas.functions(app.store(project), table)}
+        return app.act(project, "check_formula", table=table, formula=formula)
+
+    @app.tool("Check the rules of a table", reads=True)
+    async def check_rules(project: Project, table: Table, ctx: Context, rules: Rules | None = None) -> dict:
+        """How many rows break each rule of a table, with the first of them. Without `rules` the saved ones are
+        checked; with them, others are tried and nothing is saved. A blank in a compared column breaks no rule."""
+        return await app.job(ctx, project, "check_rules", table=table, rules=rules)
+
+    @app.tool("Set the rules of a table")
+    def set_table_rules(project: Project, table: Table, rules: Rules) -> dict:
+        """Replace all rules of a table. describe_project shows the current ones; include those that should stay. Rules
+        change no rows. New models take them along: a row that breaks a "stop" rule then gets no prediction."""
+        return app.act(project, "rules", table=table, rules=rules)
+
+    @app.tool("Check a file against a data contract", reads=True)
+    def check_file(
+        project: Project,
+        folder: Annotated[str, Field(description="Name of a folder from list_projects")],
+        file: Annotated[str, Field(description="Path of the file, relative to that folder")],
+        contract: Annotated[str, Field(description="The contract in TOML, as draft_contract writes it")],
+    ) -> dict:
+        """Whether a new file still looks as the contract says: columns, types, blanks, labels, limits and rules. The
+        file is not imported and not changed."""
+        path = app.file(project, folder, file)
+        with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
+            written = Path(work) / "contract.toml"
+            written.write_text(contract, encoding="utf-8")
+            return check.check_file(path, written)
 
     @app.tool("Draft a data contract", reads=True)
     def draft_contract(project: Project, table: Table) -> dict:

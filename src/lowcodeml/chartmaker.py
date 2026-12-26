@@ -14,7 +14,7 @@ import polars as pl
 from . import amounts, charts, cluster, explore, shapes
 from . import data as tables
 from .chartkinds import DATE, KINDS, LABEL, NUMBER, find_kind, fitting
-from .portable import ROW, PipelineError
+from .portable import ROW, PipelineError, rename_in_formula
 from .project import Store, file_lock, now, read_json, write_json
 from .stats import show
 
@@ -669,6 +669,40 @@ def save_chart(
         return [one if c["id"] == id else c for c in items]
 
     return one | {"revision": _change(store, revision, change)["revision"]}
+
+
+def renamed(settings: dict, names: dict[str, str]) -> dict:
+    """The settings of a chart after columns of its table got other names."""
+
+    def name(column: str) -> str:
+        if column in names:
+            return names[column]
+        plain, _, part = column.rpartition(":")  # such as signup:month
+        return f"{names[plain]}:{part}" if plain in names else column
+
+    out = {
+        k: name(v) if k in ("across", "up", "also", "colour", "panels") and v else v
+        for k, v in settings.items()
+    }
+    if out.get("columns"):
+        out["columns"] = [name(c) for c in out["columns"]]
+    if out.get("where"):
+        out["where"] = rename_in_formula(out["where"], names)
+    return out
+
+
+def follow_names(store: Store, table: str, names: dict[str, str]) -> None:
+    """Let the saved charts of a table use the new names of its columns."""
+    if any(
+        renamed(c["settings"], names) != c["settings"] for c in _read(store)["charts"] if c["table"] == table
+    ):
+
+        def change(items: list[dict]) -> list[dict]:
+            return [
+                c | {"settings": renamed(c["settings"], names)} if c["table"] == table else c for c in items
+            ]
+
+        _change(store, None, change)
 
 
 def _find(store: Store, chart: str) -> dict:

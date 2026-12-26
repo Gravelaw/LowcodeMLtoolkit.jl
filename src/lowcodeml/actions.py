@@ -30,9 +30,11 @@ from . import (
     export,
     features,
     forecasting,
+    formulas,
     insight,
     networks,
     notes,
+    origin,
     outcomes,
     overview,
     own_code,
@@ -40,8 +42,12 @@ from . import (
     queries,
     rare,
     registry,
+    related,
+    renames,
+    reshape,
     samples,
     scores,
+    similar,
     space,
     sql,
     stats,
@@ -53,6 +59,7 @@ from . import (
     visits,
     watch,
 )
+from . import rules as table_rules
 from .portable import PipelineError
 from .profile import profile
 from .project import TASKS, Store
@@ -115,6 +122,10 @@ def set_steps(store: Store, table: str, steps: list, revision: int | None = None
     return {"steps": data.set_steps(store, table, steps, revision)}
 
 
+def set_rules(store: Store, table: str, rules: list, revision: int | None = None) -> dict:
+    return {"rules": table_rules.set_rules(store, table, rules, revision)}
+
+
 def set_prep(store: Store, table: str, prep: dict | str | None, revision: int | None = None) -> dict:
     return {"prep": data.set_prep(store, table, prep, revision)}
 
@@ -142,8 +153,10 @@ def score(
     name: str = "predictions.csv",
     reasons: int = 0,
     live: bool = False,
+    rename: dict[str, str] | None = None,
 ) -> dict:
-    """Score a table of the project into its exports folder. `live` counts its rows as use of the model."""
+    """Score a table of the project into its exports folder. `live` counts its rows as use of the model. `rename` says
+    which columns the model knows under another name: {column of the table: input of the model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -165,6 +178,7 @@ def score(
         raise PipelineError("Choose a run or a registered model.")
     if live:
         recorder = watch.recorder_for(folder)
+    columns = data.table_meta(store, source)["columns"]
     try:
         result = export.score_table_file(
             store,
@@ -176,7 +190,10 @@ def score(
             reasons=reasons,
             recorder=recorder,
             with_ids=True,
+            rename=rename or (None if run else renames.remembered(store, renames.key_of(folder), columns)),
         )
+        if rename and not run:  # files with the same columns are read the same way from now on
+            renames.remember(store, renames.key_of(folder), columns, result["read_as"])
         export.note_scoring(store, scorer, source, result)
         return result
     finally:
@@ -184,13 +201,42 @@ def score(
             recorder.close()
 
 
-def missing_columns(store: Store, table: str, inputs: list[str]) -> dict:
+def missing_columns(store: Store, table: str, model: str | None = None, run: str | None = None) -> dict:
     """The columns of a model that a table lacks, and those of the table that may be the same ones under another
     name."""
-    have = data.table_types(store, table)
-    missing, spare = [c for c in inputs if c not in have], [c for c in have if c not in inputs]
-    similar = list(dict.fromkeys(c for m in missing for c in check.similar_names(m, spare)))
-    return {"missing": missing, "similar": similar}
+    if run:
+        inputs = training.get_run(store, run)["spec"]["inputs"]
+        return {**renames.proposals(store, table, inputs, {}), "said": {}}
+    if not model:
+        raise PipelineError("Choose a run or a registered model.")
+    folder = registry.resolve(store, model)
+    inputs = registry.read_json(folder / "manifest.json")["inputs"]
+    shapes = registry.read_json(folder / "baseline.json")["columns"]
+    said = renames.remembered(store, renames.key_of(folder), data.table_meta(store, table)["columns"])
+    return {**renames.proposals(store, table, inputs, shapes, said), "said": said}
+
+
+def forget_names(store: Store, table: str, model: str) -> dict:
+    """Take back which columns stand for inputs of a model, for this table and files with the same columns."""
+    folder = registry.resolve(store, model)
+    renames.remember(store, renames.key_of(folder), data.table_meta(store, table)["columns"], {})
+    return {"forgotten": True}
+
+
+def rename(
+    store: Store,
+    table: str,
+    names: dict[str, str] | None = None,
+    tidy: bool = False,
+    save: bool = False,
+    revision: int | None = None,
+) -> dict:
+    """What new names for columns would touch, and with `save` those names."""
+    return (
+        renames.rename(store, table, names, tidy, revision)
+        if save
+        else renames.plan(store, table, names, tidy)
+    )
 
 
 def metric_code(store: Store) -> dict:
@@ -233,11 +279,12 @@ def drift_check(
     alert: float = 0.25,
     min_rows: int = 1000,
     options: dict | None = None,
+    rename: dict[str, str] | None = None,
 ) -> dict:
     folder = registry.resolve(store, model)
     scorer, baseline = Scorer(folder, model), registry.read_json(folder / "baseline.json")
     limits = {"warn": warn, "alert": alert, "min_rows": min_rows}
-    with registry.open_rows(store, source, options) as lf:
+    with registry.rows_for(store, scorer, source, options, rename) as lf:
         return registry.drift(scorer, baseline, lf, **limits)
 
 
@@ -248,13 +295,18 @@ BACKGROUND: dict[str, Callable] = {
     "combine": combine.check,
     "combine_sample": combine.try_sample,
     "save_combine": combine.save,
+    "reshape": reshape.check,
+    "save_reshape": reshape.save,
     "profile": profile,
     "suggest_cleaning": clean.suggest,
     "overview": overview.overview,
     "preview_step": clean.preview_step,
+    "check_rules": table_rules.check_table,
+    "similar": similar.similar,
     "blank_map": clean.blank_map,
     "suggest_fills": clean.suggest_fills,
     "fill_effect": clean.fill_effect,
+    "related_rows": related.related_rows,
     "split": training.make_split,
     "preview_prep": features.preview,
     "train": training.train,
@@ -280,11 +332,13 @@ IMMEDIATE: dict[str, Callable] = {
     "name_groups": patterns.name_groups,
     "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
+    "independent": related.set_independent,
     "count_once": data.set_counts_once,
     "rows_per_id": data.rows_per_id,
     "look_at_outcomes": outcomes.look,
     "rename_outcomes": outcomes.rename,
     "steps": set_steps,
+    "rules": set_rules,
     "prep": set_prep,
     "query_words": queries.query_words,
     "write_query": queries.write_query,
@@ -301,6 +355,8 @@ IMMEDIATE: dict[str, Callable] = {
     "drop_query": queries.drop_query,
     "remember_query": queries.remember_query,
     "kinds": clean.kinds,
+    "check_formula": formulas.check_formula,
+    "origin": origin.origin,
     "count_blanks": clean.count_blanks,
     "find_values": clean.find_values,
     "remove_table": remove_table,
@@ -345,6 +401,8 @@ IMMEDIATE: dict[str, Callable] = {
     "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
     "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
     "missing_columns": missing_columns,
+    "rename": rename,
+    "forget_names": forget_names,
     "metrics": scores.list_metrics,
     "try_metric": scores.try_metric,
     "remove_metric": scores.remove_metric,

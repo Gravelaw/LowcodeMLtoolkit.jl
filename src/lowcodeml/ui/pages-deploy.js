@@ -27,7 +27,9 @@ const BY_HAND = "by/hand"; // no table can have this name
 
 function useForm(app, options, model, result, ahead) {
   const { tables } = app.view, names = Object.keys(tables), isRun = model.startsWith("run:"), { run, inputs } = sourceOf(app, model), learned = run?.table ?? app.view.split?.table;
-  const lacks = (n) => inputs.filter((c) => !(c in tables[n].types)), fits = names.filter((n) => !lacks(n).length);
+  // A model keeps the names it learned. Those of the file count, and all that the table gave its columns since.
+  const named = (n) => new Set([...Object.keys(tables[n].original.types), ...Object.keys(tables[n].types), ...tables[n].steps.flatMap((s) => (s.op === "rename" ? Object.values(s.names) : []))]);
+  const lacks = (n) => ((has) => inputs.filter((c) => !has.has(c)))(named(n)), fits = names.filter((n) => !lacks(n).length);
   // Rows that the model has not learned from come first. A table that lacks its columns can be chosen, to see which.
   const first = (ahead && fits.includes(learned) ? learned : null) ?? fits.findLast((n) => n !== learned) ?? "", about = (n) => (lacks(n).length ? `${n} (misses ${plural(lacks(n).length, "column")})` : n === learned && !ahead ? `${n} (it learned from this one)` : n);
   const rows = select([...(first ? [] : [["", fits.length || !names.length ? "Choose a table" : "No table has its columns"]]), ...names.map((n) => [n, about(n)]), ...(ahead ? [] : [[BY_HAND, "Type a row by hand"]])], first);
@@ -36,13 +38,22 @@ function useForm(app, options, model, result, ahead) {
   /** Name the columns that the chosen table lacks, with those that may be the same ones. Nothing can be worked out until then. */
   const fit = async () => {
     if (rows.value === BY_HAND) return misses.replaceChildren();
-    const chosen = rows.value, gone = chosen ? lacks(chosen) : [], off = holder.querySelector(".go > .main");
+    const chosen = rows.value, gone = chosen && !rows.same ? lacks(chosen) : [], off = holder.querySelector(".go > .main");
     if (off) off.disabled = gone.length > 0;
+    if (rows.same) return;
     misses.replaceChildren();
     if (!gone.length) return;
-    const { similar } = await app.act("missing_columns", { table: chosen, inputs });
+    const { missing, similar, same, said } = await app.act("missing_columns", { table: chosen, ...(isRun ? { run: model.slice(4) } : { model }) });
     if (rows.value !== chosen) return;
-    misses.replaceChildren(notice("warn", `${chosen} lacks ${brief(gone)}, which the model needs. ${similar.length ? `Similar in this table: ${brief(similar)}. If it is the same column, rename it in your file and add the file again.` : `Add a file that has ${gone.length > 1 ? "them" : "it"}.`}`));
+    if (!missing.length) { // answered before, for files with these columns
+      if (off) off.disabled = false;
+      return misses.replaceChildren(...Object.entries(said).map(([column, wanted]) => usedAs(column, wanted, async () => {
+        await app.act("forget_names", { table: chosen, model });
+        fit();
+      })));
+    }
+    if (same.length === missing.length) return misses.replaceChildren(sameColumns(chosen, same, rows, () => holder.querySelector(".go > .main")));
+    misses.replaceChildren(notice("warn", `${chosen} lacks ${brief(missing)}, which the model needs. ${similar.length ? `Similar in this table: ${brief(similar)}. If one of them is the same column, give it the name of the model on the page for cleaning.` : `Add a file that has ${missing.length > 1 ? "them" : "it"}.`}`));
   };
   const jobs = { predict: predictForm, drift: driftForm };
   const holder = h("div"), typing = h("div");
@@ -63,12 +74,44 @@ function useForm(app, options, model, result, ahead) {
     if (on) result.replaceChildren(tried.answer);
     else if (tried?.answer.isConnected) result.replaceChildren();
   };
-  rows.addEventListener("change", () => { byHand(); fit(); });
+  rows.addEventListener("change", () => {
+    delete rows.same; // the answer was about another table
+    byHand();
+    fit();
+  });
   const job = (key, text, off) => tick(text, h("input", { type: "radio", name: "job", checked: key === "predict", disabled: off, onchange: () => show(key) }));
   const work = h("fieldset", { "aria-label": "What to do" }, job("predict", ahead ? "Forecast" : "Predict"), job("drift", `${ahead ? "Check the accuracy on newer rows" : "Compare with the training rows"}${isRun ? " (register the run first)" : ahead ? "" : " (drift)"}`, isRun));
   show("predict");
   return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m }))), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : !first && ["Add the file with new rows on the ", h("a", { href: app.address("data") }, "Data page"), "."]), misses,
     work, typing, holder];
+}
+
+/** An answer that was given stays in sight, with the way back. */
+const usedAs = (column, wanted, back) => h("p", null, `${column} is used as ${wanted}. `, button("Change", back, "text", { "aria-label": `Change what ${column} is used as` }));
+
+/** Columns that may be those of the model under another name. Nothing is matched before somebody says so. */
+function sameColumns(chosen, same, rows, main) {
+  const box = h("div", { class: "form" }), left = new Set(same), yes = {};
+  const draw = () => box.replaceChildren(...same.map((s) => (left.has(s)
+    ? notice("warn", `The model needs ${s.column}. ${chosen} has ${s.candidate}${s.similar_values ? ", with similar values" : s.similar_values === false ? ", but its values look different" : ""}. Is it the same column?`, button(`Yes, use it as ${s.column}`, () => {
+      left.delete(s);
+      yes[s.candidate] = s.column;
+      if (!left.size) {
+        rows.same = yes;
+        main().disabled = false;
+      }
+      draw();
+      (box.querySelector("button") ?? main()).focus();
+    }))
+    : usedAs(s.candidate, s.column, () => {
+      left.add(s);
+      delete yes[s.candidate];
+      delete rows.same;
+      main().disabled = true;
+      draw();
+    }))));
+  draw();
+  return box;
 }
 
 const runOf = (app, id) => [...app.view.runs, ...app.view.patterns].find((r) => r.id === id);
@@ -99,7 +142,7 @@ function predictForm(app, model, rows, result, ahead) {
   return form(ahead ? "Forecast" : "Predict", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
-    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
+    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}), ...(rows.same ? { rename: rows.same } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
     if (!r) return;
     if (live && live.checked) app.liveChanged?.();
     const name = r.path.split(/[\\/]/).at(-1), chart = ahead ? await futureChart(app, source, rows.value) : null;
@@ -115,7 +158,7 @@ function driftForm(app, model, rows, result, ahead) {
   const minimum = input(1000, { type: "number", min: 50 });
   return form(ahead ? "Check" : "Compare", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
-    const r = await app.run("drift", { model, source: rows.value, min_rows: Number(minimum.value) }, "Compare with the training rows", { say });
+    const r = await app.run("drift", { model, source: rows.value, min_rows: Number(minimum.value), ...(rows.same ? { rename: rows.same } : {}) }, "Compare with the training rows", { say });
     if (!r) return;
     if (r.status === "too few rows") return result.replaceChildren(notice("warn", r.message));
     if (r.kind === "forecast") return result.replaceChildren(accuracyResult(app, r, model, rows.value));

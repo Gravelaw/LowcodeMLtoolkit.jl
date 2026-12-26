@@ -291,7 +291,7 @@ def test_the_other_ways_equal_a_plain_loop(tmp_path, how, on, keep):
             and (on == [] or (None not in (own, lab["id"][j]) and own == lab["id"][j]))
         ]
         if "before" in how:
-            rows = [j for t, j in there if t <= now and (how == "all before" or now - t < 8 * HOUR)]
+            rows = [j for t, j in there if t < now and (how == "all before" or now - t <= 8 * HOUR)]
             values = sorted(lab["a"][j] for j in rows if lab["a"][j] is not None)
             half = len(values) // 2
             middle = values and (values[half] if len(values) % 2 else (values[half - 1] + values[half]) / 2)
@@ -337,11 +337,11 @@ def test_a_log_beside_results_is_summarized_up_to_each_result(tmp_path):
     assert "in the 8 hours before" in found["sentence"]
     p.combine("lab", "log", save="t")
     rows = p.query("SELECT number_of_log, average_speed FROM t").rows()
-    assert rows == [(32, 16.5), (32, 48.5), (32, 80.5), (32, 148.5)]
+    assert rows == [(32, 15.5), (32, 47.5), (32, 79.5), (32, 147.5)]
     p.combine(
         "lab", "log", known_by="sampled", dated="time", repeats="summary", save="all"
     )  # everything before
-    assert p.query('SELECT number_of_log FROM "all"').rows() == [(33,), (65,), (97,), (165,)]
+    assert p.query('SELECT number_of_log FROM "all"').rows() == [(32,), (64,), (96,), (164,)]
 
 
 def test_a_limit_is_suggested_from_the_gaps_and_can_differ_by_column(tmp_path):
@@ -499,15 +499,15 @@ def test_the_last_rows_stand_side_by_side(tmp_path, options):
         "on": "id",
         "known_by": by,
         "dated": dated,
-        "last": 4,
-        "measures": {"speed": ["last", "average"], "open": ["last"]},
+        "rows_back": 4,
+        "measures": {"speed": ["rows_back", "average"], "open": ["rows_back"]},
     }
     made = p.combine("orders", "log", save="t", **settings, **options)["options"]
     kept = made["combine"]
     assert made["rules"]["speed_back_2"].startswith(
-        "speed in row 2 counted back, from log with the same id, by "
+        "speed in row 2 counted back in log with the same id, by "
     )
-    assert (kept["repeats"], kept["last"]) == ("summary", 4)
+    assert (kept["repeats"], kept["rows_back"]) == ("summary", 4)
     unit, expected = dt.timedelta(hours=1), []
     delay, back = (2 * unit, 72 * unit) if options else (0 * unit, None)
     for i in range(60):
@@ -515,9 +515,11 @@ def test_the_last_rows_stand_side_by_side(tmp_path, options):
         for j in range(300):
             then = log[dated][j]
             if by == "time":
-                fits = then + delay <= now and (back is None or now - then < back)
-            else:  # a day counts from the next one
-                fits = then < now if by == "day" else then <= now
+                fits = (then + delay <= now if options else then < now) and (
+                    back is None or now - then < back
+                )
+            else:  # neither the day itself nor the same number counts
+                fits = then < now
             if log["id"][j] == orders["id"][i] and fits:
                 old = (
                     (now - then) / unit if by == "time" else (now - then).days if by == "day" else now - then
@@ -535,16 +537,16 @@ def test_the_last_rows_stand_side_by_side(tmp_path, options):
 
 
 def test_the_last_rows_need_to_know_what_came_last(line):
-    found = line.combine("lab", "log", known_by="sampled_at", last=2)
-    assert found["recipe"]["measures"] == {"speed": ["last"], "speed2": ["last"]}
+    found = line.combine("lab", "log", known_by="sampled_at", rows_back=2)
+    assert found["recipe"]["measures"] == {"speed": ["rows_back"], "speed2": ["rows_back"]}
     assert found["recipe"]["repeats"] == "summary"
     for options, words in (
-        ({"last": 0, "known_by": "sampled_at"}, "whole number from 1 to 100"),
-        ({"last": 101, "known_by": "sampled_at"}, "whole number from 1 to 100"),
-        ({"last": 3, "repeats": "latest"}, "belongs to repeats='summary'"),
-        ({"last": 3, "repeats": "summary"}, "known_by and dated"),
-        ({"repeats": "summary", "measures": {"speed": ["last"]}}, "Say known_by and dated"),
+        ({"rows_back": 0, "known_by": "sampled_at"}, "whole number from 1 to 100"),
+        ({"rows_back": 101, "known_by": "sampled_at"}, "whole number from 1 to 100"),
+        ({"rows_back": 3, "repeats": "latest"}, "belongs to repeats='summary'"),
+        ({"rows_back": 3, "repeats": "summary"}, "known_by and dated"),
+        ({"repeats": "summary", "measures": {"speed": ["rows_back"]}}, "Say known_by and dated"),
     ):
         with pytest.raises(PipelineError, match=words):
             line.combine("lab", "log", **options)
-    assert line.combine("lab", "log", known_by="sampled_at", last=2, age=False)["recipe"]["age"] is False
+    assert line.combine("lab", "log", known_by="sampled_at", rows_back=2, age=False)["recipe"]["age"] is False

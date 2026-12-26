@@ -7,6 +7,7 @@ predict are in portable.py; this file answers questions about a table, in the fo
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 
 import numpy as np
@@ -41,14 +42,54 @@ CURVE_POINTS = 300  # steps of a curve that are sent to a chart
 FEW = 10  # events in a group below which its curve and the test are rough
 
 
-TWO_DATES = (
-    'days_between(start, if_missing(end, date("2025-01-01"))), with the day on which the data was taken in place of '
-    "2025-01-01. So rows where it has not happened yet count until that day. For a model, then "
-    "save the result as a new table."
-)
+def latest_date(store: Store, table: str) -> dt.date | None:
+    """The latest date in a table. One that is still to come, such as 9999-12-31, says nothing about when it was made."""
+    lf = pl.scan_parquet(tables.view_path(store, table), glob=False)
+    days = [pl.col(c).cast(pl.Date) for c, kind in lf.collect_schema().items() if kind.is_temporal()]
+    if not days:
+        return None
+    here = [day.filter(day <= dt.date.today()).max().alias(f"{i}") for i, day in enumerate(days)]
+    return max(filter(None, lf.select(here).collect(engine="streaming").row(0)), default=None)
 
 
-def check_times(df: pl.DataFrame, time: str, column: str, happened: str | None) -> None:
+def two_dates(until: dt.date | None) -> str:
+    """How to work out the time from two dates, in words."""
+    day = until or "2025-01-01"
+    why = (
+        f"{day} is the latest date in the table. If the data was taken later, put in that day."
+        if until
+        else f"Put in the day on which the data was taken in place of {day}."
+    )
+    return (
+        f'days_between(start, if_missing(end, date("{day}"))), with your two columns as start and end. {why} So rows '
+        "where it has not happened yet count until that day. For a model, then save the result as a new table."
+    )
+
+
+def _counted_until(store: Store, table: str, time: str, until: dt.date | None) -> list[dict]:
+    """What a button needs to change the step that works out the time: its formula, before and after the date."""
+    entry = store.table_entry(table)
+    step = next((s for s in entry["steps"] if s["op"] == "derive" and s["name"] == time), None)
+    if not step or not until or entry["roles"].get(time) == "target":
+        return []
+    parts = core.around_last_argument(step["formula"], "days_between")
+    if not parts or parts[1].startswith("if_missing("):
+        return []
+    before, end, after = parts
+    return [
+        {
+            "table": table,
+            "column": time,
+            "until": str(until),
+            "before": f'{before}if_missing({end}, date("',
+            "after": f'")){after}',
+        }
+    ]
+
+
+def check_times(
+    df: pl.DataFrame, time: str, column: str, happened: str | None, store: Store, table: str
+) -> None:
     """Stop when the time is blank because it has not happened yet. Without these rows, nearly everybody left has had
     it happen, and it seems to come much sooner than it does. `df` still has its blanks."""
     seen = df.filter(pl.col(column).is_not_null())
@@ -67,10 +108,12 @@ def check_times(df: pl.DataFrame, time: str, column: str, happened: str | None) 
         return
     rows = int(blank.sum())
     where = "all" if rows == open_.sum() else f"{int(open_.sum()):,}"
+    until = latest_date(store, table)
     raise PipelineError(
         f"{rows:,} rows have no '{time}', and in {where} of them it has not happened yet. They must count until they "
-        f"were last seen. If the time comes from two dates, use {TWO_DATES}",
+        f"were last seen. If the time comes from two dates, use {two_dates(until)}",
         "open_times",
+        _counted_until(store, table, time, until),
     )
 
 
@@ -80,12 +123,14 @@ def _as_value(column: pl.Series, happened: str) -> str:
     return str(happened)
 
 
-def event_of(df: pl.DataFrame, time: str, column: str, happened: str | None) -> tuple[dict, list[str]]:
+def event_of(
+    df: pl.DataFrame, time: str, column: str, happened: str | None, until: dt.date | None = None
+) -> tuple[dict, list[str]]:
     """Which value of the event column means that it happened, checked against the times. Also what to know."""
     if not df[time].dtype.is_numeric():
         raise PipelineError(
             f"'{time}' is not numeric. Choose the column with how long each row was watched, such as a number of days. "
-            f"With two dates, first make a column: {TWO_DATES}"
+            f"With two dates, first make a column: {two_dates(until)}"
         )
     if df.height and df[time].min() < 0:
         rows = int((df[time] < 0).sum())
@@ -138,10 +183,10 @@ def _load_rows(store, table, time, event, happened, more, where):
         raise PipelineError("Choose two different columns: one for the time and one for whether it happened.")
     lf, _ = filtered(store, table, where)
     if time in (schema := lf.collect_schema()) and event in schema:
-        check_times(lf.select(time, event).collect(), time, event, happened)
+        check_times(lf.select(time, event).collect(), time, event, happened, store, table)
     df, n, checks, scope = _rows(store, table, [time, event, *more], where)
     checks += _repeated_check(store, table, [time, event], where)
-    found, notes = event_of(df, time, event, happened)
+    found, notes = event_of(df, time, event, happened, latest_date(store, table))
     checks += [_check("what the event means", False, note) for note in notes]
     length, status = df[time].cast(pl.Float64).to_numpy(), core.happened(df[event], found)
     n["events"] = int(status.sum())

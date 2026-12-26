@@ -29,7 +29,21 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, patterns, registry, report, report_page, scores, summary, training, tuning
+from . import (
+    __version__,
+    combine,
+    data,
+    formulas,
+    patterns,
+    registry,
+    report,
+    report_page,
+    reshape,
+    scores,
+    summary,
+    training,
+    tuning,
+)
 from . import portable as core
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
@@ -43,6 +57,7 @@ from .portable import (
     PATTERNS,
     SCORE_FUNCTIONS,
     TYPES,
+    UNITS,
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
@@ -245,6 +260,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "types": TYPES,
             "roles": ROLES,
             "functions": sorted(FUNCTIONS),
+            "formula_help": {n: {"example": how, "gives": what} for n, (how, what) in formulas.HELP.items()},
+            "units": {kind: list(units) for kind, units in UNITS.items()},
             "metrics": scores.METRICS,
             "group_metrics": patterns.CLEAR,
             "suits": scores.SUITS,
@@ -532,6 +549,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     return app
 
 
+MAKERS = {"combine": combine, "reshape": reshape}  # their settings, by the names of today
+
+
 def _card(name: str, path: Path) -> dict:
     try:
         manifest = Store(path).manifest()
@@ -548,17 +568,22 @@ def _card(name: str, path: Path) -> dict:
 def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
     return {
-        **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
+        **{k: meta[k] for k in ("id", "source", "imported", "notes")},
+        "options": meta["options"]
+        | {k: made.saved(store, name) for k, made in MAKERS.items() if k in meta["options"]},
         "compared": meta.get("compared"),
         "rows": log[-1]["after"] if log else meta["rows"],
         "counted": log
         is not None,  # otherwise the steps still have to run, and `rows` is the count before them
         "log": log or [],
+        # What fixes call otherwise than the file does: {name in the file: name now}.
+        "renamed": {c: n for c, n in data.names_now(store, name).items() if c != n},
         "original": {"rows": meta["rows"], "types": meta["types"]},
         "types": data.table_types(store, name),
         "roles": entry["roles"],
         "steps": entry["steps"],
-        "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"]),
+        "rules": entry.get("rules", []),
+        "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
         "derived": data.derived_columns(store, name),

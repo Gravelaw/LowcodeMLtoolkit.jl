@@ -258,7 +258,7 @@ def test_from_a_log_to_answers_for_new_rows(torch, tmp_path):
     p = lc.create(tmp_path / "plant", task="classification")
     for name in ("checks", "log", "checks_new", "log_new"):
         p.add(tmp_path / f"{name}.parquet")
-    p.combine("checks", "log", known_by="at", last=6, save="t")
+    p.combine("checks", "log", known_by="at", rows_back=6, save="t")
     assert p.query("SELECT max(heat_back_1) FROM t").item() < 30
     p.roles("t", fault="target", check="id", machine="ignore", at="ignore")
     p.split("t", folds=3)

@@ -19,6 +19,7 @@ import polars as pl
 from . import data as tables
 from . import networks, own_code, portable_network, sql
 from . import portable as core
+from . import rules as table_rules
 from .folds import usable_cores
 from .portable import ROW, PipelineError
 from .profile import suspects
@@ -171,7 +172,7 @@ def _columns(
         if unknown := [f for f in features if f not in names]:
             raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
         return list(dict.fromkeys(features)), []
-    chosen, notes = [], []
+    chosen, notes, out = [], [], tables.left_out(store, table)
     for name in names:
         role = roles.get(name)
         if role in ("target", "event"):
@@ -180,6 +181,8 @@ def _columns(
             )
         elif role in ("id", "ignore", "group", "time", "weight"):
             continue
+        elif role is None and out.get(name) == "empty":
+            notes.append(f"'{name}' was left out: it has no value in any row.")
         elif role is None and tables.names_rows(name):
             notes.append(
                 f"'{name}' only names the rows and was left out. Give it the role 'feature' to use it."
@@ -233,7 +236,7 @@ def _source(store: Store, table: str) -> dict:
     return {
         "snapshot": entry["snapshot"],
         "source_sha256": tables.table_meta(store, table)["source"]["sha256"],
-        "types": tables.table_types(store, table),
+        "types": tables.file_types(store, table),
         "steps": entry["steps"],
         "code_sha256": _code_sha(store, entry["steps"]),
         "settings": None,
@@ -321,6 +324,8 @@ def _find(
         "seed": seed,
         "threads": threads,
         **({"networks": {params["network"]: drawn["graph"]}} if drawn else {}),
+        **table_rules.for_model(store, table, source["steps"], inputs, steps),
+        **table_rules.learned_signs(store, table, inputs, steps),
     }
     code = own_code.require(store.path / "steps.py").read_bytes() if source["code_sha256"] else None
     with PeakMemory() as memory:
@@ -1341,6 +1346,7 @@ def save_result(store: Store, run_id: str | int, name: str) -> dict:
         meta = tables.new_meta(title, core.sha256_file(file), file.stat().st_size, {}, [])
         meta["source"]["origins"] = run["origins"]
         meta["source"]["found"] = {c.name: run["spec"]["features"] for c in added}
+        meta["source"]["of_run"] = {"run": run["id"], "table": run["table"], "steps": run["steps"]}
         if "made_from" in run:
             meta["source"]["made_from"] = run["made_from"]
         return file, meta
@@ -1348,7 +1354,11 @@ def save_result(store: Store, run_id: str | int, name: str) -> dict:
     roles = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
     made = tables.add_table(store, name, fetch, options={})
     # Labels stay labels, also when they are written as numbers. A group number is a name, not an amount.
-    types = {c: t for c, t in run["types"].items() if t in ("category", "text", "boolean")}
+    types = {
+        c: t
+        for c, t in tables.types_after(run["steps"], run["types"]).items()
+        if t in ("category", "text", "boolean") and c in made["columns"]
+    }
     if run["task"] == "clustering":
         types |= {c.name: "category" for c in added if c.dtype != pl.Float64}
     if types:

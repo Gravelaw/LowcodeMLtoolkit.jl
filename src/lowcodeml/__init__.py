@@ -114,6 +114,18 @@ class Project:
         recipe = {"how": "rows", "tables": tables, **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
+    def reshape(self, table: str, save: str | None = None, **options: Any) -> dict:
+        """Columns to rows, or back. `p.reshape("t")` lists numbered columns such as visit_1 to visit_40;
+        `families=["visit"]` gives each of them a row. `way="columns"` with `names` and `values` makes one column
+        per value again. With `save` the result is kept as a table, else five rows of it are shown."""
+        from . import reshape
+
+        return (
+            reshape.save(self.store, save, table, **options)
+            if save
+            else reshape.check(self.store, table, **options)
+        )
+
     def types(self, table: str, accept_blanks: bool = False, **types: str) -> dict:
         from .data import set_types, table_types
 
@@ -130,11 +142,55 @@ class Project:
             set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
 
+    def related_rows(self, table: str) -> dict:
+        """Rows that may belong together, such as several of one customer, as questions to answer before `split`.
+        "Yes" is a role, such as `p.roles("visits", customer_id="group")`; "no" is `independent`."""
+        from .related import related_rows
+
+        return related_rows(self.store, table)
+
+    def independent(self, table: str, columns: list[str], independent: bool = True) -> list[str]:
+        """Say that rows with the same value of these columns, or later ones by them, have nothing to do with each
+        other. The question does not come again."""
+        from .related import set_independent
+
+        return set_independent(self.store, table, columns, independent=independent)["independent"]
+
     def steps(self, table: str, steps: list[dict]) -> list[dict]:
         """Set the table steps. Returns the row count before and after each one."""
         from .data import set_steps
 
         return set_steps(self.store, table, steps)
+
+    def rename(
+        self, table: str, names: dict[str, str] | None = None, tidy: bool = False, save: bool = True
+    ) -> dict:
+        """Give columns new names, such as {"Income": "income"}. `tidy` turns all other names into small letters
+        without spaces and signs. Uses, types, rules and later steps follow. The answer names what does not, such as
+        saved queries. With save=False nothing changes."""
+        from .renames import plan, rename
+
+        return (rename if save else plan)(self.store, table, names, tidy)
+
+    def rules(self, table: str, rules: list[dict]) -> list[dict]:
+        """Set the rules of a table and return what they find. A rule has one of these: `column` with `min`, `max`,
+        `allowed` or `pattern`; `unique` with columns; or a `formula` that must be true, such as "end >= start".
+        `when` is a formula for the rows it is about, `level` is "warn" or "stop", and `share` the percentage of
+        rows that may break it. The rows stay as they are."""
+        from .rules import set_rules
+
+        return set_rules(self.store, table, rules)
+
+    def check(self, table: str, contract: str | Path | None = None, **options: Any) -> dict:
+        """How many rows of a table break each of its rules, with the first of them. With `contract`, the first
+        argument is a file, which is checked against that data contract; `options` say how to read it."""
+        if contract is not None:
+            from .check import check_file
+
+            return check_file(table, contract, options)
+        from .rules import check_table
+
+        return check_table(self.store, table, **options)
 
     def save_copy(self, table: str, name: str, *, restore: bool = False) -> dict:
         """Keep a table as it is now under a new name. `restore` takes the steps and changed types off the
@@ -154,6 +210,13 @@ class Project:
         from .clean import suggest
 
         return suggest(self.store, table)
+
+    def similar_spellings(self, table: str, column: str, **options: Any) -> dict:
+        """Values that may be spellings of the same: `alike` (normal, strict, loose), `times` (10). Nothing is changed.
+        Pass the pairs of `replace` that are right to a `replace` step."""
+        from .similar import similar
+
+        return similar(self.store, table, column, **options)
 
     def overview(self, table: str, understand: str | None = None) -> dict:
         """What is in a table: at most eight findings, how sure each one is and where it leads, and the facts of every
@@ -179,6 +242,20 @@ class Project:
         from .clean import suggest_fills
 
         return suggest_fills(self.store, table)
+
+    def check_formula(self, table: str, formula: str, *, filters: bool = False) -> dict:
+        """What a formula gives: its kind, the columns it reads and a few results, or `wrong` with what to change.
+        With `filters` it must be true or false. Nothing is saved."""
+        from .formulas import check_formula
+
+        return check_formula(self.store, table, formula, filters)
+
+    def origin(self, table: str, column: str | None = None) -> dict:
+        """Where a column comes from, in one sentence: file, fixes, combined tables. With it come the columns made from
+        it, and the runs and models that use it. Without a column: the sentence for each column of the table."""
+        from . import origin
+
+        return origin.origin(self.store, table, column) if column else origin.origins(self.store, table)
 
     def preview_step(self, table: str, step: dict) -> dict:
         """What one more table step would change. Nothing is saved."""
@@ -744,7 +821,8 @@ class Project:
         return final_evaluation(self.store, _run_id(run), by)
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key."""
+        """Score a file or an imported table. Options: output, contract, reasons, run_key, and rename for columns that
+        the model knows under another name: {"Income": "income"}."""
         from .export import note_scoring, score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run

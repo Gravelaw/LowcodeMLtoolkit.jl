@@ -28,6 +28,7 @@ import psutil
 
 from . import data as tables
 from . import portable as core
+from . import renames
 from .portable import PipelineError
 from .project import Store, check_name
 from .sql_words import explained, unreadable
@@ -198,13 +199,15 @@ def keep_result(
     came_from: dict[str, tuple[str, str]] | None = None,
     later: list[str] | None = None,
     fits: dict | None = None,
+    made: dict[str, dict] | None = None,
 ) -> dict:
     """What `save_query` does, for any part of the tool that writes its own SQL.
 
     `options` are remembered beside the query, `warnings` only matter to projects that make models, and
     `defaults` are the types and roles of a table that is new. `came_from` names the table and column behind
     each column, where it may have a new name. `later` are notes on summaries that count later rows, and `fits` says
-    what to do with values that do not fit the types from before.
+    what to do with values that do not fit the types from before. `made` says for every column what it was made from, for
+    `origin.py`: {"from": [[table, column]], "how": ["average"]}. It is no part of what makes the table the same one.
     """
     name = check_name(name, "table name")
     known = store.manifest()["tables"]
@@ -222,6 +225,8 @@ def keep_result(
         meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = inputs
         meta["source"]["origins"] = _origins(store, names)
+        if made:
+            meta["source"]["made"] = made
         if without := _without(store, names):
             meta["source"]["without"] = without
         kept = pl.scan_parquet(result, glob=False).collect_schema().names()
@@ -235,8 +240,32 @@ def keep_result(
         meta["notes"] += later or []  # also without models: the project can get another purpose
         return result, meta
 
-    options = {"sql": sql.strip(), **(options or {})}
-    return tables.add_table(store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {}))
+    options, names = dict(options or {}), {}
+    kind = next((k for k in ("combine", "reshape") if k in options), None)
+    if kind and made:
+        stored, names = renames.pass_on(store, name, kind, made, options)
+        if stored:
+            chosen = ", ".join(f"{quoted(c)} AS {quoted(stored[c])}" for c in made)
+            sql = f"SELECT {chosen}\nFROM (\n{_bare(sql).strip()}\n)"
+            made = {stored[c]: m | ({"called": c} if stored[c] != c else {}) for c, m in made.items()}
+            came_from = {stored[c]: o for c, o in (came_from or {}).items()}
+            defaults = defaults and {k: {stored[c]: v for c, v in d.items()} for k, d in defaults.items()}
+            if "rules" in options:
+                options["rules"] = {stored.get(c, c): r for c, r in options["rules"].items()}
+            if "copied" in options:
+                options["copied"] = [
+                    link | {k: [stored.get(c, c) for c in link[k]] for k in ("by", "columns")}
+                    for link in options["copied"]
+                ]
+    options = {"sql": sql.strip(), **options}
+    result = tables.add_table(
+        store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
+    )
+    if names:
+        tables.set_steps(store, name, [*store.table_entry(name)["steps"], {"op": "rename", "names": names}])
+        said = ", ".join(f"{a} is now {b}" for a, b in names.items())
+        result["notes"] = [*result.get("notes", []), f"New names from the tables behind it: {said}."]
+    return result
 
 
 def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) -> Path | None:
@@ -280,14 +309,14 @@ def _percent_notes(
         for note in tables.table_meta(store, table)["notes"]:
             if not (found := re.match(r"'(.+)' is in percent:", note)):
                 continue
-            old = found[1]
+            old = tables.names_now(store, table).get(found[1], found[1])
             for column in kept:
                 if came_from is not None:
                     same = came_from.get(column) == (table, old)
                 else:
                     same = column == old and _no_new_values(tables.scoped_file(store, table)[0], result, old)
                 if same:
-                    out.setdefault(column, note.replace(f"'{old}'", f"'{column}'", 1))
+                    out.setdefault(column, note.replace(f"'{found[1]}'", f"'{column}'", 1))
     return list(out.values())
 
 
@@ -305,7 +334,7 @@ def _still_found(
     """Groups and scores among the kept columns, with the columns that each was worked out from."""
     out = {}
     for table in names:
-        found = tables.found_columns(tables.table_meta(store, table))
+        found = tables.found_columns(store, table)
         for column in kept:
             source, name = came_from.get(column, (table, column))
             if source == table and name in found:

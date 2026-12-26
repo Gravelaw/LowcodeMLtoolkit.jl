@@ -216,6 +216,16 @@ def test_a_search_can_be_ended_by_hand_with_the_best_so_far(split):
     assert runner.finish(split.store, job["id"])["state"] == "succeeded"  # too late, and no harm
 
 
+@pytest.mark.parametrize("model", ["lightgbm", "neural_network"])
+def test_a_search_ended_before_its_first_trial_still_gives_one_model(split, model):
+    def progress(stage, part):
+        pass
+
+    progress.enough = lambda: True
+    run = training.train(split.store, model, search={"trials": 20}, progress=progress)
+    assert len(run["trials"]) == 1 and run["tuning"]["ended"] == "stopped"
+
+
 def test_a_forecast_is_searched_too(tmp_path):
     p = start_forecast(tmp_path, shops())
     p.split("sales", horizon=4, folds=3)
@@ -286,3 +296,15 @@ def test_without_room_for_a_worker_the_limit_is_called_approximate(split, monkey
 def test_forecasts_have_no_limit_for_one_trial():
     with pytest.raises(PipelineError, match="no limit for one trial"):
         tuning.plan("auto", "forecasting", None, {"trial_seconds": 5}, 1000)
+
+
+def test_fewer_rows_are_explained_when_there_is_little_time(split):
+    run = split.train("lightgbm", params={"n_estimators": 20})
+    folder = split.store.path / "splits" / run["split"]
+    df = pl.read_parquet(folder / "dev.parquet")
+    fitted = json.loads((split.store.path / "runs" / run["id"] / "model.json").read_text())
+    df = pl.concat([df] * (1 + 40_000 // df.height))
+    truth = core.real_values(df, fitted["spec"])
+    many, few = (training.explain(df, fitted, truth, "log_loss", seconds=s) for s in (None, 0.0))
+    assert many["rows"] > few["rows"] == training.EXPLAIN_LEAST
+    assert {p["feature"] for p in few["permutation"]} == {p["feature"] for p in many["permutation"]}
