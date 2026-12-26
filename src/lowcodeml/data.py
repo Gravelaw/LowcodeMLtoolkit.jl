@@ -24,7 +24,7 @@ from typing import Any
 
 import polars as pl
 
-from . import locked, matches, own_code, reading, renames, statfiles
+from . import locked, matches, own_code, places, reading, renames, statfiles
 from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
@@ -80,6 +80,7 @@ def import_table(
     types: dict[str, str] | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
+    keep_test_rows: bool = False,
     progress: Progress = silent,
 ) -> dict:
     """Copy a file into the project, read every row and record its checksum.
@@ -103,6 +104,8 @@ def import_table(
     file was read, where somebody had to say so. The file is then compared with that table, as also happens when it
     replaces one. Values that do not fit its types are refused, unless they may become blanks (`accept_blanks`) or the
     columns get the type of this file (`own_types`): True for all columns, or a list of names.
+
+    `keep_test_rows` refuses new rows in which the test rows of the table that is replaced are not found again.
     """
     path = Path(path)
     name = name or table_name(path)
@@ -135,6 +138,8 @@ def import_table(
         accept_blanks=accept_blanks,
         own_types=own_types,
         progress=progress,
+        place=places.of_file(store, path, Path(catalog) if catalog else None),
+        keep_test_rows=keep_test_rows,
         ask="header_row" not in settings,
     )
 
@@ -238,7 +243,15 @@ def read_file(path: Path, work: Path, settings: dict, progress: Progress = silen
     """Write the rows of a file into a work folder. What `settings` do not say is found, or asked."""
     asks = {"header_row", "separator", "encoding"} - settings.keys()
     options = {**dict.fromkeys(reading.SETTINGS), "header_row": 1, **settings, "ask": asks}
+    before = path.stat() if path.is_file() else None
     source, meta = _copy_in(path, work, options, progress)
+    if before and not options.get("rows"):
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise PipelineError(
+                f"{path.name} is still being written: it changed while it was copied. Try again when it is ready.",
+                "being_written",
+            )
     return source, {**meta, "chosen": sorted(settings)}
 
 
@@ -262,12 +275,14 @@ def add_table(
     own_types: bool | list[str] = False,
     progress: Progress = silent,
     ask: bool = False,
+    place: dict | None = None,
+    keep_test_rows: bool = False,
 ) -> dict:
     """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project.
 
     `defaults` are types and roles to start with when the name is new and `like` is not used. `types` are chosen for
     this table and win over all others; values that do not fit them are refused like those of `like`. With `ask`, names that
-    look like the first row of data are a question.
+    look like the first row of data are a question. `place` is where the file can be found again, see `places.py`.
     """
     name = check_name(name, "table name")
     if like:
@@ -343,12 +358,19 @@ def add_table(
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
         meta["id"], meta["file"] = snapshot, source.name
         held = _held(store, name, meta, lf, progress)
+        if keep_test_rows and (lost := locked.lost(store.manifest(), name, meta["id"], held)):
+            raise PipelineError(
+                f"The test rows of {lost} were not found in the new rows, so they would be shown and used for training. "
+                f"Nothing was changed. To go on without them, add the file by hand under the name {name}, then set test "
+                "rows aside again.",
+                "test_rows",
+            )
         meta["notes"] += locked.words(name, held)
         write_json(work / "meta.json", meta)
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
         store.update(
             lambda manifest: _name_table(
-                store, manifest, name, like, meta, work, defaults, own, chosen, unused, held
+                store, manifest, name, like, meta, work, defaults, own, chosen, unused, held, place
             )
         )
     replaced = was["rows"] if was else None
@@ -723,6 +745,7 @@ def _name_table(
     chosen: dict[str, str] | None = None,
     unused: list[str] | None = None,
     held: dict | None = None,
+    place: dict | None = None,
 ) -> None:
     """Put the finished files in place and the table in the manifest."""
     snapshot = meta["id"]
@@ -758,6 +781,8 @@ def _name_table(
         entry["titles"] = {**entry.get("titles", {}), **{now[c]: t for c, t in titles.items()}}
     if held:
         entry["locked"] = held
+    if place:
+        entry["place"] = place
     manifest["tables"][name] = entry
     if before and before["snapshot"] != snapshot:
         unlock(manifest, name)  # a split belongs to the exact data it was made from

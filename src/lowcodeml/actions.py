@@ -44,8 +44,10 @@ from . import (
     own_code,
     parts,
     patterns,
+    places,
     queries,
     rare,
+    refresh,
     registry,
     related,
     renames,
@@ -120,25 +122,24 @@ def import_together(
     name: str,
     source: str,
     progress: Progress | None = None,
+    folder: dict | None = None,
     **options: Any,
 ) -> dict:
-    """Several files, or several sheets or tables of files, as one table. Each source has a `path`, and `sheet` for one
-    part of it; without it all parts count. `settings` of a source hold for it alone."""
-    chosen = []
-    for one in sources:
-        path, own = Path(one["path"]), one.get("settings") or {}
-        several = len(sources) > 1 and one.get("sheet")
-        same_file = len({s["path"] for s in sources}) == 1
-        found = parts.parts_of([path], [one["sheet"]] if one.get("sheet") else None)
-        if several and not same_file:
-            found = [p._replace(label=f"{path.name}, {p.name}") for p in found]
-        elif len(sources) > 1 and not one.get("sheet"):
-            found = [
-                p._replace(label=path.name if len(found) == 1 else f"{path.name}, {p.name}") for p in found
-            ]
-        chosen += [p._replace(settings=own) for p in found]
+    """Several files, or several sheets or tables of files, as one table, see `parts.from_sources`. `folder` has the
+    `path` of the folder when the sources are all its files, and the pattern `files` that chose them."""
+    if folder:
+        found = [Path(s["path"]) for s in sources]
+        place = places.of_folder(Path(folder["path"]), found, folder.get("files"))
+    else:
+        place = places.of_files(store, sources)
     done = parts.import_together(
-        store, chosen, name, source=source, progress=progress or training.silent, **options
+        store,
+        parts.from_sources(sources),
+        name,
+        source=source,
+        place=place,
+        progress=progress or training.silent,
+        **options,
     )
     for one in sources:
         drop_upload(store, Path(one["path"]))
@@ -362,6 +363,7 @@ def drift_check(
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
     "import_together": import_together,
+    "refresh": refresh.refresh,
     "look": look_at_file,
     "query": sql.query,
     "save_query": sql.save_query,
@@ -570,7 +572,16 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
         return answer[0]
 
 
-_NEW_ROWS = {"import", "import_together", "save_query", "save_combine", "save_alone", "save_copy", "split"}
+_NEW_ROWS = {
+    "import",
+    "import_together",
+    "refresh",
+    "save_query",
+    "save_combine",
+    "save_alone",
+    "save_copy",
+    "split",
+}
 
 
 def _quick_look(store: Store, done: Any, progress: Progress) -> None:

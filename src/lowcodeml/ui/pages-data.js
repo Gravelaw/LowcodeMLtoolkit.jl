@@ -11,6 +11,7 @@ import { reshapePage } from "./pages-reshape.js";
 import { cleanPage, openClean } from "./pages-quality.js";
 import { beforeAfter, changesList, changesOf, saveAsDialog, sinceImport, whereDialog } from "./pages-saved.js";
 import { spacePage } from "./pages-space.js";
+import { fromWhere } from "./pages-refresh.js";
 import { sqlPage } from "./pages-sql.js";
 import { inputsOf, targetDialog, targetOf } from "./pages-target.js";
 
@@ -121,7 +122,7 @@ function made(app, name, info, things, inShort) {
         lost.length > 0 && h("small", null, `Changing the type of ${lost.length === 1 ? lost[0] : "these columns"} shows the values again.`)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
-      from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), button("Details…", where, "text")] },
+      from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), ...fromWhere(app, name, info), button("Details…", where, "text")] },
     { title: "Clean", now: inShort, body: [things, any && beforeAfter(info), any && changes,
       h("a", { href: app.address("data", { table: name, view: "clean", show: "found" }) }, "See what to clean"),
       count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),

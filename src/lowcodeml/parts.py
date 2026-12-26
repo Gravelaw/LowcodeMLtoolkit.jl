@@ -253,6 +253,23 @@ def parts_of(paths: list[Path], chosen: list[str] | None = None, folder: Path | 
     return out
 
 
+def from_sources(sources: list[dict]) -> list[Part]:
+    """The parts of several files. Each source has a `path`, and `sheet` for one part of it; without it all parts
+    count. `settings` of a source hold for it alone."""
+    chosen, one_file = [], len({s["path"] for s in sources}) == 1
+    for one in sources:
+        path, own = Path(one["path"]), one.get("settings") or {}
+        found = parts_of([path], [one["sheet"]] if one.get("sheet") else None)
+        if len(sources) > 1 and one.get("sheet") and not one_file:
+            found = [p._replace(label=f"{path.name}, {p.name}") for p in found]
+        elif len(sources) > 1 and not one.get("sheet"):
+            found = [
+                p._replace(label=path.name if len(found) == 1 else f"{path.name}, {p.name}") for p in found
+            ]
+        chosen += [p._replace(settings=own) for p in found]
+    return chosen
+
+
 def names_for(parts: list[Part], prefix: str | None = None) -> list[str]:
     """A free table name for each part."""
     out: list[str] = []
@@ -284,6 +301,8 @@ def import_together(
     types: dict[str, str] | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
+    place: dict | None = None,
+    keep_test_rows: bool = False,
     progress: Progress = silent,
     **settings,
 ) -> dict:
@@ -312,9 +331,10 @@ def import_together(
     def fetch(work: Path) -> tuple[Path, dict]:
         with tempfile.TemporaryDirectory(dir=work.parent, ignore_cleanup_errors=True) as place:
             read = _read_all(parts, Path(place), settings, progress)
-            return _under_each_other(
+            file, meta = _under_each_other(
                 read, work, source, source_column or SOURCE_COLUMN, differ, same or {}, progress
             )
+            return file, meta | {"chosen": sorted(settings)}
 
     return data.add_table(
         store,
@@ -327,6 +347,8 @@ def import_together(
         own_types=own_types,
         progress=progress,
         ask=False,
+        place=place,
+        keep_test_rows=keep_test_rows,
     )
 
 
@@ -412,11 +434,17 @@ def _kind(kind: str) -> str:
     return "yes or no" if kind == "boolean" else "text"
 
 
-def _ask_differ(found: list[dict], twice: list[list[str]], renamed: dict[str, str]) -> PipelineError:
+def _ask_differ(found: list[dict], twice: list[list[str]], renamed: dict[str, str], of: int) -> PipelineError:
     said = [f"{' and '.join(labels)} are the same file" for labels in twice]
     for one in found[:3]:
         words = [f"has no {', '.join(one['lacks'][:5])}"] if one["lacks"] else []
-        words += [f"has {', '.join(one['more'][:5])}, which most others lack"] if one["more"] else []
+        words += (
+            [
+                f"has {', '.join(one['more'][:5])}, which {'the other lacks' if of == 2 else 'most others lack'}"
+            ]
+            if one["more"]
+            else []
+        )
         said.append(f"{one['part']} {' and '.join(words)}")
     more = f"; and {len(found) - 3} more differ" if len(found) > 3 else ""
     hint = (
@@ -449,7 +477,7 @@ def _under_each_other(
     found = differences(columns)
     twice = _twice(read)
     if (found or twice) and differ != KEEP:
-        raise _ask_differ(found, twice, {} if same else likely_renamed(columns, found))
+        raise _ask_differ(found, twice, {} if same else likely_renamed(columns, found), len(read))
     names = list(dict.fromkeys(c for types in columns.values() for c in types))
     column, copy = source_column, 2
     while column in names:

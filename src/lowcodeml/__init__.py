@@ -75,6 +75,7 @@ class Project:
         the type of the new file. True stands for all columns.
         """
         from . import parts as several
+        from . import places
         from .data import add_rows, import_table, table_name
 
         paths_ = isinstance(path, (str, Path)) or (
@@ -98,12 +99,26 @@ class Project:
         if len(paths) == 1 and paths[0].is_dir():
             paths = several.files_in(paths[0], files)
         first = Path(path[0] if isinstance(path, list) else path)
-        chosen = several.parts_of(paths, parts if isinstance(parts, list) else None)
+        named = parts if isinstance(parts, list) else None
+        chosen = several.parts_of(paths, named)
         if as_one:
+            if first.is_dir():
+                place = places.of_folder(first, paths, files, named)
+            elif named:
+                place = places.of_files(self.store, [{"path": p.path, "sheet": p.name} for p in chosen])
+            else:
+                place = places.of_files(self.store, [{"path": p} for p in paths])
             return several.import_together(
-                self.store, chosen, name or table_name(first), source=first.name, **options
+                self.store, chosen, name or table_name(first), source=first.name, place=place, **options
             )
         return several.import_each(self.store, chosen, several.names_for(chosen, name), **options)
+
+    def refresh(self, table: str, **options: Any) -> dict:
+        """Read the file or the folder of a table once more. `fresh` says whether anything was new, and `said` what. Then
+        the table is replaced, as `add` does under its name. Options: accept_blanks and own_types, as for `add`."""
+        from .refresh import refresh
+
+        return refresh(self.store, table, **options)
 
     def query(self, sql: str) -> pl.DataFrame:
         """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""

@@ -34,6 +34,8 @@ EXIT = {
     "locked": 8,
     "stale": 8,
     "file_open": 8,
+    "not_reached": 9,
+    "being_written": 9,
 }
 
 
@@ -249,6 +251,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="THERE=HERE",
         help="a column that some parts call otherwise (may be given again)",
     )
+
+    p = command("refresh", "Read the files of tables once more, and replace those that changed")
+    p.add_argument("tables", nargs="+", metavar="table", help="a table that was added from a file or folder")
+    fit_options(p)
 
     p = command("query", "Run SQL over the tables of the project")
     p.add_argument("sql", help="a SELECT, or - to read it from standard input")
@@ -1181,6 +1187,19 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     store = project.store
     if name == "add":
         return _add_files(project, args), 0
+    if name == "refresh":
+        from .refresh import refresh
+
+        done = []
+        for table in dict.fromkeys(args.tables):
+            try:
+                done.append(refresh(store, table, **_fits(args)))
+            except PipelineError as error:
+                if not done:
+                    raise
+                before = " ".join(d["said"] for d in done)
+                raise PipelineError(f"{error} Before it: {before}", error.code, error.details) from error
+        return done[0] if len(done) == 1 else done, 0
     if name == "query":
         from . import sql
 
@@ -2032,7 +2051,7 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "rows_in_file" in result:
         return show_look(result)
-    if "imported" in result and "types" in result:
+    if "fresh" in result or ("imported" in result and "types" in result):
         return show_line(result)
     if "by_hand" in result and "names" in result:
         return show_names(result)
@@ -2829,6 +2848,9 @@ def show_line(item: Any) -> str:
         )
         line = f"{item['id']}  {item['label']:36} {item['metric']} {score['mean']:.4g} ± {score['sd']:.2g}"
         return "  ".join([line, *marks])
+    if "fresh" in item:
+        later = [f"now out of date: {', '.join(item['now_outdated'])}"] if item["now_outdated"] else []
+        return "\n".join([item["said"], *(f"  note: {n}" for n in [*item.get("notes", []), *later])])
     if "imported" in item and "types" in item:
         head = f"{item['table']}: {item['rows']:,} rows, {len(item['columns'])} columns"
         if item.get("replaced") is not None:

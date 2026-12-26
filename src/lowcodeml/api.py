@@ -36,6 +36,7 @@ from . import (
     look,
     parts,
     patterns,
+    refresh,
     registry,
     report,
     report_page,
@@ -92,11 +93,17 @@ STATUS = {
     "stale": 409,
     "locked": 409,
     "exists": 409,
+    "being_written": 409,
     "too_large": 413,
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
-NOT_FROM_BROWSER = {"import": {"path"}, "look": {"path", "folder"}, "export": {"out", "contract"}}
+NOT_FROM_BROWSER = {
+    "import": {"path"},
+    "import_together": {"place"},
+    "look": {"path", "folder"},
+    "export": {"out", "contract"},
+}
 
 
 def problem(error: PipelineError) -> JSONResponse:
@@ -139,6 +146,29 @@ class Workspace:
         if not path.is_relative_to(self.roots[root]):
             raise PipelineError("That path is outside the approved folder.", "forbidden")
         return path
+
+    def place(self, entry: dict) -> dict:
+        """Where the file of a table is, for the page that updates it. `file` opens the same one in "Add data"."""
+        if not (place := entry.get("place")):
+            return {}
+        path = place.get("path") or place["sources"][0]["path"]
+        out = {"kind": place["kind"], "path": path, "more": len(place.get("sources", [0])) - 1}
+        for name, root in self.roots.items():
+            if place["kind"] == "file" and Path(path).is_relative_to(root):
+                out["file"] = {"root": name, "file": Path(path).relative_to(root).as_posix()}
+        return {"place": out}
+
+    def may_refresh(self, store: Store, table: str) -> None:
+        """Every file of the table lies in an approved folder. The command line may have added it from elsewhere."""
+        for path in refresh.paths_of(refresh.place_of(store, table)):
+            real = path.resolve()
+            if not any(real.is_relative_to(root) for root in self.roots.values()):
+                raise PipelineError(
+                    f"{path.name} is outside the folders that the app may read here. Start it with --root for that "
+                    "folder, or use ithax-ml refresh.",
+                    "forbidden",
+                )
+            outside_projects(real.parent)
 
     def list(self, root: str, relative: str) -> dict:
         folder = self.resolve(root, relative)
@@ -329,7 +359,10 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
-            "tables": {name: _table(store, name) for name in manifest["tables"]},
+            "tables": {
+                name: _table(store, name) | workspace.place(entry)
+                for name, entry in manifest["tables"].items()
+            },
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
@@ -492,6 +525,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError("Choose a table of this project.")
         if kind in ("import", "look"):
             params = _import_source(workspace, store, dict(params))
+        if kind == "refresh":
+            workspace.may_refresh(store, params.get("table", ""))
         if kind == "import_together":
             params = _import_sources(workspace, store, dict(params))
         return runner.submit(store, kind, params, title)
@@ -671,13 +706,16 @@ def _import_sources(workspace: Workspace, store: Store, params: dict) -> dict:
     if folder is not None:
         root = folder.get("root", "")
         place = workspace.resolve(root, folder.get("path", ""))
-        home = next((p for p in (place, *place.parents) if (p / "project.toml").is_file()), None)
-        if home and place not in (home, home / "exports"):
-            raise PipelineError(
-                "Files inside a project cannot be imported, except from exports.", "forbidden"
-            )
-        found = parts.files_in(place, params.pop("files", None), workspace.roots[root])
-        return {**params, "sources": [{"path": str(p)} for p in found], "source": place.name}
+        outside_projects(place)
+        pattern = params.pop("files", None)
+        found = parts.files_in(place, pattern, workspace.roots[root])
+        together = {"path": str(place), "files": pattern}
+        return {
+            **params,
+            "sources": [{"path": str(p)} for p in found],
+            "source": place.name,
+            "folder": together,
+        }
     if not isinstance(wanted, list) or not wanted:
         raise PipelineError("Choose at least one file.")
     sources = []
@@ -689,6 +727,13 @@ def _import_sources(workspace: Workspace, store: Store, params: dict) -> dict:
         sources.append({"path": found["path"], **kept})
     names = list(dict.fromkeys(Path(s["path"]).name for s in sources))
     return {**params, "sources": sources, "source": names[0] if len(names) == 1 else f"{len(names)} files"}
+
+
+def outside_projects(folder: Path) -> None:
+    """The inside of a project is closed: the locked test rows are a file there."""
+    home = next((p for p in (folder, *folder.parents) if (p / "project.toml").is_file()), None)
+    if home and folder not in (home, home / "exports"):
+        raise PipelineError("Files inside a project cannot be imported, except from exports.", "forbidden")
 
 
 def _tidy(project: Path) -> None:

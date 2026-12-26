@@ -27,6 +27,18 @@ def candidates(manifest: dict, table: str, also: dict[str, str] | None = None) -
     return known | {name: split for name, split in tables.locks(manifest).items() if name != table}
 
 
+def lost(manifest: dict, table: str, snapshot: str, held: dict | None) -> str | None:
+    """The table whose test rows were in this one, and were not found for certain in the rows that replace it."""
+    entry = manifest["tables"].get(table)
+    if not entry or entry["snapshot"] == snapshot:
+        return None
+    before = {**entry.get("locked", {}).get("from", {})}
+    if own := tables.locks(manifest).get(table):
+        before[table] = own
+    unclear = {*(held or {}).get("unclear", ())}
+    return next((n for n in before if n not in (held or {}).get("from", {}) or n in unclear), None)
+
+
 def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str]) -> dict | None:
     """Which rows of an imported table are test rows of these splits. `rows` are as imported, with row numbers."""
     parts, facts, hidden, unclear = [], {}, set(), []

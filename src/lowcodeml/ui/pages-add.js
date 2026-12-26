@@ -13,7 +13,8 @@ const columnsOf = (result) => result.columns.map((c) => c.toLowerCase()).sort().
 const TOGETHER = "from_file"; // the usual name of the column that says where a row came from
 const PASTED = 5 * 1024 * 1024;
 
-export function addData(app) {
+/** `as` is the table that the first file replaces, and `file` one of an approved folder to begin with: { root, file }. */
+export function addData(app, { as = null, file: first = null } = {}) {
   const project = app.id, here = location.hash, names = Object.keys(app.view.tables);
   const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "", () => files.forEach((f) => f.view.read()));
   let files = [], running = false, leaving = false, open = null, mode = "many";
@@ -32,7 +33,7 @@ export function addData(app) {
   /** `more`: `first`, a file that stands for a whole folder, `folder`, or `pasted`. */
   function add(key, source, label, bytes, more = {}) {
     if (files.some((f) => f.key === key)) return;
-    const name = input(free(label.replace(/\.gz$/i, "").replace(/\.[^.]+$/, "")), { maxlength: 64, "aria-label": `Table name for ${label}`, oninput: () => {
+    const name = input(as && !files.length ? as : free(label.replace(/\.gz$/i, "").replace(/\.[^.]+$/, "")), { maxlength: 64, "aria-label": `Table name for ${label}`, oninput: () => {
       hint(file);
       // A name that is taken brings the types and settings of that table along.
       if (file.follows !== followed(file)) file.view.read();
@@ -460,6 +461,7 @@ export function addData(app) {
     if (running || leaving || !results.length || location.hash !== here) return;
     files.every((f) => f.done) ? app.go("data", { table: results[0].result.table }) : app.reload();
   });
+  if (first) add(`${first.root}:${first.file}`, first, first.file.split("/").at(-1), null);
   draw();
 }
 

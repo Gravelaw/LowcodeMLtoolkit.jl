@@ -268,6 +268,7 @@ _IMPORT_CUT = (
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
     "import_together": lambda r: prune(r, *_IMPORT_CUT),
+    "refresh": lambda r: prune(r, *_IMPORT_CUT),
     # Values stay out: an assistant needs the names, the types and what is in doubt.
     "look": lambda r: prune(r, "rows", "misfits.examples", "questions.*.details"),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
@@ -893,7 +894,10 @@ def _projects_and_data(app: Server) -> None:
             "project": project,
             "task": manifest["task"],
             "folder": str(store.path),
-            "tables": {name: prune(_table(store, name), *cut) for name in manifest["tables"]},
+            "tables": {
+                name: prune(_table(store, name), *cut) | {"can_refresh": True} * ("place" in entry)
+                for name, entry in manifest["tables"].items()
+            },
             "split": split and view("split", split) | {"stale": split["stale"]},
             "runs": sorted(runs, key=lambda r: r["id"], reverse=True),
             "hidden_runs": len(every) - len(runs),
@@ -1063,6 +1067,34 @@ def _projects_and_data(app: Server) -> None:
         return await app.job(
             ctx, project, "import_together", name=table, **found, **options, name_rows=name_rows
         )
+
+    def may_refresh(project: str, table: str, ctx: Context) -> Approval | Elicit[Approval]:
+        try:
+            store = app.store(project)
+            workspace.may_refresh(store, table)
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        question = (
+            f"Read the file of the table '{table}' in the project '{project}' once more? If it changed, the table gets "
+            f"its new rows, and a split made from the old ones ends. Earlier runs keep their results."
+        )
+        return ask(ctx, question, f"press Update under File on the table, or use: ithax-ml refresh {table}")
+
+    @app.tool("Update a table from its file", risky=True)
+    async def refresh_table(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_refresh)],
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
+    ) -> dict:
+        """Read the file or folder of a table again, for tables with `can_refresh`. When `fresh` is false nothing was new
+        and nothing changed. Otherwise tell the user what `said` and `compared.says` say, and which tables are
+        `now_outdated`."""
+        approved(answer)
+        fits = {"accept_blanks": accept_blanks or False, "own_types": own_types or False}
+        return await app.job(ctx, project, "refresh", table=table, **fits)
 
     @app.tool("Profile a table", reads=True)
     async def profile_table(
