@@ -104,7 +104,7 @@ def _comparable(
         name, role = f["name"], roles.get(f["name"])
         if name in leave:
             continue
-        if role in ("id", "group") or out.get(name):
+        if role in ("id", "group") or out.get(name, "empty") != "empty":
             why[name] = "It only tells rows apart."
         elif role == "ignore":
             why[name] = "It is left out."

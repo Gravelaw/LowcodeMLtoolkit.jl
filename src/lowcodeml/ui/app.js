@@ -61,6 +61,14 @@ const asks = (result, action, params) => {
   return result;
 };
 app.act = async (action, params) => {
+  try {
+    return await act(action, params);
+  } catch (error) {
+    if (error.code === "open_times" && error.details[0] && (await askUntil(error))) return act(action, params);
+    throw error;
+  }
+};
+const act = async (action, params) => {
   const other = ["steps", "types"].includes(action);
   if (!other) return asks(await post(`${app.home()}/actions/${action}`, params), action, params);
   saving++;
@@ -111,6 +119,25 @@ function askToFit(error, name) {
       close();
     }, h("p", null, "Nothing has changed yet. Say what happens to the values that do not fit."), parts.node), [closer("Cancel")]);
     box.addEventListener("close", () => done(answer));
+  });
+}
+/** Rows where it has not happened yet have no time. Resolves with true once they count until a day that the person confirmed. */
+function askUntil(error) {
+  const { table: name, column, until, before, after } = error.details[0], id = app.id, day = input(until, { type: "date", required: true });
+  return new Promise((done) => {
+    let yes = false;
+    const { box, close } = dialog("Until when do the others count?", form("Count them until this day", async () => {
+      const steps = app.view.tables[name].steps.map((s) => (s.op === "derive" && s.name === column ? { ...s, formula: `${before}${day.value}${after}` } : s));
+      await act("steps", { table: name, steps, revision: app.view.revision });
+      const { tables, revision } = await get(app.home());
+      if ((yes = app.id === id)) { // the page asked for this change, so it goes on from the new table
+        Object.assign(app.view, { tables, revision });
+        bar();
+      }
+      close();
+    }, h("p", null, `Rows where it has not happened yet have no "${column}". Without them, it seems to happen much sooner than it does.`),
+    field("Count them until", day, "The latest date in the table. If the data was taken later, choose that day."), h("small", null, `This changes the cleaning step that works out "${column}". You can change it back on the Data page.`)), [closer("Cancel")]);
+    box.addEventListener("close", () => done(yes));
   });
 }
 // Several parts of a page can need the same file at once: they share one question. A "not now" holds until the next page.

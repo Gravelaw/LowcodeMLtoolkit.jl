@@ -1468,10 +1468,13 @@ def _run_stream(args: argparse.Namespace) -> dict:
 
 @contextlib.contextmanager
 def _stop_signals() -> Iterator[threading.Event]:
-    """An event that is set by Ctrl+C and by the signal with which systemd, Docker and others stop a program. So the
-    batch at hand is finished and the record of use is written. A second signal stops at once."""
+    """An event that is set by Ctrl+C, by the signal with which systemd, Docker and others stop a program, and by a
+    terminal that is closed. So the batch at hand is finished and the record of use is written. A second signal stops
+    at once."""
     stop, before = threading.Event(), {}
-    kinds = [s for n in ("SIGINT", "SIGTERM", "SIGBREAK") if (s := getattr(signal, n, None)) is not None]
+    kinds = [
+        s for n in ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP") if (s := getattr(signal, n, None)) is not None
+    ]
 
     def asked(number: int, _frame: Any) -> None:
         stop.set()
