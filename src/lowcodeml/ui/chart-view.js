@@ -66,7 +66,9 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything. The same numbers are under Table.` }, svg);
   // On Explore a chart keeps its height when other columns are chosen.
   const name = () => ((q) => (location.hash.split("/")[2]?.startsWith("explore") ? `chart ${q.get("q") ?? ""}` : title))(new URLSearchParams(location.hash.split("?")[1]));
-  view.tall = heightOf(name());
+  // The charts of a dashboard stand in rows and keep one height, so those have no edge.
+  const kept = () => (choose ? undefined : heightOf(name()));
+  view.tall = kept();
   const lower = lowerEdge(title, { name, now: () => Math.round(svg.getBoundingClientRect().height), least: () => made.can?.least ?? 160, most: () => Math.max(made.can?.least ?? 160, highest()), set: (size) => {
     view.tall = size ?? undefined;
     draw();
@@ -101,7 +103,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     drawn = { x: view.x, y: view.y };
     svg.append(over);
     over.replaceChildren();
-    lower.hidden = !made.can?.tall;
+    lower.hidden = Boolean(choose) || !made.can?.tall;
     if (lower.isConnected) lower.say();
     whole.disabled = !zoomed();
     closer.disabled = further.disabled = !made.axes.x && !made.axes.y;
@@ -436,7 +438,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   box.addEventListener("fullscreenchange", () => {
     const full = document.fullscreenElement === box;
     larger.textContent = full ? "Leave full screen" : "Full screen";
-    view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (tools.getBoundingClientRect().bottom - box.getBoundingClientRect().top - svg.clientHeight) - 24) : heightOf(name());
+    view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (tools.getBoundingClientRect().bottom - box.getBoundingClientRect().top - svg.clientHeight) - 24) : kept();
     draw();
   });
   // Drawn at the size it has on the page, so letters keep their size. Small changes, such as a scroll bar, do not count.
