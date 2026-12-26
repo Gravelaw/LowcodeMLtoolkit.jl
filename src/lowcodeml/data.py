@@ -270,7 +270,7 @@ def _name_table(
     if old:
         entry["types"] = _taken_over(store, old, meta["types"])
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
-        for kept in ("prep", "known_before"):
+        for kept in ("prep", "known_before", "outcomes"):
             if old.get(kept):
                 entry[kept] = old[kept]
     elif defaults:

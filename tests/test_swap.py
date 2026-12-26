@@ -42,7 +42,11 @@ SETUPS = {
         {"target_scale": {"scale": "log", "answer": "average"}, "prep": {"categories": "target"}},
         "group",
     ),
-    "target on both sides of 0, middle": ("numbers", {"target_scale": {"scale": "both_sides", "answer": "middle"}, "metric": "mae"}, "random"),
+    "target on both sides of 0, middle": (
+        "numbers",
+        {"target_scale": {"scale": "both_sides", "answer": "middle"}, "metric": "mae"},
+        "random",
+    ),
     "blanks estimated, components": ("two", {"prep": {"numeric_missing": "estimate", "pca": 3}}, "random"),
     "numbers in groups": ("two", {"prep": {"bins": 5}}, "random"),
     "scaled by quartiles": (
@@ -61,6 +65,7 @@ SETUPS = {
         "random",
     ),
     "weights of the rows": ("two", {"params": {"class_weight": "balanced"}}, "weight"),
+    "outcomes joined under new names": ("three", {"outcomes": {"middle": "low"}}, "random"),
     "chances corrected, three classes": (
         "three",
         {"params": {"class_weight": "balanced"}, "calibrate": "yes"},
@@ -169,8 +174,18 @@ def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_pa
         folder = tmp_path / model
         folder.mkdir()
         shop = project(folder, kind, strategy)
-        run = shop.train(model, **{**options, "params": params_of(model, options.get("params"))})
-        for name in ("prep", "log_target", "target_scale", "metric", "features"):  # what was set stays as it was set
+        asked = {k: v for k, v in options.items() if k != "outcomes"}
+        if "outcomes" in options:
+            shop.outcomes("orders", options["outcomes"])
+            shop.split("orders", folds=3)
+        run = shop.train(model, **{**asked, "params": params_of(model, options.get("params"))})
+        for name in (
+            "prep",
+            "log_target",
+            "target_scale",
+            "metric",
+            "features",
+        ):  # what was set stays as it was set
             assert (
                 name not in options or name == "prep" or run["spec"].get(name, run.get(name)) == options[name]
             )

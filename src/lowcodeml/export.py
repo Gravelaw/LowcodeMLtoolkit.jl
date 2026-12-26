@@ -46,7 +46,9 @@ if pipeline.sha256_file(train_file) != plan["train"]["sha256"]:
 
 # 2. Read every row, apply the chosen types and the table steps.
 rows = pipeline.scan(train_file, plan["train"]["dialect"])
-table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["target"], code, plan["event"])
+table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["target"], code, plan["event"],
+    spec.get("outcomes"),
+)
 
 '''
 SPLIT_AGAIN = """\

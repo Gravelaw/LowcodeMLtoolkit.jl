@@ -109,7 +109,7 @@ function outcomeForm(app, model, r, redraw) {
   return fold("Add what really happened", nameless || null, form("Add outcomes", async (say) => {
     const done = await app.run("add_outcomes", { model, source: rows.value, ...(forecast ? {} : { key: key.value, actual: actual.value }) }, `Add outcomes for ${model}`, { say });
     if (!done) return;
-    toast(`${plural(done.added, "outcome")} added.${done.not_answered ? ` ${plural(done.not_answered, "row")} had no answer of this model.` : ""}`);
+    toast(`${plural(done.added, "outcome")} added.${done.not_answered ? ` ${plural(done.not_answered, "row")} had no answer of this model.` : ""}${done.note ? ` ${done.note}` : ""}`, Boolean(done.note));
     redraw();
   }, field(forecast ? "The history with the new periods" : "Table with the outcomes", rows, "Import the file on the Data page first. Sending a row again replaces its outcome."), holder));
 }

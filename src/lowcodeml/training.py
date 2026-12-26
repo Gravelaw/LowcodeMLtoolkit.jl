@@ -20,7 +20,19 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, kept, networks, own_code, portable_network, rare, scores, tuning
+from . import (
+    cluster,
+    folds,
+    forecasting,
+    kept,
+    networks,
+    outcomes,
+    own_code,
+    portable_network,
+    rare,
+    scores,
+    tuning,
+)
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -132,6 +144,10 @@ def make_split(
     }
     df = pl.read_parquet(view, columns=[ROW, *deciding], glob=False)
     before = df.height
+    names = outcomes.names_of(store, table)
+    if names:
+        whole = core.rename_outcomes(df[target], names)
+        df = df.with_columns(whole)
     used = df[target].is_not_null() & (df[event].is_not_null() if event else True)
     df = df.filter(used)
     if before > df.height:
@@ -188,6 +204,7 @@ def make_split(
             classes,
             *([event] if event else []),
             *([{"weight": weight}] if weight else []),
+            *([{"outcomes": names}] if names else []),
         ]
     )
     counts = np.bincount(folds_of_rows + 1, minlength=2)
@@ -205,6 +222,7 @@ def make_split(
         "target": target,
         "event": event,
         **({"weight": weight} if weight else {}),
+        **({"outcomes": names} if names else {}),
         "classes": classes,
         "labels": [labels[c] for c in classes] if classes and labels else None,
         "settings": settings,
@@ -224,6 +242,10 @@ def make_split(
             every = every.gather(pl.select(pl.when(used).then(used.cum_sum() - 1)).to_series())
         # Side by side, not matched by row number: these are the rows of the same file, in the same order.
         labelled = pl.concat([pl.scan_parquet(view, glob=False), every.to_frame().lazy()], how="horizontal")
+        if names:
+            order = labelled.collect_schema().names()
+            renamed = pl.concat([labelled.drop(target), whole.to_frame().lazy()], how="horizontal")
+            labelled = renamed.select(order)
         labelled.filter(pl.col(FOLD) != TEST).sink_parquet(work / "dev.parquet")
         labelled.filter(pl.col(FOLD) == TEST).drop(FOLD).sink_parquet(work / "test.parquet")
         write_json(work / "split.json", record)
@@ -313,7 +335,7 @@ def _classes(column: pl.Series, positive: str | None) -> list[str]:
             "It needs at least two."
             if len(values) < 2
             else f"At most {MAX_CLASSES} classes are supported. To predict an amount, use a regression project; "
-            "otherwise join rare values in the source file."
+            "otherwise join rare outcomes: see their names."
         )
         raise PipelineError(
             f"The target has {len(values):,} different value(s) ({shown}). {advice}", "classes"
@@ -372,6 +394,7 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
     split["stale"] = entry is None or not (
         all(entry[k] == split[k] for k in ("snapshot", "steps"))
         and entry["roles"].get(split["target"]) == "target"
+        and (split.get("outcomes", {}) == outcomes.names_of(store, split["table"]))
         and (not split.get("event") or entry["roles"].get(split["event"]["column"]) == "event")
         and _code_sha(store, split["steps"]) == split["code_sha256"]
         and tables.table_types(store, split["table"]) == split["types"]
@@ -835,9 +858,10 @@ def train(
     spec = {
         "task": task,
         "target": target,
-        "target_type": split["types"].get(target, "category"),
+        "target_type": _target_type(split),
         "classes": split["classes"],
         "labels": split["labels"],
+        **({"outcomes": split["outcomes"]} if split.get("outcomes") else {}),
         "id": id_column,
         "features": chosen,
         "inputs": inputs,
@@ -1106,6 +1130,15 @@ def train(
     if keep:
         keep.done()
     return trained(store, "model trained")
+
+
+def _target_type(split: dict) -> str:
+    """What the answers are written as. Whole numbers that got names are not numbers any more."""
+    known = split["types"].get(split["target"], "category")
+    if known == "integer" and split.get("outcomes"):
+        numbers = all(re.fullmatch(r"-?\d+", c) for c in split["classes"])
+        return known if numbers else "category"
+    return known
 
 
 def _target_scales(

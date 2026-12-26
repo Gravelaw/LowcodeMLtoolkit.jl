@@ -300,6 +300,13 @@ class Project:
 
         return preview(self.store, model, prep, **options)
 
+    def outcomes(self, table: str, names: dict[str, str | None] | None = None) -> dict:
+        """The outcomes of a table with their rows, and which ones may be the same. `names` renames or joins them before
+        the split: {"OSLO": "Oslo", "?": None}. None treats one as unknown; {} takes all new names back."""
+        from .outcomes import look, rename
+
+        return look(self.store, table) if names is None else rename(self.store, table, names)
+
     def look_at_target(self, split: str | None = None) -> dict:
         """The target of the training rows as it is and on other scales, and whether one of them may help."""
         from .target import look

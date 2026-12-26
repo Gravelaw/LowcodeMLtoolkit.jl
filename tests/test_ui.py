@@ -20,6 +20,7 @@ from test_directions import sales
 from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
+from test_outcomes import cities
 from test_patterns import shoppers
 from test_prep import shop
 from test_scores import amounts
@@ -3567,7 +3568,35 @@ def test_a_target_on_another_scale_from_the_form(page, workbench, tmp_path):
     form.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
     assert p.runs()[-1]["spec"]["target_scale"] == {"scale": "both_sides", "answer": "middle"}
-    expect(page.get_by_text(re.compile("answering with the (middle|average)|the target as it is")).first).to_be_visible()
+    expect(
+        page.get_by_text(re.compile("answering with the (middle|average)|the target as it is")).first
+    ).to_be_visible()
     if folder:
         page.screenshot(path=f"{folder}/scale2.png")
+    assert not problems, problems
+
+
+def test_outcomes_are_joined_in_the_target_dialog(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "towns", task="classification")
+    cities(600).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target", id="id")
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/towns/data?table=t&choose=inputs'")
+    box = page.get_by_role("dialog")
+    expect(box.get_by_text("OSLO (", exact=False).first).to_be_visible()
+    box.get_by_role("button", name="Join OSLO with Oslo").click()
+    box.get_by_role("button", name="Join Trondhiem with Trondheim").click()
+    box.get_by_text("Names of the 6 outcomes").click()
+    box.get_by_label(re.compile(r"^bergen \(")).fill("")
+    expect(box.get_by_text("Models learn 3 outcomes.")).to_be_visible()
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/outcomes.png")
+    box.get_by_role("button", name="Next", exact=True).click()
+    expect(box.get_by_role("button", name=re.compile("Set .*aside"))).to_be_visible()
+    assert p.outcomes("t")["names"] == {"OSLO": "Oslo", "Trondhiem": "Trondheim", "bergen": ""}
+    assert p.split("t")["classes"] == ["Bergen", "Oslo", "Trondheim"]
     assert not problems, problems

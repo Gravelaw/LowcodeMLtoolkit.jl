@@ -773,6 +773,24 @@ def _projects_and_data(app: Server) -> None:
             out |= app.act(project, "known_before", table=table, columns=not_known_before, known=False)
         return out | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
 
+    @app.tool("Name the outcomes")
+    def name_outcomes(
+        project: Project,
+        table: Table,
+        names: Annotated[
+            dict[str, str | None] | None,
+            Field(
+                description='The whole list of old and new names, such as {"OSLO": "Oslo", "?": null}. The same new name '
+                "joins outcomes, null treats one as unknown, {} takes all back. Leave out to only look"
+            ),
+        ] = None,
+    ) -> dict:
+        """The outcomes of a target with categories, their rows, and which may be spellings of the same (`alike`).
+        Ask the user before joining any. New names need a new split."""
+        if names is None:
+            return app.act(project, "look_at_outcomes", table=table)
+        return app.act(project, "rename_outcomes", table=table, names=names)
+
     @app.tool("Suggest cleaning", reads=True)
     async def suggest_cleaning(project: Project, table: Table, ctx: Context) -> dict:
         """Look for repeated rows, blanks, stand-ins for "unknown", different spellings and numbers kept as

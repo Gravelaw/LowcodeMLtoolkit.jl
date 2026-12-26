@@ -293,6 +293,15 @@ p.compare(a, b)
 
 The split warns when rows look alike by their id: a few copies, or several rows about the same thing, such as a video on each day. Remove the copies, or give that column the use Group. Columns that only count the rows, such as `rowid`, are no input unless you choose them.
 
+**Name the outcomes.** When the same outcome is written in several ways, such as "Oslo" and "OSLO", a model learns each as an outcome of its own. "Choose what to predict" asks about spellings that look alike, and under "Names of the outcomes" every outcome can get another name. Two with the same name are joined. An empty name means unknown: those rows are not used. The table stays as it is, a new split is needed, and outcomes of later rows may still use the old names.
+
+```python
+p.outcomes("cities")  # every outcome with its rows, and which look alike
+p.outcomes("cities", {"OSLO": "Oslo", "not sure": None})
+```
+
+On the command line: `ithax-ml outcomes cities --name OSLO=Oslo --unknown "not sure"`.
+
 **Prepare the columns.** Missing numbers are filled, labels are encoded and numbers are scaled without asking. For more, let the training rows decide, or set it yourself. Look first:
 
 ```python

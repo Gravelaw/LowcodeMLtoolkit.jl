@@ -12,6 +12,7 @@ Two kinds of step, never mixed:
 from __future__ import annotations
 
 import ast
+import contextlib
 import difflib
 import hashlib
 import inspect
@@ -795,7 +796,7 @@ def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
         if rare:
             raise PipelineError(
                 f"Too few rows for {k} folds in {len(rare)} class(es): {', '.join(rare[:10])}. Use fewer folds, "
-                "join rare classes in the source file, or leave them out with a filter step."
+                "join rare outcomes with others (their names can be changed), or leave them out with a filter step."
             )
         for label, _ in sizes:
             rows = rng.permutation(np.flatnonzero(labels == label))
@@ -4167,6 +4168,21 @@ def _survival_table(fitted: dict, df: pl.DataFrame, values: np.ndarray, output: 
 # ---------------------------------------------------------------- whole pipeline
 
 
+def rename_outcomes(column: pl.Series, names: dict[str, str] | None) -> pl.Series:
+    """The outcomes under their new names, each looked up once. An empty name stands for unknown, so it becomes a blank.
+    Whole numbers stay numbers as long as every new name is one."""
+    if not names:
+        return column
+    out = column.cast(pl.String).replace(names)
+    out = out.set(out == "", None).alias(column.name)
+    if column.dtype.is_integer():
+        with contextlib.suppress(pl.exceptions.PolarsError):
+            numbers = out.cast(column.dtype)
+            if (numbers.cast(pl.String) == out).all():
+                return numbers
+    return out
+
+
 def is_multiclass(spec: dict) -> bool:
     return len(spec.get("classes") or []) > 2
 
@@ -5945,9 +5961,13 @@ def training_table(
     target: str | None,
     code: Path | None = None,
     event: str | None = None,
+    outcomes: dict[str, str] | None = None,
 ):
-    """Typed rows after the table steps, without rows whose target (or `event`, for survival) is missing."""
+    """Typed rows after the table steps, without rows whose target (or `event`, for survival) is missing. `outcomes`
+    are new names for the values of the target."""
     df, log = apply_steps(cast_table(lf, types).collect(), steps, code=code)
+    if outcomes:
+        df = df.with_columns(rename_outcomes(df[target], outcomes))
     if target:
         before = df.height
         df = df.filter(pl.all_horizontal(pl.col(c).is_not_null() for c in (target, event) if c))

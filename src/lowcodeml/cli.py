@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, kept
+from . import Project, __version__, kept, outcomes
 from .data import table_name
 from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
@@ -188,6 +188,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--not-known-before", action="append", metavar="COLUMN", help="take that answer back, so ask again"
     )
+
+    p = command("outcomes", "Show the outcomes of the target, and rename or join them before the split")
+    p.add_argument("table")
+    p.add_argument(
+        "--name",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="old=new",
+        help="call an outcome otherwise; two with the same new name are joined",
+    )
+    p.add_argument(
+        "--unknown",
+        action="append",
+        default=[],
+        metavar="OUTCOME",
+        help="treat it as a blank: its rows are not used",
+    )
+    p.add_argument("--reset", action="store_true", help="take earlier names back first")
 
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
@@ -766,6 +785,14 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.not_known_before:
             data.set_known_before(store, args.table, args.not_known_before, known=False)
         return store.table_entry(args.table)["roles"], 0
+    if name == "outcomes":
+        given = {**dict(args.name), **dict.fromkeys(args.unknown)}
+        if args.reset or given:
+            kept = (
+                {} if args.reset else {k: v or None for k, v in outcomes.names_of(store, args.table).items()}
+            )
+            return outcomes.rename(store, args.table, {**kept, **given}), 0
+        return outcomes.look(store, args.table), 0
     if name == "steps":
         if args.file:
             return data.set_steps(
@@ -915,6 +942,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             told = {"key": args.key, "actual": args.actual, "options": _file_options(args)}
             added = project.add_outcomes(args.model, args.outcomes, **told)
             print(f"{added['added']:,} outcomes added.", file=sys.stderr)
+            if "note" in added:
+                print(f"warning: {added['note']}", file=sys.stderr)
         result = project.live_use(args.model, every=args.every, **_drift_limits(args))
         found = [result[k]["status"] for k in ("drift", "accuracy") if result[k]]
         return result, 5 if "alert" in found else 0
@@ -1240,6 +1269,8 @@ def show(result: Any) -> str:
         scores = ", ".join(f"{k} {v:.4g}" for k, v in result["scores"].items())
         said = [result["range"]["words"], f"{result['rows']:,} test rows: {scores}"]
         return "\n".join([*said, *([f"warning: {result['warning']}"] if "warning" in result else [])])
+    if "alike" in result and "after" in result:
+        return show_outcomes(result)
     if "scales" in result and "suggested" in result:
         return show_target(result)
     if "recipe" in result and "sentence" in result:
@@ -1535,6 +1566,26 @@ def show_rows(result: dict) -> str:
     return "\n".join(
         [*out, "", " ".join(filter(None, [shown, result["note"], result.get("apart")])), *result["notes"]]
     )
+
+
+def show_outcomes(result: dict) -> str:
+    lines = [
+        f"{result['target']}: {result['different']:,} different outcomes, {result['blank']:,} rows without one"
+    ]
+    for one in result["outcomes"]:
+        now_ = (
+            "" if one["becomes"] == one["name"] else f"  becomes {one['becomes'] or 'unknown, so not used'}"
+        )
+        lines.append(f"  {one['rows']:>9,}  {one['name']}{now_}")
+    for pair in result["alike"]:
+        how = "looks like" if pair["kind"] == "the same" else "may be a typing error of"
+        lines.append(
+            f"{pair['from']} ({pair['rows']:,}) {how} {pair['to']} ({pair['to_rows']:,}). "
+            f'To join them: ithax-ml outcomes {result["table"]} --name "{pair["from"]}={pair["to"]}"'
+        )
+    if result["names"]:
+        lines.append(f"Models will learn {len(result['after']):,} outcomes. New names need a new split.")
+    return "\n".join(lines)
 
 
 def show_target(result: dict) -> str:
