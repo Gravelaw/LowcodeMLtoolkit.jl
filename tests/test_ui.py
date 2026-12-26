@@ -4247,7 +4247,7 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     expect(tip).to_contain_text("of its rows up to here")
     choose("Colour", "city")
     choose("Kind of chart", "cumulative")
-    expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ and \d+% for \w+"))
+    expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ = \w+ and \d+% for \w+ = \w+"))
 
     choose("Colour", "")
     choose("Across", "city")
