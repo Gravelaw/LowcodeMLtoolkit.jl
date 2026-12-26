@@ -159,6 +159,16 @@ class Report(dict):
         """A copy in this project, which is then the open one. Results are shared, so an update shows in both."""
         return self._again(several.copy(self.store, title, results=results))
 
+    def template(self) -> dict:
+        """This report as the pattern for another project: title, headings, texts and questions, without a number or a
+        row of this one. Give it to `from_template` there."""
+        return several.template(self.store)
+
+    def from_template(self, pattern: dict, tables: dict[str, str] | None = None) -> dict:
+        """A new report from the pattern of another project. Every question is asked of the tables of this one.
+        `tables` says which table takes the place of which, such as {"people": "customers"}."""
+        return self._again(several.from_template(self.store, pattern, tables))
+
     def open(self, name: str) -> list[dict]:
         """Work on another report of the project, by its title."""
         return self._again(several.open_report(self.store, name))

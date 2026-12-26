@@ -17,6 +17,7 @@ import re
 import uuid
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
+from datetime import UTC, datetime
 from typing import Any
 
 from . import blocks, captions, data, figures, holds, scores, sql, training
@@ -291,6 +292,17 @@ def shown(store: Store) -> list[dict]:
     return out
 
 
+def _moment() -> str:
+    """Finer than `now`, because a text can be written in the same second as an update is taken."""
+    return datetime.now(UTC).isoformat()
+
+
+def summary_outdated(store: Store) -> bool:
+    """Whether results changed after the summary was written."""
+    said, taken = words(store), [f["updated"] for f in findings(store) if f.get("updated")]
+    return bool(said.get("summary") and taken) and _older(said.get("summary_at"), max(taken))
+
+
 def _older(written: str | None, updated: str | None) -> bool:
     return bool(updated) and (written or "") < (updated or "")
 
@@ -422,7 +434,7 @@ def write_block(
         )
         if assistant:
             blocks.check_assistant(said)
-        made.update(id=key or uuid.uuid4().hex, block=kind, text=said, written=now())
+        made.update(id=key or uuid.uuid4().hex, block=kind, text=said, written=_moment())
         made.update({"level": level} if kind == "heading" else {"numbers": numbers})
         if assistant or (old and old.get("by_assistant") and old["text"] == said):
             made["by_assistant"] = True
@@ -535,7 +547,7 @@ def comment_on(store: Store, key: str, comment: str, before: str | None = None) 
 
     def write(finding: dict) -> None:
         _check_unchanged("The comment", finding.get("comment") or "", before)
-        finding |= {"comment": comment, "comment_at": now()}
+        finding |= {"comment": comment, "comment_at": _moment()}
 
     return change_one(store, key, write)
 
@@ -606,7 +618,7 @@ def save_words(
         if marked:
             stored["by_assistant"] = sorted(marked)
         if summary is not None:
-            stored["summary_at"] = now()
+            stored["summary_at"] = _moment()
         write_words(store, stored)
     return stored
 

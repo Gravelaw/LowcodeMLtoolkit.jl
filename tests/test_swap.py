@@ -292,6 +292,7 @@ def walk(shop, run, folder, model, options):
     seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
     seen["slices"] = [s["rows"] for s in shop.slices(run, "plan")["groups"]]
     shop.largest_errors(run)
+    seen["report"] = report_of(shop, run)
     row = shop.explain_row(run, id=5, **about)
     seen["explained"] = {c["feature"] for c in row["contributions"]}
     number = (
@@ -329,6 +330,20 @@ def walk(shop, run, folder, model, options):
     return seen
 
 
+def report_of(shop, run):
+    """The report with this run: its numbers in a text, how it was done, and trained again on the same rows."""
+    page = shop.report()
+    numbers = page.numbers()
+    place, name = next((place, name) for place in numbers for name in numbers[place])
+    page.text(f"The first number is {{{place}: {name}}}.")
+    said = page.methods()
+    assert any(run["id"] in str(part) for part in said["parts"])
+    again = page.update([1])
+    assert not again["stayed"] and [r["changed"] for r in again["updated"]] == [0], again
+    page.keep_old()
+    return {place: len(named) for place, named in numbers.items()}, [p["title"] for p in said["parts"]]
+
+
 @pytest.mark.parametrize("setup", SETUPS)
 def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_path, setup):
     kind, options, strategy = SETUPS[setup]
@@ -359,7 +374,8 @@ def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_pa
                 name not in options or name == "prep" or run["spec"].get(name, run.get(name)) == options[name]
             )
         walked[model] = walk(shop, run, folder, model, options)
-    assert all(walked[model] == walked[TREE] for model in swaps)
+    for model in swaps:
+        assert walked[model] == walked[TREE]
 
 
 @pytest.mark.parametrize("goal", GOALS)

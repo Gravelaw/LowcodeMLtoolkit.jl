@@ -1,0 +1,150 @@
+"""The Report page: writing between the results, choosing between old and new, and what "More" holds."""
+# ruff: noqa: F811  (page is a fixture)
+
+import json
+import re
+
+import pytest
+from conftest import people
+from playwright.sync_api import expect
+from test_captions import faults
+from test_ui import page, workbench  # noqa: F401
+
+import lowcodeml as lc
+from lowcodeml import report
+
+SLOW = 60_000
+
+
+@pytest.fixture
+def team(tmp_path):
+    p = lc.create(tmp_path / "projects" / "team")
+    people(300).write_csv(tmp_path / "people.csv")
+    p.add(tmp_path / "people.csv")
+    p.add_to_report("Income by city", "compare_groups", table="people", value="income", group="city")
+    p.add_to_report("Cities", "summarize", table="people", by=["city"], value="income", how="mean")
+    return p
+
+
+def open_page(page, workbench, name="report"):
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/team/{name}")
+    page.wait_for_load_state("networkidle")
+
+
+def more(page, name):
+    page.locator(".head").get_by_role("button", name="More").click()
+    page.get_by_role("button", name=name).click()
+
+
+def test_a_heading_and_a_text_with_a_number(page, workbench, team):
+    open_page(page, workbench)
+    page.get_by_role("button", name="Add at the beginning").click()
+    page.get_by_role("button", name="Heading", exact=True).click()
+    page.get_by_label("Heading", exact=True).fill("What we <b>found</b>")
+    page.get_by_role("button", name="Add", exact=True).click()
+    expect(page.get_by_role("heading", name="What we <b>found</b>")).to_be_visible()
+
+    page.get_by_role("button", name="Add after Cities").click()
+    page.get_by_role("button", name="Text", exact=True).click()
+    box = page.get_by_label("Text", exact=True)
+    box.fill("The chance is ")
+    page.get_by_role("button", name="Insert number").click()
+    page.get_by_label("Find").fill("income p")
+    page.get_by_role("dialog").get_by_role("button", name=re.compile(r"^p ")).first.click()
+    assert re.search(r"\{(1: )?p\}", box.input_value())
+    page.get_by_role("button", name="Add", exact=True).click()
+    said = team.report().numbers()["1"]["p"]
+    expect(page.locator(".written")).to_contain_text(said)
+    assert faults(page, "'main'") == []
+
+    page.get_by_role("button", name=re.compile("^Move The chance is .* up$")).click()
+    expect(page.locator("section h2, .written").nth(2)).to_contain_text("The chance is")
+    page.get_by_role("button", name=re.compile("^Remove The chance is")).click()
+    expect(page.locator(".written")).to_have_count(0)
+    page.get_by_role("button", name="Undo").click()
+    expect(page.locator(".written")).to_have_count(1)
+
+
+def test_the_new_result_beside_the_old_one(page, workbench, team, tmp_path):
+    open_page(page, workbench, "explore?q=chart&table=people")
+    page.get_by_role("button", name="Add to report").first.click()
+    expect(page.get_by_text("Added to the report.")).to_be_visible()
+    team.report().text("The chance is {1: p}.")
+    people(420, seed=8).write_csv(tmp_path / "people.csv")
+    team.add(tmp_path / "people.csv", name="people")
+    before = team.report().numbers()["1"]["p"]
+
+    open_page(page, workbench)
+    page.get_by_role("button", name="Update all 3").click()
+    expect(page.get_by_role("group", name="New result for Cities")).to_be_visible(timeout=SLOW)
+    expect(page.locator(".written")).to_contain_text(before)
+    beside = page.get_by_role("group", name="New result for Income by city")
+    expect(beside).to_contain_text(", was ")
+    assert faults(page, "'main'") == []
+    page.get_by_role("button", name="Keep the old one: Cities").click()
+    expect(page.get_by_role("group", name="New result for Cities")).to_have_count(0)
+    page.get_by_role("button", name="Take all new ones").click()
+    now = page.locator(".written")
+    expect(now).not_to_contain_text(before)
+    first, second, chart = report.findings(team.store)
+    assert first["updated"] and "updated" not in second
+    assert chart["updated"] and "420" in chart["scope"] and "<svg" in chart["image"]
+
+
+def test_what_more_holds(page, workbench, team, tmp_path):
+    open_page(page, workbench)
+    page.get_by_role("button", name="Save as HTML").click()
+    with page.expect_download() as file:
+        page.get_by_role("button", name="Save the file").click()
+    saved = file.value.path().read_text("utf-8")
+    assert "Income by city" in saved and "How this was done" in saved
+    more(page, "Saved files")
+    with page.expect_download() as again:
+        page.get_by_role("button", name="Download file 1").click()
+    assert again.value.path().read_text("utf-8") == saved
+    page.get_by_role("button", name="Close", exact=True).click()
+
+    page.get_by_role("button", name="Change how this was done").click()
+    page.get_by_label("How the rows were collected").fill("By phone")
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text("How the rows were collected: By phone")).to_be_visible()
+
+    more(page, "Copy this report")
+    page.get_by_role("dialog").get_by_label("Title").fill("For the board")
+    page.get_by_role("button", name="Copy", exact=True).click()
+    which = page.locator(".head").get_by_label("Report")
+    expect(which).to_have_value(team.report()["reports"][1]["id"])
+    expect(page.get_by_role("heading", name="Cities")).to_be_visible()
+    more(page, "Delete this report")
+    page.get_by_role("button", name="Delete it").click()
+    expect(which).to_have_count(0)
+
+    more(page, "Folder to repeat it")
+    expect(page.get_by_role("dialog", name="Folder to repeat it")).to_contain_text(
+        "ithax-ml repeat", timeout=SLOW
+    )
+
+
+def test_a_result_is_copied_for_word(page, workbench, team):
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    open_page(page, workbench)
+    part = page.locator("section").filter(has=page.get_by_role("heading", name="Cities"))
+    part.get_by_role("button", name="More").click()
+    part.get_by_role("button", name="Copy for Word").click()
+    expect(page.get_by_text(re.compile("^Copied: the sentence"))).to_be_visible()
+    html = page.evaluate(
+        "navigator.clipboard.read().then(async ([one]) => (await one.getType('text/html')).text())"
+    )
+    assert "<table" in html and "Oslo" in html and 'src="data:image/png;base64,' in html
+
+
+def test_an_assistant_can_get_fewer_tools(page, workbench, team):
+    open_page(page, workbench, "project")
+    page.get_by_text("Give it fewer tools").click()
+    page.get_by_role("checkbox", name=re.compile("^It may only read")).check()
+    page.get_by_role("checkbox", name=re.compile(r"^Models \(")).uncheck()
+    text = page.get_by_label("Text to copy")
+    expect(text).to_contain_text("projects,data,explore,deploy,report")
+    args = json.loads(text.inner_text())["mcpServers"]["ithax-ml"]["args"]
+    assert "--read-only" in args and args[args.index("--tools") + 1] == "projects,data,explore,deploy,report"

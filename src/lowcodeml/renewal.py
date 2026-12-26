@@ -174,7 +174,8 @@ def ask(store: Store, old: dict, progress: Progress = silent) -> dict:
         if name in old:
             new.setdefault(name, old[name])
     new["title"] = old.get("title")
-    if old.get("image") or old.get("more") or ("rows" in old and "rows" not in new):
+    pictures = old.get("image") and not ("draw" in new and "draw" in old)  # those are bars of its rows
+    if pictures or old.get("more") or ("rows" in old and "rows" not in new):
         new["drawing"] = answer  # the page makes the pictures, and the tables that only it can write
     return new
 
@@ -271,8 +272,13 @@ def training_again(store: Store, run: dict, progress: Progress = silent, split: 
 # ---- the new one beside the old
 
 
-def beside(finding: dict) -> dict:
-    """The new result with what differs from the old one, in words."""
+def beside(finding: dict, least: int | None = None) -> dict:
+    """The new result with what differs from the old one, in words. With `least`, without single rows and groups
+    smaller than that."""
+    if least is not None:
+        hide = {"rows": "hide", "groups": "hide"}
+        new = holds.without(finding["next"], hide, least)
+        finding = {**holds.without(finding, hide, least), "next": new}
     new = finding["next"]
     old_numbers, new_numbers = figures.of_result(finding), figures.of_result(new)
     changes = figures.differences(old_numbers, new_numbers)
@@ -311,7 +317,7 @@ def take(store: Store, key: str) -> dict:
         if not finding.get("next"):
             raise PipelineError("There is no update for this result. Make one first.", "stale")
         found = beside(finding)
-        new = {**finding["next"], "id": finding["id"], "updated": now()}
+        new = {**finding["next"], "id": finding["id"], "updated": report._moment()}
         new.pop("locked_since", None)
         new |= {k: finding[k] for k in KEPT_FROM_BEFORE if k in finding}
         new["former"] = {"date": finding.get("created"), "lines": _former(finding)}

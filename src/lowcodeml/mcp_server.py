@@ -56,6 +56,7 @@ from . import (
     notes,
     origin,
     registry,
+    renewal,
     report,
     report_page,
     reshape,
@@ -2153,6 +2154,12 @@ def _questions(app: Server) -> None:
         found = await app.job(ctx, project, "update_report", places=results)
         if "updated" not in found:
             return found
+        updated = found["updated"]
+        if CALL.get().gate.on:
+            store = app.store(project)
+            least = holds.settings_of(report.words(store))["smallest"]
+            kept = {f["id"]: f for f in report.findings(store)}
+            updated = [{**one, **renewal.beside(kept[one["id"]], least)} for one in updated]
         return {
             "prepared": [
                 {
@@ -2161,7 +2168,7 @@ def _questions(app: Server) -> None:
                     "changes": [*one["shown"], *one["folded"]],
                     "notes": one["notes"],
                 }
-                for one in found["updated"]
+                for one in updated
             ],
             "stayed": [{"result": s["place"], "title": s["title"], "why": s["why"]} for s in found["stayed"]],
             "next": "The user chooses on the Report page: Take the new one, or Keep the old one.",

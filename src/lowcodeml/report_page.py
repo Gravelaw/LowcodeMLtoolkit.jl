@@ -623,6 +623,7 @@ def write_page(
     main = _tag(
         "main",
         _text("p", summary, class_="lead"),
+        _text("p", OUTDATED if not of and summary and report.summary_outdated(store) else "", class_="s"),
         *body_of,
         _about_the_data(store, findings, chosen, paper),
     )

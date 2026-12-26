@@ -79,8 +79,10 @@ def test_the_file_is_the_same_from_every_door(kept, tmp_path, capsys):
     assert (tmp_path / "again.html").read_text("utf-8") == python == report_page.write_page(kept.store)
 
     page = Outline(python)
-    assert page.links == ["#result-1", "#result-2", "#result-3", "#data"], "nothing is read from elsewhere"
-    assert page.tags.count("section") == 4 and page.tags.count("script") == 1
+    assert page.links == ["#result-1", "#result-2", "#result-3", "#how", "#data"], (
+        "nothing is read from elsewhere"
+    )
+    assert page.tags.count("section") == 5 and page.tags.count("script") == 1
     for text in (
         escape(report.findings(kept.store)[0]["text"], quote=False),
         "One &lt;b&gt;",
@@ -110,10 +112,8 @@ def test_an_edit_of_an_outdated_report_is_refused(kept):
     report.save_words(kept.store, title="A", before={"title": ""})
     with pytest.raises(PipelineError, match="now says"):
         report.save_words(kept.store, title="B", before={"title": ""})
-    assert report.save_words(kept.store, summary="S", before={"summary": ""}) == {
-        "title": "A",
-        "summary": "S",
-    }
+    said = report.save_words(kept.store, summary="S", before={"summary": ""})
+    assert said.pop("summary_at") and said == {"title": "A", "summary": "S"}
 
 
 def test_scores_importance_and_groups_can_be_added(split):

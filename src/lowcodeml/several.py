@@ -166,7 +166,7 @@ def _without_numbers(entry: dict, order: dict[str, int]) -> str:
     text = blocks.BRACES.sub(name, entry["text"])
     links: list[str] = []
     text = re.sub(r"\]\([^()\s]+\)", lambda m: (links.append(m[0]), "\2")[1], text)
-    parts = re.split(r"(\0[^\1]*\1)", text)
+    parts = re.split("(\0[^\1]*\1)", text)
     parts = [p if p.startswith("\0") else re.sub(r"(?<![\w])\d[\d.,]*%?(?!\w)", "…", p) for p in parts]
     text = "".join(parts).replace("\0", "{").replace("\1", "}")
     for link in links:

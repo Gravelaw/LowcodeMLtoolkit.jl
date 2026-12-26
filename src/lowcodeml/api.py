@@ -568,7 +568,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
 
     @app.get("/api/projects/{project}/report")
     def report_words(project: str) -> dict:
-        return report.words(workspace.store(project))
+        store = workspace.store(project)
+        return {**report.words(store), "summary_outdated": report.summary_outdated(store)}
 
     @app.put("/api/projects/{project}/report")
     def save_report_words(

@@ -3435,7 +3435,7 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     expect(page.get_by_label("Summary")).to_have_value("No arm stands out")
     expect(comment).to_have_value("Look at spring")
 
-    names = page.locator("main section h2")
+    names = page.locator("main section h2").filter(has_not_text="How this was done")
     order = names.all_inner_texts()
     page.get_by_role("button", name=f"Remove {order[0]}", exact=True).click()
     expect(names).to_have_count(1)
@@ -3466,7 +3466,7 @@ def test_the_report_draws_what_came_from_elsewhere_and_moves_results(page, workb
         page.goto(f"{page.url.split('#')[0]}#/doors/report")
     expect(page.locator("svg.kept")).to_have_count(1)
     assert "<svg" in p.store.path.joinpath("findings.json").read_text("utf-8")
-    names = page.locator("main section h2")
+    names = page.locator("main section h2").filter(has_not_text="How this was done")
     page.get_by_role("button", name="Move Rows per arm down").click()
     expect(names).to_have_text(["First rows", "Rows per arm"])
     assert [r["title"] for r in p.report()["results"]] == ["First rows", "Rows per arm"]

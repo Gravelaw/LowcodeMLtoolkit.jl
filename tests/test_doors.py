@@ -67,3 +67,40 @@ def test_the_gate_knows_only_tools_that_exist():
 async def test_the_guide_lists_the_tools(tools):
     """To write it anew: print(doors.table(tools))."""
     assert doors.table(tools) in GUIDE.read_text("utf-8")
+
+
+async def test_a_connection_that_only_reads_changes_nothing(tmp_path):
+    """Tools that change something are neither listed nor carried out, and only the record of the calls grows."""
+    from conftest import people
+    from mcp import Client
+
+    import lowcodeml as lc
+
+    p = lc.create(tmp_path / "work" / "team")
+    people(200).write_csv(tmp_path / "people.csv")
+    p.add(tmp_path / "people.csv")
+    before = {f: f.read_bytes() for f in p.store.path.rglob("*") if f.is_file()}
+    server = Server(Workspace(tmp_path / "work"), read_only=True, groups=["projects", "data", "report"])
+    async with Client(server.mcp) as client:
+        listed = {t.name for t in (await client.list_tools()).tools}
+        answers = [
+            await client.call_tool(tool, {"project": "team", **more})
+            for tool, more in (
+                ("profile_table", {"table": "people"}),
+                ("split_data", {"table": "people"}),
+                ("write_report", {"text": "Hello"}),
+                ("overview", {"table": "people"}),
+            )
+        ]
+    assert not listed & doors.CHANGES and {doors.TOOLS[t][0] for t in listed} == {
+        "projects",
+        "data",
+        "report",
+    }
+    assert [bool(a.is_error) for a in answers] == [False, True, True, True]
+    assert "only reads" in answers[2].content[0].text
+    after = {f: f.read_bytes() for f in p.store.path.rglob("*") if f.is_file()}
+    changed = {f.relative_to(p.store.path) for f in after if after[f] != before.get(f)}
+    # What it worked out is kept to be faster next time, and the overview was a job.
+    assert {f.parts[0] for f in changed} <= {"assistant.jsonl", "data", "jobs"}, changed
+    assert all(after.get(f) == content for f, content in before.items())

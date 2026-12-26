@@ -11,7 +11,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import assistants, mcp_server, report, report_page
+from lowcodeml import assistants, mcp_server, networks, report, report_page
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
@@ -769,3 +769,33 @@ async def test_rows_that_belong_together_are_answered_through_the_assistant(home
         assert not (await call("split_data", project="demo", table="people"))["related"]["questions"]
         await call("set_columns", project="demo", table="people", not_independent=["day"])
         assert p.store.table_entry("people")["independent"] == []
+
+
+async def test_an_assistant_changes_a_network_and_trains_it(torch, tmp_path):
+    """Read, change one block, check, save, train. The first version stays as it was."""
+    p = lc.create(tmp_path / "work" / "team", task="classification")
+    people(200).write_csv(tmp_path / "people.csv")
+    p.add(tmp_path / "people.csv")
+    p.roles("people", left="target", id="id")
+    p.split("people", folds=3)
+    p.save_network("own", networks.template("simple"))
+    first = p.network("own@1")
+    async with Client(Server(Workspace(tmp_path / "work")).mcp) as client:
+        call = Assistant(client, [])
+        graph = (await call("get_network", project="team", network="own"))["graph"]
+        block = next(b for b in graph["nodes"] if b["kind"] == "dense")
+        block["settings"] = {**block.get("settings", {}), "units": 7}
+        said = await call("check_network", project="team", graph=graph)
+        assert said["ready"] and not [p for p in said["problems"] if p["level"] != "warn"]
+        made = await call("save_network", project="team", name="own", graph=graph, note="Seven units")
+        assert made["version"] == 2
+        run = await call(
+            "train_model",
+            project="team",
+            model="custom_network",
+            params={"network": "own", "max_epochs": 3},
+        )
+        newest = await call("get_network", project="team", network="own")
+    assert next(b for b in newest["graph"]["nodes"] if b["id"] == block["id"])["settings"]["units"] == 7
+    assert p.network("own@1") == first
+    assert "own" in str(p.runs()[0]) and run

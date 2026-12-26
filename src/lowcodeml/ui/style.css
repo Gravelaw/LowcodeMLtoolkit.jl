@@ -1953,7 +1953,8 @@ form > [role="alert"]:empty,
   margin-block: calc(-1 * var(--space-8));
 }
 .written {
-  flex: 1;
+  flex: 1 1 32ch; /* on a phone the buttons go below the words */
+  min-width: min(100%, 24ch);
   max-width: 70ch;
 }
 .written .taken {
