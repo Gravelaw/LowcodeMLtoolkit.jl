@@ -436,6 +436,7 @@ def test_a_small_group_far_away_is_named_when_limits_may_hide_it(search):
     assert f"{small} rows" in run["notes"][0] and "keep far values" in run["notes"][0]
     kept = p.find_groups("shops", 3, prep=PLAIN)
     assert kept["result"]["groups"][-1]["rows"] == small and kept["result"]["apart"] == []
+    assert kept["result"]["long_tails"] == []  # or the next note would send people back
 
 
 def test_every_group_says_how_much_of_it_comes_back(search):
@@ -555,3 +556,79 @@ def test_scoring_says_how_many_rows_there_are_to_check(shop, unusual, tmp_path):
     for output in ("label", "probability", "both"):
         out = shop.predict(unusual, tmp_path / "shoppers.csv", tmp_path / f"{output}.csv", output=output)
         assert out["notes"][0] == "Flagged 6 of 600 rows; you planned 6."
+
+
+# ---- names
+
+
+def test_names_go_everywhere_and_are_offered_again(shop, tmp_path, capsys):
+    columns = ["spend", "visits", "basket"]
+    first = shop.find_groups("shoppers", 3, features=columns)
+    assert all(g["suggested"] for g in first["result"]["groups"])
+    assert "offered" not in first["result"]["groups"][0]
+    shop.predict(first, tmp_path / "shoppers.csv", tmp_path / "plain.csv", run_key="a")
+    assert pl.read_csv(tmp_path / "plain.csv").columns == ["id", "group"]
+    shop.name_groups(first, {1: "small baskets", 3: "big  baskets"}, {3: "Call them in March."})
+    named = shop.predict(first, tmp_path / "shoppers.csv", tmp_path / "plain.csv", run_key="a")
+    assert named["unchanged"] is False and named["columns"] == ["id", "group", "group_name"]
+    words = {1: "small baskets", 2: "Group 2", 3: "big baskets"}
+    scored = pl.read_csv(tmp_path / "plain.csv")
+    assert [words[g] for g in scored["group"]] == scored["group_name"].to_list()
+
+    # A version keeps the names it was registered with, over HTTP and after a rollback too.
+    shop.register(first, "kinds")
+    shop.name_groups(first, {2: "regulars"})
+    shop.register(first, "kinds")
+    row = shoppers()[0].head(40).with_columns(pl.col("joined").cast(pl.String)).to_dicts()
+    middle = next(i for i, g in enumerate(scored["group"].head(40)) if g == 2)
+    for version, expected in ((1, "Group 2"), (2, "regulars")):
+        folder = registry.resolve(shop.store, f"kinds@{version}")
+        assert registry.verify(folder)["gap"] == 0
+        found = TestClient(create_app(folder)).post("/v1/predict", json={"rows": [row[middle]]}).json()
+        assert found["predictions"][0]["group_name"] == expected
+    card = (registry.resolve(shop.store, "kinds@2") / "CARD.md").read_text("utf-8")
+    assert "Group 2, regulars" in card and "Call them in March." in card
+    made = shop.save_result(first, "named")
+    assert made["added"] == ["group", "group_name", "group_distance"]
+    shop.export(first, tmp_path / "out", score_table="shoppers", output="both")
+    done = execute(tmp_path / "out")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "group_name" in pl.read_csv(tmp_path / "out" / "predictions.csv").columns
+
+    # Another seed and another method find the same rows, so they are offered the names. A person takes them.
+    folder = ["-p", str(shop.store.path)]
+    for method in ("kmeans", "gaussian_mixture"):
+        again = shop.find_groups("shoppers", 3, features=columns, seed=7, method=method)
+        groups = again["result"]["groups"]
+        assert {g["offered"]["name"] for g in groups} == {"small baskets", "regulars", "big baskets"}
+        assert not any("name" in g for g in groups)
+        shop.name_groups(again, offered=True)
+        before = answers(shop, first).rename({"answer": "old"}).join(answers(shop, again), on=core.ROW)
+        now = {g["group"]: g["name"] for g in again_groups(shop, again)}
+        words[2] = "regulars"
+        same = [words[o] == now[n] for o, n in zip(before["old"], before["answer"], strict=True)]
+        assert np.mean(same) > 0.95
+    assert main(["name-groups", "1", "2=", "--note", "1=Many of them", *folder]) == 0
+    assert again_groups(shop, first)[1].get("name") is None and "Many of them" in capsys.readouterr().out
+
+
+def again_groups(p, run):
+    from lowcodeml.training import get_run
+
+    return get_run(p.store, run["id"])["result"]["groups"]
+
+
+def test_names_that_cannot_be_used(shop, groups, unusual):
+    for run, names, notes, words in (
+        (groups, {1: "loyal", 2: " Loyal "}, None, "cannot both be named"),
+        (groups, {1: "group 2"}, None, "is another group"),
+        (groups, {9: "x"}, None, "no group 9"),
+        (groups, {1: "x" * 61}, None, "at most 60"),
+        (groups, None, {1: "a note"}, "a name first"),
+        (groups, None, None, "Give a group number"),
+        (unusual, {1: "x"}, None, "Only groups"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            shop.name_groups(run, names, notes)
+    with pytest.raises(PipelineError, match="No group resembles"):
+        shop.name_groups(groups, offered=True)

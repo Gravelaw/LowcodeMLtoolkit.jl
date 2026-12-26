@@ -247,6 +247,8 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 333 | People say how many rows they can check, out of how many. It becomes a fixed limit on the score | They know their time, not a share. With "the top 20 of each file" an answer would depend on the other rows | A percentage only; the top of each file | Same work |
 | 334 | Known cases are counted after the ranking is finished, and never choose a setting | They are the only real evidence without a target. With the fraud column as an input, distance found 100% of the fraud instead of 61% | Choosing the method by them; an own score to train by | Same work |
 | 335 | How many flagged rows are right is shown only when all other rows were checked | Unknown does not mean no | Counting unknown rows as mistakes | Same work |
+| 336 | Names of groups are kept beside the run and copied into a version. Answers keep the number and get a second column | A run and a version never change, and programs that read the number go on working | Replacing the number by the name; names inside the model file | Same work |
+| 337 | A name is offered to a later group that shares 75% of the rows, and only a person takes it | Numbers change with every search, and the wrong name is worse than none | Giving names by themselves | Same work |
 
 ## Dropped from the old project
 

@@ -23,6 +23,7 @@ from .portable import ROW, PipelineError
 from .profile import suspects
 from .project import Store, now, write_json
 from .training import (
+    GROUP_NAMES,
     SMALL_TABLE,
     PeakMemory,
     Progress,
@@ -56,6 +57,8 @@ DOUBTFUL = (
 )
 GROUP_PREP = {"transform": "auto", "outliers": "far"}  # else a few very large values make the groups
 SKEWED = 1.0  # from here `transform=auto` pulls a tail in
+SAME_GROUP = 0.75  # rows in both, out of rows in either, from which a name is offered to a new group
+LONGEST_NAME, LONGEST_NOTE = 60, 500
 APART_ROWS, APART_SHARE = 20, 0.005  # rows beyond a gap that may be a group of their own
 
 
@@ -334,6 +337,8 @@ def _find(
                 known = [b for b in back if b is not None]
                 group["comes_back"] = float(np.mean(known)) if known else None
                 group["comes_back_lowest"] = min(known, default=None)
+            _suggest_names(view)
+            _offer_names(store, table, source["snapshot"], df[ROW], answers, view["groups"])
             view["shuffled_silhouette"] = _shuffled(df, spec)
             view["one_cloud_silhouette"] = _one_cloud(df, fitted)
             notes += _group_notes(view, summary, trials)
@@ -577,6 +582,120 @@ def _trait(entry: dict, g: int) -> str:
     return f"{entry['column']} is {side}: {mine['value']:.4g} on average (all rows: {entry['overall']:.4g})"
 
 
+# ---- names
+
+
+def called(group: dict) -> str:
+    """The number of a group, and its name when somebody gave it one."""
+    return f"Group {group['group']}" + (f", {group['name']}" if group.get("name") else "")
+
+
+def _suggest_names(view: dict) -> None:
+    """A name for each group from the columns that stand out, such as "high money, low days"."""
+    taken = set()
+    for g, group in enumerate(view["groups"]):
+        parts, name = [], None
+        for entry in sorted(view["columns"], key=lambda c: -abs(c["groups"][g]["difference"]))[:4]:
+            value, up = entry["groups"][g]["value"], entry["groups"][g]["difference"] > 0
+            if abs(entry["groups"][g]["difference"]) < 0.5:
+                break
+            if entry["kind"] == "label":
+                parts.append(f"{entry['column']} {value['label']}")
+            elif entry["kind"] == "yes":
+                parts.append(entry["column"] if up else f"not {entry['column']}")
+            else:
+                side = ("later", "earlier") if isinstance(value, str) else ("high", "low")
+                parts.append(f"{side[0] if up else side[1]} {entry['column']}")
+            if len(parts) >= 2 and ", ".join(parts) not in taken:
+                break
+        if parts and len(", ".join(parts)) <= LONGEST_NAME and ", ".join(parts) not in taken:
+            name = ", ".join(parts)
+            taken.add(name)
+        group["suggested"] = name
+
+
+def _offer_names(
+    store: Store, table: str, snapshot: str, rows: pl.Series, answers: np.ndarray, groups: list[dict]
+) -> None:
+    """Offer the names of the last search of this table that has some, to groups with nearly the same rows."""
+    for run in reversed(list_runs(store)):
+        if run["task"] != "clustering" or run["table"] != table or run["snapshot"] != snapshot:
+            continue
+        if not any(g.get("name") for g in run["result"]["groups"]):
+            continue
+        earlier = pl.read_parquet(store.path / "runs" / run["id"] / "rows.parquet", glob=False)
+        both = pl.DataFrame({ROW: rows, "now": answers}).join(earlier, on=ROW, how="full", coalesce=True)
+        now_, before = both["now"].fill_null(0).to_numpy(), both["answer"].fill_null(0).to_numpy()
+        for group in groups:
+            mine = now_ == group["group"]
+            for old in run["result"]["groups"]:
+                theirs = before == old["group"]
+                shared = float((mine & theirs).sum() / max((mine | theirs).sum(), 1))
+                if old.get("name") and shared >= SAME_GROUP:
+                    group["offered"] = {"name": old["name"], "note": old.get("note", "")}
+                    group["offered"] |= {"run": run["id"], "group": old["group"], "shared": shared}
+        return
+
+
+def name_groups(
+    store: Store,
+    run_id: str | int,
+    names: dict | None = None,
+    notes: dict | None = None,
+    *,
+    offered: bool = False,
+) -> dict:
+    """Name the groups of a run. Versions that are registered already keep the names they have."""
+    run = get_run(store, run_id)
+    if run["task"] != "clustering":
+        raise PipelineError("Only groups can have names.", "usage")
+    groups = {str(g["group"]): g for g in run["result"]["groups"]}
+    names = {str(k): v for k, v in (names or {}).items()}
+    notes = {str(k): v for k, v in (notes or {}).items()}
+    if offered:
+        found = {k: g["offered"] for k, g in groups.items() if g.get("offered")}
+        if not found:
+            raise PipelineError("No group resembles one that was named before.", "usage")
+        names = {k: o["name"] for k, o in found.items()} | names
+        notes = {k: o["note"] for k, o in found.items()} | notes
+    if not names and not notes:
+        raise PipelineError("Give a group number with a name, such as 2=big spenders.", "usage")
+    if strange := sorted({*names, *notes} - set(groups)):
+        raise PipelineError(
+            f"There is no group {', '.join(strange)}. The groups are 1 to {len(groups)}.", "usage"
+        )
+    given = {}
+    for number, group in groups.items():
+        name = " ".join(str(names.get(number, group.get("name")) or "").split())
+        note = str(notes.get(number, group.get("note")) or "").strip()
+        if len(name) > LONGEST_NAME or len(note) > LONGEST_NOTE:
+            raise PipelineError(
+                f"A name has at most {LONGEST_NAME} letters and a note {LONGEST_NOTE:,}.", "usage"
+            )
+        if note and not name:
+            if number in notes:
+                raise PipelineError(f"Give group {number} a name first, then a note.", "usage")
+            note = ""
+        if name:
+            given[number] = {"name": name, "note": note}
+    said: dict[str, str] = {}
+    for number, entry in given.items():
+        # "Group 3" is what a group without a name is called in the answers.
+        if entry["name"].casefold() in {f"group {k}" for k in groups if k != number}:
+            raise PipelineError(f"'{entry['name']}' is another group. Choose another name.", "usage")
+        if (twin := said.setdefault(entry["name"].casefold(), number)) != number:
+            raise PipelineError(
+                f"Groups {twin} and {number} cannot both be named '{entry['name']}'.", "usage"
+            )
+    path = store.path / "runs" / run["id"] / GROUP_NAMES
+    if given:
+        write_json(path, given)
+    else:
+        path.unlink(missing_ok=True)
+    store.audit("groups named", run=run["id"], names={k: v["name"] for k, v in given.items()})
+    return {"run": run["id"], "groups": {k: given.get(k, {"name": "", "note": ""}) for k in groups}}
+
+
 def _prepared(state: list[dict]) -> dict:
     """The columns whose numbers were changed before rows were compared."""
     return {
@@ -598,7 +717,11 @@ def _unseen(df: pl.DataFrame, fitted: dict) -> dict:
             apart.append({"column": name, "rows": rows, "share": rows / df.height})
         if {**settings, **settings["columns"].get(name, {})}["transform"] == "none":
             limited = np.clip(values, *state["clip"]) if state["clip"] else values
-            if abs(core.skewness(limited)) > SKEWED:
+            far = core._limits(values, "far")
+            group = (
+                far and not state["clip"] and _rows_apart(values, far)
+            )  # then the "tail" is a group to keep
+            if not group and abs(core.skewness(limited)) > SKEWED:
                 tails.append(name)
     return {"long_tails": tails, "apart": apart}
 
@@ -1048,7 +1171,7 @@ def save_result(store: Store, run_id: str | int, name: str) -> dict:
     # Labels stay labels, also when they are written as numbers. A group number is a name, not an amount.
     types = {c: t for c, t in run["types"].items() if t in ("category", "text", "boolean")}
     if run["task"] == "clustering":
-        types[added[0].name] = "category"
+        types |= {c.name: "category" for c in added if c.dtype != pl.Float64}
     if types:
         tables.set_types(store, name, types)
     if present := {c: r for c, r in roles.items() if c in made["columns"]}:

@@ -38,6 +38,10 @@ class Scorer:
             raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
+        self.names_sha256 = None
+        if (names := self.folder / "names.json").is_file():
+            self.spec["group_names"] = {k: str(v["name"]) for k, v in read_json(names).items()}
+            self.names_sha256 = core.sha256_file(names)
         self.name = name or self.folder.name
         self.sha256 = core.sha256_file(self.folder / "model.json")
         code = self.folder / "steps.py"
@@ -310,6 +314,8 @@ def score_file(
         lf, origin = open_source(source, Path(folder), options or {})
         request = {"input_sha256": origin["sha256"], "model_sha256": scorer.sha256, "output": output}
         request["contract_sha256"] = core.sha256_file(contract) if contract else None
+        if scorer.names_sha256:  # other names are another answer
+            request["names_sha256"] = scorer.names_sha256
         if run_key and out.is_file() and manifest_path.is_file():
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())

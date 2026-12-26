@@ -18,7 +18,7 @@ from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
-from .training import _beats, get_run, get_split, raw_inputs, score_words, suspect_words
+from .training import GROUP_NAMES, _beats, get_run, get_split, raw_inputs, score_words, suspect_words
 
 BUNDLE_FORMAT = 1
 GOLDEN_ROWS = 20
@@ -42,7 +42,8 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        for file in ("model.json", "portable.py", "portable_forecast.py", "portable_network.py", "steps.py"):
+        engines = ("portable.py", "portable_forecast.py", "portable_network.py")
+        for file in ("model.json", *engines, "steps.py", GROUP_NAMES):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)
@@ -237,9 +238,10 @@ def _pattern_facts(run: dict) -> list[str]:
     found = run["result"]
     if run["task"] == "clustering":
         return [
-            f"- Group {g['group']} ({g['share']:.0%} of rows"
+            f"- {patterns.called(g)} ({g['share']:.0%} of rows"
             + (f"; comes back {patterns.returns(g)}" if "comes_back" in g else "")
             + f"): {'; '.join(g['traits']) or 'close to the average row'}"
+            + (f". {g['note']}" if g.get("note") else "")
             for g in found["groups"]
         ]
     checked = (

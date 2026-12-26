@@ -239,6 +239,15 @@ class Project:
 
         return find_groups(self.store, table, groups, **options)
 
+    def name_groups(
+        self, run: Any, names: dict | None = None, notes: dict | None = None, **options: Any
+    ) -> dict:
+        """Name the groups of a run, such as {2: "big spenders"}. An empty name takes it away. `offered=True` takes the
+        names of the groups found before that these resemble."""
+        from .patterns import name_groups
+
+        return name_groups(self.store, _run_id(run), names, notes, **options)
+
     def find_unusual(self, table: str, share: float | None = None, **options: Any) -> dict:
         """Flag the most unusual rows, with reasons. `handle="20/1000"` says how many you can check, `known="fraud=1"`
         checks the result against known cases. Options: rest_checked, method, params, features, prep, seed."""

@@ -1130,6 +1130,22 @@ def _questions(app: Server) -> None:
         options = {"groups": groups, "method": method, "features": features, "prep": prep, "metric": metric}
         return await app.job(ctx, project, "find_groups", table=table, **options)
 
+    @app.tool("Name the groups of a run")
+    def name_groups(
+        project: Project,
+        run: RunId,
+        names: Annotated[
+            dict[str, str] | None, Field(description='Group number to name, such as {"2": "big spenders"}')
+        ] = None,
+        notes: Annotated[dict[str, str] | None, Field(description="Group number to a short note")] = None,
+        offered: Annotated[
+            bool, Field(description="Take the names from an earlier run that the result offers")
+        ] = False,
+    ) -> dict:
+        """Give groups names people can work with. They go into answers, versions registered afterwards and exports.
+        Suggest names, and use them once the user agrees."""
+        return app.act(project, "name_groups", run_id=run, names=names, notes=notes, offered=offered)
+
     @app.tool("Find unusual rows")
     async def find_unusual(
         project: Project,

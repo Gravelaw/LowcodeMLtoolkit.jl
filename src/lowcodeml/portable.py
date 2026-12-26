@@ -4778,15 +4778,18 @@ def group_numbers(values: np.ndarray) -> np.ndarray:
 
 
 def _pattern_columns(values: np.ndarray, spec: dict, output: str) -> list[pl.Series]:
-    """`label`: the group, or yes/no. `probability`: the number behind it. `both`: the two together."""
+    """`label`: the group with its name if it has one, or yes/no. `probability`: the number behind it."""
     name, measure = spec["target"], PATTERNS[spec["model"]]["measure"]
     if spec["task"] == "clustering":
         answer, number = group_numbers(values), np.abs(values.max(axis=1))
     else:
         answer, number = values >= spec["threshold"], values
         measure = f"{name}_{measure}"
-    found = {"label": pl.Series(name, answer), "probability": pl.Series(measure, number)}
-    return list(found.values()) if output == "both" else [found[output]]
+    label, behind = [pl.Series(name, answer)], [pl.Series(measure, number)]
+    if names := spec.get("group_names"):
+        known = np.array([names.get(str(g + 1)) or f"Group {g + 1}" for g in range(values.shape[1])])
+        label.append(pl.Series(f"{name}_name", known[answer - 1], dtype=pl.String))
+    return {"label": label, "probability": behind, "both": label + behind}[output]
 
 
 def group_scores(x: np.ndarray, groups: np.ndarray) -> dict[str, float]:

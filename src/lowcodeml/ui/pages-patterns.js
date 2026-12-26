@@ -10,6 +10,7 @@ const TONES = ["--c1", "--c2", "--c3"];
 const text = (v) => (v == null ? "blank" : typeof v === "boolean" ? (v ? "yes" : "no") : num(v));
 const names = (all) => (all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
 /** How much of a group comes back when it is learned from other rows. The limits are those of the checks before promotion. */
+const nameOf = (g) => g.name ?? `Group ${g.group}`;
 const returns = (g) => (g.comes_back == null ? "too few rows to tell" : `${pct(g.comes_back, 0)}${g.comes_back >= 0.75 ? "" : g.comes_back >= 0.6 ? ", doubtful" : ", do not rely on it"}`);
 const changed = ({ prepared }) => [["Long tails pulled in for", prepared?.tails], ["Far values limited in", prepared?.limited]].filter(([, columns]) => columns?.length).map(([words, columns]) => `${words}: ${names(columns)}.`).join(" ");
 const capital = (words) => words[0].toUpperCase() + words.slice(1);
@@ -116,15 +117,15 @@ function groupsShown(app, run) {
   const map = h("div"), profile = h("div");
   const paint = (only) => {
     const tone = (g) => (only ? (g === only ? TONES[0] : "--c-rest") : TONES[g - 1] ?? "--c-rest");
-    const legend = only ? [[`Group ${only}`, TONES[0]], ["All others", "--c-rest"]] : [...groups.slice(0, TONES.length).map((g, i) => [`Group ${g.group}`, TONES[i]]), ...(many ? [["All others", "--c-rest"]] : [])];
-    map.replaceChildren(rowMap(app, run, only ? `Map of the rows, group ${only}` : "Map of the rows", tone, legendOf(legend), (g) => `Group ${g}`));
+    const legend = only ? [[nameOf(groups[only - 1]), TONES[0]], ["All others", "--c-rest"]] : [...groups.slice(0, TONES.length).map((g, i) => [nameOf(g), TONES[i]]), ...(many ? [["All others", "--c-rest"]] : [])];
+    map.replaceChildren(rowMap(app, run, only ? `Map of the rows, group ${only}` : "Map of the rows", tone, legendOf(legend), (g) => nameOf(groups[g - 1])));
   };
   const value = (c, v) => (v == null ? "blank" : c.kind === "label" ? `${v.label} ${pct(v.share, 0)}` : c.kind === "yes" ? `yes ${pct(v, 0)}` : num(v));
   const describe = (g) => {
     const name = `What sets group ${g} apart`, rows = columns.map((c) => ({ column: c.column, kind: c.kind, ...c.groups[g - 1], here: value(c, c.groups[g - 1].value), all: c.kind === "label" ? `${c.groups[g - 1].value.label} ${pct(c.groups[g - 1].value.usual, 0)}` : value(c, c.overall) })).sort((a, b) => Math.abs(b.difference) - Math.abs(a.difference));
     profile.replaceChildren(chart({
       title: name, svg: bars(name, rows.slice(0, 15).map((r) => ({ label: r.kind === "label" ? `${r.column} = ${r.value.label}` : r.column, value: r.difference, tone: TONES[g - 1] ?? "--c-rest", tip: `in the group: ${r.here}\nall rows: ${r.all}` })), { format: (v) => `${v > 0 ? "+" : ""}${num(v, 2)}` }),
-      data: { columns: [{ key: "column", label: "Column" }, { key: "here", label: `Group ${g}` }, { key: "all", label: "All rows" }, { key: "difference", label: "Difference (SD)", num: true }], rows: rows.map(({ column, here, all, difference }) => ({ column, here, all, difference })) },
+      data: { columns: [{ key: "column", label: "Column" }, { key: "here", label: nameOf(groups[g - 1]) }, { key: "all", label: "All rows" }, { key: "difference", label: "Difference (SD)", num: true }], rows: rows.map(({ column, here, all, difference }) => ({ column, here, all, difference })) },
       keep: keeper(app, run, name, groups[g - 1].traits.join(". ")), note: "Difference from all rows, in standard deviations, so columns can be compared. For labels: the most common label in the group.",
     }));
   };
@@ -133,24 +134,51 @@ function groupsShown(app, run) {
   describe(1);
   return [
     heading(app, run, title, `${plural(groups.length, "group")} in ${num(run.rows)} rows`, words, table([
-      { key: "group", label: "Group", render: (g) => h("b", null, String(g.group)) }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true, render: (g) => pct(g.share) },
+      { key: "group", label: "Group", wrap: true, render: (g) => [button(g.name ? `${g.group}. ${g.name}` : `Group ${g.group}`, () => nameGroup(app, run, g), "text", { "aria-label": `Name group ${g.group}${g.name ? `, now ${g.name}` : ""}` }), g.note && h("small", null, g.note)] }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true, render: (g) => pct(g.share) },
       groups[0].sure != null && { key: "sure", label: "How sure", num: true, render: (g) => pct(g.sure) }, groups[0].comes_back !== undefined && { key: "comes_back", label: "Comes back", num: true, render: returns }, { key: "traits", label: "What stands out", wrap: true, render: (g) => (g.traits.length ? g.traits.join("; ") : "Close to the average row") },
-    ], groups, { label: "Groups" }), reading),
+    ], groups, { label: "Groups" }), h("p", null, h("small", null, "Choose a group to give it a name. The name goes along into answers, and into versions you register afterwards.")), offers(app, run), reading),
     h("div", { class: "pair" },
-      part("Map of the rows", many && h("label", null, "In colour ", pick([[0, "The three largest"], ...groups.map((g) => [g.group, `Group ${g.group}`])], paint, "Groups in colour")), map),
-      part("What sets a group apart", h("label", null, "Group ", pick(groups.map((g) => [g.group, `Group ${g.group}`]), describe, "Group to describe")), profile),
-      part(sizes, chart({ title: sizes, svg: bars(sizes, groups.map((g) => ({ label: `Group ${g.group}`, value: g.rows, tone: TONES[g.group - 1] ?? "--c-rest", tip: `${num(g.rows)} rows\n${pct(g.share)}` }))), data: { columns: [{ key: "group", label: "Group" }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true }], rows: groups.map(({ group, rows, share }) => ({ group: String(group), rows, share })) }, keep: keeper(app, run, sizes, "") })),
+      part("Map of the rows", many && h("label", null, "In colour ", pick([[0, "The three largest"], ...groups.map((g) => [g.group, nameOf(g)])], paint, "Groups in colour")), map),
+      part("What sets a group apart", h("label", null, "Group ", pick(groups.map((g) => [g.group, nameOf(g)]), describe, "Group to describe")), profile),
+      part(sizes, chart({ title: sizes, svg: bars(sizes, groups.map((g) => ({ label: nameOf(g), value: g.rows, tone: TONES[g.group - 1] ?? "--c-rest", tip: `${num(g.rows)} rows\n${pct(g.share)}` }))), data: { columns: [{ key: "group", label: "Group" }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true }], rows: groups.map((g) => ({ group: nameOf(g), rows: g.rows, share: g.share })) }, keep: keeper(app, run, sizes, "") })),
       run.trials.length > 1 && part("How many groups?", numberChart(app, run))),
     groups.length > 1 && section("All groups side by side", null, sideBySide(app, run, value)),
-    fold("All columns in all groups", table([{ key: "column", label: "Column" }, { key: "all", label: "All rows", render: (c) => value(c, c.overall) }, ...groups.map((g, i) => ({ key: `g${i}`, label: `Group ${g.group}`, render: (c) => value(c, c.groups[i].value) }))], columns, { label: "All columns in all groups" })),
+    fold("All columns in all groups", table([{ key: "column", label: "Column" }, { key: "all", label: "All rows", render: (c) => value(c, c.overall) }, ...groups.map((g, i) => ({ key: `g${i}`, label: nameOf(g), render: (c) => value(c, c.groups[i].value) }))], columns, { label: "All columns in all groups" })),
     about(run),
   ];
+}
+
+/** A name and a note for one group. */
+function nameGroup(app, run, g) {
+  const name = input(g.name ?? "", { maxlength: 60 }), note = h("textarea", { rows: 3, maxlength: 500 }, g.note ?? "");
+  const { close } = dialog(`Name group ${g.group}`, form("Save", async () => {
+    await app.act("name_groups", { run_id: run.id, names: { [g.group]: name.value }, notes: { [g.group]: name.value.trim() ? note.value : "" } });
+    close();
+    toast(name.value.trim() ? `Group ${g.group} is now called ${name.value.trim()}.` : `Group ${g.group} has no name.`);
+    app.reload();
+  }, h("p", null, g.traits.length ? `${g.traits.join("; ")}.` : "Close to the average row."), field("Name", name, "Empty takes the name away."),
+  g.suggested && g.suggested !== g.name && h("div", null, button(`Use "${g.suggested}"`, () => {
+    name.value = g.suggested;
+    name.focus();
+  }, "text")), field("Note", note, "Such as what you do for these rows.")), [closer("Cancel")]);
+}
+
+/** Names of an earlier search of this table, for groups with nearly the same rows. Only a person takes them. */
+function offers(app, run) {
+  const found = run.result.groups.filter((g) => g.offered && !g.name);
+  if (!found.length || run.result.groups.some((g) => g.name)) return null;
+  return h("div", { class: "form" }, h("p", null, `You named groups with nearly the same rows before: ${names(found.map((g) => `group ${g.group} is like "${g.offered.name}" (${pct(g.offered.shared, 0)} the same rows)`))}.`),
+    h("div", null, button("Take these names", async () => {
+      await app.act("name_groups", { run_id: run.id, offered: true });
+      toast("The groups have their names back.");
+      app.reload();
+    })));
 }
 
 /** How far every group is from all rows, in every column. The columns that differ most come first. */
 function sideBySide(app, run, value) {
   const { groups, columns } = run.result, title = "All groups side by side", far = (c, i) => c.compared?.differences[i] ?? c.groups[i].difference, largest = (c) => Math.max(...groups.map((_, i) => Math.abs(far(c, i))));
-  const shown = [...columns].sort((a, b) => largest(b) - largest(a)).slice(0, 25), names = groups.map((g) => `Group ${g.group}`), called = (c) => (c.compared ? `${c.column} = ${c.compared.label}` : c.column);
+  const shown = [...columns].sort((a, b) => largest(b) - largest(a)).slice(0, 25), names = groups.map((g) => nameOf(g)), called = (c) => (c.compared ? `${c.column} = ${c.compared.label}` : c.column);
   const values = groups.map((_, i) => shown.map((c) => far(c, i)));
   return chart({
     title, svg: heatmap(title, { rows: names, columns: shown.map(called), values, row_tree: [], column_tree: [] }, {
