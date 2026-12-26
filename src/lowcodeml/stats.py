@@ -18,6 +18,7 @@ import scipy  # its parts load when they are first used
 
 from . import data as tables
 from . import portable as core
+from . import ranks
 from .explore import doubts, filtered
 from .portable import PipelineError
 from .project import Store, file_lock, now
@@ -202,7 +203,7 @@ def _shape_checks(groups: dict[str, np.ndarray], method: str = "mean") -> list[d
     ]
     advice = "The rank test compares ranks instead of averages."
     if len(groups) > 2:
-        advice = "A few large values can decide the averages. Compare two groups at a time with the rank test"
+        advice = "A few large values can decide the averages. Compare typical values by rank"
         # Only amounts above zero have a logarithm.
         above = all(v.min() > 0 for v in groups.values())
         advice += ", or make a column with the logarithm." if above else "."
@@ -373,19 +374,50 @@ def compare_groups(
     groups: list[str] | None = None,
     pair: str | None = None,
     method: str = "mean",
+    permutation: bool = False,
+    one_row: str | None = None,
     smallest_effect: float | None = None,
     where: str | None = None,
     family: str = "",
 ) -> dict:
-    """Is a number different between groups? `method="rank"` compares ranks instead of means."""
+    """Is a number different between groups? `method="rank"` compares ranks instead of means.
+
+    With `permutation` the p-values and ranges of the rank test come from shuffling the names of the groups, which is
+    fairer below 10 rows per group. `one_row` (first, last or average) says what stands for each person when a column
+    with the role group shows that several rows belong together.
+    """
     if method not in ("mean", "rank"):
         raise PipelineError("method must be mean or rank.")
-    columns = [value, group, *([pair] if pair else [])]
+    if one_row not in (None, *ONE_ROW):
+        raise PipelineError("one_row must be first, last or average.")
+    if (permutation or one_row) and (pair or method != "rank"):
+        what = "Shuffling" if permutation else "One row for each"
+        raise PipelineError(f"{what} is for the comparison by rank, between different subjects.")
+    person = _person(store, table, (value, group), where) if method == "rank" and not pair else None
+    if one_row and not person:
+        raise PipelineError(
+            "No column of this table has the role group, so there is nothing to take one row of."
+        )
+    columns = [value, group, *([c for c in (pair, person) if c])]
     chosen = [str(g) for g in groups] if groups else None
     only = (group, chosen) if chosen else None
     df, n, checks, scope = _rows(store, table, columns, where, independent=pair is None, only=only)
     stored = df[group].dtype
     df = df.with_columns(words(df[group]))
+    repeated = person is not None and df.select(person, group).is_duplicated().any()
+    if repeated and one_row:
+        n["rows_of_same"] = df.height
+        df = df.group_by(person, group, maintain_order=True).agg(ONE_ROW[one_row](pl.col(value)))
+        n["used"] = df.height
+        checks = [c for c in checks if c["check"] != "independence"]
+        text = f"{n['rows_of_same']:,} rows became {df.height:,}: the {one_row} of each {person}."
+        checks.append(_check("one row for each", True, text))
+    if person and df.select(person, group).unique()[person].is_duplicated().any():
+        text = (
+            f"Some values of {person} are in more than one group, so the groups are not separate. If each has two "
+            f"measurements, choose {person} under 'Measured on'."
+        )
+        checks.append(_check("separate groups", False, text))
     data = _groups(df, value, group, chosen)
     names = list(data)
     if pair:
@@ -398,26 +430,20 @@ def compare_groups(
         checks.append(_check("pairs", lost == 0, detail))
         result = _paired(a, b, names, method)
         # The method works on the differences, so their shape is what matters.
-        shape = _shape_checks({"differences within pairs": a - b})
+        shape = _shape_checks({"differences within pairs": a - b}, method)
+        if result.get("unchanged"):
+            text = f"{result['unchanged']:,} pairs show no difference and are left out, as this test does."
+            shape.append(_check("pairs without a difference", True, text))
+        if method == "rank" and not result["typical"] and len(a) > ranks.MOST_PAIRS:
+            text = f"With more than {ranks.MOST_PAIRS:,} pairs only the middle difference is given, without a range."
+            shape.append(_check("range", True, text))
     else:
         shape = _shape_checks(data, method)
-        if len(names) == 2:
-            result = _two_groups(data, method)
-            if method == "rank" and result["p"] is None:
-                shape.append(
-                    _check(
-                        "separation",
-                        False,
-                        "The groups do not overlap, so this test cannot give a p-value or an interval. Ranks "
-                        "cannot differ more clearly than this.",
-                    )
-                )
-        elif method == "rank":
-            raise PipelineError(
-                "This method compares two groups. Name the two under 'Only these groups', in the options."
-            )
+        if method == "rank":
+            result = _by_rank(data, permutation)
+            shape += _rank_checks(data, result, permutation)
         else:
-            result = _many_groups(data)
+            result = _two_groups(data) if len(names) == 2 else _many_groups(data)
     if smallest_effect is not None and method == "rank":
         verdict = "The smallest difference that matters is about averages, so it does not apply to ranks."
     elif "pairs" in result:
@@ -438,7 +464,19 @@ def compare_groups(
         )
     if any(c["detail"].startswith(f"{value} is ") for c in checks if c["check"] == "codes and spellings"):
         shape = [c for c in shape if c["check"] != "skew"]  # the code is what makes the values look skewed
+    if repeated and one_row:
+        how = "mean" if one_row == "average" else one_row
+        sides = (
+            f"df = df.group_by({person!r}, {group!r}, maintain_order=True).agg(pl.col({value!r}).{how}())\n"
+            + sides
+        )
     result["code"] = _load(store, table, columns, where) + "\n" + sides + result["code"]
+    if repeated and not one_row:
+        _without_p(
+            result,
+            f"{df.height:,} rows belong to only {df[person].n_unique():,} different values of {person}",
+        )
+        result["choose_one_row"] = person
     result |= {
         "question": f"Is {value} different between values of {group}?",
         "n": n,
@@ -451,33 +489,32 @@ def compare_groups(
         # 'yes' or '1' says nothing on its own: "Survived = 1" does.
         for name in names:
             result["sentence"] = result["sentence"].replace(f"'{name}'", f"{group} = {name}")
+    if method == "rank":
+        from .charts import boxes_of
+
+        result["boxes"] = boxes_of(data)
     variables = {"value": value, "group": group, "groups": chosen, "pair": pair, "where": where}
+    variables |= {"permutation": permutation, "one_row": one_row}
     return _record(store, table, result, variables, family)
 
 
-def _two_groups(data: dict[str, np.ndarray], method: str) -> dict:
+ONE_ROW: dict[str, Callable[[pl.Expr], pl.Expr]] = {
+    "first": lambda c: c.first(),
+    "last": lambda c: c.last(),
+    "average": lambda c: c.mean(),
+}
+
+
+def _person(store: Store, table: str, used: tuple[str, str], where: str | None) -> str | None:
+    """The column that says which rows belong together, by its role."""
+    schema = filtered(store, table, where)[0].collect_schema()
+    roles = store.table_entry(table)["roles"]
+    return next((c for c, role in roles.items() if role == "group" and c in schema and c not in used), None)
+
+
+def _two_groups(data: dict[str, np.ndarray]) -> dict:
     (first, a), (second, b) = data.items()
     values = np.concatenate([a - a.mean(), b - b.mean()])
-    if method == "rank":
-        result = scipy.stats.brunnermunzel(b, a)
-        chance = float((scipy.stats.mannwhitneyu(a, b).statistic) / (len(a) * len(b)))
-        apart = chance in (0.0, 1.0)  # no spread in the ranks, so no error can be worked out
-        rank_a, rank_b = _placements(a, b)
-        error = math.sqrt(rank_a.var(ddof=1) / len(a) + rank_b.var(ddof=1) / len(b))
-        return {
-            "method": "Brunner-Munzel test",
-            "estimand": f"Chance that a random value from '{first}' is larger than one from '{second}' (ties count half)",
-            "estimate": chance,
-            "interval": None if apart else [max(0.0, chance - 1.96 * error), min(1.0, chance + 1.96 * error)],
-            "null_value": 0.5,
-            "statistic": _finite(result.statistic),
-            "df": None,
-            "p": None if apart else _finite(result.pvalue),
-            "effect": {"name": "Probability of superiority", "value": chance, "interval": None},
-            "sentence": f"A value from '{first}' is larger than one from '{second}' {chance:.0%} of the time ({_p_text(_finite(result.pvalue))})."
-            + _doubt(None, _finite(result.pvalue)),
-            "code": "a, b = groups\nprint(stats.brunnermunzel(b, a))\n",
-        }
     result = mean_difference(a, b)
     span = ranged(*result["interval"], result["estimate"], "less", "more")
     return {
@@ -493,10 +530,129 @@ def _two_groups(data: dict[str, np.ndarray], method: str) -> dict:
     }
 
 
-def _placements(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    ranks = scipy.stats.rankdata(np.concatenate([a, b]))
-    inside_a, inside_b = scipy.stats.rankdata(a), scipy.stats.rankdata(b)
-    return (ranks[: len(a)] - inside_a) / len(b), (ranks[len(a) :] - inside_b) / len(a)
+def _chance(first: str, second: str, found: dict, adjusted: str = "") -> str:
+    """Which group tends to have the larger values, with the range turned to the direction of the sentence."""
+    chance, interval = found["estimate"], found["interval"]
+    if chance < 0.5:
+        first, second, chance = second, first, 1 - chance
+        interval = interval and [1 - interval[1], 1 - interval[0]]
+    span = f"95% range {interval[0]:.0%} to {interval[1]:.0%}, " if interval else ""
+    if found["apart"]:
+        p = f" ({adjusted}{_p_text(found['p'])})" if found["p"] is not None else ""
+        return f"every value from '{first}' is larger than every one from '{second}'{p}"
+    return (
+        f"a value from '{first}' is larger than one from '{second}' {chance:.0%} of the time "
+        f"({span}{adjusted}{_p_text(found['p'])})"
+    )
+
+
+def _by_rank(data: dict[str, np.ndarray], shuffle: bool) -> dict:
+    """Two groups: Brunner-Munzel. More: Kruskal-Wallis, then Brunner-Munzel for each pair, with Bonferroni."""
+    names, values = list(data), list(data.values())
+    places = [(i, j) for i in range(len(names)) for j in range(i + 1, len(names))]
+    if shuffle and sum(len(values[i]) + len(values[j]) for i, j in places) > ranks.MOST_SHUFFLED:
+        raise PipelineError(
+            "Shuffling is for small groups, and these have too many rows. Use the t distribution, which is right for "
+            "groups of this size."
+        )
+    alpha, tests = 1 - LEVEL, len(places)
+    found = [ranks.pair(values[i], values[j], alpha, tests=tests, shuffle=shuffle) for i, j in places]
+    how = ", with shuffled groups" if shuffle else ""
+    options = f"{alpha:.2f}, tests={tests}, shuffle={shuffle}"
+    if tests == 1:
+        (first, second), one = names, found[0]
+        text = _chance(first, second, one)
+        return {
+            "method": f"Brunner-Munzel test{how}",
+            "estimand": f"Chance that a random value from '{first}' is larger than one from '{second}' (ties count half)",
+            **{k: one[k] for k in ("estimate", "interval", "statistic", "df", "p")},
+            "null_value": 0.5,
+            "effect": {
+                "name": f"Chance that a value from '{first}' is larger",
+                "value": one["estimate"],
+                "interval": None,
+            },
+            "sentence": text[0].upper() + text[1:] + "." + _doubt(one["interval"], one["p"], 0.5),
+            "code": "from lowcodeml import ranks\n\na, b = groups\nprint(stats.brunnermunzel(b, a))\n"
+            f"print(ranks.pair(a, b, {options}))  # the p-value and the range\n",
+        }
+    whole = ranks.several(values, shuffle=shuffle)
+    clear = whole["p"] < alpha
+
+    def gap(k: int) -> float:
+        i, j = places[k]
+        return abs(float(np.median(values[i]) - np.median(values[j])))
+
+    # Groups that do not overlap have no p-value from the t distribution, and nothing differs more clearly.
+    top = min(
+        range(tests),
+        key=lambda k: (
+            not found[k]["apart"],
+            found[k]["p"] or 0.0,
+            -abs(found[k]["estimate"] - 0.5),
+            -gap(k),
+        ),
+    )
+    i, j = places[top]
+    return {
+        "method": f"Kruskal-Wallis test, with Brunner-Munzel comparisons between pairs (Bonferroni){how}",
+        "estimand": "Whether values come from the same distribution in all groups",
+        "estimate": None,
+        "interval": None,
+        "statistic": whole["statistic"],
+        "df": whole["df"],
+        "p": whole["p"],
+        "effect": {
+            "name": "Epsilon squared (share of variation in ranks between groups)",
+            "value": whole["size"],
+            "interval": None,
+        },
+        "pairs": [
+            {
+                "first": names[i],
+                "second": names[j],
+                "chance": one["estimate"],
+                "interval": one["interval"],
+                "p": one["p"],
+            }
+            for (i, j), one in zip(places, found, strict=True)
+        ],
+        "sentence": f"{'The groups differ' if clear else 'No clear difference between the groups'} "
+        f"({_p_text(whole['p'])}). The clearest {'difference' if clear else 'one'}: "
+        f"{_chance(names[i], names[j], found[top], 'adjusted ')}. "
+        f"The groups explain about {whole['size']:.1%} of the variation in ranks.",
+        "code": "from itertools import combinations\n\nfrom lowcodeml import ranks\n\nprint(stats.kruskal(*groups))\n"
+        + (f"print(ranks.several(groups, shuffle={shuffle}))\n" if shuffle else "")
+        + "for a, b in combinations(groups, 2):  # p-values and ranges allow for all pairs\n"
+        f"    print(ranks.pair(a, b, {options}))\n",
+    }
+
+
+def _rank_checks(data: dict[str, np.ndarray], result: dict, shuffle: bool) -> list[dict]:
+    out, chances = [], [p["chance"] for p in result.get("pairs", [])] or [result["estimate"]]
+    if apart := sum(c in (0.0, 1.0) for c in chances):
+        which = "The groups do" if len(chances) == 1 else f"In {apart} of {len(chances)} pairs the groups do"
+        lost = "a range" if shuffle else "a p-value or a range"
+        text = f"{which} not overlap, so this test cannot give {lost}. Ranks cannot differ more clearly than this."
+        out.append(_check("separation", False, text))
+    if not shuffle and min(len(v) for v in data.values()) < ranks.FEW:
+        text = f"A group has fewer than {ranks.FEW} rows. Shuffled groups give a fairer p-value then: choose them in the options."
+        out.append(_check("few rows", False, text))
+    if len(data) > 2:
+        text = "This test compares whole distributions. Groups can differ in spread or shape and have the same middle value."
+        out.append(_check("what differs", True, text))
+    return out
+
+
+def _without_p(result: dict, why: str) -> None:
+    """Rows that belong together are not separate answers, so the figures stay and the certainty goes."""
+    result["p"] = result["interval"] = None
+    for pair in result.get("pairs", []):
+        pair["p"] = pair["interval"] = None
+    text = "There is no p-value yet"
+    if "pairs" not in result:
+        text = f"The chance that a value of the first group is larger is {result['estimate']:.0%}. {text}"
+    result["sentence"] = f"{text}: {why}. Choose which row of each to use, in the options."
 
 
 def _matched(df: pl.DataFrame, value: str, group: str, pair: str, names: list[str]):
@@ -531,22 +687,30 @@ def _paired(a: np.ndarray, b: np.ndarray, names: list[str], method: str) -> dict
     if differences.std() > 0:
         base["effect"]["value"] = float(differences.mean() / differences.std(ddof=1))
     if method == "rank":
-        result = scipy.stats.wilcoxon(a, b)
-        middle, p = float(np.median(differences)), float(result.pvalue)
+        found = ranks.within_pairs(differences, 1 - LEVEL)
+        middle, p, span = found["estimate"], found["p"], ""
+        if found["interval"]:
+            span = ranged(*found["interval"], middle, "lower", "higher") + ", "
+        how = "".join(f", {k}={v!r}" for k, v in found["how"].items())
+        which = "is typically" if found["typical"] else "is, for the middle pair,"
+        # Equal differences can put an end of the range on zero while the test finds them unusual.
         return {
             **base,
-            "method": "Wilcoxon signed-rank test",
+            "method": "Wilcoxon signed-rank test, with the Hodges-Lehmann difference",
             "estimand": f"Typical '{names[0]}' minus '{names[1]}' within a pair",
             "estimate": middle,
-            "interval": None,
-            "statistic": float(result.statistic),
+            "interval": found["interval"],
+            "statistic": found["statistic"],
             "df": None,
             "p": p,
+            "unchanged": found["unchanged"],
+            "typical": found["typical"],
             "sentence": (
-                f"Within pairs, '{names[0]}' is {show(abs(middle))} {'higher' if middle >= 0 else 'lower'} than "
-                f"'{names[1]}' for the middle pair ({_p_text(p)})." + _doubt(None, p)
+                f"Within pairs, '{names[0]}' {which} {show(abs(middle))} {'higher' if middle >= 0 else 'lower'} than "
+                f"'{names[1]}' ({span}{_p_text(p)})." + _doubt(None, p)
             ),
-            "code": "print(stats.wilcoxon(a, b))\n",
+            "code": f"from lowcodeml import ranks\n\nprint(stats.wilcoxon(a, b{how}))\n"
+            f"print(ranks.within_pairs(a - b, {1 - LEVEL:.2f}))  # the typical difference and its range\n",
         }
     result = scipy.stats.ttest_rel(a, b)
     interval = result.confidence_interval(LEVEL)
