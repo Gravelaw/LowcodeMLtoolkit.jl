@@ -43,7 +43,7 @@ export function nextStep(app, shown) {
   }
   const best = bestOf(sound), test = view.split.rows.test > 0, opened = view.split.evaluations;
   if (waiting && test) return step(`Score the test rows with run ${waiting.id} before you promote it`, "test", waiting.id);
-  if (view.models.length) return ["Promote a version", app.address("deploy"), { table }];
+  if (view.models.length) return ["Promote a version", app.address("deploy", { tab: "versions" }), { table }];
   if (runs.length === 1) return step("Train a second model to compare", "train");
   // Looks are counted per file, so they can come from runs on an earlier split.
   if (test && !opened.length) return step("Score the test rows once", "test", best.id);
