@@ -94,9 +94,10 @@ p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
 | Choose | You get | In Python |
 | --- | --- | --- |
 | How a number is spread | A histogram, for all rows or for up to three groups. Zoom in for finer bars | `p.histogram("passengers", "Age", by="Sex")` |
-| A number in each group | A box plot: the middle half, the middle value and unusual values, for up to 30 groups | `p.boxes("passengers", "Fare", "Pclass")` |
+| A number in each group | A box plot: the middle half, the middle value and unusual values, for up to 30 groups | `p.boxes("passengers", "Fare", "Pclass")`; `steps=True` for large groups |
+| An average with its range | How sure each average or share is (95% range), or how far the rows spread, per group or over time | `p.averages("passengers", "Fare", "Pclass")`; `shows="spread"` |
 | Two labels together | Bars beside each other, stacked, or as shares of 100% | `p.grouped_bars("passengers", "Pclass", "Sex", form="share")` |
-| Where most rows lie | A grid that counts all rows of a large table. Zoom in for finer fields | `p.density("passengers", "Age", "Fare")` |
+| Where most rows lie | A grid that counts all rows of a large table. Zoom in for finer fields | `p.density("passengers", "Age", "Fare")`; `form="hexagons"` |
 
 A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up. "One number per group" with two labels draws the same bars, with both names on the chart.
 
