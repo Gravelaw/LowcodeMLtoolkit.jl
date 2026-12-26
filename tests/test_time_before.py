@@ -220,8 +220,9 @@ def test_the_answer_of_the_same_moment_is_never_known(tmp_path, numbers):
     p.combine("v", "w", same_day=True, save="x", **ways | {"measures": {"x": ["last"]}})
     assert read(p, "x")["last_x"].to_list() == log["x"]
     p.combine("v", "w", save="then", **ways | {"repeats": "latest", "measures": None, "columns": ["y"]})
-    copied = next(o for c, o in p.origin("then").items() if c.startswith("y_"))
-    assert (copied["reads_target"] is None, copied["only_earlier"]) == (False, False)
+    name, copied = next((c, o) for c, o in p.origin("then").items() if c.startswith("y_"))
+    assert read(p, "then")[name].to_list() == before  # the last one known by then is no way around it
+    assert (copied["reads_target"] is None, copied["only_earlier"]) == (False, True)
 
 
 @pytest.mark.parametrize("twice", [False, True], ids=["one row at once", "two rows at once"])
