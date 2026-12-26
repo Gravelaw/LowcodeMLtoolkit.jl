@@ -34,7 +34,7 @@ export async function dataPage(app) {
   /** One line that keeps its place, so that the table below does not move while the answer comes in. */
   const told = () => {
     const parts = foundParts(app, name), short = parts.join(", ").length < 50;
-    const said = [...(short ? parts : [`${parts.length} kinds of problems`]), holes > 0 && `${plural(holes, "column")} with blanks`].filter(Boolean).join(", ");
+    const said = [...(short ? parts : [`${parts.length} ${parts.length === 1 ? "kind" : "kinds"} of problems`]), holes > 0 && `${plural(holes, "column")} with blanks`].filter(Boolean).join(", ");
     things.replaceChildren(h("p", null, said ? `Found: ${said}.${ended ? "" : " Looking for more…"}` : ended ? "Nothing stands out." : "Looking for problems…"));
     const { count } = changesOf(info), open = parts.length > 0 && !count;
     inShort.textContent = count ? plural(count, "change") : parts.length ? (short && parts.length === 1 ? parts[0] : `${plural(parts.length, "kind")} of problems`) : holes > 0 ? `${plural(holes, "column")} with blanks` : ended ? "nothing stands out" : info.rows > QUICK ? "not looked through" : "looking…";
@@ -337,7 +337,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   const words = !model ? ROW_WORDS : app.view.task === "forecasting" ? SERIES_WORDS : ROLE_WORDS;
   const apart = (c) => info.left_out[c.column] ?? (namesRows(c.column) && app.view.task !== "forecasting" ? "names rows" : null);
-  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${apart(c) === "same rows" ? "from the same rows as the target" : "names the rows"})` : model ? "Input (automatic)" : "Used (automatic)");
+  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? "Input (automatic)" : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);

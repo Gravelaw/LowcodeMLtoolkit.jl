@@ -73,7 +73,13 @@ p.profile("passengers")
 | Prices such as `$1,200.50` | column type `amount` |
 | Prices such as `1.200,50` | column type `amount_comma` |
 | Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
+| Dates in another form, such as 17.14.11 | a table step with `read_date(day, "yy.dd.mm")` |
+| The date in one column, the time in another | a table step with `with_time(day, clock)` |
+| Computer time, such as 1504210000000 | a table step with `from_unix(created_at)` |
+| Several lists in one JSON file | `sheet="items"` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps |
+
+"Clean this table…" finds such dates and offers the step. A file with a few letters cut in half is still read: those places show as � and are counted in a note. In JSON, a field inside a field becomes a column such as `snippet.title`.
 
 **Add several files.** "Add data…" in the browser takes any number of files, by choosing, dropping or ticking them in an approved folder. You can change each table name before you import. A file that cannot be read says why in its own line, and the others still go in. On the command line, name the files after each other: `ithax-ml add a.csv b.csv`. There the first file that cannot be read stops the rest.
 
@@ -247,6 +253,8 @@ p.compare(a, b)
 ```
 
 **Choose the split that matches real use.** Give a column the role `group` (patient, well, customer) and its rows stay together. Give a column the role `time` and validation rows always come after the training rows. The split then follows the role unless you name another strategy.
+
+The split warns when rows look alike by their id: a few copies, or several rows about the same thing, such as a video on each day. Remove the copies, or give that column the use Group. Columns that only count the rows, such as `rowid`, are no input unless you choose them.
 
 **Prepare the columns.** Missing numbers are filled, labels are encoded and numbers are scaled without asking. For more, let the training rows decide, or set it yourself. Look first:
 

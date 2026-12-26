@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { aged, button, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, namesRows, notice, num, pct, plural, problem, pText, range, section, select, split, table, tell, tick, when } from "./core.js";
+import { aged, button, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, plural, problem, pText, range, section, select, split, table, tell, tick, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { cleanDialog } from "./pages-clean.js";
@@ -76,7 +76,7 @@ function columnsOf(app, info) {
     all: last([...typed, ...info.derived]),
     numbers: last([...decimals, ...info.derived]),
     values: last([...decimals, ...info.derived, ...typed.filter((c) => kind(c) === "boolean")]),
-    dates: typed.filter((c) => DATES.has(kind(c))),
+    dates: [...madeDates(info), ...typed.filter((c) => DATES.has(kind(c)))],
     labels: target(last([...typed.filter((c) => ["category", "boolean"].includes(kind(c))), ...typed.filter((c) => kind(c) === "integer"), ...info.derived, ...typed.filter((c) => number(c) && kind(c) !== "integer")])),
   };
 }

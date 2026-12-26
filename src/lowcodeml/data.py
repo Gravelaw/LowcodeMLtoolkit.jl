@@ -1013,7 +1013,9 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     roles = store.table_entry(table)["roles"]
     target = target or next((c for c, r in roles.items() if r == "target"), None)
     columns = [*table_types(store, table), *derived_columns(store, table)]
-    labels = {c for c, kind in store.table_entry(table)["types"].items() if kind == "category"}  # somebody said so
+    labels = {
+        c for c, kind in store.table_entry(table)["types"].items() if kind == "category"
+    }  # somebody said so
     out = {c: "names rows" for c in columns if names_rows(c) and c not in labels}
     meta = table_meta(store, table)
     out |= dict.fromkeys(meta.get("row_numbers", []), "row number")

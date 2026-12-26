@@ -517,7 +517,7 @@ def _time_of_day(lf: pl.LazyFrame, name: str, days: list[str], order: list[str])
         [day, name],
         rows,
         f"{day} has the date and {name} the time of day",
-        "Together they are one moment. Charts and forecasts by hour need that.",
+        "Together they are one moment. Trends and forecasts by hour need that.",
         f"{day}_with_time",
         f"with_time({_in_formula(day)}, {_in_formula(name)})",
     )
