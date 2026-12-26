@@ -921,7 +921,7 @@ p.final_evaluation(a)
 p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 ```
 
-**Dates and gaps.** The length of a period is found from the dates, or set it with `every`: 15 or 30 minutes, hour, day, weekday, week, month, quarter, year, or plain numbers. When several rows share a period, say how to combine them: `combine="sum"` for amounts, `"mean"` or `"last"` for prices and levels. Periods without rows count as unknown. Use `gaps="zero"` when no row means nothing was sold.
+**Dates and gaps.** The length of a period is found from the dates, or set it with `every`: 1 or 10 seconds, 1, 5, 10, 15 or 30 minutes, hour, day, weekday, week, month, quarter, year, or plain numbers. When several rows share a period, say how to combine them: `combine="sum"` for amounts, `"mean"` or `"last"` for prices and levels. Periods without rows count as unknown. Use `gaps="zero"` when no row means nothing was sold.
 
 **The split** has no random part. The last `horizon` periods are the locked test. Before them, the forecast is tried from several starts, and each time it only knows what lay before that start.
 
@@ -962,7 +962,7 @@ Give a column with the measured weather the use `ahead` only if you will have a 
 
 **An average** is often steadier than one model: `p.train("average", params={"models": ["ets", "arima"]})`. Settings of a member have its name in front, such as `arima.orders`. A member that is worse than the simple guess is left out and named. The range and the verdict come from the errors of the average itself. `p.tune(stack=True)` also tries the average of the best kinds.
 
-**A day and a week.** With hours, both seasons count when the history before the first start holds two weeks: `season="24, 168"`, found by itself. `time_pattern` then shows the usual day and the usual week. `ets` keeps only the first season and says so.
+**A day and a week.** With hours, both seasons count when the history before the first start holds two weeks: `season="24, 168"`, found by itself. Minutes follow the hour and the day (`"60, 1440"`), seconds the minute and the hour. A season can hold up to 10,080 periods, a week of minutes. `time_pattern` then shows the usual day and the usual week. `ets` keeps only the first season and says so.
 
 **Things that rarely sell.** When more than half of the values are 0, a forecast of 0 wins by `mae`, `wape`, `mase` and `smape`. The split and the run say so. Choose by `rmse`, or give your costs. Each run also compares the sum of its forecasts with what really came, and a promotion checks that the first is neither under half nor over twice the second.
 

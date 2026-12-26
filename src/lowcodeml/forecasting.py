@@ -28,6 +28,7 @@ MAX_WINDOWS = 10
 BLOCKS = 5  # separate starts that a verdict needs
 LEVELS = (0.5, 0.95)  # the share of values a range can be asked to hold
 USUAL_HORIZON = {
+    **{"second": 60, "10 seconds": 60, "minute": 60, "5 minutes": 144, "10 minutes": 144},
     **{"15 minutes": 96, "30 minutes": 48, "hour": 24, "day": 14, "weekday": 10},
     **{"week": 8, "month": 6, "quarter": 4},
 }
@@ -40,7 +41,7 @@ WEATHER = re.compile(
 )
 FAVOUR_ZERO = ("mae", "wape", "mase", "smape")  # with many zeros, the lowest of these can be a forecast of 0
 ENOUGH = 0.5  # share of the periods that need a value before a trend or a season is worked out
-LONGER = ("15 minutes", "30 minutes", "hour", "day", "week", "month", "quarter", "year")
+LONGER = (*pf.WITHIN_A_DAY, "day", "week", "month", "quarter", "year")
 
 
 # ---- before training: windows
@@ -112,9 +113,9 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
             + (", or use fewer windows." if folds > 2 and room > 2 else "."),
             "too_few",
         )
-    a_week = (_seasons(settings) or {}).get("week", 0)
-    if options["season"] is None and a_week > season and history >= 2 * a_week:
-        longer = a_week  # hours follow the day and also the week
+    natural = pf.longer_season(every, season)
+    if options["season"] is None and natural and history >= 2 * natural[1]:
+        longer = natural[1]
     if longer:
         if history < 2 * longer:
             raise PipelineError(
@@ -397,11 +398,16 @@ def _seasons(settings: dict) -> dict[str, int]:
         return {}
     usual, name, _ = pf.EVERY[settings["every"]]
     found = {name if season == usual else "season": season}
-    if (longer := settings.get("second_season")) and longer != 7 * 86400 // (seconds or 1):
-        found["longer season"] = longer
+    natural = {}
     if seconds and seconds < 86400:
-        found.setdefault("day", 86400 // seconds)
-        found.setdefault("week", 7 * 86400 // seconds)
+        names = {"hour": 3600} if settings["every"] in pf.FINE else {}
+        natural = {k: s // seconds for k, s in {**names, "day": 86400, "week": 7 * 86400}.items()}
+        natural = {k: n for k, n in natural.items() if 1 < n <= pf.MAX_SEASON}
+    if (longer := settings.get("second_season")) and longer not in natural.values():
+        found["longer season"] = longer
+    for word, length in natural.items():
+        if length not in found.values():
+            found.setdefault(word, length)
     return found
 
 
@@ -519,7 +525,7 @@ def _deciding(tested: dict, settings: dict) -> dict | None:
 
 def _date(period: int, settings: dict) -> str:
     said = str(pf.period_dates(np.array([period]), settings)[0])
-    within_a_day = settings["every"] in ("15 minutes", "30 minutes", "hour")
+    within_a_day = settings["every"] in pf.WITHIN_A_DAY
     return said.removesuffix(":00") if within_a_day else said.removesuffix(" 00:00:00")
 
 
@@ -1520,7 +1526,7 @@ def time_pattern(
     if gaps == "missing" and period["every"] != "number":
         moments = df[time]
         if isinstance(moments.dtype, pl.Datetime):  # no period is shorter, and far fewer moments are left
-            moments = moments.dt.truncate("15m")
+            moments = moments.dt.truncate(f"{pf.EVERY[period['every']][2] or 900}s")
         moments = moments.unique()
         filled = _filled(moments, period["every"])[0]
         if filled < ENOUGH:
@@ -1594,13 +1600,15 @@ def time_pattern(
             "line. The charts leave them open."
         )
         y = np.interp(np.arange(n), np.flatnonzero(known), raw[known])
-    seasonal, seconds = season > 1 and n >= 2 * season + 1, pf.EVERY[settings["every"]][2] or 86400
-    a_week, week = 7 * 86400 // seconds, np.zeros(n)
+    seasonal, week = season > 1 and n >= 2 * season + 1, np.zeros(n)
+    longer_name, a_week = pf.longer_season(settings["every"], season) or ("", 0)
     weekly = seasonal and a_week > season and n >= 2 * a_week + 1
     if weekly:
         from statsmodels.tsa.seasonal import MSTL
 
-        parts = MSTL(y, periods=(season, a_week), stl_kwargs={"robust": True}).fit()
+        # Between every few periods a straight line is as good, and 1,440 minutes take 1 second and not 50.
+        jumps = {f"{part}_jump": a_week // 36 for part in ("trend", "low_pass")} if a_week > 400 else {}
+        parts = MSTL(y, periods=(season, a_week), stl_kwargs={"robust": True, **jumps}).fit()
         trend, (cycle, week), rest = parts.trend, parts.seasonal.T, parts.resid
     elif seasonal:
         parts = STL(y, period=season, robust=True).fit()
@@ -1628,8 +1636,16 @@ def time_pattern(
     ):  # the day repeats every week too, so it is taken out before the week is judged
         power, sure = strength(week), _season_p(y - cycle, a_week)
         if _season_shown({"season": power}, sure):
-            named = averages(week, _places(times, "day", 7))
-            out["second"] = {"name": "week", "season": a_week, "strength": power, "p": sure, "effects": named}
+            named = averages(
+                week, _places(times, {"week": "day", "day": "in a day"}.get(longer_name, "minute"), 7)
+            )
+            out["second"] = {
+                "name": longer_name,
+                "season": a_week,
+                "strength": power,
+                "p": sure,
+                "effects": named,
+            }
     if not out["second"]:
         week, rest = np.zeros(n), rest + week
     effects = averages(cycle, _places(times, settings["every"], season))
@@ -1664,9 +1680,10 @@ def _week_words(second: dict | None) -> str:
     if not second:
         return ""
     top, bottom = (f(second["effects"], key=lambda e: e["effect"]) for f in (max, min))
+    at = "on" if second["name"] == "week" else "at"
     return (
-        f" It also repeats with the week: highest on {top['place']} ({top['effect']:+,.4g}), lowest on {bottom['place']} "
-        f"({bottom['effect']:+,.4g})."
+        f" It also repeats with the {second['name']}: highest {at} {top['place']} ({top['effect']:+,.4g}), lowest {at} "
+        f"{bottom['place']} ({bottom['effect']:+,.4g})."
     )
 
 
@@ -1710,7 +1727,10 @@ def _places(times: pl.Series, every: str, season: int) -> list[str]:
         return [f"Q{q}" for q in times.dt.quarter()]
     if every == "week":
         return [f"Week {w}" for w in times.dt.week()]
-    return times.dt.strftime("%H:%M").to_list()
+    if every in ("minute", "second", "10 seconds"):  # by the minute of the hour, or the second of the minute
+        part = times.dt.minute() if every == "minute" else times.dt.second()
+        return [f"{'minute' if every == 'minute' else 'second'} {n}" for n in part]
+    return times.dt.strftime("%H:00" if every == "in a day" else "%H:%M").to_list()
 
 
 def _season_p(y: np.ndarray, season: int) -> float:

@@ -36,6 +36,11 @@ CHANGES = 6  # a learned model needs starts by which the series has changed this
 
 # name: (periods in a season, name of the season, seconds for periods shorter than a day)
 EVERY: dict[str, tuple[int, str, int | None]] = {
+    "second": (60, "minute", 1),
+    "10 seconds": (6, "minute", 10),
+    "minute": (60, "hour", 60),
+    "5 minutes": (288, "day", 300),
+    "10 minutes": (144, "day", 600),
     "15 minutes": (96, "day", 900),
     "30 minutes": (48, "day", 1800),
     "hour": (24, "day", 3600),
@@ -47,6 +52,8 @@ EVERY: dict[str, tuple[int, str, int | None]] = {
     "year": (1, "", None),
     "number": (1, "", None),  # the time column is a whole number, such as a year or a cycle
 }
+WITHIN_A_DAY = tuple(name for name, (_, _, seconds) in EVERY.items() if seconds and seconds < 86400)
+FINE = WITHIN_A_DAY[:5]  # periods that also get the minute they lie in as an input
 MONTHS = {"month": 1, "quarter": 3, "year": 12}
 COMBINE = {"sum": "added up", "mean": "averaged", "last": "the last one is used"}
 
@@ -269,7 +276,22 @@ def find_every(column: pl.Series) -> str:
     if usual >= 0.9:
         weekend = ((_days(moments) + 3) % 7 > 4).any()
         return "day" if weekend or moments.len() < 10 else "weekday"
-    return "hour" if usual * 86400 >= 3600 else "30 minutes" if usual * 86400 >= 1800 else "15 minutes"
+    # The longest period that is not longer than the usual distance. Clocks are not exact, so a hair less is enough.
+    fits = [name for name in WITHIN_A_DAY if usual * 86400 >= 0.98 * EVERY[name][2]]
+    return fits[-1] if fits else "second"
+
+
+def longer_season(every: str, season: int) -> tuple[str, int] | None:
+    """The natural season after this one, by name and in periods: hours follow the day and also the week, minutes the
+    hour and also the day."""
+    seconds = EVERY[every][2]
+    if not seconds or seconds >= 86400:
+        return None
+    names = (("hour", 3600), ("day", 86400), ("week", 7 * 86400))
+    for name, length in names if every in FINE else names[2:]:
+        if season < length // seconds <= MAX_SEASON and length // seconds % season == 0:
+            return name, length // seconds
+    return None
 
 
 def period_settings(column: pl.Series, every: str | None) -> dict:
@@ -640,9 +662,11 @@ def _calendar(numbers: np.ndarray, settings: dict) -> dict[str, np.ndarray]:
     out: dict[str, np.ndarray] = {}
     if every != "number":
         moment = period_dates(numbers, {**settings, "period_end": False})
-        if every in ("15 minutes", "30 minutes", "hour"):
+        if every in FINE:
+            out["minute"] = moment.dt.minute().to_numpy().astype(float)
+        if every in WITHIN_A_DAY:
             out["hour"] = moment.dt.hour().to_numpy().astype(float)
-        if every in ("15 minutes", "30 minutes", "hour", "day", "weekday"):
+        if every in (*WITHIN_A_DAY, "day", "weekday"):
             out["weekday"] = moment.dt.weekday().to_numpy().astype(float)
             out["day of the month"] = moment.dt.day().to_numpy().astype(float)
         if every != "year":
@@ -1911,7 +1935,7 @@ def _history_notes(panel: dict, settings: dict) -> list[str]:
 def partial_period(df: pl.DataFrame, settings: dict, target: str | None = None) -> list[str]:
     """Notes about sums: periods with a blank value, and a last period that looks unfinished and so too low. Rows of a
     plan come after the last known `target` and do not count."""
-    if settings["combine"] != "sum" or settings["every"] in ("number", "15 minutes", "30 minutes", "hour"):
+    if settings["combine"] != "sum" or settings["every"] in ("number", *WITHIN_A_DAY):
         return []
     moments = df[settings["time"]].drop_nulls()
     if target:
