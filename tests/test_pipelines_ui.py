@@ -116,7 +116,10 @@ def test_only_what_changed_and_the_text_for_every_night(shop, workbench, page, t
     box = page.locator("dialog")
     expect(box.get_by_label("Days to look back")).to_be_hidden()
     box.get_by_role("group", name="Rows of events").get_by_label("What is copied").select_option("updated")
-    expect(box.get_by_text("Without an id, the last days are read again.")).to_be_visible()
+    expect(box.get_by_text("If no column does, copy everything each time.")).to_be_visible()
+    box.get_by_role("button", name="Save").click()  # without an id
+    assert box.get_by_label("Columns that name a row").evaluate("field => field.validity.valueMissing")
+    expect(box).to_be_visible()
     box.get_by_label("Columns that name a row").fill("place")
     box.get_by_role("button", name="Save").click()
     expect(box.get_by_text("place does not name one row each in events")).to_be_visible()
