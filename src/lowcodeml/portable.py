@@ -1167,6 +1167,9 @@ def rename_step(step: dict, names: dict[str, str]) -> dict:
             out[key] = [names.get(c, c) for c in step[key]]
     if given := step.get("order"):  # one column, or several
         out["order"] = names.get(given, given) if isinstance(given, str) else [names.get(c, c) for c in given]
+    out |= {
+        k: names.get(step[k], step[k]) for k in ("counts", "per") if k in step
+    }  # what a count is divided by
     if given := step.get("watched"):  # the answers about dates, see watched.py
         dates = ("start", "end", "until", "entry")
         out["watched"] = {k: names.get(v, v) if k in dates else v for k, v in given.items()}

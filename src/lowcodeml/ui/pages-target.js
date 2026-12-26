@@ -152,15 +152,20 @@ export function targetDialog(app, name, at = "target") {
     const guess = h("div", { class: "form" }), picked = h("b"), scarce = h("p", { "aria-live": "polite", hidden: true }), { node: stage, say } = progress();
     const happened = Object.keys(info.roles).find((c) => info.roles[c] === "event"), event = select([["", "Choose a column"], ...columns], happened ?? "", () => show());
     let facts = new Map();
+    // A count of visits in 3 days says something else than the same count in 30.
+    const counted = app.view.counted_over[name], sizes = app.view.task === "regression" && columns.filter((c) => ["number", "integer"].includes(info.types[c]) && c !== (counted?.count ?? before));
+    const over = sizes && select([["", "No, or every row covers the same"], ...sizes.map((c) => [c, `Yes, over ${c}`])], counted?.over ?? "", () => show(), { "data-does": "counted-over" });
     const store = async () => {
       const [chosen] = picker.chosen, unfit = facts.get(chosen)?.unfit_target;
       if (unfit) throw new Error(`${chosen} cannot be predicted here. ${unfit}`);
       if (survival && chosen && !event.value) throw new Error("Choose the column that says if it happened.");
       if (survival && chosen === event.value) throw new Error("Choose two different columns: one for the time and one for whether it happened.");
       await roles({ ...(chosen && chosen !== before ? { [chosen]: "target" } : {}), ...(survival && event.value !== (happened ?? "") ? { [event.value]: "event" } : {}) });
+      const now = app.view.counted_over[name]?.over ?? "";
+      if (over && over.value !== now) await save("count_over", { over: over.value || null });
     };
     keep = store;
-    pending = () => (picker.chosen[0] && picker.chosen[0] !== before ? `${picker.chosen[0]} as the column to predict is` : survival && event.value !== (happened ?? "") ? "Your choice of the event is" : "");
+    pending = () => (over && over.value !== (counted?.over ?? "") ? "What it is counted over is" : picker.chosen[0] && picker.chosen[0] !== before ? `${picker.chosen[0]} as the column to predict is` : survival && event.value !== (happened ?? "") ? "Your choice of the event is" : "");
     const { next, node } = onward("Next", async () => {
       await store();
       go("inputs");
@@ -172,8 +177,8 @@ export function targetDialog(app, name, at = "target") {
     };
     const show = () => {
       const [chosen] = picker.chosen;
-      picked.textContent = !chosen ? "Nothing chosen yet" : survival ? `Predict how long until ${event.value || "…"}, from ${chosen}` : `Predict ${chosen}`;
-      next.disabled = !chosen || (survival && !event.value);
+      picked.textContent = !chosen ? "Nothing chosen yet" : survival ? `Predict how long until ${event.value || "…"}, from ${chosen}` : over?.value && chosen !== counted?.target ? `Predict ${chosen} for one of ${over.value}` : `Predict ${chosen}`;
+      next.disabled = !chosen || over?.value === chosen || (survival && !event.value);
       const f = app.view.task === "classification" && facts.get(chosen);
       const few = f && f.top && f.unique <= f.top.length ? rareWords(Object.fromEntries(f.top.map((t) => [t.value, t.count]))) : null;
       scarce.hidden = !few;
@@ -184,7 +189,7 @@ export function targetDialog(app, name, at = "target") {
       stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", survival ? datesLink(app, name, async () => {
         await app.reload();
         go("target");
-      }) : "", picker.node,
+      }) : "", picker.node, over ? field("Is it a count or an amount over a time or a size?", over, "Such as visits over a number of days, or claims over an area. Models then learn the number for one day, and a row that covers more days counts more. That column is no input.") : "",
       h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), scarce, outdates());
     show();
     const seen = await factsOf(app, name, say);

@@ -756,6 +756,8 @@ p.train("lightgbm", grid={"target.scale": ["none", "log"]})  # try both
 
 Counts and amounts with many zeros do better with the goals `poisson` and `tweedie`, which work with ratios already. A support vector machine aims near the middle by itself, so for RMSE and R² its answers get the same kind of correction. `log_target=True` is the older setting: the logarithm of 1 + the value, answering with the middle. Forecasts still use it. The metrics `rmsle` and `mape` measure relative errors.
 
+**Count over a time or a size.** 6 visits in 3 days are more than 10 in 30. When every row covers another time, area or number of people, choose that column under "Is it a count or an amount over a time or a size?", beside the column to predict. The app then predicts the count for one day, and a row that covers more days counts more. With the goal or loss `poisson` this is the same as an offset (exposure) in statistics. It works with every kind of model. Answers are for one day, so multiply them with the days, and later tell the app the real number for one day too. Rows where the time is blank or 0 are left out. In Python: `p.count_over("t", "days")`, and `p.count_over("t", None)` goes back. On the command line: `ithax-ml roles t --counted-over days`.
+
 ## Draw a neural network
 
 On tables, boosted trees are often as good as a neural network or better, and quicker. Train one first, so you know what a network has to beat.
@@ -764,12 +766,12 @@ On tables, boosted trees are often as good as a neural network or better, and qu
 
 **Draw it.** On the Model page, choose "Build a neural network".
 
-1. Begin with one of the ready-made networks. Each can be trained as it is.
+1. Begin with one of the ready-made networks. Each can be trained as it is. The first is recommended for your table, and says why: "Eight at once" for most tables, "Readings over time" where the table holds readings, "Whole past" for a forecast. On six real tables, "Eight at once" had 3% to 15% less error than "Simple" on five and as much on the sixth. It takes several times as long.
 2. Click a block at the left to add it after the chosen one, or drag it onto the canvas. On an arrow, it goes in between. To draw an arrow, drag from the dot below a block.
 3. The number beside each arrow is the size of what goes along it. When something cannot work, the page says why and mostly has a button that repairs it.
 4. "Save" makes a new version. "Train it" saves too, and opens the Model page with the network chosen.
 
-Everything works without a mouse too: the list "Keys" at the right names the keys.
+Everything works without a mouse too: the list "Keys" at the right names the keys. "As a list" shows the same network line by line, from the columns to the answer. On a small screen it begins that way.
 
 **Set every block.** Click a block, and its settings are in the panel at the right: the main ones first, the others under "More settings". There you can leave out the constant (bias), choose how the weights begin, give the block a stronger or weaker penalty for large weights than the rest, let it learn faster or slower, or let it keep the weights it begins with. Normalize works over the rows of a step, within each row, or by the size of each row (RMS), and has its momentum and epsilon there, Attention its dropout, Leaky ReLU its slope. The usual values are good ones. A changed setting names the usual value and has a button that brings it back. On the drawing, "2 changed" counts those under "More settings". A block of your own shows the settings of the blocks inside it. For one run only, change them on the Model page under "Settings of its blocks", also as a list of values to compare. `ithax-ml network list` names all settings.
 
@@ -785,9 +787,12 @@ Everything works without a mouse too: the list "Keys" at the right names the key
 | | `huber` | the average, with extreme values counting less |
 | | `absolute`, `quantile` | the middle, or a level such as 90% |
 | | `percentage` | small errors in percent |
+| | `range` | three values at once: the middle, and a low and a high end between which 80% of the rows should lie |
 | | `poisson`, `tweedie` | counts, or amounts with many zeros. The answer is always above 0 |
 
 The score that compares runs is another choice. You make it with "Choose by" on the Model page, and it can be any score, whatever the loss is. For numbers, "What to aim for" on that page can also put another loss above the one in the drawing, for this run alone. In Python that is `params={"output.loss": "focal"}` for a setting of the drawing, or `"objective": "absolute"` for the run.
+
+**Ask for a range.** With the loss "A range: low, middle and high", the network gives a low end, a middle and a high end for every row. "Share of the rows it should hold" says how many should lie between them, 80% unless you change it. The run counts how many of the left-out rows really did, for low and high predictions apart, and says so when it is off by more than 5 points. Count on that number, not on the one you asked for. Predictions, "Try a row" and files have the ends as `price_low` and `price_high` beside `price`. The score is worked out from the middle.
 
 **Learn the rows first.** With few rows, a network can first learn to give the rows back, with some of their values hidden, and only then look at the target. Its layers then begin with what the columns have in common. Set "Rounds of learning the rows first" on the Model page to 50, or `params={"rebuild_first": 50}`; it is off unless you do. `noise` and `noise_kind` say how much is hidden and how. In four trials with 150 and 600 made-up rows the error fell by 2% to 15%. It takes up to four times as long.
 
@@ -824,9 +829,22 @@ p.beside(run)  # how it does against each of them
 
 **Change how it learns.** These are under "Settings of the training". The usual size of a step follows the way of learning: 0.001 for AdamW and 0.05 for SGD. SGD also has its momentum. A gradient longer than 1 is shortened, and you can change that limit or take it off with 0. When a few values of the target are extreme, choose the loss "Huber" in the Answer block, or "The average, extreme values count less" under "What to aim for" (`objective=huber`). An error then counts squared up to a distance of 1 usual spread (`extreme_from`), and only in proportion beyond it.
 
-"Search for good ones" also tries the settings of the blocks, and a grid can compare several networks.
+Four more are off or usual unless you change them. "Rounds of small steps first" lets the size of the steps grow at the start (`warm_up`). "Answer with the average of the last weights" takes the average of the weights over the last rounds, which is often steadier (`average_weights`). Muon is another way of learning, for the weights between the layers (`optimizer=muon`, needs PyTorch 2.9). In the Answer block, "Share of doubt in each class" keeps a network from being too sure of a class, and "Before learning, it answers" lets it begin at the usual share of each class, which helps with a rare one.
+
+"Search for good ones" also tries the settings of the blocks, and a grid can compare several networks. Under "Where to look", "Search another setting" adds any other setting, with a range that fits your drawing. Each one more needs more trials.
+
+**Look inside.** The run marks blocks in which some units gave 0 for every row. They have stopped learning, and the advice then names smaller steps or Leaky ReLU. For Attention, a heatmap shows which line looks at which, on average over up to 60 rows, for each head. That is what the network looked at, not a proof of what matters.
+
+**Know why a run was made.** When you train from the button of an advice, the new run keeps the sentence, the change and the run it came from. In Python: `p.train(..., advice_from="0003")`, on the command line `--advice-from 3`.
 
 A run keeps the drawing it learned with, also when you change or delete the network later. Versions, scoring, drift and the export work as for other models, and none of them needs PyTorch.
+
+**Take it elsewhere.** "Export…" on the run offers two more ways for a drawn network:
+
+- *PyTorch code with its weights*: the network as a module, its weights, `check.py` that shows it answers like the run, `answers.py` that answers for a file of new rows as the app does, and `learn.py`, a short script that goes on learning from more rows. For a forecast you get the network, its weights and the check.
+- *An ONNX file*: for programs in other languages. It holds the network alone. `network.json` beside it says how the columns have to be prepared and what the app does with the answers.
+
+Both are compared with the run on made-up rows before they are kept, and hold no rows of your table. The preparation does hold what was learned from it, such as averages and labels. In Python: `p.export(run, format="pytorch")` or `"onnx"`, on the command line `ithax-ml export 3 --as onnx`. The ONNX file needs the extra `networks`.
 
 ```python
 p.networks()  # yours, the ready-made ones, and the blocks

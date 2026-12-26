@@ -2053,6 +2053,64 @@ def set_counts_once(store: Store, table: str, on: bool = True, revision: int | N
     return {"once": counts_once(store, table)}
 
 
+def _per_one(target: str, over: str) -> dict:
+    """The step that makes a count comparable. Where the time or size is blank or 0, nothing can be said."""
+    named = lambda c: c if c.isidentifier() and c not in {*core.FUNCTIONS, "col"} else f"col({json.dumps(c)})"  # noqa: E731
+    formula = f"if_else({named(over)} > 0, {named(target)} / {named(over)}, None)"
+    name = f"{target} per {over}"
+    return {"op": "derive", "name": name, "formula": formula, "counts": target, "per": over}
+
+
+def counted_over(entry: dict) -> dict | None:
+    """What a count is divided by, if somebody chose that: {count, over, target}. Read from the uses and the steps, so it
+    is no longer true once one of them changed."""
+    uses = {r: c for c, r in entry["roles"].items()}
+    for step in entry["steps"]:
+        if step.get("per") and step["name"] == uses.get("target") and step["per"] == uses.get("weight"):
+            return {"count": step["counts"], "over": step["per"], "target": step["name"]}
+    return None
+
+
+def set_counted_over(store: Store, table: str, over: str | None, revision: int | None = None) -> dict:
+    """Predict a count for each one of `over`, such as visits per day where every row covers other days. The row counts
+    as much as it covers, which is the same as learning the count itself with that time or size held in (an offset, or
+    exposure). None goes back to the count."""
+    entry = store.table_entry(table)
+    now = counted_over(entry)
+    if (now or {}).get("over") == over:
+        return {"counted_over": now}
+    count = now["count"] if now else next((c for c, r in entry["roles"].items() if r == "target"), None)
+    if over is not None:
+        if store.manifest()["task"] != "regression":
+            raise PipelineError(
+                "Only a number that is predicted can be counted over a time or size.", "usage"
+            )
+        if count is None:
+            raise PipelineError("Choose the column to predict first.", "usage")
+        types = types_after(entry["steps"], table_types(store, table))
+        numbers = all(types.get(c, "number") in ("number", "integer") for c in (over, count))
+        if over == count or not numbers:
+            raise PipelineError(f"{over} and {count} have to be two different columns with numbers.", "usage")
+    # A step must not read the target, so for a moment the table has none.
+    before = dict(entry["roles"])
+    try:
+        if now:  # back to the count first
+            set_roles(store, table, {now["target"]: None, now["over"]: None, count: None}, revision)
+            set_steps(store, table, [s for s in entry["steps"] if s.get("name") != now["target"]])
+        if over is None:
+            set_roles(store, table, {count: "target"})
+        else:
+            step = _per_one(count, over)
+            set_roles(store, table, {count: "ignore"}, None if now else revision)
+            set_steps(store, table, [*store.table_entry(table)["steps"], step])
+            set_roles(store, table, {step["name"]: "target", over: "weight"})
+    except PipelineError:
+        store.update(lambda m: m["tables"][table].update(roles=before, steps=entry["steps"]))
+        raise
+    store.audit("counted over" if over else "counted as it is", table=table, count=count, over=over)
+    return {"counted_over": counted_over(store.table_entry(table))}
+
+
 def was_checked(store: Store, table: str) -> bool:
     """Is this the table of a checked list, or a copy of one? Then models learn without its weights unless asked."""
     known, seen = store.manifest()["tables"], set()
@@ -2356,8 +2414,8 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
         if step in (kept or ()) and fills_ahead([step], "regression"):
             continue  # it goes before a model is made, so the filled column can still be chosen as the target
         for target in sorted(c for c in targets if c in (reads or ()) or changes == c):
-            if step.get("watched") and target not in reads:
-                continue  # it makes the time or the event from dates, and new rows never need it
+            if (step.get("watched") or step.get("per")) and target not in reads:
+                continue  # it makes a count for one day, or the time or the event from dates, and new rows never need it
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",

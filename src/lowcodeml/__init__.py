@@ -142,6 +142,13 @@ class Project:
             set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
 
+    def count_over(self, table: str, over: str | None) -> dict:
+        """Predict a count for each one of a time or size, such as `p.count_over("visits", "days")` where each row covers
+        other days. Rows that cover more count more. None goes back to the count itself."""
+        from .data import set_counted_over
+
+        return set_counted_over(self.store, table, over)
+
     def related_rows(self, table: str) -> dict:
         """Rows that may belong together, such as several of one customer, as questions to answer before `split`.
         "Yes" is a role, such as `p.roles("visits", customer_id="group")`; "no" is `independent`."""

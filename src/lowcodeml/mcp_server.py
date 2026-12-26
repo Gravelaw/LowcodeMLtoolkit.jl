@@ -1113,6 +1113,14 @@ def _projects_and_data(app: Server) -> None:
                 "it has. Instead of a weight column. `rows_per_id` says how uneven they are"
             ),
         ] = None,
+        counted_over: Annotated[
+            str | None,
+            Field(
+                description="For a target that is a count: the column with the time or size it was counted over, such as "
+                "days or area. Models then learn the count for one of it, and rows with more of it count more. "
+                '"" goes back to the count itself'
+            ),
+        ] = None,
     ) -> dict:
         """Say what columns hold and what they are for. The result lists all types and roles. The user is asked first
         when `known_before` or `accept_blanks` is used."""
@@ -1137,6 +1145,8 @@ def _projects_and_data(app: Server) -> None:
             out |= app.act(project, "independent", table=table, columns=not_independent, independent=False)
         if each_id_once is not None:
             run_action(store, "count_once", {"table": table, "on": each_id_once})
+        if counted_over is not None:
+            out |= run_action(store, "count_over", {"table": table, "over": counted_over or None})
         spread = data.rows_per_id(store, table) if roles or each_id_once is not None else None
         return (
             out

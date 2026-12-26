@@ -369,6 +369,11 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         help="each ID of the group column counts once in models and scores, however many rows it has",
     )
+    p.add_argument(
+        "--counted-over",
+        metavar="COLUMN",
+        help='the time or size that the target was counted over, such as days: predict the count for one of it; "" goes back',
+    )
 
     p.add_argument(
         "--independent",
@@ -1405,6 +1410,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             related.set_independent(store, args.table, args.independent)
         if args.not_independent:
             related.set_independent(store, args.table, args.not_independent, independent=False)
+        if args.counted_over is not None:
+            data.set_counted_over(store, args.table, args.counted_over or None)
         if args.each_id_once is not None:
             data.set_counts_once(store, args.table, args.each_id_once)
         return store.table_entry(args.table)["roles"], 0
