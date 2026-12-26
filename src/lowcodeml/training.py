@@ -1146,7 +1146,9 @@ def train(
         judge.keep, judge.unsaid = keep, unsaid
         if plan:
             wants = stop_weak if stop_weak is not None else df.height >= SMALL_TABLE
-            hunt = _Hunt(judge, plan, spec, threads_for, k, wants, stop_weak, seed, scales, said_answer)
+            hunt = _Hunt(
+                judge, plan, spec, threads_for, k, wants, stop_weak, seed, scales, said_answer, seeds
+            )
             trials = hunt.run(rows, specs, cores, progress)
             notes += hunt.notes
         else:
@@ -1236,7 +1238,9 @@ def train(
                 f"Only {few} validation rows have {rare.yes_label(spec)}, so the scores swing by chance."
             )
         progress("Explaining on validation rows", None)
-        explanation = explain(df, best["last"], best["actual"], metric, threshold=spec["threshold"], own=own)
+        rest = hunt.rest(time.perf_counter() - clock) if plan else None
+        asked = {"threshold": spec["threshold"], "own": own, "seconds": rest}
+        explanation = explain(df, best["last"], best["actual"], metric, **asked)
         progress("Refitting on all development rows", None)
         fitted = core.fit_pipeline(df, spec)
         if unread := _not_read(split, spec, fitted):
@@ -1786,7 +1790,9 @@ class _Hunt:
         seed: int,
         scales: list[dict],
         said_answer: bool,
+        seeds: int = 1,
     ):
+        self.seeds = seeds
         self.judge, self.plan, self.spec, self.threads_for, self.count = judge, plan, spec, threads_for, count
         self.standards = {m: core.check_model(m, spec["task"], plan.fixed) for m in plan.models}
         if graphs := spec.get("networks"):  # the search starts from the settings in the drawing
@@ -1932,7 +1938,7 @@ class _Hunt:
         together = search.stack(lambda t: self.spec_of(t)["params"])
         if not together:
             return
-        search.aside = self._refit(True)
+        search.aside = self._refit(True) + EXPLAIN_SHARE * (self.plan.minutes or 0) * 60
         together.number = len(specs)  # some numbers may belong to trials that were cut off
         specs.append(self.spec_of(together))
         queue += [(together.number, n) for n in range(k)]
@@ -1955,7 +1961,16 @@ class _Hunt:
             if stack
             else self.entries[self.judge.best["number"] - 1]["seconds"] / self.count
         )
-        return min(1.5 * fits, self.plan.minutes * 30)
+        name = self.judge.best["spec"]["model"]
+        averaged = self.seeds if not stack and name in core.AVERAGED else 1
+        return min(1.5 * fits * averaged, self.plan.minutes * 30)
+
+    def rest(self, seconds: float) -> float | None:
+        """How many seconds there are to explain the best model, when so many are over and the last fit is to come."""
+        if not self.plan.minutes:
+            return None
+        left = self.plan.minutes * 60 - seconds - self._refit(self.judge.best["spec"]["model"] == "stack")
+        return max(left, EXPLAIN_SHARE * self.plan.minutes * 60)
 
     def _reserve(self) -> None:
         """Keep some of the time for the last fit, and for the stack before it."""
@@ -1963,6 +1978,12 @@ class _Hunt:
             aside = self._refit(self.plan.stack)
             if self.plan.stack:  # its folds run side by side
                 aside += 2 * sum(self.entries[t.number]["seconds"] for t in self.search.leading())
+            best = self.judge.best
+            if (
+                self.seeds > 1 and best["spec"]["model"] in core.AVERAGED
+            ):  # the average is scored on the folds too
+                aside += self.seeds * self.entries[best["number"] - 1]["seconds"]
+            aside += EXPLAIN_SHARE * self.plan.minutes * 60
             self.search.aside = min(aside, self.plan.minutes * 30)
 
     def _say(self, progress: Progress, trial: tuning.Trial, share: float) -> None:
@@ -2558,6 +2579,10 @@ def _curves(
     }
 
 
+EXPLAIN_SHARE = 0.1  # of a time limit, kept for what the best model relies on
+EXPLAIN_LEAST = 1000  # rows
+
+
 def explain(
     df: pl.DataFrame,
     fitted: dict,
@@ -2568,12 +2593,25 @@ def explain(
     *,
     threshold: float | None = None,
     own: dict | None = None,
+    seconds: float | None = None,
 ):
-    """What the model relies on, measured on validation rows it was not trained on."""
+    """What the model relies on, measured on validation rows it was not trained on. With `seconds`, a first look at a
+    few rows says how many can be used in that time, but never fewer than `EXPLAIN_LEAST`."""
     spec, model = fitted["spec"], fitted["model"]
     _, valid = core.fold_masks(df[FOLD].to_numpy(), spec["split"])[-1]
     rng = np.random.default_rng(spec["seed"])
     chosen = np.flatnonzero(valid)
+    if seconds is not None and len(chosen) > EXPLAIN_LEAST:
+        few = df[rng.choice(chosen, EXPLAIN_LEAST, replace=False)]
+        look, features = Answers(fitted, few), spec["features"]
+        took = 0.0
+        for name in features[:: max(1, len(features) // 5)]:  # some columns may not be used at all
+            begun = time.perf_counter()
+            look.with_other([few.select(name).reverse()] * repeats)
+            took = max(took, time.perf_counter() - begun)
+        # Linked columns are shuffled once more together, at most half as many times as there are columns.
+        needs = 1.5 * len(features) * took
+        rows = min(rows, max(EXPLAIN_LEAST, int(EXPLAIN_LEAST * seconds / max(needs, 1e-6))))
     if len(chosen) > rows:
         chosen = np.sort(rng.choice(chosen, rows, replace=False))
     sample, truth = df[chosen], actual[chosen]

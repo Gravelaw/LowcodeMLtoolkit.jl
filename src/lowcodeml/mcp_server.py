@@ -2202,7 +2202,7 @@ def _models(app: Server) -> None:
             ),
         ] = None,
         smote: Annotated[
-            bool | dict[str, float] | None,
+            bool | dict[str, int | float] | None,
             Field(
                 description="Add made-up rows of a rare outcome while learning: true, or {neighbours: 5, share: 1.0}. "
                 "Seldom better than class_weight or handle, so only when the user asks. Not together with class_weight"
