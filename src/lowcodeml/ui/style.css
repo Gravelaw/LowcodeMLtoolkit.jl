@@ -783,18 +783,6 @@ details[open] > summary::before {
 .remote .address {
   grid-template-columns: minmax(0, 1fr) 120px;
 }
-/* Parts of a dialog that belong together, with room between them. */
-.apart {
-  display: grid;
-  gap: var(--space-14);
-}
-.apart[hidden] {
-  display: none;
-}
-.apart > pre {
-  max-height: 240px;
-  overflow-y: auto;
-}
 /* How a finished table is made: a box per table, in lanes from left to right. */
 .made-board {
   position: relative;

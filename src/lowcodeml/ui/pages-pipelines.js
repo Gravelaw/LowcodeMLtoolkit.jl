@@ -157,7 +157,7 @@ async function settings(app, p) {
 function rowsOf(one, now) {
   const time = select([["", "Copy everything each time"], ...one.times.map((c) => [c, `Copy only what changed, by ${c}`])], now?.changed ?? "", () => show());
   const id = input((now ? now.id : one.id).join(", ")), back = input(now?.back ?? "", { type: "number", min: 0, max: 3650, placeholder: "1" }), full = input(now?.full ?? 7, { type: "number", min: 1, max: 3650 });
-  const says = h("p"), more_ = h("div", { class: "apart" }, field("Columns that name a row", id, "Rows that came late or were deleted are found by them. Leave it blank if there is none."), field("Days to look back", back), field("Copy everything again after so many days", full), says);
+  const says = h("p"), more_ = h("div", { class: "form" }, field("Columns that name a row", id, "Rows that came late or were deleted are found by them. Leave it blank if there is none."), field("Days to look back", back), field("Copy everything again after so many days", full), says);
   const show = () => {
     more_.hidden = !time.value;
     const named = Boolean(id.value.trim());
@@ -167,25 +167,25 @@ function rowsOf(one, now) {
   id.addEventListener("input", show);
   show();
   const value = () => (time.value ? { changed: time.value, id: id.value.split(",").map((c) => c.trim()).filter(Boolean), back: back.value === "" ? null : Number(back.value), full: full.value === "" ? null : Number(full.value) } : null);
-  return { table: one.table, value, node: h("fieldset", { class: "apart" }, h("legend", null, `Rows of ${one.table}`), one.times.length ? field(`Which column says when a row of ${one.table} last changed?`, time) : h("p", null, "Everything is copied each time, because no column has dates or times."), more_) };
+  return { table: one.table, value, node: h("fieldset", { class: "form" }, h("legend", null, `Rows of ${one.table}`), one.times.length ? field(`Which column says when a row of ${one.table} last changed?`, time) : h("p", null, "Everything is copied each time, because no column has dates or times."), more_) };
 }
 
 /** "Update by itself…": the finished text for the scheduler of this computer. Only the user can hand it over. */
 async function byItself(app, p) {
-  const at = input("09:00", { type: "time", required: true }), body = h("div", { class: "apart" });
+  const at = input("09:00", { type: "time", required: true }), body = h("div", { class: "form" });
   let system = null;
   const draw = async () => {
     if (!at.value) return;
     const found = await act(app, "pipeline_schedule", { name: p.name, at: at.value.slice(0, 5), system });
     system = found.system;
     const text = h("pre", { tabindex: 0, "aria-label": "Text for the schedule" }, found.text);
-    body.replaceChildren(h("p", null, found.how), text, h("div", { class: "row" }, button("Copy", () => copyText(found.text), "main")), h("h3", null, "What this needs"), list(found.needs),
+    body.replaceChildren(h("p", null, found.how), h("div", { class: "row" }, button("Copy", () => copyText(found.text), "main")), text, h("h3", null, "What this needs"), list(found.needs),
       fold("Take it away again", h("p", null, "Paste this in the same place:"), h("pre", { tabindex: 0, "aria-label": "Text that takes the schedule away" }, found.off)),
       fold("Another system", field("Scheduler", select(Object.entries(found.systems), system, (to) => { system = to; return draw(); }))));
   };
   at.addEventListener("change", draw);
   await draw();
-  dialog(`Update ${p.name} by itself`, h("div", { class: "apart" }, h("p", null, "Your computer starts the run every day, also when this page is closed. Choose a time when it is on, such as one when you are at work."), field("Every day at", at), body));
+  dialog(`Update ${p.name} by itself`, h("div", { class: "form" }, h("p", null, "Your computer starts the run every day, also when this page is closed. Choose a time when it is on, such as one when you are at work."), field("Every day at", at), body));
 }
 
 function goBack(app, p) {
