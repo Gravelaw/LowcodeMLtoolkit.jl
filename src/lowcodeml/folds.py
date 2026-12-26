@@ -482,10 +482,17 @@ def tree(pid: int) -> list[psutil.Process]:
     return []
 
 
+def _ends_by_itself(process: psutil.Process) -> bool:
+    """A helper that reads from a database ends when its app is gone, and first ends its query on the server."""
+    with contextlib.suppress(psutil.Error):
+        return "lowcodeml.source_helper" in process.cmdline()
+    return False
+
+
 def kill_tree(pid: int) -> None:
     """End a process and all that it started. They are paused first, so that none can start another meanwhile."""
     killed: dict[int, psutil.Process] = {}
-    while fresh := [p for p in tree(pid) if p.pid not in killed]:
+    while fresh := [p for p in tree(pid) if p.pid not in killed and (p.pid == pid or not _ends_by_itself(p))]:
         for process in fresh:
             killed[process.pid] = process
             with contextlib.suppress(psutil.Error):

@@ -1,0 +1,1014 @@
+"""The process that talks to one database. A crash or a server that hangs then cannot take the app with it.
+
+It reads requests as JSON lines from its input and answers in the same way. The first line holds the connection and its
+password, which so stand in no command line and no environment. It only reads: every connection is opened read-only and
+gets only queries that the app wrote itself (`sources.py`).
+
+The app side is `remote.py`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import http.client
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import ssl
+import tempfile
+import threading
+import time
+import urllib.parse
+import uuid
+from importlib.metadata import PackageNotFoundError, distribution
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import psutil
+
+from .passwords import scrub
+from .portable import PipelineError
+from .sources import EXACT, Rule, checked, clickhouse_rule, local_conditions, postgres_rule, query
+
+MEMORY = 1 << 30  # bytes for this whole process, because DuckDB doesn't count what drivers use
+CONNECT = 8  # seconds until a server that doesn't answer counts as not there
+LARGE_FILE = 2_000_000_000  # bytes that arrive before the copy stops to ask
+MOST_TABLES = 20_000
+
+
+class Problem(Exception):
+    """What went wrong, by a code that `connections.words` turns into a sentence. The text comes from the server."""
+
+    def __init__(self, code: str, text: str = ""):
+        super().__init__(text)
+        self.code = code
+
+
+def engine(folder: Path | None = None) -> duckdb.DuckDBPyConnection:
+    """A DuckDB of our own, which downloads nothing and keeps nothing."""
+    config: dict[str, Any] = {
+        "autoinstall_known_extensions": "false",
+        "autoload_known_extensions": "false",
+        "allow_persistent_secrets": "false",
+        "memory_limit": "600MB",
+        "threads": min(4, os.cpu_count() or 1),
+    }
+    if folder:
+        config["temp_directory"] = str(folder)
+    connection = duckdb.connect(config=config)
+    connection.execute("set timezone='UTC'")
+    return connection
+
+
+def text(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+# ---- PostgreSQL
+
+
+class Postgres:
+    kind = "postgresql"
+
+    def __init__(self, connection: dict, password: str, trusted: str):
+        self.connection, self.password = connection, password
+        self.name = f"ithax-ml-{uuid.uuid4().hex[:12]}"  # how the server knows our queries, to stop only them
+        self.options = [
+            f"connect_timeout={CONNECT}",
+            f"application_name={self.name}",
+            *self._encryption(trusted),
+        ]
+        self.at = self._address()
+        self.db = self._open(self.name)
+        self.version, self.number = self.ask(
+            "select current_setting('server_version') as v, current_setting('server_version_num')::int as n"
+        )[0]
+        # The server then notices within a moment that this process is gone, and ends what it was doing. Servers on
+        # Windows can't, and end it at the time limit.
+        self.watch: list[str] = []
+        if self.number >= 140000:
+            with contextlib.suppress(Problem):
+                watch = "set client_connection_check_interval = 500"
+                self.ask("select 1", before=[watch])
+                self.watch = [watch]
+
+    def _encryption(self, trusted: str) -> list[str]:
+        how = self.connection.get("encryption", "checked")
+        if how == "off":
+            return ["sslmode=disable"]
+        if how == "unchecked":
+            return ["sslmode=require"]
+        return ["sslmode=verify-full", f"sslrootcert='{_quote(trusted)}'"]
+
+    def _address(self) -> dict[str, str]:
+        address, called = self.connection["address"], self.connection.get("certificate_name")
+        if not called or self.connection.get("encryption", "checked") != "checked":
+            return {"host": address}
+        try:  # a tunnel: the certificate names another computer than the one that is called
+            found = socket.getaddrinfo(address, self.connection["port"], type=socket.SOCK_STREAM)[0][4][0]
+        except OSError as error:
+            raise Problem("unknown_host") from error
+        self.options.append(f"hostaddr={found}")
+        return {"host": called}
+
+    def _open(self, name: str) -> duckdb.DuckDBPyConnection:
+        try:
+            place = distribution("duckdb-core-ext-postgres").locate_file(".duckdb_extensions")
+        except PackageNotFoundError as error:
+            raise Problem("missing_extra", "postgres") from error
+        db = engine()
+        db.execute(f"set extension_directory={text(str(place))}")
+        try:
+            db.execute("load postgres")
+        except duckdb.Error as error:
+            raise Problem("extra_version", str(error)) from error
+        db.execute("set pg_pool_max_connections=1")
+        db.execute("set pg_numeric_nan_as_null=false")
+        c = self.connection
+        parts = {
+            **self.at,
+            "user": c.get("user") or "",
+            "password": self.password,
+            "database": c.get("database") or "",
+        }
+        said = ", ".join(f"{k} {text(v)}" for k, v in parts.items() if v)
+        # A secret in memory: a password in the text of `attach` would stand in error messages.
+        db.execute(f"create temporary secret here (type postgres, port {int(c['port'])}, {said})")
+        try:
+            options = " ".join(self.options).replace(self.name, name)
+            db.execute(f"attach {text(options)} as pg (type postgres, secret here, read_only)")
+            db.execute("select * from postgres_query('pg', 'select 1')").fetchall()
+        except duckdb.Error as error:
+            raise _postgres_problem(error, connecting=True) from None
+        return db
+
+    def ask(
+        self, sql: str, seconds: float = 20, before: list[str] = (), mode: str = "AUTO", db=None
+    ) -> list[tuple]:
+        try:
+            return (
+                (db or self.db).execute(f"select * from {self._call(sql, seconds, before, mode)}").fetchall()
+            )
+        except duckdb.Error as error:
+            raise _postgres_problem(error) from None
+
+    def _call(self, sql: str, seconds: float, before: list[str] = (), mode: str = "AUTO") -> str:
+        first = [f"set statement_timeout = {int(seconds * 1000)}", *before, *getattr(self, "watch", [])]
+        settings = ", ".join(text(s) for s in first)
+        return (
+            f"postgres_query('pg', {text(sql)}, preliminary_queries := [{settings}], query_mode := '{mode}')"
+        )
+
+    def stop(self) -> None:
+        """End the work on the server through another connection. Stopping in DuckDB does not reach the server."""
+        with contextlib.suppress(Exception):
+            other = self._open(f"{self.name}-stop")
+            sql = (
+                "select count(pg_cancel_backend(pid)) from pg_stat_activity where application_name = "
+                f"'{self.name}' and state = 'active' and query_start <= now()"
+            )
+            self.ask(sql, 5, db=other)
+            other.close()
+        self.db.interrupt()
+
+    # ---- looking round
+
+    def about(self) -> dict:
+        roles = "'pg_write_all_data', 'pg_execute_server_program', 'pg_write_server_files'"
+        found = self.ask(
+            f"""select rolsuper, rolcreaterole, current_setting('TimeZone') as zone,
+            (select string_agg(r.rolname, ', ') from pg_roles r where r.rolname in ({roles})
+              and pg_has_role(current_user, r.oid, 'member')) as member,
+            exists(select from pg_extension where extname = 'timescaledb') as timescale,
+            (select pg_has_role(current_user, datdba, 'usage') from pg_database where datname = current_database()) as owner
+            from pg_roles where rolname = current_user"""
+        )
+        superuser, makes_roles, zone, member, timescale, owner = found[0]
+        create = self.ask(
+            """select nspname from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema'
+            and has_schema_privilege(oid, 'create') order by 1 limit 20"""
+        )
+        # Only what a grant names. The rights of an administrator count for every table and say nothing new.
+        admin = bool(superuser or makes_roles or (member and "server" in member))
+        changes = []
+        if not admin:
+            changes = self.ask(
+                f"""select n.nspname || '.' || c.relname as called from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                where {_PG_OURS} and c.relkind in ('r', 'p', 'v', 'm', 'f')
+                and has_schema_privilege(n.oid, 'usage') and (has_table_privilege(c.oid,
+                'insert, update, delete, truncate') or has_any_column_privilege(c.oid, 'insert, update')
+                or pg_has_role(current_user, c.relowner, 'usage')) order by 1"""
+            )
+        return {
+            "version": f"PostgreSQL {self.version.split()[0]}" + (" with TimescaleDB" if timescale else ""),
+            "admin": admin,
+            "changes": [r[0] for r in changes],
+            "creates_in": [] if admin else [r[0] for r in create],
+            "owner": bool(owner),
+            "zone": zone,
+        }
+
+    def tables(self) -> list[dict]:
+        # A table in parts has no rows of its own, so the parts are added up. The parts of TimescaleDB lie in a schema
+        # of its own, and are parts in the same sense.
+        found = self.ask(
+            f"""with recursive tree(top, part) as (
+              select inhparent, inhrelid from pg_inherits
+              union all select t.top, i.inhrelid from tree t join pg_inherits i on i.inhparent = t.part),
+            sums as (select top, sum(greatest(c.reltuples, 0)) as n, bool_or(c.reltuples >= 0) as known,
+              sum(pg_relation_size(c.oid)) as size from tree join pg_class c on c.oid = part group by top)
+            select n.nspname, c.relname, c.relkind::text, obj_description(c.oid, 'pg_class') as about,
+              case when c.reltuples < 0 and not coalesce(s.known, false) then null
+                when c.relkind = 'p' and s.known then s.n::float8  -- analyzed itself, it counts its parts as well
+                else greatest(c.reltuples, 0)::float8 + coalesce(s.n, 0)::float8 end as n,
+              case when c.relkind in ('r', 'p', 'm') then (pg_relation_size(c.oid) + coalesce(s.size, 0))::bigint end as size
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace left join sums s on s.top = c.oid
+            where {_PG_OURS} and c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relispartition
+              and has_schema_privilege(n.oid, 'usage')
+              and (has_table_privilege(c.oid, 'select') or has_any_column_privilege(c.oid, 'select'))
+            order by 1, 2 limit {MOST_TABLES}"""
+        )
+        hyper = {}
+        if self.ask("select exists(select from pg_extension where extname = 'timescaledb')")[0][0]:
+            with contextlib.suppress(Problem):  # compressed parts report no rows of their own
+                rows = self.ask(
+                    """select hypertable_schema, hypertable_name, approximate_row_count(format('%I.%I',
+                    hypertable_schema, hypertable_name)::regclass)::bigint as n
+                    from timescaledb_information.hypertables limit 500"""
+                )
+                hyper = {(s, t): n for s, t, n in rows}
+        kinds = {"v": "view", "m": "view", "f": "foreign table"}
+        out = []
+        for schema, name, kind, about, rows, size in found:
+            rows = hyper.get((schema, name), rows)
+            rows = None if kind == "v" or rows is None else int(rows)
+            out.append(_table(schema, name, about, rows, size, kinds.get(kind, "table")))
+        return out
+
+    def columns(self, table: dict) -> tuple[list[Rule], dict]:
+        place = f"{_pg_text(table['schema'])}, {_pg_text(table['name'])}"
+        found = self.ask(
+            f"""with recursive t as (select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace
+              where (n.nspname, c.relname) = ({place})),
+            base(num, type, typmod) as (
+              select a.attnum, a.atttypid, a.atttypmod from pg_attribute a, t where a.attrelid = t.oid
+              union all select b.num, y.typbasetype, case when b.typmod >= 0 then b.typmod else y.typtypmod end
+                from base b join pg_type y on y.oid = b.type where y.typtype = 'd')
+            select a.attname, y.typname, format_type(a.atttypid, a.atttypmod) as shown, b.typmod,
+              y.typtype::text as kind, y.typcategory::text as category, col_description(a.attrelid, a.attnum) as about,
+              has_column_privilege(a.attrelid, a.attnum, 'select') as allowed,
+              coalesce((select array_position(i.indkey::int2[], a.attnum) from pg_index i
+                where i.indrelid = a.attrelid and i.indisprimary), -1) as place
+            from pg_attribute a join t on a.attrelid = t.oid join base b on b.num = a.attnum
+              join pg_type y on y.oid = b.type and y.typtype <> 'd'
+            where a.attnum > 0 and not a.attisdropped order by a.attnum"""
+        )
+        if not found:
+            raise Problem("no_table")
+        rules, key = [], []
+        for name, base, shown, modifier, kind, category, about, allowed, place_ in found:
+            rule = postgres_rule(name, base, shown, modifier, kind, category, about or "")
+            if not allowed:
+                rule.target, rule.sent, rule.note = "", False, "this account may not read it"
+            rules.append(rule)
+            if place_ >= 0:
+                key.append((place_, name))
+        return rules, {"key": [n for _, n in sorted(key)]}
+
+    def estimate(self, sql: str, values: dict, table: dict) -> tuple[int | None, int | None]:
+        plan = json.loads(self.ask(f"explain (format json) {sql}", 60, mode="PLAIN_QUERY_TEXT")[0][0])[0][
+            "Plan"
+        ]
+        return int(plan["Plan Rows"]), int(plan["Plan Rows"] * plan["Plan Width"])
+
+    def fetch(self, sql: str, values: dict, to: Path, seconds: float, progress) -> None:
+        with _watched(to, progress):
+            try:
+                self.db.execute(
+                    f"copy (select * from {self._call(sql, seconds)}) to {text(str(to))} (format parquet, compression zstd)"
+                )
+            except duckdb.Error as error:
+                raise _postgres_problem(error) from None
+
+
+_PG_OURS = "n.nspname !~ '^(pg_|_timescaledb_|timescaledb_)' and n.nspname <> 'information_schema'"
+
+
+def _pg_text(value: str) -> str:
+    return f"convert_from(decode('{value.encode().hex()}', 'hex'), 'UTF8')"
+
+
+def _quote(path: str) -> str:
+    return path.replace("\\", "\\\\").replace("'", "\\'")
+
+
+_POSTGRES_WORDS = [  # the first that fits; the servers of other languages end at the last line
+    (r"password authentication failed|no password supplied|SASL|SCRAM", "password"),
+    (r"certificate verify failed|certificate has expired|self.signed|root certificate file", "certificate"),
+    (r"server certificate for .* does not match|does not match host name", "certificate_name"),
+    (r"does not support SSL|SSL was required", "no_encryption"),
+    (r"no pg_hba\.conf entry", "not_let_in"),
+    (r"could not translate host name|Name or service not known|nodename nor servname|No such host", "unknown_host"),
+    (r"Connection refused|0x0000274D", "refused"),
+    (r"timeout expired|timed out|No route to host|Network is unreachable|0x0000274C", "no_answer"),
+    (r"too many (clients|connections)|remaining connection slots", "too_many"),
+    (r'database ".*" does not exist', "no_database"),
+    (r'role ".*" (does not exist|is not permitted)', "password"),
+    (r"statement timeout", "slow"),
+    (r"due to user request|INTERRUPT|Interrupted", "stopped"),
+    (r"conflict with recovery", "replica"),
+    (r"permission denied", "rights"),
+    (r"(relation|schema) .* does not exist", "no_table"),
+    (r"column .* does not exist", "no_column"),
+    (r"Unsupported NUMERIC value: NaN", "nan"),
+    (r"terminating connection|server closed the connection|connection.*(lost|reset|closed)|no connection to the server|"
+     r"SSL (SYSCALL|connection)|EOF detected", "lost"),
+    (r"ERROR:.*(No space left|not enough space)", "disk_there"),
+    (r"No space left|not enough space", "disk"),
+    (r"ERROR:.*out of memory", "memory_there"),
+    (r"Out of Memory|out of memory", "memory"),
+]  # fmt: skip
+
+
+def _postgres_problem(error: Exception, connecting: bool = False) -> Problem:
+    said = str(error)
+    # Without the part that DuckDB adds: how it was called, and the query.
+    said = re.sub(r'Unable to connect to Postgres at ".*?": ', "", said, flags=re.DOTALL).split("\n\nLINE ")[
+        0
+    ]
+    code = next((c for pattern, c in _POSTGRES_WORDS if re.search(pattern, said, re.I)), "server")
+    if code == "no_table" and connecting:
+        code = "server"
+    return Problem(code, said.strip())
+
+
+# ---- ClickHouse
+
+
+class ClickHouse:
+    kind = "clickhouse"
+
+    def __init__(self, connection: dict, password: str, trusted: str):
+        self.connection, self.password, self.trusted = connection, password, trusted
+        self.id = ""
+        self.settings = True
+        self.running: http.client.HTTPConnection | None = None
+        self.stopped = False
+        # The account's own setting, asked by the one request that does not bring a setting of ours.
+        own = self.ask("select value from system.settings where name = 'readonly'", bare=True)
+        self.readonly = own[0][0] if own else "0"
+        self.settings = self.readonly != "1"  # such an account may set nothing, not even a time limit
+        self.version = self.ask("select version()")[0][0]
+
+    def _connect(self, seconds: float) -> http.client.HTTPConnection:
+        c = self.connection
+        host, port, how = c["address"], int(c["port"]), c.get("encryption", "checked")
+        proxy = urllib.parse.urlsplit(c["proxy"]) if c.get("proxy") else None
+        at = (proxy.hostname, proxy.port or 8080) if proxy else (host, port)
+        if how == "off":
+            made = http.client.HTTPConnection(*at, timeout=CONNECT)
+        else:
+            context = (
+                ssl.create_default_context(cafile=self.trusted)
+                if how == "checked"
+                else ssl._create_unverified_context()
+            )
+            made = _Https(*at, timeout=CONNECT, context=context)
+            made.called = c.get("certificate_name") or host
+        if proxy:
+            made.set_tunnel(host, port)
+        try:
+            made.connect()
+        except Exception as error:
+            raise _web_problem(error) from None
+        made.sock.settimeout(seconds + 5)
+        return made
+
+    def _send(self, sql: str, seconds: float, values: dict | None = None, bare: bool = False, **more: Any):
+        """One request. Redirects are not followed: a password goes only to the address it was typed for."""
+        asked = {"query_id": f"ithax-ml-{uuid.uuid4().hex}", **(values or {})}
+        if c := self.connection.get("database"):
+            asked["database"] = c
+        if self.settings and not bare:
+            asked |= {
+                "readonly": 1,
+                "max_execution_time": int(seconds),
+                "cancel_http_readonly_queries_on_client_close": 1,
+                **more,
+            }
+        made = self._connect(seconds)
+        self.id, self.running = asked["query_id"], made
+        try:
+            made.request(
+                "POST",
+                "/?" + urllib.parse.urlencode(asked),
+                body=sql.encode(),
+                headers={
+                    "X-ClickHouse-User": _header(self.connection.get("user") or "default"),
+                    "X-ClickHouse-Key": _header(self.password),
+                    "Content-Type": "text/plain; charset=utf-8",
+                },
+            )
+            answer = made.getresponse()
+            if answer.status != 200:
+                said = answer.read(20_000).decode("utf-8", "replace")
+                raise _clickhouse_problem(said, answer.status)
+            return made, answer
+        except Problem:
+            made.close()
+            raise
+        except Exception as error:
+            made.close()
+            raise self._broken(error) from None
+
+    def _broken(self, error: Exception) -> Problem:
+        return Problem("stopped") if self.stopped else _web_problem(error, sent=True)
+
+    def ask(
+        self, sql: str, seconds: float = 20, values: dict | None = None, bare: bool = False
+    ) -> list[list]:
+        made, answer = self._send(f"{sql} format JSONCompact", seconds, values, bare)
+        try:
+            return json.loads(answer.read())["data"]
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            raise self._broken(error) from None
+        finally:
+            made.close()
+            self.running = None
+
+    def stop(self) -> None:
+        self.stopped = True
+        mine, running = self.id, self.running
+        with contextlib.suppress(Exception):
+            made, answer = self._send(
+                f"kill query where query_id = '{mine}' async", 5, bare=not self.settings
+            )
+            answer.read()
+            made.close()
+        if running and running.sock:
+            with contextlib.suppress(OSError):
+                running.sock.shutdown(socket.SHUT_RDWR)
+
+    # ---- looking round
+
+    def about(self) -> dict:
+        try:
+            lines = [r[0] for r in self.ask("show grants final")]
+        except Problem:
+            lines = [r[0] for r in self.ask("show grants")]
+        changes, admin = [], False
+        for line in lines if self.readonly == "0" else []:
+            found = re.match(r"GRANT (.+?) ON (.+?) TO ", line)
+            if not found:
+                continue
+            rights = [r.strip() for r in re.split(r",(?![^(]*\))", found[1])]
+            more = [r for r in rights if not _CH_READS.match(r)]
+            where = found[2].replace("`", "")
+            admin |= any(
+                re.match(r"ALL\b|ACCESS MANAGEMENT|CREATE USER|ALTER USER|ROLE ADMIN|SYSTEM\b", r)
+                for r in more
+            )
+            if more:
+                changes.append(where)
+        return {
+            "version": f"ClickHouse {self.version}",
+            "admin": admin,
+            "changes": [] if admin else sorted(set(changes)),
+            "creates_in": [],
+            "owner": False,
+            "zone": self.ask("select timezone()")[0][0],
+        }
+
+    def tables(self) -> list[dict]:
+        found = self.ask(
+            f"""select database, name, comment, total_rows, total_bytes, engine from system.tables
+            where not is_temporary and lower(database) not in ('system', 'information_schema')
+            and name not like '.inner%' order by database, name limit {MOST_TABLES}"""
+        )
+        number = lambda v: None if v is None else int(v)  # noqa: E731
+        return [
+            _table(s, n, about, number(rows), number(size), "view" if engine.endswith("View") else "table")
+            for s, n, about, rows, size, engine in found
+        ]
+
+    def columns(self, table: dict) -> tuple[list[Rule], dict]:
+        values = {"param_s": _param(table["schema"]), "param_t": _param(table["name"])}
+        found = self.ask(
+            """select name, type, comment, is_in_sorting_key from system.columns
+            where database = {s:String} and table = {t:String} order by position""",
+            values=values,
+        )
+        if not found:
+            raise Problem("no_table")
+        about = self.ask(
+            "select engine, sorting_key from system.tables where database = {s:String} and name = {t:String}",
+            values=values,
+        )
+        engine, sorting = about[0] if about else ("", "")
+        rules = [clickhouse_rule(name, kind, note) for name, kind, note, _ in found]
+        # These keep old versions of a row until they are merged; the sorting key then is what names a row.
+        versions = bool(re.search(r"(Replacing|Collapsing|Summing|Coalescing)", engine))
+        key = [c.strip().strip("`") for c in sorting.split(",")] if versions and sorting else []
+        return rules, {
+            "key": key if all(any(r.name == k for r in rules) for k in key) else [],
+            "versions": versions,
+        }
+
+    def estimate(self, sql: str, values: dict, table: dict) -> tuple[int | None, int | None]:
+        at = {"param_s": _param(table["schema"]), "param_t": _param(table["name"])}
+        whole = self.ask(
+            "select total_rows, coalesce(total_bytes_uncompressed, total_bytes) from system.tables where database = "
+            "{s:String} and name = {t:String}",
+            values=at,
+        )
+        total, size = (int(v) if v is not None else None for v in (whole[0] if whole else (None, None)))
+        rows = total
+        with contextlib.suppress(Problem):  # not for every kind of table
+            found = self.ask(f"explain estimate {sql}", 60, values)
+            if found or total is not None:
+                rows = sum(int(r[3]) for r in found)
+        if rows is None:
+            return None, None
+        return rows, int(size * rows / total) if size and total else None
+
+    def fetch(self, sql: str, values: dict, to: Path, seconds: float, progress) -> None:
+        more = {
+            "output_format_parquet_string_as_string": 1,
+            "output_format_parquet_compression_method": "zstd",
+        }
+        made, answer = self._send(f"{sql} format Parquet", seconds, values, **more)
+        arrived, last = 0, time.monotonic()
+        try:
+            with open(to, "wb") as handle:
+                while piece := answer.read(1 << 20):
+                    handle.write(piece)
+                    arrived += len(piece)
+                    if time.monotonic() - last > 0.3:
+                        last = time.monotonic()
+                        progress(arrived)
+            progress(arrived)
+        except (OSError, http.client.HTTPException) as error:
+            if isinstance(error, OSError) and error.errno == 28:
+                raise Problem("disk") from None
+            raise self._broken(error) from None
+        finally:
+            made.close()
+            self.running = None
+        with open(
+            to, "rb"
+        ) as handle:  # the server writes the end last; a fault on the way comes as text instead
+            handle.seek(max(0, arrived - 4000))
+            end = handle.read()
+        if end[-4:] != b"PAR1":
+            if self.stopped:
+                raise Problem("stopped")
+            found = re.search(rb"Code: \d+\..*", end, re.DOTALL)
+            raise _clickhouse_problem(found[0].decode("utf-8", "replace"), 500) if found else Problem("lost")
+
+
+_CH_READS = re.compile(
+    r"(SELECT|SHOW|CHECK|dictGet|displaySecrets|INTROSPECTION|addressTo|demangle|CLUSTER|KILL QUERY)\b"
+)
+
+
+class _Https(http.client.HTTPSConnection):
+    """Checks the name `called` on the certificate, which is another one than the address behind a tunnel."""
+
+    called = ""
+
+    def connect(self) -> None:
+        http.client.HTTPConnection.connect(self)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.called)
+
+
+def _header(value: str) -> str:
+    """Text in a header: the server reads bytes as UTF-8, and Python writes them as Latin-1."""
+    if "\n" in value or "\r" in value:
+        raise Problem("password")
+    return value.encode().decode("latin-1")
+
+
+def _param(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+
+
+_CLICKHOUSE_CODES = {
+    516: "password", 192: "password", 193: "password", 194: "password", 497: "rights", 60: "no_table", 81: "no_database",
+    47: "no_column", 159: "slow", 160: "slow", 241: "memory_there", 394: "stopped", 202: "too_many",
+}  # fmt: skip
+
+
+def _clickhouse_problem(said: str, status: int) -> Problem:
+    said = re.sub(r"\s*\(version .*", "", said.strip(), flags=re.DOTALL)
+    if found := re.match(r"Code: (\d+)\.", said):
+        return Problem(_CLICKHOUSE_CODES.get(int(found[1]), "server"), said)
+    if 300 <= status < 400:
+        return Problem("redirect")
+    if status in (401, 403):
+        return Problem("password")
+    return Problem("not_this_kind", f"HTTP {status}")
+
+
+def _web_problem(error: Exception, sent: bool = False) -> Problem:
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return Problem(
+            "certificate_name" if error.verify_code in (62, 64) else "certificate", error.verify_message
+        )
+    if isinstance(error, ssl.SSLError):
+        return Problem("lost" if sent else "no_encryption", str(error.reason or ""))
+    if isinstance(error, socket.gaierror):
+        return Problem("unknown_host")
+    if isinstance(error, ConnectionRefusedError):
+        return Problem("refused")
+    if isinstance(error, TimeoutError) or "timed out" in str(error):
+        return Problem("slow" if sent else "no_answer")
+    if isinstance(error, http.client.BadStatusLine) and not isinstance(error, http.client.RemoteDisconnected):
+        return Problem("not_this_kind")
+    if isinstance(error, OSError) and error.errno in (101, 113, 10051, 10065):
+        return Problem("no_answer")
+    if isinstance(error, OSError) and "Tunnel connection failed" in str(error):
+        return Problem("proxy")
+    return Problem("lost", type(error).__name__)
+
+
+# ---- what both do
+
+
+def _table(schema: str, name: str, about: str | None, rows: int | None, size: int | None, kind: str) -> dict:
+    return {
+        "schema": schema,
+        "name": name,
+        "about": (about or "")[:500],
+        "rows": rows,
+        "bytes": size,
+        "kind": kind,
+    }
+
+
+@contextlib.contextmanager
+def _watched(path: Path, progress):
+    """Tell how much of a file has arrived while DuckDB writes it."""
+    done = threading.Event()
+
+    def look() -> None:
+        while not done.wait(0.3):
+            with contextlib.suppress(OSError):
+                progress(path.stat().st_size)
+
+    thread = threading.Thread(target=look, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+def finish(
+    raw: Path, to: Path, columns: list[str], rules: dict[str, Rule], where: list[dict], key: list[str]
+) -> dict:
+    """The rows that arrived, as they go into the project: true types, all conditions checked, always in one order.
+
+    A server may send the same rows in another order each time. So they are sorted by the key, or by every column."""
+    source, notes = f"read_parquet({text(str(raw))}, binary_as_string = true)", []
+    names = [*columns, *(c for c in dict.fromkeys(one["column"] for one in where) if c not in columns)]
+    at = {c: f'"c{i}"' for i, c in enumerate(names)}
+    with tempfile.TemporaryDirectory(dir=to.parent, prefix="sort-", ignore_cleanup_errors=True) as work:
+        db = engine(Path(work))
+        db.execute("set preserve_insertion_order=false")
+        # ClickHouse leaves "not a number" out of the smallest and largest value that it notes in the file. DuckDB
+        # would trust that note, and keep such rows for any condition that fits all others.
+        db.execute("set disabled_optimizers='statistics_propagation,filter_pushdown'")
+        STOPPING.append(db)
+        try:
+            exprs, looks = {}, []
+            for column in names:
+                rule, c = rules[column], at[column]
+                if rule.target == EXACT:
+                    looks += [
+                        f"max(length(regexp_extract({c}, '^-?0*(\\d*)', 1)))",
+                        f"max(length(rtrim(regexp_extract({c}, '\\.(\\d*)$', 1), '0')))",
+                        f"count(*) filter ({c} is not null and not regexp_full_match({c}, '-?\\d+(\\.\\d+)?'))",
+                    ]
+                elif rule.target in ("date", "datetime", "moment"):
+                    kind = (
+                        "date"
+                        if rule.target == "date"
+                        else "timestamptz"
+                        if rule.target == "moment"
+                        else "timestamp"
+                    )
+                    looks += [f"count(*) filter (isinf({c}::{kind}))", "0", "0"]
+                elif rule.target == "text":
+                    looks += [f"count(*) filter (contains({c}, chr(65533)))", "0", "0"]
+                else:
+                    looks += ["0", "0", "0"]
+            seen = db.execute(f"select count(*), {', '.join(looks)} from {source}").fetchall()[0]
+            arrived = seen[0]
+            for i, column in enumerate(names):
+                rule, c = rules[column], at[column]
+                one, two, three = (n or 0 for n in seen[1 + 3 * i : 4 + 3 * i])
+                exprs[column] = c
+                if rule.target == EXACT:
+                    if one + two > 38 or (two == 0 and one > 18):
+                        exprs[column] = f"nullif(nullif(nullif({c}, 'NaN'), 'Infinity'), '-Infinity')"
+                        what = "whole numbers too large" if two == 0 else "numbers with too many digits"
+                        notes.append(f"'{column}' has {what} to calculate with exactly. It came as text.")
+                    else:
+                        whole = two == 0
+                        exprs[column] = (
+                            f"try_cast({c} as {'bigint' if whole else f'decimal({max(1, one + two)}, {two})'})"
+                        )
+                    if three:
+                        notes.append(
+                            f"'{column}': {_many(three, 'value')} not a number (NaN or infinite), and now blank."
+                        )
+                elif rule.target in ("datetime", "moment", "date"):
+                    kind = {"date": "date", "datetime": "timestamp", "moment": "timestamptz"}[rule.target]
+                    if not rule.type.startswith(("DateTime64(7", "DateTime64(8", "DateTime64(9")):
+                        exprs[column] = f"{c}::{kind}"
+                    if one:
+                        exprs[column] = f"case when isfinite({c}::{kind}) then {exprs[column]} end"
+                        notes.append(
+                            f"'{column}': {_many(one, 'date')} without an end (infinity), and now blank."
+                        )
+                elif rule.target == "text" and one:
+                    notes.append(
+                        f"'{column}': a character could not be read in {one:,} of the texts. It is shown as �."
+                    )
+                if rule.note and column in columns:
+                    notes.append(f"'{column}': {rule.note}.")
+                if rule.target == "moment" and column in columns:
+                    notes.append(f"'{column}': the times are in UTC.")
+            tests = local_conditions(rules, where, {c: q(c) for c in names})
+            inner = ", ".join(f"{exprs[c]} as {q(c)}" for c in names)
+            order = [c for c in key if c in columns]
+            order += [c for c in columns if c not in order]
+            db.execute(
+                f"copy (select {', '.join(q(c) for c in columns)} from (select {inner} from {source}) "
+                f"{'where ' + ' and '.join(tests) if tests else ''} order by {', '.join(q(c) for c in order)}) "
+                f"to {text(str(to))} (format parquet, compression zstd)"
+            )
+            rows = db.execute(f"select count(*) from read_parquet({text(str(to))})").fetchall()[0][0]
+        except duckdb.InterruptException:
+            raise Problem("stopped") from None
+        except duckdb.OutOfMemoryException as error:
+            raise Problem("memory", str(error)) from None
+        except duckdb.IOException as error:
+            raise Problem("disk" if "space" in str(error) else "lost", str(error)) from None
+        finally:
+            STOPPING.remove(db)
+            db.close()
+    return {"rows": rows, "arrived": arrived, "notes": notes}
+
+
+def _many(count: int, what: str) -> str:
+    return f"1 {what} was" if count == 1 else f"{count:,} {what}s were"
+
+
+def q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+STOPPING: list[duckdb.DuckDBPyConnection] = []  # what else is working now, for `stop`
+SOURCES = {"postgresql": Postgres, "clickhouse": ClickHouse}
+
+
+class Helper:
+    def __init__(self, first: dict, say):
+        self.connection, self.password, self.say = first["connection"], first["password"], say
+        self.trusted = _trusted(first["folder"], self.connection)
+        self.source: Any = None
+        self.stopping = False
+        self.halting: list[threading.Thread] = []
+        self.files: tuple[Path, ...] = ()  # half made
+
+    def open(self) -> Any:
+        if self.source is None:
+            self.source = SOURCES[self.connection["kind"]](self.connection, self.password, self.trusted)
+        return self.source
+
+    def about(self) -> dict:
+        source = self.open()
+        return {**source.about(), "tables": len(source.tables())}
+
+    def tables(self) -> dict:
+        return {"tables": self.open().tables()}
+
+    def _asked(self, table: dict, columns: list[str] | None, where: list[dict]):
+        found, facts = self.open().columns(table)
+        rules = {r.name: r for r in found}
+        usable = [n for n, r in rules.items() if r.target]
+        wanted = usable if columns is None else columns
+        if missing := [c for c in wanted if c not in usable]:
+            raise Problem("no_column", ", ".join(missing))
+        if not wanted:
+            raise Problem("no_columns")
+        return {**table, **facts}, rules, wanted, checked(rules, where)
+
+    def columns(self, table: dict) -> dict:
+        found, facts = self.open().columns(table)
+        return {
+            "columns": [
+                {k: getattr(r, k) for k in ("name", "type", "target", "about", "note")} for r in found
+            ],
+            **facts,
+        }
+
+    def estimate(self, table: dict, columns: list[str] | None = None, where: list[dict] = ()) -> dict:
+        table, rules, wanted, where = self._asked(table, columns, where)
+        sql, values, left = query(self.source.kind, table, rules, wanted, where)
+        rows, size = self.source.estimate(sql, values, table)
+        return {"rows": rows, "bytes": size, "exact": not left}
+
+    def fetch(
+        self,
+        table: dict,
+        to: str,
+        columns: list[str] | None = None,
+        where: list[dict] = (),
+        limit: int | None = None,
+        seconds: float = 1800,
+        most: int | None = LARGE_FILE,
+    ) -> dict:
+        """Copy the wanted rows into the file `to`, which only gets its name once it is complete."""
+        table, rules, wanted, where = self._asked(table, columns, where)
+        sql, values, left = query(self.source.kind, table, rules, wanted, where, limit)
+        target = Path(to)
+        raw, made = target.with_name(f"{target.name}.raw"), target.with_name(f"{target.name}.made")
+        self.files = (raw, made)
+        too_much = threading.Event()
+
+        def arrived(size: int) -> None:
+            self.say({"arrived": size})
+            if most and size > most and not too_much.is_set():
+                too_much.set()
+                self.halt()
+
+        started = time.time()
+        try:
+            try:
+                self.source.fetch(sql, values, raw, seconds, arrived)
+            except Problem as problem:
+                if too_much.is_set():
+                    raise Problem("large") from None
+                if problem.code != "nan":
+                    raise
+                # Some number is "not a number". Read these columns as text, so that they can be counted.
+                for rule in rules.values():
+                    if rule.type.startswith("numeric") and rule.target == "number":
+                        rule.target, rule.read = EXACT, f"{rule.read}::text"
+                sql, values, left = query(self.source.kind, table, rules, wanted, where, limit)
+                self.source.fetch(sql, values, raw, seconds, arrived)
+            if self.stopping:
+                raise Problem("stopped")
+            self.say({"stage": "Checking the values"})
+            done = finish(raw, made, wanted, rules, where, table.get("key", []))
+            os.replace(made, target)
+        finally:
+            self.leave_no_files()
+        return {
+            **done,
+            "query": sql,
+            "columns": wanted,
+            "key": table.get("key", []),
+            "types": {c: rules[c].type for c in wanted},
+            "left": left,
+            "started": started,
+            "version": self.source.about_version()
+            if hasattr(self.source, "about_version")
+            else self.source.version,
+        }
+
+    def leave_no_files(self) -> None:
+        for path in self.files:
+            path.unlink(missing_ok=True)
+
+    def halt(self) -> threading.Thread:
+        """Stop without waiting for it."""
+        thread = threading.Thread(target=self.stop, daemon=True)
+        self.halting.append(thread)
+        thread.start()
+        return thread
+
+    def ready(self) -> None:
+        """Before the next request. A stop that is still under way would hit that one, too."""
+        while self.halting:
+            self.halting.pop().join(10)
+        self.stopping = False
+        if isinstance(self.source, ClickHouse):
+            self.source.stopped = False
+
+    def stop(self) -> None:
+        self.stopping = True
+        for db in list(STOPPING):
+            db.interrupt()
+        if self.source is not None:
+            self.source.stop()
+
+
+def _trusted(folder: str, connection: dict) -> str:
+    """A file with the certificates that this system trusts, or the one that the user named. The PostgreSQL package
+    can't read the store of Windows or macOS."""
+    if connection.get("encryption", "checked") != "checked":
+        return ""
+    if named := connection.get("certificate"):
+        if not Path(named).is_file():
+            raise Problem("certificate_file")
+        return named
+    context = ssl.create_default_context()
+    known = context.get_ca_certs(binary_form=True)
+    if not known and (file := ssl.get_default_verify_paths().cafile):
+        return file
+    path = Path(folder) / "trusted.pem"
+    if not path.exists():
+        path.write_text("".join(ssl.DER_cert_to_PEM_cert(c) for c in known), encoding="ascii")
+    return str(path)
+
+
+def main() -> None:
+    # Ctrl+C and the end of a container reach this process, too. It goes on until the app itself is gone, because it
+    # still has to end what runs on the server.
+    for told in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(told, signal.SIG_IGN)
+    out = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)  # nothing else may write between the answers
+    lines = os.fdopen(os.dup(0), encoding="utf-8")
+    first = json.loads(lines.readline())
+    lock, arrived = threading.Lock(), threading.Condition()
+    waiting: list[dict] = []
+    current: list[int] = [0]
+    helper: list[Helper] = []
+    turn = threading.Lock()  # a stop is for the request that is running, not for the next one
+
+    def say(answer: dict) -> None:
+        with lock, contextlib.suppress(OSError, ValueError):
+            out.write(json.dumps({"id": current[0], **answer}, default=str) + "\n")
+            out.flush()
+
+    def listen() -> None:
+        for line in lines:
+            asked = json.loads(line)
+            if asked["do"] == "stop":
+                with turn:
+                    if helper and asked["id"] == current[0]:
+                        helper[0].halt()
+                continue
+            with arrived:
+                waiting.append(asked)
+                arrived.notify()
+        # The app is gone: leave nothing running on the server, and no files here.
+        if helper and current[0]:
+            helper[0].halt().join(2)
+            with contextlib.suppress(OSError):
+                helper[0].leave_no_files()
+        os.chdir(tempfile.gettempdir())  # Windows keeps a folder that somebody is in
+        shutil.rmtree(first["folder"], ignore_errors=True)
+        os._exit(0)
+
+    def guard() -> None:
+        me = psutil.Process()
+        while True:
+            time.sleep(0.2)
+            if me.memory_info().rss > MEMORY:
+                say({"error": "memory", "text": ""})
+                os._exit(3)
+
+    threading.Thread(target=listen, daemon=True).start()
+    threading.Thread(target=guard, daemon=True).start()
+    while True:
+        with arrived:
+            while not waiting:
+                arrived.wait()
+            asked = waiting.pop(0)
+        current[0] = asked["id"]
+        try:
+            if not helper:
+                helper.append(Helper(first, say))
+            helper[0].ready()
+            answer = {"done": getattr(helper[0], asked["do"])(**asked["with"])}
+        except Problem as problem:
+            answer = {
+                "error": problem.code,
+                "text": scrub(str(problem), first["connection"], first["password"])[:2000],
+            }
+        except PipelineError as error:
+            answer = {"error": "refused_here", "text": str(error), "code": error.code}
+        except MemoryError:
+            answer = {"error": "memory", "text": ""}
+        except Exception as error:
+            said = f"{type(error).__name__}: {error}"
+            answer = {"error": "server", "text": scrub(said, first["connection"], first["password"])[:500]}
+        if answer.get("error") == "lost":  # the next request connects anew
+            helper.clear()
+        with turn:
+            say(answer)
+            current[0] = 0
+
+
+if __name__ == "__main__":
+    main()
