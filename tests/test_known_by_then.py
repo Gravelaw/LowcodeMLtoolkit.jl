@@ -510,3 +510,47 @@ def test_rows_that_no_row_can_use_are_counted(tmp_path):
     saved = p.combine("pat", "vis", repeats="summary", known_by="admitted_at", dated="seen_at", save="wide")
     assert "are not used, because they come after the rows of pat with the same patient" in saved["sentence"]
     assert data.table_meta(p.store, "wide")["options"]["in_time"] == saved["sentence"]
+
+
+@pytest.mark.parametrize("how", ["latest", "nearest"])
+@pytest.mark.parametrize("days", [False, True])
+def test_the_answer_never_comes_from_the_same_moment(tmp_path, how, days):
+    """The other table holds the target too. Its value of the same moment is the answer itself."""
+    chance, rows = random.Random(5), []
+    for who in range(12):
+        moment = 0.0
+        for _ in range(20):
+            moment += chance.choice([1, 5, 26, 60])
+            rows.append((who, at(moment), chance.random(), chance.randint(0, 1)))
+    visits = pl.DataFrame(rows, schema=["who", "at", "x", "y"], orient="row")
+    if days:
+        visits = visits.with_columns(pl.col("at").dt.date())
+    p = project(tmp_path, task="classification", v=visits, w=visits)
+    asked = {"on": "who", "repeats": how, "known_by": "at", "dated": "at", "columns": ["x", "y"]}
+    if days and how == "latest":
+        asked["same_day"] = True
+    # Without a target in v, y may be fetched to become the target, so its own moment is right.
+    p.combine("v", "w", **asked, save="before")
+    assert (read(p, "before")["y_w"] == read(p, "before")["y"]).any()
+    p.roles("v", y="target")
+    p.combine("v", "w", **asked, save="t")
+    found, t = p.combine("v", "w", **asked), read(p, "t")
+
+    def when(row):
+        return row[1].date() if days else row[1]
+
+    wanted = []
+    for row in rows:
+        others = [r for r in rows if r[0] == row[0] and when(r) != when(row)]
+        before = [r for r in others if when(r) < when(row)][-1:]
+        after = [r for r in others if when(r) > when(row)]
+        after = [r for r in after if when(r) == when(after[0])][-1:] if how == "nearest" else []
+        near = sorted(before + after, key=lambda r: abs(when(r) - when(row)))
+        wanted.append(near[0][3] if near else None)
+    assert t["y_w"].to_list() == wanted
+    assert t["x_w"].equals(read(p, "before")["x_w"])  # the other columns stay as they are
+    unit = "day" if days else "moment"
+    assert f"a value of the same {unit} is not used" in " ".join(found["warnings"])
+    assert found["rules"]["y_w"].endswith(f"never from the same {unit}")
+    if how == "latest":
+        assert "same" not in " ".join(p.combine("v", "w", **asked | {"columns": ["x"]})["warnings"])
