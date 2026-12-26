@@ -362,30 +362,38 @@ export function databases(app, { done, gone }) {
 }
 
 /**
- * Copy a table once more. What the app has to ask comes in a dialog: a password, the yes of this computer, or many rows.
- * After the answer the copy goes on. `app.run` asks about values that do not fit.
+ * Run a job that reads databases. What the app has to ask comes in a dialog: a password, the yes of this computer, or
+ * many rows. After the answer the job goes on. Gives the result, undefined when it was cancelled or a question was left
+ * open, and null when it failed, which is said.
  */
-export async function updateCopy(app, name, more_ = {}) {
-  const act = (action, params) => post(`projects/${url(app.id)}/actions/${action}`, params), from = app.view.tables[name].source.remote.connection;
-  let result;
+export async function asking(app, kind, params, title) {
+  const act = (action, given) => post(`projects/${url(app.id)}/actions/${action}`, given);
   try {
-    result = await app.run("update_copy", { table: name, ...more_ }, `Update ${name}`, { always: true });
+    return await app.run(kind, params, title, { always: true });
   } catch (error) {
-    const asks = (title, label, answer, ...body) => {
-      const { box } = dialog(title, form(label, async () => {
-        const given = await answer();
+    const asks = (heading, label, answer, ...body) => new Promise((go) => {
+      let given = null;
+      const { box } = dialog(heading, form(label, async () => {
+        given = await answer();
         box.close();
-        updateCopy(app, name, { ...more_, ...given });
       }, body), [closer("Cancel")]);
-    };
+      box.addEventListener("close", () => go(given && asking(app, kind, { ...params, ...given }, title)));
+    }).then((result) => result ?? undefined);
+    const from = error.details?.[0]?.connection;
     if (NEEDS.includes(error.code)) {
       const box = input("", { type: "password", autocomplete: "off" });
       return asks(`Password of ${from}`, "Go on", () => act("give_password", { connection: from, password: box.value }).then(() => ({})), h("p", null, error.message), field("Password", box));
     }
     if (error.code === "connection_consent") return asks("Read from a database?", "Yes, read it", () => act("allow_connection", { wanted: error.details }).then(() => ({})), h("p", null, error.message), h("small", null, "This project was not used with that connection on this computer yet. If somebody else gave it to you, look first at what it does."));
     if (error.code === "large") return asks("Many rows", "Copy all the same", () => ({ large: true }), h("p", null, error.message));
-    return toast(error.message, true);
+    if (kind !== "refresh_pipeline" || ["locked", "stale"].includes(error.code)) toast(error.message, true); // else the page of the pipeline says it
+    return null;
   }
+}
+
+/** Copy a table once more, with the rows that the database has now. */
+export async function updateCopy(app, name) {
+  const result = await asking(app, "update_copy", { table: name }, `Update ${name}`);
   if (!result) return undefined;
   toast([`Updated ${name}. ${plural(result.rows, "row")} now.`, result.now_outdated?.length > 0 && `Now out of date: ${result.now_outdated.join(", ")}.`].filter(Boolean).join(" "));
   return app.reload();

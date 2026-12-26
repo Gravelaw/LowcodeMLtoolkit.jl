@@ -333,7 +333,8 @@ class Store:
         }
         write_atomic(path / "project.toml", tomli_w.dumps(manifest))
         write_atomic(
-            path / ".gitignore", "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\nsearches/\n.tmp/\n.*lock\n"
+            path / ".gitignore",
+            "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\nsearches/\npipelines/\n.tmp/\n.*lock\n",
         )
         store = cls(path)
         store.audit("project created", task=task)

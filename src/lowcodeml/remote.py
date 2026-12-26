@@ -352,6 +352,7 @@ def copy_table(
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
     consent: bool = True,
+    only: list[str] | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Copy a table of a database into the project: the ticked columns, the wanted rows, from one moment.
@@ -361,7 +362,7 @@ def copy_table(
     address, date of birth) are left out; "all" takes them, too. More than 10 million rows or 2 GB are a question (`large`).
 
     `consent` says that the user chose this table for this project just now. Without it, the project needs a yes from
-    before, see `connections.require`.
+    before, see `connections.require`. `only` copies fewer columns than the recipe asks for, such as "all" of an earlier day.
     """
     place = split_name(connection, table)
     full = f"{place['schema']}.{place['name']}"
@@ -371,8 +372,10 @@ def copy_table(
     server = connections.get(connection)
     helper = _helper(server)
     left_out: list[str] = []
+    listed_ = list_columns(connection, place)["columns"]
+    offered = [c["name"] for c in listed_]
     if columns is None:
-        found = [c for c in list_columns(connection, place)["columns"] if c["usable"]]
+        found = [c for c in listed_ if c["usable"]]
         left_out = [c["name"] for c in found if c["personal"]]
         columns = [c["name"] for c in found if not c["personal"]]
     elif columns == "all":
@@ -419,7 +422,7 @@ def copy_table(
             told,
             table=place,
             to=str(to),
-            columns=columns,
+            columns=only or columns,
             where=asked,
             seconds=COPY,
             most=None if large else ASK_BYTES,
@@ -442,6 +445,7 @@ def copy_table(
             "version": done["version"],
             "types": done["types"],
             "key": done["key"],
+            "offered": offered,
         }
         return to, meta
 

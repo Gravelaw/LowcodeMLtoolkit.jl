@@ -252,6 +252,11 @@ def needed(store: Store, kind: str, params: dict) -> list[str]:
     """The connections whose passwords a background job of this kind needs."""
     if kind == "copy_table" and params.get("connection"):
         return [params["connection"]]
+    if kind == "refresh_pipeline":
+        from . import pipelines
+
+        with contextlib.suppress(PipelineError):
+            return pipelines.connections_of(store, params["name"])
     if kind == "update_copy":
         from .data import table_meta
 

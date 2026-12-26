@@ -715,6 +715,15 @@ async def test_a_table_of_a_database_needs_a_yes(home, monkeypatch):
                 assert "Columns: id, day, amount, state." in asked[0]
                 assert not any(s in json.dumps([made, known]) for s in ("a-secret", "127.0.0.1", "reader"))
                 await call.refused("copy_database_table", **take)  # the table exists now
+                asked.clear()
+                name = take["table"]
+                made = await call("make_pipeline", project="demo", table=name, expected="1 day")
+                assert made["late"] and "Copy shop.orders from shop" in asked[0]
+                shop.changed = lambda df: df.head(90)
+                await call.refused("refresh_pipeline", project="demo", name=name)
+                found = (await call("list_pipelines", project="demo"))["pipelines"][0]
+                assert found["stopped"]["unmet"][0]["rule"] == "At least half of the last rows"
+                assert found["runs"][0]["who"] == "assistant" and "a-secret" not in json.dumps(found)
     finally:
         remote.close_all()
         connections.remove("shop")

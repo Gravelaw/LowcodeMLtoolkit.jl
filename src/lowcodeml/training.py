@@ -83,7 +83,13 @@ def make_split(
     period and is found from the dates. `combine` (sum, mean or last) joins several rows of one period.
     A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
     steps and gives the same way of filling to the preparation, which learns from training rows only.
+    A table that a pipeline updates would lose its test rows with the next run. So a copy of it is split, which stays.
     """
+    from . import pipelines  # it reads runs, which are made here
+
+    asked = {k: v for k, v in locals().items() if k not in ("store", "table", "pipelines")}
+    if updated_by := pipelines.of_table(store, table):
+        return _split_a_copy(store, table, updated_by[0], asked)
     manifest = store.manifest()
     task = manifest["task"]
     roles = store.table_entry(table)["roles"]
@@ -132,13 +138,7 @@ def make_split(
 
     if fills := tables.fills_ahead(store.table_entry(table)["steps"], task):
         if not move_fills:
-            columns = ", ".join(dict.fromkeys(c for s in fills for c in s["columns"]))
-            raise PipelineError(
-                f"Blanks in {columns} are filled from rows that a model may not know, such as the test rows, which "
-                "makes it look better than it is. Move this to the preparation, which learns from training rows only. "
-                f'In Python: p.split("{table}", move_fills=True). On the command line: --move-fills.',
-                "fills",
-            )
+            raise _fills_first(table, fills)
         tables.move_fills(store, table)
     unused = {c for c, r in roles.items() if r == "ignore"}
     if made_up := [c for c in tables.guessed(store, table) if c not in unused]:
@@ -694,6 +694,34 @@ def saved_prep(store: Store, table: str, chosen: list[str]) -> dict:
     prep = store.table_entry(table).get("prep", {})
     own = {c: s for c, s in prep.get("columns", {}).items() if c in chosen}
     return {**prep, "columns": own} if own else {k: v for k, v in prep.items() if k != "columns"}
+
+
+def _split_a_copy(store: Store, table: str, pipeline: str, asked: dict) -> dict:
+    from . import pipelines
+
+    task = store.manifest()["task"]
+    if fills := tables.fills_ahead(store.table_entry(table)["steps"], task):
+        if not asked["move_fills"]:
+            raise _fills_first(table, fills)
+        tables.move_fills(store, table)  # the preparation of the copy has them, too
+    name = pipelines.fixed_copy(store, table)
+    try:
+        split = make_split(store, name, **asked)
+    except BaseException:
+        store.update(lambda m: m["tables"].pop(name))
+        raise
+    said = f"The pipeline {pipeline} updates {table}. So the test rows were set aside in a copy that stays as it is: {name}."
+    return {**split, "warnings": [said, *split["warnings"]]}
+
+
+def _fills_first(table: str, fills: list[dict]) -> PipelineError:
+    columns = ", ".join(dict.fromkeys(c for s in fills for c in s["columns"]))
+    return PipelineError(
+        f"Blanks in {columns} are filled from rows that a model may not know, such as the test rows, which "
+        "makes it look better than it is. Move this to the preparation, which learns from training rows only. "
+        f'In Python: p.split("{table}", move_fills=True). On the command line: --move-fills.',
+        "fills",
+    )
 
 
 def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:

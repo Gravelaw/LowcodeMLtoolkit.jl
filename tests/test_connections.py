@@ -399,7 +399,7 @@ def test_a_copy_is_made_once_more(shop, project, tmp_path):
     assert (first["rows"], then["rows"], then["replaced"]) == (369, 299, 369)
     assert then["columns"] == ["id", "day", "email"] and project.store.table_entry("o")["roles"]["id"] == "id"
     shutil.copytree(project.store.path, tmp_path / "copy")
-    given = ["update", "o", "-p", str(tmp_path / "copy")]
+    given = ["refresh", "o", "-p", str(tmp_path / "copy")]
     assert main(given) == 3
     assert main([*given, "--allow"]) == main(given) == 0
     project.query("select 1")

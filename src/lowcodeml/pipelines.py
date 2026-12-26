@@ -1,0 +1,910 @@
+"""Pipelines: a name for all that leads to a finished table, run again as a whole, and switched only when all is well.
+
+A project already keeps how each table was made. A pipeline copies its sources once more, checks them, makes the tables
+behind the finished one again in their order, checks those, and then names all new tables in one change of
+`project.toml`. That change is the switch: before it nobody sees anything new, and after a stop at any moment all tables
+are the old ones or all are the new ones.
+
+pipelines/<id>/versions/<n>.json   the tables of one version, written before the switch and never changed
+pipelines/<id>/history.jsonl       one line per run: counts, rules, errors, never values from the data
+pipelines/<id>/stopped.json        the tables of a run that broke a rule, for a look at them, or to use them anyway
+pipelines/<id>/running.json        the run at work. If it is still there without its lock, the run was cut off
+pipelines/<id>/made.json           the stored rows that its runs made, so that old ones can go
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import time
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+
+from . import combine, connections, remote, reshape, rules, sql, training
+from . import data as tables
+from . import portable as core
+from .draft import Draft
+from .portable import PipelineError
+from .project import (
+    Progress,
+    Store,
+    append_line,
+    check_name,
+    digest,
+    file_lock,
+    held,
+    now,
+    read_json,
+    read_lines,
+    silent,
+    write_json,
+)
+
+KEEP = 3  # versions
+LEAST = 50  # percent of the rows of last time
+RUNS = 400  # in the history
+WAITS = (60, 300, 900)  # seconds before a scheduled run asks a server again
+BUSY = "This project is being updated by another run. Try again when it is done."
+RECORDS = {"meta.json"}
+CUT_OFF = {
+    "result": "cut off",
+    "error": "The run was cut off: the program or the computer stopped. Every table stayed as it was.",
+}
+
+
+# ---- what leads to a table
+
+
+def _parents(meta: dict) -> list[str]:
+    source = meta["source"]
+    copied = [source["copied"]["table"]] if "copied" in source else []
+    recipe = meta["options"].get("combine")
+    in_order = [n for n in combine._names(recipe) if n in source["inputs"]] if recipe else []
+    return list(dict.fromkeys([*in_order, *source.get("inputs", {}), *source.get("made_from", {}), *copied]))
+
+
+def chain(store: Store, table: str) -> list[str]:
+    """Every table behind this one, and itself, each after those that it was made from."""
+    known, out = store.manifest()["tables"], []
+
+    def follow(name: str, above: tuple[str, ...]) -> None:
+        if name in out:
+            return
+        if name not in known:
+            raise PipelineError(
+                f"The table {name}, from which {above[-1] if above else table} was made, is not in this project any more.",
+                "not_found",
+            )
+        if name in above:
+            raise PipelineError(f"{name} was made from itself, over {' and '.join(above)}.", "circle")
+        for parent in _parents(tables.table_meta(store, name)):
+            follow(parent, (*above, name))
+        out.append(name)
+
+    follow(table, ())
+    return out
+
+
+def _way(store: Store, table: str) -> str:
+    """How a table was made: remote, file, combine, reshape, sql, copy or found."""
+    meta = tables.table_meta(store, table)
+    if "remote" in meta["options"]:
+        return "remote"
+    if "copied" in meta["source"]:
+        return "copy"
+    if "made_from" in meta["source"]:
+        return "found"
+    return next((k for k in ("combine", "reshape", "sql") if k in meta["options"] and _parents(meta)), "file")
+
+
+def _make_again(store: Store, table: str, progress: Progress) -> None:
+    """Make a table once more from the tables behind it, as they are now. Its own fixes, types and uses stay."""
+    way, meta = _way(store, table), tables.table_meta(store, table)
+    if way == "combine":
+        recipe = combine.saved(store, table)
+        combine.save(store, table, progress, **{k: v for k, v in recipe.items() if k != "named"})
+    elif way == "reshape":
+        recipe = {k: v for k, v in reshape.saved(store, table).items() if k not in ("named", "way")}
+        reshape.save(store, table, recipe.pop("table"), progress=progress, **recipe)
+    elif way == "sql":
+        sql.save_query(store, meta["options"]["sql"], table)
+    elif way == "copy":
+        tables.save_copy(store, meta["source"]["copied"]["table"], table, again=True, progress=progress)
+
+
+def _rows(store: Store, table: str) -> int:
+    """Rows after the fixes. This also builds what a page shows first."""
+    return pl.scan_parquet(tables.view_path(store, table), glob=False).select(pl.len()).collect().item()
+
+
+# ---- the settings
+
+
+def _all(manifest: dict) -> dict[str, dict]:
+    return manifest.get("pipelines", {})
+
+
+def names(store: Store) -> list[str]:
+    return list(_all(store.manifest()))
+
+
+def of_table(store: Store, table: str) -> list[str]:
+    """The pipelines that make this table again."""
+    out = []
+    for name, info in _all(store.manifest()).items():
+        with contextlib.suppress(PipelineError):
+            if table in chain(store, info["table"]):
+                out.append(name)
+    return out
+
+
+def find(store: Store, name: str) -> str:
+    """The pipeline with this name, or the one that ends in the table with this name."""
+    known = _all(store.manifest())
+    if name in known:
+        return name
+    ends = [n for n, info in known.items() if info["table"] == name]
+    if len(ends) == 1:
+        return ends[0]
+    if ends:
+        raise PipelineError(f"{name} has more than one pipeline: {', '.join(ends)}. Name one.", "not_found")
+    raise PipelineError(
+        f"No pipeline named '{name}'. Pipelines: {', '.join(known) or 'none yet'}.", "not_found"
+    )
+
+
+def connections_of(store: Store, name: str) -> list[str]:
+    """The connections whose passwords a run needs."""
+    info = _all(store.manifest())[find(store, name)]
+    asked = (tables.table_meta(store, t)["options"].get("remote") for t in chain(store, info["table"]))
+    return list(dict.fromkeys(a["connection"] for a in asked if a))
+
+
+def _folder(store: Store, name: str) -> Path:
+    return store.path / "pipelines" / digest(name.lower())
+
+
+def proposal(store: Store, table: str) -> dict:
+    """What a new pipeline for this table would do, and what stands in its way."""
+    steps, stops = chain(store, table), []
+    ways = {t: _way(store, t) for t in steps}
+    if "remote" not in ways.values():
+        stops.append(
+            "None of the tables behind it comes from a database, so there is nothing to ask for new rows."
+        )
+    stops += [
+        f"{t} was made by a search for groups or unusual rows, which a pipeline can't repeat yet."
+        for t, way in ways.items()
+        if way == "found"
+    ]
+    locks = tables.locks(store.manifest())
+    stops += [
+        f"{t} has test rows set aside. New rows would undo that. Keep a copy of the table for the model first, and remove "
+        "the split here."
+        for t in steps
+        if t in locks
+    ]
+    once = {}
+    for t in dict.fromkeys([*(t for t in steps if ways[t] == "remote"), table]):
+        if columns := _id_of(store, t):
+            once[t] = columns
+    return {
+        "table": table,
+        "name": table,
+        "stops": stops,
+        "boxes": _boxes(store, table),
+        "steps": in_words(store, table, KEEP),
+        "once": once,
+        "keep": KEEP,
+        "least": LEAST,
+    }
+
+
+def _id_of(store: Store, table: str) -> list[str] | None:
+    """The columns that name a row, when no value of them is there twice today and no rule says so already."""
+    entry, meta = store.table_entry(table), tables.table_meta(store, table)
+    ids = [c for c, r in entry["roles"].items() if r == "id"]
+    if not ids and "remote" in meta["source"]:
+        now_called = tables.names_now(store, table)
+        key = meta["source"]["remote"]["key"]
+        ids = [now_called[c] for c in key] if key and all(c in now_called for c in key) else []
+    if not ids or any(set(r.get("unique") or []) == set(ids) for r in entry.get("rules", [])):
+        return None
+    found = core.check_rules(tables.scoped_scan(store, table)[0], [{"unique": ids}], 0)[0]
+    return ids if not found.get("rows") and "not_checked" not in found else None
+
+
+def save(
+    store: Store,
+    name: str,
+    table: str | None = None,
+    *,
+    keep: int | None = None,
+    least: int | None = None,
+    expected: str | None = None,
+    once: dict[str, list[str]] | None = None,
+) -> dict:
+    """Keep a pipeline, or change its settings. `once` adds the rule "not repeated" to tables, `expected` is the age at
+    which its rows count as late, such as "1 day", and "" takes it away."""
+    known = _all(store.manifest())
+    name = check_name(name, "name for a pipeline")
+    if name not in known and (same := next((n for n in known if n.lower() == name.lower()), None)):
+        raise PipelineError(f"There is already a pipeline named '{same}'.", "exists")
+    old = known.get(name)
+    table = table or (old["table"] if old else name)
+    if old and old["table"] != table:
+        raise PipelineError(f"The pipeline {name} ends in {old['table']}. Choose another name.", "exists")
+    if not old and (stops := proposal(store, table)["stops"]):
+        raise PipelineError(" ".join(stops), "no_pipeline")
+    info = dict(old or {"table": table, "keep": KEEP, "least": LEAST, "versions": []})
+    if keep is not None:
+        info["keep"] = _number(keep, 1, 1000, "The number of versions to keep")
+    if least is not None:
+        info["least"] = _number(least, 0, 100, "The share of rows that has to come")
+    if expected is not None:
+        info.pop("expected", None)
+        if expected.strip():
+            _age(expected)
+            info["expected"] = expected.strip()
+    for t, columns in (once or {}).items():
+        rule = {"unique": columns, "level": "stop"}
+        rules.set_rules(store, t, [*rules.of(store, t), rule])
+
+    if not old:  # what there is now is the first version, so that one can go back to it
+        mine = {t: store.table_entry(t) for t in chain(store, table)}
+        (_folder(store, name) / "versions").mkdir(parents=True, exist_ok=True)
+        first = {"time": now(), "tables": mine, "rows": {table: _rows(store, table)}}
+        write_json(_folder(store, name) / "versions" / "1.json", first)
+        info["versions"] = [1]
+
+    def change(manifest: dict) -> None:
+        manifest.setdefault("pipelines", {})[name] = info
+
+    store.update(change)
+    settings = {k: v for k, v in info.items() if k in ("keep", "least", "expected")}
+    store.audit("pipeline changed" if old else "pipeline made", pipeline=name, table=table, **settings)
+    return status(store, name)
+
+
+def _number(value: Any, low: int, high: int, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise PipelineError(f"{what} is a whole number from {low} to {high}.", "usage")
+    return value
+
+
+_UNITS = {"minute": 60, "hour": 3600, "day": 86400, "week": 7 * 86400}
+
+
+def _age(text: str) -> float:
+    """ "26 hours" in seconds."""
+    number, _, unit = text.strip().partition(" ")
+    seconds = _UNITS.get(unit.strip().removesuffix("s"))
+    if not number.isdigit() or not int(number) or not seconds:
+        raise PipelineError('Write the age as a number and a unit, such as "1 day" or "26 hours".', "usage")
+    return int(number) * seconds
+
+
+def remove(store: Store, name: str) -> dict:
+    """Forget a pipeline and its earlier versions. Its tables stay as they are."""
+    name = find(store, name)
+    with _alone(store):
+        store.update(lambda m: m["pipelines"].pop(name))
+        with contextlib.suppress(PipelineError):
+            _sweep(store, _folder(store, name))
+        shutil.rmtree(_folder(store, name), ignore_errors=True)
+    store.audit("pipeline removed", pipeline=name)
+    return {"removed": name}
+
+
+# ---- a run
+
+
+@contextlib.contextmanager
+def _alone(store: Store) -> Iterator[None]:
+    """One run at a time. A page that only asks whether one is at work holds the lock for a moment, too."""
+    for left in range(20, -1, -1):
+        lock = held(store.path / ".pipeline.lock", BUSY)
+        try:
+            lock.__enter__()
+            break
+        except PipelineError:
+            if not left:
+                raise
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+class Stopped(PipelineError):
+    """A run that was not switched on, because rules were not met."""
+
+
+def refresh(
+    store: Store,
+    name: str,
+    *,
+    who: str = "user",
+    anyway: str | None = None,
+    large: bool = False,
+    progress: Progress = silent,
+) -> dict:
+    """Run a pipeline. Returns what changed. When a rule is not met, a source changed or something fails, an error
+    says so, and every table stays as it was.
+
+    `who` is user, schedule or assistant. `anyway` is the reason for which the user takes the rows of the last run
+    although they broke rules. `large` lets sources be copied that are larger than what the app copies unasked, also in
+    later runs.
+    """
+    name = find(store, name)
+    if anyway is not None and who != "user":
+        raise PipelineError("Only a person can use rows that broke a rule.", "forbidden")
+    if anyway is not None and not anyway.strip():
+        raise PipelineError("Write why these rows can be used. It is kept in the history.", "usage")
+    with _alone(store):
+        folder = _folder(store, name)
+        (folder / "versions").mkdir(parents=True, exist_ok=True)
+        _after_a_crash(store, name)
+        info = _all(store.manifest())[name]
+        if info.get("waits") and who == "schedule":
+            says = "An earlier version is in use, so nothing was updated. Press Update to go on."
+            return {"pipeline": name, "result": "waits", "says": says}
+        started = time.time()
+        write_json(folder / "running.json", {"started": now(), "who": who, "pid": os.getpid()})
+        line: dict[str, Any] = {"started": now(), "who": who}
+        try:
+            result = _run(store, name, info, who, anyway, large, progress, line)
+        except PipelineError as error:
+            said = {"code": error.code, "error": str(error)}
+            line |= {"result": "stopped" if isinstance(error, Stopped) else "failed", **said}
+            raise
+        except BaseException as error:
+            line |= {"result": "failed", "error": f"Ended by {type(error).__name__}."}
+            raise
+        else:
+            line |= {"result": result["result"], "says": result["says"]}
+            return result
+        finally:
+            line["seconds"] = round(time.time() - started, 1)
+            _write_history(folder, line)
+            (folder / "running.json").unlink(missing_ok=True)
+            with contextlib.suppress(OSError, PipelineError):  # what is open now goes after the next run
+                _sweep(store, folder)
+
+
+def _run(
+    store: Store,
+    name: str,
+    info: dict,
+    who: str,
+    anyway: str | None,
+    large: bool,
+    progress: Progress,
+    line: dict,
+) -> dict:
+    draft, table = Draft(store), info["table"]
+    folder, base = _folder(store, name), draft.start
+    steps = chain(draft, table)
+    if split := [t for t in steps if t in tables.locks(base)]:
+        raise PipelineError(
+            f"{split[0]} has test rows set aside, and new rows would undo that. Keep a copy of it for the model, then "
+            "remove the split of this table.",
+            "locked_rows",
+        )
+    ways = {t: _way(draft, t) for t in steps}
+    sources = [t for t in steps if ways[t] == "remote"]
+    if missing := [t for t in steps if ways[t] == "found"]:
+        raise PipelineError(f"{missing[0]} can't be made again by a pipeline yet.", "no_pipeline")
+    before = {t: _rows(store, t) for t in dict.fromkeys([*sources, table])}
+    line["rows"] = {}
+    accepted: list[list[str]] = []
+    try:
+        if anyway is None:
+            _copy_sources(draft, sources, who, large or info.get("large", False), progress, line)
+        else:
+            accepted = _take_stopped(store, draft, name, steps)
+            line["reason"] = anyway.strip()[:500]
+        done = {t: _rows(draft, t) for t in sources}
+        line["rows"] = {t: [before[t], done[t]] for t in sources}
+        progress("Checking the copied rows")
+        _check(draft, name, sources, before, done, info["least"], accepted, base, line)
+        for t in steps:
+            if ways[t] == "copy" or (ways[t] != "remote" and tables.outdated(draft, t)):
+                progress(f"Making {t} again")
+                _make_again(draft, t, progress)
+        rest = [t for t in steps if t not in sources]
+        if table in rest:
+            done[table] = _rows(draft, table)
+            line["rows"][table] = [before[table], done[table]]
+        progress("Checking the finished table")
+        _check(draft, name, rest, before, done, info["least"], accepted, base, line)
+    finally:
+        _remember(folder, draft.made)
+    if all(draft.now["tables"][t] == base["tables"][t] for t in steps):
+        (folder / "stopped.json").unlink(missing_ok=True)
+        if info.get("waits"):  # an earlier version turns out to be what the source has
+            store.update(lambda m: m["pipelines"][name].pop("waits", None))
+        return {"pipeline": name, "table": table, "result": "nothing new", "says": "Nothing new.", "rows": {}}
+    progress("Switching to the new tables")
+    version = _switch(draft, store, name, steps, done, large)
+    (folder / "stopped.json").unlink(missing_ok=True)
+    more = {"reason": line["reason"]} if anyway else {}
+    store.audit("pipeline run", pipeline=name, version=version, who=who, rows=line["rows"], **more)
+    line["version"] = version
+    says = f"{table} has {done.get(table, before[table]):,} rows now, {before[table]:,} before."
+    return {
+        "pipeline": name,
+        "table": table,
+        "result": "done",
+        "says": says,
+        "version": version,
+        "rows": line["rows"],
+        "warnings": line.get("warnings", []),
+        "news": line.get("news", []),
+        "now_outdated": [t for t in tables.now_outdated(store, table) if t not in steps],
+    }
+
+
+def _copy_sources(
+    draft: Draft, sources: list[str], who: str, large: bool, progress: Progress, line: dict
+) -> None:
+    wanted = {t: tables.table_meta(draft, t)["options"]["remote"] for t in sources}
+    missing = []
+    for recipe in wanted.values():  # one question for all of them
+        place = recipe["table"]
+        try:
+            connections.require(draft, recipe["connection"], [f"{place['schema']}.{place['name']}"])
+        except PipelineError as error:
+            if error.code != "connection_consent":
+                raise
+            missing += error.details
+    if missing:
+        what = ", ".join(f"{m['table']} from {m['connection']}" for m in missing)
+        raise PipelineError(
+            f"This project wants to read {what}. Is that all right?", "connection_consent", missing
+        )
+    for t, recipe in wanted.items():
+        for wait in (*(WAITS if who == "schedule" else ()), None):
+            try:
+                _copy(draft, t, recipe, large, progress, line)
+                break
+            except PipelineError as error:
+                # A wrong password is never tried twice, because accounts get locked.
+                if error.code != "source" or wait is None:
+                    raise
+                line.setdefault("tries", []).append(str(error))
+                progress(f"{error} Trying again in {wait // 60} minutes")
+                time.sleep(wait)
+
+
+def _copy(draft: Draft, table: str, recipe: dict, large: bool, progress: Progress, line: dict) -> None:
+    meta = tables.table_meta(draft, table)
+    known = meta["source"]["remote"]
+    there = [c["name"] for c in remote.list_columns(recipe["connection"], recipe["table"])["columns"]]
+    columns = recipe.get("columns") or meta["columns"]
+    if gone := [c for c in columns if c not in there]:
+        raise PipelineError(
+            f"{recipe['connection']} no longer has the {'column' if len(gone) == 1 else 'columns'} {', '.join(gone)} in "
+            f"{known['table']}. Look at the table there. If this is meant, copy it again without them.",
+            "column_missing",
+        )
+    seen = known.get("offered")
+    if new := [c for c in there if seen is not None and c not in seen]:
+        line.setdefault("news", []).append(
+            f"{known['table']} has new columns: {', '.join(new[:20])}. They are not copied."
+        )
+    remote.copy_table(
+        draft,
+        **{k: v for k, v in recipe.items() if k != "columns"},
+        name=table,
+        columns=recipe.get("columns") or "all",
+        only=columns,
+        large=large,
+        consent=False,
+        progress=progress,
+    )
+
+
+def _check(
+    draft: Draft,
+    name: str,
+    which: list[str],
+    before: dict[str, int],
+    done: dict[str, int],
+    least: int,
+    accepted: list[list[str]],
+    base: dict,
+    line: dict,
+) -> None:
+    """Hold the rules against new tables. What is not met is kept for a look, and stops the run."""
+    unmet, warned, looked = [], [], 0
+    for t in which:
+        if t in done and least:
+            looked += 1
+            if 100 * done[t] < least * before[t]:
+                rule = (
+                    "At least half of the last rows" if least == 50 else f"At least {least}% of the last rows"
+                )
+                says = f"{done[t]:,} rows came, {before[t]:,} last time"
+                unmet.append({"table": t, "rule": rule, "says": says})
+        for number, one in enumerate(rules.check_table(draft, t)["rules"]):
+            looked += 1
+            if "not_checked" in one:
+                said = one["not_checked"]
+            elif one["broken"]:
+                said = f"{one['rows']:,} of {one['of']:,} rows"
+            else:
+                continue
+            told = {
+                "table": t,
+                "rule": one["rule"],
+                "says": said,
+                "number": number,
+                "rows": one.get("rows", 0),
+            }
+            (unmet if one["level"] == "stop" else warned).append(told)
+    unmet = [u for u in unmet if [u["table"], u["rule"]] not in accepted]
+    if warned:
+        line.setdefault("warnings", []).extend(warned)
+    if not unmet:
+        return
+    kept = {
+        "time": now(),
+        "unmet": unmet,
+        "looked": looked,
+        "accepted": accepted,
+        "base": {t: base["tables"][t] for t in chain(draft, _all(base)[name]["table"])},
+        "tables": {t: draft.now["tables"][t] for t in chain(draft, _all(base)[name]["table"])},
+        "before": before,
+    }
+    write_json(_folder(draft, name) / "stopped.json", kept)
+    line["unmet"] = unmet
+    many = f"{len(unmet)} of {looked} rules {'is' if len(unmet) == 1 else 'are'} not met"
+    listed = "; ".join(f"{u['table']}: {u['rule']} ({u['says']})" for u in unmet)
+    raise Stopped(f"{many}, so nothing was replaced. {listed}.", "rules", unmet)
+
+
+def _take_stopped(store: Store, draft: Draft, name: str, steps: list[str]) -> list[list[str]]:
+    """Go on with the tables of the run that was stopped. Returns the rules that may be broken now."""
+    kept = _stopped(store, name)
+    if not kept:
+        raise PipelineError("There are no rows that wait for a decision. Press Update.", "stale")
+    now_ = store.manifest()["tables"]
+    if kept["base"].keys() != set(steps) or any(now_.get(t) != e for t, e in kept["base"].items()):
+        raise PipelineError("A table was changed since that run. Press Update to try again.", "stale")
+    draft.update(lambda m: m["tables"].update(kept["tables"]))
+    return [*kept["accepted"], *([u["table"], u["rule"]] for u in kept["unmet"])]
+
+
+def _stopped(store: Store, name: str) -> dict | None:
+    path = _folder(store, name) / "stopped.json"
+    return read_json(path) if path.is_file() else None
+
+
+def _switch(
+    draft: Draft, store: Store, name: str, steps: list[str], rows: dict[str, int], large: bool
+) -> int:
+    """Name the new tables, all in one change, and keep them as a version."""
+    folder, info = _folder(store, name), _all(draft.start)[name]
+    number = max([0, *info["versions"], *(int(p.stem) for p in (folder / "versions").glob("*.json"))]) + 1
+    mine = {t: draft.now["tables"][t] for t in steps}
+    write_json(folder / "versions" / f"{number}.json", {"time": now(), "tables": mine, "rows": rows})
+
+    def also(manifest: dict) -> None:
+        if _all(manifest).get(name) != info:
+            raise PipelineError("The pipeline was changed meanwhile. Update again.", "changed")
+        entry = manifest["pipelines"][name]
+        entry["versions"] = [*info["versions"], number][-entry["keep"] :]
+        entry.pop("waits", None)
+        if large:
+            entry["large"] = True
+
+    try:
+        draft.place(store, steps, also, pipeline=name)
+    except PipelineError:
+        (folder / "versions" / f"{number}.json").unlink(missing_ok=True)
+        raise
+    return number
+
+
+def back(store: Store, name: str, version: int | None = None) -> dict:
+    """Use the tables of an earlier version. A schedule then waits until someone updates by hand."""
+    name = find(store, name)
+    with _alone(store):
+        base = store.manifest()
+        info = _all(base)[name]
+        wanted = version if version is not None else (info["versions"][-2:-1] or [None])[0]
+        if wanted not in info["versions"]:
+            raise PipelineError("There is no such earlier version.", "not_found")
+        kept = read_json(_folder(store, name) / "versions" / f"{wanted}.json")
+
+        def change(manifest: dict) -> None:
+            if held_ := [t for t in kept["tables"] if t in tables.locks(manifest)]:
+                raise PipelineError(
+                    f"{held_[0]} has test rows set aside. Remove that split first.", "locked_rows"
+                )
+            manifest["tables"] |= kept["tables"]
+            manifest["pipelines"][name]["waits"] = True
+
+        store.update(change)
+        (_folder(store, name) / "stopped.json").unlink(missing_ok=True)
+        line = {"started": now(), "who": "user", "result": "back", "version": wanted, "seconds": 0}
+        _write_history(_folder(store, name), line)
+    store.audit("pipeline back to an earlier version", pipeline=name, version=wanted)
+    return status(store, name)
+
+
+# ---- files that no version needs any more
+
+
+def _remember(folder: Path, made: set[str]) -> None:
+    path = folder / "made.json"
+    write_json(path, sorted({*(read_json(path) if path.is_file() else []), *made}))
+
+
+def kept_rows(store: Store, manifest: dict | None = None) -> set[str]:
+    """The stored rows that versions of pipelines, and runs that wait for a decision, still need."""
+    out: set[str] = set()
+    for name, info in _all(manifest or store.manifest()).items():
+        folder = _folder(store, name)
+        for path in [*(folder / "versions" / f"{n}.json" for n in info["versions"]), folder / "stopped.json"]:
+            with contextlib.suppress(OSError, ValueError):
+                out |= {e["snapshot"] for e in read_json(path)["tables"].values()}
+    return out
+
+
+def _sweep(store: Store, folder: Path) -> None:
+    """Delete rows that a run of this pipeline made and nothing uses: no table, version, model run or split."""
+    path = folder / "made.json"
+    made = set(read_json(path)) if path.is_file() else set()
+    with file_lock(store.path / ".lock"):
+        manifest = store.manifest()
+        used = {e["snapshot"] for e in manifest["tables"].values()} | kept_rows(store, manifest)
+        used |= {r["snapshot"] for r in training.list_runs(store)}
+        used |= {read_json(p)["snapshot"] for p in (store.path / "splits").glob("*/split.json")}
+        for snapshot in made - used:
+            place = store.path / "data" / snapshot
+            if not place.is_dir():
+                made.discard(snapshot)
+                continue
+            left = False
+            for file in place.iterdir():
+                if file.name not in RECORDS:
+                    try:
+                        file.unlink()
+                    except (
+                        OSError
+                    ):  # Windows does not let go of a file that is being read; after the next run then
+                        left = True
+            if not left:
+                made.discard(snapshot)
+        versions = next((i["versions"] for n, i in _all(manifest).items() if _folder(store, n) == folder), [])
+        for old in (folder / "versions").glob("*.json"):
+            if int(old.stem) not in versions:
+                old.unlink(missing_ok=True)
+    write_json(path, sorted(made))
+
+
+# ---- history and state
+
+
+def _write_history(folder: Path, line: dict) -> None:
+    path = folder / "history.jsonl"
+    append_line(path, line)
+    lines = read_lines(path)
+    if len(lines) > RUNS + 100:
+        from .project import write_atomic
+
+        write_atomic(path, "".join(f"{one}\n" for one in lines[-RUNS:]))
+
+
+def _after_a_crash(store: Store, name: str) -> None:
+    """The lock is ours, so a run that is still written down as running was cut off."""
+    folder = _folder(store, name)
+    path = folder / "running.json"
+    if path.is_file():
+        was = read_json(path)
+        _write_history(folder, was | CUT_OFF)
+        path.unlink(missing_ok=True)
+
+
+def history(store: Store, name: str, limit: int = 50) -> list[dict]:
+    """The runs, the last one first."""
+    folder = _folder(store, find(store, name))
+    lines = read_lines(folder / "history.jsonl") if (folder / "history.jsonl").is_file() else []
+    return [json.loads(one) for one in reversed(lines[-min(limit, RUNS) :])]
+
+
+def _is_running(store: Store, name: str) -> dict | None:
+    path = _folder(store, name) / "running.json"
+    if not path.is_file():
+        return None
+    try:
+        with held(store.path / ".pipeline.lock", BUSY):
+            return None  # nobody holds it, so that run was cut off
+    except PipelineError:
+        with contextlib.suppress(OSError, ValueError):
+            return read_json(path)
+    return None
+
+
+def status(store: Store, name: str) -> dict:
+    """How a pipeline stands: its last run, its versions, what waits for a decision, and whether it is late."""
+    name = find(store, name)
+    info, folder = _all(store.manifest())[name], _folder(store, name)
+    past, running = history(store, name, RUNS), _is_running(store, name)
+    if not running and (folder / "running.json").is_file():
+        with contextlib.suppress(OSError, ValueError):
+            past.insert(0, read_json(folder / "running.json") | CUT_OFF)
+    good = next((r for r in past if r["result"] in ("done", "nothing new")), None)
+    out = {
+        "name": name,
+        "table": info["table"],
+        "keep": info["keep"],
+        "least": info["least"],
+        "expected": info.get("expected"),
+        "waits": info.get("waits", False),
+        "running": running,
+        "last": past[0] if past else None,
+        "last_good": good["started"] if good else None,
+        "versions": [],
+        "stopped": None,
+        "late": False,
+    }
+    for number in reversed(info["versions"]):
+        with contextlib.suppress(OSError, ValueError):
+            kept = read_json(folder / "versions" / f"{number}.json")
+            rows = kept["rows"].get(info["table"])
+            now_ = all(store.manifest()["tables"].get(t) == e for t, e in kept["tables"].items())
+            out["versions"].append({"version": number, "time": kept["time"], "rows": rows, "in_use": now_})
+    if kept := _stopped(store, name):
+        out["stopped"] = {k: kept[k] for k in ("time", "unmet", "looked")}
+    if info.get("expected"):
+        age = _age(info["expected"])
+        out["late"] = not good or datetime.now(UTC) - datetime.fromisoformat(good["started"]) > timedelta(
+            seconds=age
+        )
+    try:
+        out |= {
+            "boxes": _boxes(store, info["table"]),
+            "steps": in_words(store, info["table"], info["keep"], info["least"]),
+        }
+    except PipelineError as error:
+        out |= {"boxes": [], "steps": [], "broken": str(error)}
+    return out
+
+
+def overview(store: Store) -> dict:
+    """All pipelines of the project."""
+    return {"pipelines": [status(store, n) for n in names(store)]}
+
+
+def brief(store: Store) -> list[dict]:
+    """What the menu and the pages of tables say about pipelines."""
+    out = []
+    for name in names(store):
+        found = status(store, name)
+        failed = (found["last"] or {}).get("result") in ("stopped", "failed", "cut off")
+        word = "stopped" if failed and not found["running"] else "late" if found["late"] else None
+        tables_ = [b["table"] for b in found["boxes"]]
+        out.append(
+            {k: found[k] for k in ("name", "table", "last_good")} | {"tables": tables_, "trouble": word}
+        )
+    return out
+
+
+def refreshable(store: Store, table: str) -> bool:
+    """Whether something behind a table can be asked for new rows."""
+    with contextlib.suppress(PipelineError):
+        return any(_way(store, t) == "remote" for t in chain(store, table))
+    return False
+
+
+def broken_rows(store: Store, name: str, table: str, number: int) -> dict:
+    """The first rows that broke a rule in the run that waits for a decision."""
+    kept = _stopped(store, find(store, name))
+    if not kept or table not in kept["tables"]:
+        raise PipelineError("That run is not there any more.", "stale")
+    draft = Draft(store)
+    draft.now["tables"].update(kept["tables"])
+    asked = rules.of(draft, table)
+    if not 0 <= number < len(asked):
+        raise PipelineError("There is no such rule.", "not_found")
+    found = rules.check_table(draft, table, [asked[number]])["rules"][0]
+    return {
+        "rule": found["rule"],
+        "rows": found["rows"],
+        "columns": found["columns"],
+        "examples": found["examples"],
+    }
+
+
+# ---- in pictures and words
+
+
+def _boxes(store: Store, table: str) -> list[dict]:
+    """The tables of the picture, each after those it is made from."""
+    out = []
+    for t in chain(store, table):
+        entry, meta, way = store.table_entry(t), tables.table_meta(store, t), _way(store, t)
+        log = tables.step_log(store, t)
+        out.append(
+            {
+                "table": t,
+                "way": way,
+                "from": _parents(meta),
+                "source": meta["source"]["name"],
+                "connection": meta["source"].get("remote", {}).get("connection"),
+                "rows": log[-1]["after"] if log else meta["rows"] if log is not None else None,
+                "fixes": len(entry["steps"]),
+                "rules": len(entry.get("rules", [])),
+            }
+        )
+    return out
+
+
+def in_words(store: Store, table: str, keep: int = KEEP, least: int = LEAST) -> list[str]:
+    """What a run does, one line per step. The same for the page, screen readers, the command line and assistants."""
+    out, later = [], []
+    for t in chain(store, table):
+        entry, meta, way = store.table_entry(t), tables.table_meta(store, t), _way(store, t)
+        if way == "remote":
+            source = meta["source"]["remote"]
+            count = len(meta["columns"])
+            columns = f"{count} {'column' if count == 1 else 'columns'}"
+            out.append(
+                f"Copy {source['table']} from {source['connection']} as {t}: {columns}, {source['where'] or 'all rows'}"
+            )
+            later.append(t)
+        elif way == "file":
+            out.append(f"Take {t} as it is, from {meta['source']['name']}")
+        elif way == "copy":
+            out.append(f"Copy {meta['source']['copied']['table']} as {t}")
+        elif way == "sql":
+            out.append(f"Make {t} with its query on {_and(_parents(meta))}")
+        elif way == "reshape":
+            out.append(f"Turn the rows and columns of {_and(_parents(meta))} into {t}")
+        elif way == "combine":
+            out.append(f"Combine {_and(_parents(meta))} as {t}")
+        if entry["steps"]:
+            out.append(f"Fix {t}: {'; '.join(tables.step_kind(s) for s in entry['steps'])}")
+        said = [
+            core.rule_words(r) + ("" if r.get("level") == "stop" else " (only a warning)")
+            for r in entry.get("rules", [])
+        ]
+        if least and (t in later or t == table):
+            said.insert(
+                0, "at least half of the last rows" if least == 50 else f"at least {least}% of the last rows"
+            )
+        if said:
+            out.append(f"Check {t}: {'; '.join(said)}")
+    out.append(
+        f"Replace {'all these tables' if len(later) > 1 or table not in later else table} at once. Keep the last "
+        f"{keep} {'version' if keep == 1 else 'versions'}"
+    )
+    return out
+
+
+def _and(words: list[str]) -> str:
+    return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
+
+
+# ---- a table to train on
+
+
+def fixed_copy(store: Store, table: str, progress: Progress = silent) -> str:
+    """A copy that no pipeline changes, named after the day, for a split."""
+    day = datetime.now().astimezone()
+    base = f"{table[:50]} {day.day} {day:%b}"
+    known, name, number = {t.lower() for t in store.manifest()["tables"]}, base, 2
+    while name.lower() in known:
+        name, number = f"{base} {number}", number + 1
+    tables.save_copy(store, table, name, progress=progress)
+    return name

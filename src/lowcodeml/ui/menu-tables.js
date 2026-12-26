@@ -15,7 +15,7 @@ const explored = ({ id, view, looked }) => (looked?.id === id && view.tables[loo
 /** The table that the page on the screen is about, or null when it is about none or several. */
 export function openTable(app) {
   const { page, query, view } = app;
-  if (page === "data" && ["sql", "combine", "space"].includes(query.view)) return null;
+  if (page === "data" && ["sql", "combine", "space", "pipelines"].includes(query.view)) return null;
   if (page === "data" || page === "explore") return view.tables[query.table] ? query.table : view.split?.table ?? Object.keys(view.tables)[0];
   if (page === "model") return view.runs.find((r) => r.id === query.run)?.table ?? view.split?.table ?? predicted(view);
   return null;
@@ -55,6 +55,7 @@ export function uses(app, name) {
   } else if (!split && predicted(view) === name) found.push(["model", "New models will learn from it", app.address("model")]);
   const live = view.models.filter((m) => m.versions.some((v) => v.production && runs.some((r) => r.id === v.run)));
   if (live.length) found.push([live.length === 1 ? "live model" : `${live.length} live models`, live.map((m) => `The live model ${m.name} learned from it`), app.address("deploy")]);
+  for (const p of view.pipelines.filter((one) => one.tables.includes(name))) found.push([p.trouble && p.table === name ? p.trouble : null, `Kept up to date by the pipeline ${p.name}`, app.address("data", { view: "pipelines", name: p.name })]);
   if (runs.length) found.push([null, `${plural(runs.length, "run")} used it`, app.runAddress(runs.at(-1))]);
   for (const from of madeFrom(tables[name])) found.push([null, tables[from] ? `Made from ${from}` : `Made from ${from}, which is removed`, tables[from] && app.address("data", { table: from })]);
   for (const n of Object.keys(tables)) if (madeFrom(tables[n]).includes(name)) found.push([null, `Used to make ${n}`, app.address("data", { table: n })]);
@@ -69,7 +70,7 @@ function inShort(app, name) {
 // ---- which table is being worked on
 
 const DOING = {
-  import: "Importing", copy_table: "Copying", update_copy: "Updating", profile: "Measuring", suggest_cleaning: "Checking", preview_step: "Checking", blank_map: "Checking", suggest_fills: "Checking", fill_effect: "Checking", split: "Splitting", preview_prep: "Preparing", train: "Training",
+  import: "Importing", copy_table: "Copying", update_copy: "Updating", refresh_pipeline: "Updating", profile: "Measuring", suggest_cleaning: "Checking", preview_step: "Checking", blank_map: "Checking", suggest_fills: "Checking", fill_effect: "Checking", split: "Splitting", preview_prep: "Preparing", train: "Training",
   score_runs: "Scoring", final_evaluation: "Testing", register: "Registering", export: "Exporting", score: "Predicting", drift: "Comparing", add_outcomes: "Comparing", find_groups: "Grouping", find_unusual: "Searching",
   save_copy: "Copying", save_file: "Writing", save_result: "Saving", combine: "Combining", combine_sample: "Combining", save_combine: "Combining", query: "Querying", save_query: "Querying",
 };
@@ -80,6 +81,7 @@ export function touched(view, { kind, params = {} }) {
   const { table, source, base, tables = [], links = [], sql, run_id: run, name } = params, quoted = (n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const known = [table, source, base, ...tables, ...links.flatMap((l) => l.tables ?? []), runsOf(view).find((r) => r.id === run)?.table, OF_THE_SPLIT.includes(kind) && view.split?.table,
     ...(sql ? Object.keys(view.tables).filter((n) => new RegExp(`\\b(from|join)\\s+"?${quoted(n)}(?![\\w])`, "i").test(sql)) : [])];
+  if (kind === "refresh_pipeline") known.push(...(view.pipelines.find((p) => p.name === name)?.tables ?? []));
   return [...new Set([...known.filter((n) => view.tables[n]), MAKES.includes(kind) && name].filter(Boolean))];
 }
 /** Each table that is being worked on, with what happens to it. A quick look that the page takes by itself is not told. */

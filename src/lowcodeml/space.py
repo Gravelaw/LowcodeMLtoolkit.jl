@@ -13,11 +13,11 @@ import time
 import uuid
 from pathlib import Path
 
-from . import data, registry, training, watch
+from . import data, pipelines, registry, training, watch
 from . import portable as core
 from .jobs import busy_elsewhere
 from .portable import PipelineError
-from .project import Store, file_lock, read_json, replace
+from .project import Store, file_lock, held, read_json, replace
 
 ABANDONED = 24 * 3600  # seconds after which an unfinished file in .tmp belongs to nobody
 RECORDS = {"meta.json", "split.json"}
@@ -41,6 +41,11 @@ def free_space(store: Store, items: list[str], accept_losses: bool = False) -> d
     """Delete items of `disk_space` for good. Items that runs still need are refused unless `accept_losses`."""
     if not items:
         raise PipelineError("Choose what to delete.", "usage")
+    with held(store.path / ".pipeline.lock", pipelines.BUSY):  # its new tables have no name yet
+        return _free_space(store, items, accept_losses)
+
+
+def _free_space(store: Store, items: list[str], accept_losses: bool) -> dict:
     if job := busy_elsewhere(store):
         raise PipelineError(
             f"Something is still running in this project ({job['kind'].replace('_', ' ')}). "
@@ -98,7 +103,7 @@ def free_space(store: Store, items: list[str], accept_losses: bool = False) -> d
 
 def _unused(store: Store) -> list[dict]:
     manifest = store.manifest()
-    live = {entry["snapshot"] for entry in manifest["tables"].values()}
+    live = {entry["snapshot"] for entry in manifest["tables"].values()} | pipelines.kept_rows(store, manifest)
     active = set(data.locks(manifest).values())
     runs = training.list_runs(store)
     splits = [read_json(p) for p in sorted((store.path / "splits").glob("*/split.json"))]

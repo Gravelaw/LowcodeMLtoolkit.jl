@@ -24,6 +24,7 @@ import polars as pl
 
 from . import own_code, renames
 from . import portable as core
+from . import store_files as files
 from .folds import free_memory
 from .portable import ROW, PipelineError
 from .project import (
@@ -2144,27 +2145,37 @@ def step_log(store: Store, table: str) -> list[dict] | None:
 
 
 def save_copy(
-    store: Store, table: str, name: str, restore: bool = False, progress: Progress = silent
+    store: Store,
+    table: str,
+    name: str,
+    restore: bool = False,
+    progress: Progress = silent,
+    *,
+    again: bool = False,
 ) -> dict:
     """Keep a table as it is now under a new name. The steps become part of its rows, so later changes to
     either table do not touch the other. With `restore`, the first table goes back to how it was imported.
 
     The copy holds every row. Those that a split of the first table has set aside as test rows are locked in the copy
-    too, as long as both have the same rows."""
+    too, as long as both have the same rows. `again` makes a copy once more from the rows of today, with the fixes that
+    became part of it then, and keeps what was set for the copy itself."""
     entry, source = store.table_entry(table), table_meta(store, table)["source"]
     name = check_name(name, "table name")
-    if name in store.manifest()["tables"]:
+    steps = entry["steps"]
+    if again:
+        steps = table_meta(store, name)["source"]["copied"]["steps"]
+    elif name in store.manifest()["tables"]:
         raise PipelineError(f"There is already a table named '{name}'. Choose another name.", "exists")
     progress("Applying the fixes")
-    view, types = view_path(store, table), table_types(store, table)
+    view, types = _view(store, table, steps), types_after(steps, file_types(store, table))
     columns = [c for c in pl.scan_parquet(view, glob=False).collect_schema() if c != ROW]
 
     def fetch(work: Path) -> tuple[Path, dict]:
         progress("Writing the new table")
         file = work / "source.parquet"
         pl.scan_parquet(view, glob=False).drop(ROW).sink_parquet(file)
-        meta = new_meta(f"copy of {table}", core.sha256_file(file), file.stat().st_size, {}, [])
-        meta["source"]["copied"] = {"table": table, "steps": entry["steps"]}
+        meta = new_meta(f"copy of {table}", files.rows_sha256(file), file.stat().st_size, {}, [])
+        meta["source"]["copied"] = {"table": table, "steps": steps}
         meta["source"]["origins"] = origins(table_meta(store, table))
         if made_up := {c: how for c, how in guessed(store, table, steps=True).items() if c in columns}:
             meta["source"]["guessed"] = made_up
@@ -2178,7 +2189,7 @@ def save_copy(
     labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in columns}
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
     made = add_table(store, name, fetch, options={}, defaults=defaults, progress=progress)
-    if entry.get("prep"):
+    if entry.get("prep") and not again:
         store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))
     if restore:
         before = step_log(store, table)

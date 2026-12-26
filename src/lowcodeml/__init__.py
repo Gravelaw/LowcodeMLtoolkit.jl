@@ -25,6 +25,36 @@ __version__ = version("lowcodeml")
 __all__ = ["PipelineError", "Project", "create", "databases", "open"]
 
 
+class Pipeline:
+    """All that leads to a finished table, run again as a whole. See `Project.pipeline`."""
+
+    def __init__(self, store: Any, name: str):
+        self.store, self.name = store, name
+
+    def refresh(self, *, large: bool = False, anyway: str | None = None) -> dict:
+        """Copy the sources again and make the tables behind them again. All are replaced at once, or none. `anyway` is
+        your reason for using rows that broke a rule in the last run."""
+        from . import pipelines
+
+        return pipelines.refresh(self.store, self.name, large=large, anyway=anyway)
+
+    def status(self) -> dict:
+        from . import pipelines
+
+        return pipelines.status(self.store, self.name)
+
+    def history(self, limit: int = 50) -> list[dict]:
+        from . import pipelines
+
+        return pipelines.history(self.store, self.name, limit)
+
+    def back(self, version: int | None = None) -> dict:
+        """Use an earlier version again, without a number the one before."""
+        from . import pipelines
+
+        return pipelines.back(self.store, self.name, version)
+
+
 class Project:
     """Everything the command line and the browser can do, as plain Python calls."""
 
@@ -62,6 +92,20 @@ class Project:
         from .remote import update
 
         return update(self.store, table, **options)
+
+    def keep_updated(self, table: str, name: str | None = None, **settings: Any) -> Pipeline:
+        """Make a pipeline that ends in this table. Settings: keep (versions), least (percent of the last rows that have
+        to come), expected ("1 day"), once ({table: columns that name a row})."""
+        from . import pipelines
+
+        pipelines.save(self.store, name or table, table, **settings)
+        return Pipeline(self.store, name or table)
+
+    def pipeline(self, name: str) -> Pipeline:
+        """A pipeline by its name, or by the table that it ends in."""
+        from . import pipelines
+
+        return Pipeline(self.store, pipelines.find(self.store, name))
 
     def query(self, sql: str) -> pl.DataFrame:
         """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""

@@ -1272,7 +1272,7 @@ pip install "lowcodeml[postgres]"
 ithax-ml connect add shop --kind postgresql --address db.example.org --database shop --user reader
 ithax-ml connect tables shop --find order
 ithax-ml add shop:public.orders --columns id day amount --since "day=24 months"
-ithax-ml update orders
+ithax-ml refresh orders
 ```
 
 ClickHouse needs no package. With `pip install "lowcodeml[databases]"` passwords can be kept in the password store of the system. In Python it is `project.add("shop:public.orders")` and `project.update("orders")`.
@@ -1291,6 +1291,25 @@ A password goes only to the server that it was typed for. After a change of addr
 **A project from somebody else** may name a connection that you have, too. The app asks once before it reads anything for it.
 
 **Dates and times** are kept in UTC. Numbers with more digits than a number can hold are named in the notes of the table.
+
+### Keep a finished table up to date
+
+A pipeline copies its tables from the database again, repeats your fixes, combines and checks, and replaces all of it at once. If a server is away or a rule is broken, every table stays as it was.
+
+1. Prepare the finished table as usual: copy, clean, set rules, combine.
+2. Open it and choose **Keep this table up to date…** in its first step. The dialog lists what each run does. If a table has a column that looks like an id, it offers the rule that ids are not repeated.
+3. Press **Update** on the page of the pipeline whenever you want the rows of now.
+
+A run stops when a rule with the level *stop* is broken, or when fewer than half of the last rows come. The page names the rule and shows the rows. **Use these rows anyway…** needs a reason, which stays in the list of runs. The last three versions are kept, and **Use an earlier version…** takes all tables of the pipeline back together. Models and their test rows stay as they were made.
+
+```
+ithax-ml pipeline make orders_ready --name "daily orders"
+ithax-ml refresh "daily orders"
+ithax-ml pipeline status "daily orders"
+ithax-ml pipeline back "daily orders"
+```
+
+`refresh` ends with exit code 0 when the tables are up to date, 3 when something has to be repaired, such as a broken rule, 7 when memory ran out, 8 when another run is at work, and 9 when a server or password is missing. `pipeline status` ends with 5 when the last good run is too old or the last run failed. In Python it is `project.keep_updated("orders_ready")`, then `project.pipeline("daily orders").refresh()`.
 
 ## AI assistants
 

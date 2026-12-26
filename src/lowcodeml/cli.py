@@ -255,11 +255,50 @@ def build_parser() -> argparse.ArgumentParser:
     )
     group.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
 
-    p = command("update", "Copy a table of a database once more, with the rows it has now")
-    p.add_argument("table")
+    p = command(
+        "refresh", "Update a pipeline, or a single table of a database, with the rows that are there now"
+    )
+    p.add_argument("name", help="the pipeline, the table that it ends in, or a table from a database")
     p.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
-    p.add_argument("--allow", action="store_true", help="let this project read that table on this computer")
-    fit_options(p)
+    p.add_argument("--allow", action="store_true", help="let this project read these tables on this computer")
+    p.add_argument(
+        "--anyway", metavar="REASON", help="use the rows that broke a rule in the last run, and say why"
+    )
+    p.add_argument("--scheduled", action="store_true", help="for a schedule: try again when a server is away")
+    fit_options(p, "a single table: ")
+
+    p = sub.add_parser("pipeline", help="All that leads to a finished table, updated as a whole")
+    actions = p.add_subparsers(dest="action", required=True, metavar="action")
+    p = command("make", "Keep a finished table up to date", actions)
+    p.add_argument("table", help="the finished table")
+    p.add_argument("--name", help="name of the pipeline (default: the name of the table)")
+    p.add_argument(
+        "--once", action="store_true", help="add the rule that ids are not repeated, where none is today"
+    )
+    change = command("change", "Change the settings of a pipeline", actions)
+    change.add_argument("name")
+    for p in (p, change):  # noqa: B020
+        p.add_argument("--keep", type=int, metavar="N", help="versions to keep (default: 3)")
+        p.add_argument(
+            "--least", type=int, metavar="PERCENT", help="stop when fewer of the last rows come (default: 50)"
+        )
+        p.add_argument(
+            "--expected",
+            metavar="AGE",
+            help='late when no good run is younger, such as "1 day"; "" for never',
+        )
+    command("list", "The pipelines of the project", actions)
+    for action, help in (
+        ("show", "What a run does, step by step"),
+        ("status", "The last run and the versions; ends with 5 when the table is older than expected"),
+        ("history", "The runs, the last one first"),
+        ("back", "Use an earlier version again; a schedule waits then"),
+        ("remove", "Forget the pipeline and its earlier versions; its tables stay"),
+    ):
+        p = command(action, help, actions)
+        p.add_argument("name")
+        if action == "back":
+            p.add_argument("--version", type=int, metavar="N", help="default: the one before")
 
     p = sub.add_parser("connect", help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse)")
     actions = p.add_subparsers(dest="action", required=True, metavar="action")
@@ -1170,8 +1209,10 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     store = project.store
     if name == "add":
         return _add_files(project, args), 0
-    if name == "update":
-        return _update_copy(project, args), 0
+    if name == "refresh":
+        return _run_refresh(project, args), 0
+    if name == "pipeline":
+        return _run_pipeline(store, args)
     if name == "query":
         from . import sql
 
@@ -1891,19 +1932,68 @@ def _password(connection: str) -> None:
         connections.give_password(connection, getpass.getpass("Password: "))
 
 
-def _update_copy(project: Project, args: argparse.Namespace) -> dict:
-    from . import connections
+def _run_refresh(project: Project, args: argparse.Namespace) -> dict:
+    from . import connections, pipelines, remote
 
-    if needed := connections.needed(project.store, "update_copy", {"table": args.table}):
-        _password(needed[0])
-    options = {"large": args.large, **_fits(args)}
+    store, who = project.store, "schedule" if args.scheduled else "user"
     try:
-        return project.update(args.table, **options)
+        kind, name = "refresh_pipeline", pipelines.find(store, args.name)
+    except PipelineError:
+        # A single table that came from a database needs no pipeline.
+        if args.name not in store.manifest()["tables"] or args.anyway:
+            raise
+        kind, name = "update_copy", args.name
+    for connection in connections.needed(store, kind, {"name": name, "table": name}):
+        _password(connection)
+    noted = _Noted()
+
+    def run() -> dict:
+        if kind == "update_copy":
+            return remote.update(store, name, large=args.large, progress=noted, **_fits(args))
+        return pipelines.refresh(store, name, who=who, anyway=args.anyway, large=args.large, progress=noted)
+
+    try:
+        return run()
     except PipelineError as error:
         if error.code != "connection_consent" or not args.allow:
             raise
-        connections.consent(project.store, error.details)
-        return project.update(args.table, **options)
+        connections.consent(store, error.details)
+        return run()
+
+
+class _Noted:
+    """Says each new stage of a run once, for the log of a schedule."""
+
+    last = ""
+
+    def __call__(self, stage: str, share: float | None = None) -> None:
+        words = stage.split(":")[0]
+        if words != self.last:
+            self.last = words
+            print(stage, file=sys.stderr, flush=True)
+
+
+def _run_pipeline(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
+    from . import pipelines
+
+    settings = {k: getattr(args, k, None) for k in ("keep", "least", "expected")}
+    if args.action == "make":
+        once = pipelines.proposal(store, args.table)["once"] if args.once else None
+        return pipelines.save(store, args.name or args.table, args.table, **settings, once=once), 0
+    if args.action == "list":
+        return pipelines.overview(store), 0
+    if args.action == "change":
+        return pipelines.save(store, pipelines.find(store, args.name), **settings), 0
+    if args.action == "history":
+        return {"runs": pipelines.history(store, args.name, pipelines.RUNS)}, 0
+    if args.action == "back":
+        return pipelines.back(store, args.name, args.version), 0
+    if args.action == "remove":
+        return f"Forgot the pipeline {pipelines.remove(store, args.name)['removed']}. Its tables stay.", 0
+    found = pipelines.status(store, args.name)
+    if args.action == "show":
+        return "\n".join(f"{i}  {s}" for i, s in enumerate(found["steps"], 1)) if not args.json else found, 0
+    return found, 5 if found["late"] else 0
 
 
 def _run_connect(args: argparse.Namespace) -> Any:
@@ -2083,6 +2173,44 @@ def show_chart(drawn: dict) -> str:
     return "\n".join(lines)
 
 
+def show_refreshed(result: dict) -> str:
+    lines = [result["says"]]
+    lines += [f"  {t}: {b:,} rows, {a:,} before" for t, (a, b) in result.get("rows", {}).items()]
+    lines += [f"warning: {w['table']}: {w['rule']} ({w['says']})" for w in result.get("warnings", [])]
+    lines += [f"note: {n}" for n in result.get("news", [])]
+    if late := result.get("now_outdated"):
+        lines.append(f"Now out of date: {', '.join(late)}.")
+    return "\n".join(lines)
+
+
+def _local(time: str | None) -> str:
+    from datetime import datetime
+
+    return f"{datetime.fromisoformat(time).astimezone():%Y-%m-%d %H:%M}" if time else "never"
+
+
+def show_past_run(run: dict) -> str:
+    said = run.get("says") or run.get("error") or ""
+    return f"{_local(run['started'])}  {run['result']}  by {run['who']}" + (f"  {said}" if said else "")
+
+
+def show_pipeline(found: dict) -> str:
+    late = ", LATE" if found["late"] else ""
+    lines = [f"{found['name']}: {found['table']}, last good run {_local(found['last_good'])}{late}"]
+    if found["last"]:
+        lines.append(f"Last run: {show_past_run(found['last'])}")
+    if found["waits"]:
+        lines.append("An earlier version is in use. A schedule waits until you run it by hand.")
+    if found.get("broken"):
+        lines.append(found["broken"])
+    lines += [
+        f"Version {v['version']}: {_local(v['time'])}" + (f", {v['rows']:,} rows" if v["rows"] is not None else "")
+        + (", in use" if v["in_use"] else "")
+        for v in found["versions"]
+    ]  # fmt: skip
+    return "\n".join(lines)
+
+
 def show(result: Any) -> str:
     """Short text for people. `--json` prints everything."""
     if isinstance(result, str):
@@ -2093,6 +2221,14 @@ def show(result: Any) -> str:
         return f"Forgot {result['removed']} and its password."
     if "connection" in result:
         return show_remote(result)
+    if "pipelines" in result:
+        return "\n".join(show_pipeline(p).split("\n")[0] for p in result["pipelines"]) or "No pipelines yet."
+    if "pipeline" in result and "says" in result:
+        return show_refreshed(result)
+    if "versions" in result and "least" in result:
+        return show_pipeline(result)
+    if "runs" in result and all("who" in r for r in result["runs"]):
+        return "\n".join(map(show_past_run, result["runs"])) or "It did not run yet."
     if "imported" in result and "types" in result:
         return show_line(result)
     if "by_hand" in result and "names" in result:

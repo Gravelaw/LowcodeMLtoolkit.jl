@@ -35,6 +35,7 @@ from . import (
     data,
     formulas,
     patterns,
+    pipelines,
     registry,
     report,
     report_page,
@@ -95,7 +96,12 @@ STATUS = {
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
-NOT_FROM_BROWSER = {"import": {"path"}, "export": {"out", "contract"}, "copy_table": {"consent"}}
+NOT_FROM_BROWSER = {
+    "import": {"path"},
+    "export": {"out", "contract"},
+    "copy_table": {"consent"},
+    "refresh_pipeline": {"who"},
+}
 
 
 def problem(error: PipelineError) -> JSONResponse:
@@ -336,6 +342,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
+            "pipelines": pipelines.brief(store),
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")
@@ -588,6 +595,7 @@ def _table(store: Store, name: str) -> dict:
         "derived": data.derived_columns(store, name),
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
+        "refreshable": pipelines.refreshable(store, name),
     }
 
 
