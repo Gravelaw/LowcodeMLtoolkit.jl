@@ -233,7 +233,8 @@ def save(
         label=label,
         options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)} | timed,
         warnings=[sql.TOTALS] if summary else [],
-        later=found.get("later", []),
+        later=found.get("later", [])
+        + [w for x in found.get("links", []) for w in (x["time"] or {}).get("almost", [])],
         defaults=_defaults(store, found),
         came_from=found["came_from"],
         made=found["made"],
@@ -1164,10 +1165,10 @@ class _Link:
             self.recipe["on"] = [pair]
             left, right = self.keys(0)[0], self.keys(1)[0]
             a, a_rows, b, b_rows, both = self.db.execute(
-                f"WITH l AS (SELECT {left} AS k, count(*) AS n FROM {self.table.source} WHERE k IS NOT NULL GROUP BY k), "
-                f"r AS (SELECT {right} AS k, count(*) AS n FROM {self.from_other()} WHERE k IS NOT NULL GROUP BY k) "
-                "SELECT (SELECT count(*) FROM l), (SELECT sum(n) FROM l), (SELECT count(*) FROM r), "
-                "(SELECT sum(n) FROM r), (SELECT count(*) FROM l SEMI JOIN r USING (k))"
+                f"WITH __l AS (SELECT {left} AS k, count(*) AS n FROM {self.table.source} WHERE k IS NOT NULL GROUP BY k), "
+                f"__r AS (SELECT {right} AS k, count(*) AS n FROM {self.from_other()} WHERE k IS NOT NULL GROUP BY k) "
+                "SELECT (SELECT count(*) FROM __l), (SELECT sum(n) FROM __l), (SELECT count(*) FROM __r), "
+                "(SELECT sum(n) FROM __r), (SELECT count(*) FROM __l SEMI JOIN __r USING (k))"
             ).fetchall()[0]
             if both:
                 one = a == a_rows or b == b_rows
@@ -1579,9 +1580,9 @@ class _Link:
         if self.time:
             before = {k: recipe[k] for k in ("columns", "fill")}
             recipe |= {"columns": twice, "fill": None}
-            found = '"a"'
+            found = '"__a"'
             rows = (
-                f"WITH {', '.join(self.time.parts('a'))} SELECT %s FROM {self.table.source} l "
+                f"WITH {', '.join(self.time.parts('__a'))} SELECT %s FROM {self.table.source} l "
                 f"{self.time.join('l', found)} WHERE {self.time.reached('l', found)}"
             )
             values = {c: self.time.value(c, "l", found) for c in twice}
