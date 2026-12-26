@@ -141,10 +141,10 @@ Neither needs a column to predict, and both work in any project.
 
 ```
 ithax-ml groups passengers
-ithax-ml unusual passengers --share 0.02 --save "odd passengers"
+ithax-ml unusual passengers --handle 20/1000 --save "odd passengers"
 ```
 
-`groups` puts similar rows together and says what sets each group apart. It also tells you when the groups are no clearer than in shuffled data. `unusual` flags the share of rows you ask for and names the columns that make each one stand out. Both results can score new rows, be registered, served and exported like a model. In the browser they are two questions on Explore.
+`groups` puts similar rows together and says what sets each group apart. It also tells you when the groups are no clearer than in shuffled data. `unusual` flags as many rows as you can check and names the columns that make each one stand out. Both results can score new rows, be registered, served and exported like a model. In the browser they are two questions on Explore.
 
 ## Browser workbench
 

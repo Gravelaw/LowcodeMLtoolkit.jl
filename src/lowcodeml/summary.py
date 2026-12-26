@@ -59,12 +59,14 @@ def in_plain_words(run: dict) -> str:
     if task == "clustering":
         return groups_words(run)
     if task == "anomaly":
+        from .patterns import known_words
+
         found = run["result"]
         return (
             f"{plural(found['flagged'], 'row')} flagged of {num(run['rows'])} ({pct(found['flagged_share'], 2)}). "
             f"Stability {num(summary['stability']['mean'], 2)}: how much the flagged rows overlap when the method "
             "learns from other rows; 1 means the same rows, 0 none."
-        )
+        ) + (f" {known_words(run['known'])}" if run.get("known") else "")
     target = spec["target"]
     if task == "forecasting":
         return (

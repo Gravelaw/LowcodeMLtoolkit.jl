@@ -335,11 +335,27 @@ class Project:
 
         return find_groups(self.store, table, groups, **options)
 
-    def find_unusual(self, table: str, share: float = 0.01, **options: Any) -> dict:
-        """Flag the most unusual `share` of rows, with reasons. Options: method, params, features, prep, seed."""
+    def name_groups(
+        self, run: Any, names: dict | None = None, notes: dict | None = None, **options: Any
+    ) -> dict:
+        """Name the groups of a run, such as {2: "big spenders"}. An empty name takes it away. `offered=True` takes the
+        names of the groups found before that these resemble."""
+        from .patterns import name_groups
+
+        return name_groups(self.store, _run_id(run), names, notes, **options)
+
+    def find_unusual(self, table: str, share: float | None = None, **options: Any) -> dict:
+        """Flag the most unusual rows, with reasons. `handle="20/1000"` says how many you can check, `known="fraud=1"`
+        checks the result against known cases. Options: rest_checked, method, params, features, prep, seed."""
         from .patterns import find_unusual
 
         return find_unusual(self.store, table, share, **options)
+
+    def compare_unusual(self, *runs: Any) -> dict:
+        """Two or three searches for unusual rows side by side: what they agree on, and each row's place in all."""
+        from .patterns import compare_unusual
+
+        return compare_unusual(self.store, [_run_id(r) for r in runs])
 
     def save_result(self, run: dict | str | int, name: str) -> dict:
         """Keep the rows with their group or score as a new table."""

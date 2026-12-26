@@ -1977,12 +1977,19 @@ def explain(
 # ---- reading runs
 
 
+GROUP_NAMES = "names.json"  # beside a run or in a version: names that people gave to its groups
+
+
 def get_run(store: Store, run_id: str | int) -> dict:
     run_id = f"{int(run_id):04d}" if str(run_id).isdigit() else str(run_id)
     path = store.path / "runs" / run_id / "run.json"
     if not run_id.isdigit() or not path.is_file():
         raise PipelineError(f"Run {run_id} not found.", "not_found")
-    return notes.with_note(store, scores.with_later(store, {"id": run_id, **read_json(path)}))
+    run = scores.with_later(store, {"id": run_id, **read_json(path)})
+    if (names := path.with_name(GROUP_NAMES)).is_file():
+        for number, given in read_json(names).items():
+            run["result"]["groups"][int(number) - 1] |= given
+    return notes.with_note(store, run)
 
 
 def get_model_run(store: Store, run_id: str | int) -> dict:

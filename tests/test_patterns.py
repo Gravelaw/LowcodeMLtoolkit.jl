@@ -121,17 +121,22 @@ def test_scores_equal_the_libraries():
 
 
 @pytest.mark.parametrize("method", core.PATTERNS)
-def test_a_row_gets_the_same_answer_alone_and_in_a_batch(shop, method):
-    task = core.PATTERNS[method]["task"]
-    run = (
-        shop.find_groups("shoppers", 3, method=method)
-        if task == "clustering"
-        else shop.find_unusual("shoppers", method=method)
-    )
+def test_a_row_gets_the_same_answer_alone_and_in_a_batch(tmp_path, method):
+    # Four times the customers, because one method needs 2,000 rows.
+    pl.concat([shoppers(seed)[0] for seed in range(4)]).with_columns(
+        id=pl.int_range(1, 4 * ROWS + 1)
+    ).write_csv(tmp_path / "shoppers.csv")
+    shop = lc.create(tmp_path / "large")
+    shop.add(tmp_path / "shoppers.csv")
+    shop.roles("shoppers", id="id")
+    if core.PATTERNS[method]["task"] == "clustering":
+        run = shop.find_groups("shoppers", 3, method=method)
+    else:
+        run = shop.find_unusual("shoppers", method=method)
     fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text("utf-8"))
     table = shop.frame("shoppers")
     batch, _ = core.predict_pipeline(fitted, table)
-    for i in (0, 6, 599):
+    for i in (0, 6, 599, 4 * ROWS - 1):
         np.testing.assert_array_equal(core.predict_pipeline(fitted, table[i])[0][0], batch[i])
 
 
@@ -364,3 +369,394 @@ def test_same_seed_same_answer(shop):
     first, second = (shop.find_groups("shoppers", 3) for _ in range(2))
     read = [(shop.store.path / "runs" / r["id"] / "model.json").read_bytes() for r in (first, second)]
     assert read[0] == read[1] and first["summary"] == second["summary"]
+
+
+# ---- a preparation that suits groups, and how much of each group comes back
+
+
+def tailed(rows: int = 1500) -> tuple[pl.DataFrame, np.ndarray]:
+    """Four kinds of customers whose money and orders have long tails."""
+    rng = np.random.default_rng(0)
+    kind = rng.integers(0, 4, rows)
+    money, orders = (np.log(np.array(m)[kind]) for m in ([20, 20, 150, 150], [2, 14, 2, 14]))
+    return pl.DataFrame(
+        {
+            "money": np.exp(money + rng.normal(0, 0.45, rows)),
+            "orders": np.exp(orders + rng.normal(0, 0.45, rows)),
+        }
+    ), kind
+
+
+@pytest.fixture
+def search(tmp_path):
+    p = lc.create(tmp_path / "search")
+
+    def add(name, table):
+        table.write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv")
+        return p
+
+    return add
+
+
+PLAIN = {"transform": "none", "outliers": "keep"}
+
+
+def test_long_tails_do_not_decide_the_groups(search, capsys):
+    table, kind = tailed()
+    p = search("tails", table)
+    plain, usual = p.find_groups("tails", 4, prep=PLAIN), p.find_groups("tails", 4)
+    match = [adjusted_rand_score(kind, answers(p, r)["answer"]) for r in (plain, usual)]
+    assert match[1] > 0.85 and match[1] > match[0] + 0.1
+    assert "in money and orders may decide the groups" in " ".join(plain["notes"])
+    assert usual["result"]["prepared"]["tails"] == ["money", "orders"]
+    assert "may decide the groups" not in " ".join(usual["notes"])
+    assert main(["groups", "tails", "--groups", "4", "-p", str(p.store.path)]) == 0
+    assert "Long tails pulled in for: money and orders." in capsys.readouterr().out
+    # The same table on a log scale has no long tails, so there is nothing to warn about.
+    search("logs", table.select(pl.all().log()))
+    assert "may decide the groups" not in " ".join(p.find_groups("logs", 4, prep=PLAIN)["notes"])
+
+
+def test_a_few_impossible_rows_do_not_become_a_group(search):
+    rng = np.random.default_rng(1)
+    kind = rng.integers(0, 3, 900)
+    x = np.array([[0, 0], [8, 0], [0, 8]])[kind] + rng.normal(size=(900, 2))
+    x[:3, 0] = 1e5
+    p = search("odd", pl.DataFrame(x, schema=["a", "b"]))
+    assert p.find_groups("odd", prep=PLAIN)["result"]["groups"][-1]["rows"] == 3
+    run = p.find_groups("odd")
+    assert adjusted_rand_score(kind, answers(p, run)["answer"]) > 0.95
+    assert run["result"]["apart"] == []  # three rows are not a group
+
+
+def test_a_small_group_far_away_is_named_when_limits_may_hide_it(search):
+    rng = np.random.default_rng(2)
+    kind = rng.choice(3, 2000, p=[0.485, 0.485, 0.03])
+    a, b = np.array([0, 5, 2.5])[kind], np.array([0, 0, 40])[kind]
+    table = pl.DataFrame({"a": a + rng.normal(size=2000), "b": b + rng.normal(size=2000)})
+    p, small = search("shops", table), int((kind == 2).sum())
+    run = p.find_groups("shops", 2)
+    assert run["result"]["apart"] == [{"column": "b", "rows": small, "share": small / 2000}]
+    assert f"{small} rows" in run["notes"][0] and "keep far values" in run["notes"][0]
+    kept = p.find_groups("shops", 3, prep=PLAIN)
+    assert kept["result"]["groups"][-1]["rows"] == small and kept["result"]["apart"] == []
+    assert kept["result"]["long_tails"] == []  # or the next note would send people back
+
+
+def test_every_group_says_how_much_of_it_comes_back(search):
+    rng = np.random.default_rng(3)
+    kind = rng.integers(0, 3, 900)
+    x = np.array([[0, 0], [9, 0], [0, 9]])[kind] + rng.normal(size=(900, 2))
+    p = search("three", pl.DataFrame(x, schema=["a", "b"]))
+    run = p.find_groups("three", 3)
+    assert len(run["folds"]) == 20 and all(g["comes_back"] >= 0.95 for g in run["result"]["groups"])
+    assert all(0 < g["comes_back_lowest"] <= g["comes_back"] for g in run["result"]["groups"])
+    # Round groups of noise that nobody should rely on. The check before production says which ones.
+    p = search("noise", pl.DataFrame(rng.normal(size=(500, 5)), schema=list("abcde")))
+    run = p.find_groups("noise", 6)
+    weak = [g["group"] for g in run["result"]["groups"] if g["comes_back"] < 0.6]
+    assert weak and f"group {weak[0]} (" in " ".join(run["notes"])
+    p.register(run, "noise")
+    gate = next(g for g in registry.gates(p.store, "noise", 1) if g["gate"] == "stable")
+    assert not gate["passed"] and f"group {weak[0]} by" in gate["detail"]
+    card = (p.store.path / "models" / "noise" / "0001" / "CARD.md").read_text("utf-8")
+    assert "do not rely on it" in card
+
+
+def test_overlap_of_groups():
+    first, second = np.array([1, 1, 1, 1, 2, 2]), np.array([2, 2, 2, 1, 1, 1])
+    assert core._came_back(first, second, 3, 2) == [3 / 4, 2 / 3, None]
+
+
+# ---- how many rows can be checked, and known cases
+
+
+def payments(rows: int = 1200) -> pl.DataFrame:
+    """Payments with 30 cases of fraud. Two out of three stand out, and `blocked` is only known afterwards."""
+    rng = np.random.default_rng(5)
+    fraud = np.zeros(rows, dtype=int)
+    fraud[rng.choice(rows, 30, replace=False)] = 1
+    x = rng.normal(size=(rows, 3))
+    x[np.flatnonzero(fraud)[:20]] += 6
+    return pl.DataFrame(x, schema=["a", "b", "c"]).with_columns(
+        fraud=pl.Series(fraud), blocked=pl.Series(fraud * 1.0 + rng.normal(0, 0.1, rows))
+    )
+
+
+def test_known_cases_check_the_result_and_never_change_it(search, capsys):
+    p = search("pay", payments())
+    abc = ["a", "b", "c"]
+    plain = p.find_unusual("pay", handle="20/1000", features=abc)
+    # The known column stays out, also when it is named as an input.
+    run = p.find_unusual("pay", handle=(20, 1000), features=[*abc, "fraud"], known="fraud=1")
+    for name in ("model.json", "rows.parquet"):
+        both = [(p.store.path / "runs" / r["id"] / name).read_bytes() for r in (plain, run)]
+        assert both[0] == both[1]
+    assert plain["result"] == run["result"] and plain["known"] is None
+    assert any("'fraud' holds the known cases and was left out" in n for n in run["notes"])
+    known = run["known"]
+    real = payments()["fraud"].to_numpy() == 1
+    flagged = answers(p, run)["answer"].to_numpy() >= run["spec"]["threshold"]
+    assert (known["known"], known["found"], known["flagged"]) == (30, int((real & flagged).sum()), 24)
+    assert known["low"] < known["share_found"] < known["high"]
+    assert "precision" not in known and "pr_auc" not in known  # nobody checked the others
+    again = p.find_unusual(
+        "pay", 0.02, features=abc, known={"column": "fraud", "value": 1}, rest_checked=True
+    )
+    assert again["known"]["precision"] == known["found"] / 24 and again["known"]["pr_auc"] > 0.5
+    assert again["known"]["result_number"] == 2 and "result 2 checked" in " ".join(again["notes"])
+
+    p.register(run, "watch")
+    card = (p.store.path / "models" / "watch" / "0001" / "CARD.md").read_text("utf-8")
+    assert f"{known['found']} of your 30 known cases (fraud = 1)" in card
+    call = ["unusual", "pay", "--handle", "20/1000", "--known", "fraud=1", "-p", str(p.store.path)]
+    assert main(call) == 0 and "of your 30 known cases" in capsys.readouterr().out
+
+
+def test_an_input_that_gives_known_cases_away_is_named(search):
+    p = search("pay", payments())
+    run = p.find_unusual("pay", known="fraud=1")
+    assert run["known"]["gives_away"] == ["blocked"] and "fraud" not in run["spec"]["features"]
+    p.steps("pay", [{"op": "derive", "name": "double", "formula": "fraud * 2"}])
+    run = p.find_unusual("pay", features=["a", "double"], known="fraud=1")
+    assert run["spec"]["features"] == ["a"] and any("made from 'fraud'" in n for n in run["notes"])
+
+
+def test_few_known_cases_give_counts_only(search):
+    few = payments().with_columns(
+        kind=pl.when(pl.int_range(pl.len()) < 4).then(pl.lit("theft")).otherwise(None)
+    )
+    p = search("few", few)
+    known = p.find_unusual("few", known="kind=theft", rest_checked=True)["known"]
+    assert known["known"] == 4 and not {"share_found", "precision", "pr_auc"} & set(known)
+
+
+def test_the_range_of_the_share_found_holds():
+    from lowcodeml.patterns import share_range
+
+    rng, right = np.random.default_rng(0), 0
+    for found in rng.binomial(50, 0.6, 1000):
+        low, high = share_range(int(found), 50)
+        right += low <= 0.6 <= high
+    assert 920 <= right <= 980
+    assert share_range(14, 20) == pytest.approx((0.481, 0.855), abs=0.001)
+
+
+def test_wrong_ways_to_ask_for_rows_to_check(shop):
+    for options, words in (
+        ({"handle": "20"}, "two whole numbers"),
+        ({"handle": "600/1000"}, "fewer than half"),
+        ({"handle": "20/1000", "share": 0.1}, "not both"),
+        ({"known": "city"}, "such as fraud=1"),
+        ({"known": "nope=1"}, "No column named nope"),
+        ({"known": "city=Bern"}, "No row has city = Bern"),
+        ({"rest_checked": True}, "Name the column"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            shop.find_unusual("shoppers", **options)
+
+
+def test_scoring_says_how_many_rows_there_are_to_check(shop, unusual, tmp_path):
+    for output in ("label", "probability", "both"):
+        out = shop.predict(unusual, tmp_path / "shoppers.csv", tmp_path / f"{output}.csv", output=output)
+        assert out["notes"][0] == "Flagged 6 of 600 rows; you planned 6."
+
+
+# ---- names
+
+
+def test_names_go_everywhere_and_are_offered_again(shop, tmp_path, capsys):
+    columns = ["spend", "visits", "basket"]
+    first = shop.find_groups("shoppers", 3, features=columns)
+    assert all(g["suggested"] for g in first["result"]["groups"])
+    assert "offered" not in first["result"]["groups"][0]
+    shop.predict(first, tmp_path / "shoppers.csv", tmp_path / "plain.csv", run_key="a")
+    assert pl.read_csv(tmp_path / "plain.csv").columns == ["id", "group"]
+    shop.name_groups(first, {1: "small baskets", 3: "big  baskets"}, {3: "Call them in March."})
+    named = shop.predict(first, tmp_path / "shoppers.csv", tmp_path / "plain.csv", run_key="a")
+    assert named["unchanged"] is False and named["columns"] == ["id", "group", "group_name"]
+    words = {1: "small baskets", 2: "Group 2", 3: "big baskets"}
+    scored = pl.read_csv(tmp_path / "plain.csv")
+    assert [words[g] for g in scored["group"]] == scored["group_name"].to_list()
+
+    # A version keeps the names it was registered with, over HTTP and after a rollback too.
+    shop.register(first, "kinds")
+    shop.name_groups(first, {2: "regulars"})
+    shop.register(first, "kinds")
+    row = shoppers()[0].head(40).with_columns(pl.col("joined").cast(pl.String)).to_dicts()
+    middle = next(i for i, g in enumerate(scored["group"].head(40)) if g == 2)
+    for version, expected in ((1, "Group 2"), (2, "regulars")):
+        folder = registry.resolve(shop.store, f"kinds@{version}")
+        assert registry.verify(folder)["gap"] == 0
+        found = TestClient(create_app(folder)).post("/v1/predict", json={"rows": [row[middle]]}).json()
+        assert found["predictions"][0]["group_name"] == expected
+    card = (registry.resolve(shop.store, "kinds@2") / "CARD.md").read_text("utf-8")
+    assert "Group 2, regulars" in card and "Call them in March." in card
+    made = shop.save_result(first, "named")
+    assert made["added"] == ["group", "group_name", "group_distance"]
+    shop.export(first, tmp_path / "out", score_table="shoppers", output="both")
+    done = execute(tmp_path / "out")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "group_name" in pl.read_csv(tmp_path / "out" / "predictions.csv").columns
+
+    # Another seed and another method find the same rows, so they are offered the names. A person takes them.
+    folder = ["-p", str(shop.store.path)]
+    for method in ("kmeans", "gaussian_mixture"):
+        again = shop.find_groups("shoppers", 3, features=columns, seed=7, method=method)
+        groups = again["result"]["groups"]
+        assert {g["offered"]["name"] for g in groups} == {"small baskets", "regulars", "big baskets"}
+        assert not any("name" in g for g in groups)
+        shop.name_groups(again, offered=True)
+        before = answers(shop, first).rename({"answer": "old"}).join(answers(shop, again), on=core.ROW)
+        now = {g["group"]: g["name"] for g in again_groups(shop, again)}
+        words[2] = "regulars"
+        same = [words[o] == now[n] for o, n in zip(before["old"], before["answer"], strict=True)]
+        assert np.mean(same) > 0.95
+    assert main(["name-groups", "1", "2=", "--note", "1=Many of them", *folder]) == 0
+    assert again_groups(shop, first)[1].get("name") is None and "Many of them" in capsys.readouterr().out
+
+
+def again_groups(p, run):
+    from lowcodeml.training import get_run
+
+    return get_run(p.store, run["id"])["result"]["groups"]
+
+
+def test_names_that_cannot_be_used(shop, groups, unusual):
+    for run, names, notes, words in (
+        (groups, {1: "loyal", 2: " Loyal "}, None, "cannot both be named"),
+        (groups, {1: "group 2"}, None, "is another group"),
+        (groups, {9: "x"}, None, "no group 9"),
+        (groups, {1: "x" * 61}, None, "at most 60"),
+        (groups, None, {1: "a note"}, "a name first"),
+        (groups, None, None, "Give a group number"),
+        (unusual, {1: "x"}, None, "Only groups"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            shop.name_groups(run, names, notes)
+    with pytest.raises(PipelineError, match="No group resembles"):
+        shop.name_groups(groups, offered=True)
+
+
+# ---- rows unlike their neighbours, and results side by side
+
+
+def crossed(rows: int = 4000) -> pl.DataFrame:
+    """Two far groups with twelve rows alone between them. Rows 1 to 12 are nobody's neighbours."""
+    rng = np.random.default_rng(4)
+    x = rng.normal(size=(rows, 2)) + np.where(rng.random(rows) < 0.5, -12, 12)[:, None]
+    x[:12] = rng.uniform(-3, 3, (12, 2))
+    kind = np.where(x[:, 0] > 0, "right", "left")
+    return pl.DataFrame({"id": np.arange(1, rows + 1), "a": x[:, 0], "b": x[:, 1], "side": kind})
+
+
+def test_neighbours_equal_the_library_and_keep_no_row():
+    from sklearn.neighbors import LocalOutlierFactor
+    from threadpoolctl import threadpool_limits
+
+    x = crossed().select("a", "b").to_numpy()
+    model = core._fit_pattern("neighbours", {"neighbours": 50}, x, 3, 1)
+    assert model == core._fit_pattern("neighbours", {"neighbours": 50}, x, 3, 4)
+    assert min(model["rows"]) >= 10 and len(model["centers"]) <= 200
+    centers = np.array(model["centers"])
+    assert not (centers[:, None] == x).all(axis=2).any()
+    theirs = LocalOutlierFactor(n_neighbors=model["neighbours"], novelty=True).fit(centers)
+    scores = core.predict_patterns(model, x)
+    np.testing.assert_allclose(scores, -theirs.score_samples(x), rtol=1e-9)
+    with threadpool_limits(4):
+        np.testing.assert_array_equal(core.predict_patterns(model, x), scores)
+    for i in (0, 77):
+        assert core.predict_patterns(model, x[i : i + 1])[0] == scores[i]
+
+
+def test_rows_between_groups_and_results_side_by_side(search, tmp_path, capsys, monkeypatch):
+    p = search("two", crossed())
+    p.roles("two", id="id")
+    far = p.find_unusual("two", handle="12/4000", features=["a", "b"])
+    near = p.find_unusual("two", handle="12/4000", features=["a", "b"], method="neighbours")
+    ids = {t["id"] for t in near["result"]["top"]}
+    between = set(range(1, 13))
+    assert len(ids & between) >= 10 and len({t["id"] for t in far["result"]["top"]} & between) <= 3
+    assert any("no single row" in n for n in near["notes"]) and any(
+        "between two groups" in n for n in near["notes"]
+    )
+
+    both = p.compare_unusual(far, near)
+    assert both["id"] == "id" and [r["flagged"] for r in both["runs"]] == [12, 12]
+    assert (
+        both["flagged_by_any"] == 24 - both["flagged_by_all"] and len(both["top"]) == both["flagged_by_any"]
+    )
+    for row in both["top"]:
+        assert any(row["flagged"]) and all(
+            (place <= 12) == flag for place, flag in zip(row["places"], row["flagged"], strict=True)
+        )
+    assert main(["unusual-side-by-side", "1", "2", "-p", str(p.store.path)]) == 0
+    assert "flagged_by_all" in capsys.readouterr().out
+    with pytest.raises(PipelineError, match="two or three different"):
+        p.compare_unusual(near, near)
+    p.steps("two", [{"op": "filter", "formula": "a < 100"}])
+    with pytest.raises(PipelineError, match="not about the same rows"):
+        p.compare_unusual(near, p.find_unusual("two", features=["a", "b"]))
+
+    # One row at a time over HTTP, in a file and in a stream: the same score.
+    p.register(near, "odd")
+    folder = registry.resolve(p.store, "odd@1")
+    p.predict(near, tmp_path / "two.csv", tmp_path / "out.csv", output="both", reasons=1)
+    scored = pl.read_csv(tmp_path / "out.csv")
+    rows = crossed().head(3).to_dicts()
+    client = TestClient(create_app(folder))
+    for i, row in enumerate(rows):
+        one = client.post("/v1/predict", json={"rows": [row]}).json()["predictions"][0]
+        assert one["unusual_score"] == scored["unusual_score"][i]
+    (tmp_path / "in.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    run_stream(
+        registry.OpenBundle(folder).scorer, FileSource(tmp_path / "in.jsonl", tmp_path / "at.json"),
+        JsonlSink(tmp_path / "said.jsonl"), JsonlSink(tmp_path / "bad.jsonl"), follow=False,
+    )  # fmt: skip
+    said = [json.loads(line) for line in (tmp_path / "said.jsonl").read_text().splitlines()]
+    assert (
+        scored["unusual_score"][0] in said[0].values()
+        or scored["unusual_score"][0] in said[0].get("prediction", {}).values()
+    )
+    p.export(near, tmp_path / "exported", score_table="two", output="both")
+    done = execute(tmp_path / "exported")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    # A large file gets reasons for flagged rows only.
+    monkeypatch.setattr(core, "SMALL", 1000)
+    p.predict(near, tmp_path / "two.csv", tmp_path / "large.csv", output="both", reasons=1)
+    large = pl.read_csv(tmp_path / "large.csv")
+    assert large.filter("unusual")["reason_1"].equals(scored.filter("unusual")["reason_1"])
+    assert large.filter(~pl.col("unusual"))["reason_1"].null_count() == large.height - 12
+
+
+def test_usual_among_neighbours_is_told_in_the_values_of_the_column(search):
+    table = crossed().with_columns(
+        when=pl.date(2024, 1, 1) + pl.duration(days=pl.when(pl.col("a") > 0).then(300).otherwise(0)),
+        big=(pl.col("a") / 4 + 5).exp(),
+    )
+    table = table.with_columns(
+        side=pl.when(pl.int_range(pl.len()) == 20).then(pl.lit("none")).otherwise("side")
+    )
+    p = search("told", table)
+    p.roles("told", id="id")
+    prep = {"transform": "auto"}
+    run = p.find_unusual("told", method="neighbours", features=["big", "when", "side"], prep=prep)
+    row = next(i for i, v in enumerate(table["a"]) if v > 11)
+    found = {r["column"]: r["usual"] for r in p.explain_row(run, id=row + 1)["reasons"]}
+    around = table.filter(pl.col("a") > 0)["big"]
+    assert around.min() < found["big"] < around.max() and found["side"] == "right"
+    assert found["when"] == "2024-10-27"
+
+
+def test_too_few_rows_for_neighbours(shop):
+    with pytest.raises(PipelineError, match="At least 2,000"):
+        shop.find_unusual("shoppers", method="neighbours")
+
+
+def test_the_curve_can_be_undone():
+    values = np.random.default_rng(0).normal(size=200)
+    for lam in (-1.5, 0.0, 0.4, 2.0, 2.7):
+        power = {"shift": 0.3, "unit": 2.0, "lambda": lam}
+        np.testing.assert_allclose(core._unbend(core._bend(values, power), power), values, atol=1e-9)
