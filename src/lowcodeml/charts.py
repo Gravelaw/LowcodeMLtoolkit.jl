@@ -11,7 +11,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from .explore import AGGREGATES, doubts, filtered
+from .explore import AGGREGATES, _fitting, _key, doubts, filtered, period_name
 from .portable import ROW, PipelineError
 from .project import Store
 from .stats import show, words
@@ -19,6 +19,10 @@ from .stats import show, words
 SERIES = 3  # as many as there are colours that are easy to tell apart
 FEW_BARS, MANY_BARS = 5, 100
 FIELDS = 50  # of a density grid, along each side
+HEXAGONS = (
+    40,
+    13,
+)  # steps across and up. A step up holds two rows of hexagons, and these look regular on the page
 MOST_GROUPS = 30  # lines of a chart that can still be read
 DOTS = 200  # rows of one group that are drawn one by one
 ALL_DOTS = 2000
@@ -239,11 +243,22 @@ def _by_group(df: pl.DataFrame, column: str, by: str, values: np.ndarray, edges:
     }
 
 
-def boxes(store: Store, table: str, column: str, by: str | None = None, *, where: str | None = None) -> dict:
+def boxes(
+    store: Store,
+    table: str,
+    column: str,
+    by: str | None = None,
+    *,
+    steps: bool = False,
+    where: str | None = None,
+) -> dict:
     """The middle half, the middle value and the unusual values of a number, for each group of `by` or for all rows.
 
     The lines reach to the last value within 1.5 times the length of the box. `points` has the rows to draw one by
     one: all of a small group, else those beyond the lines, and at most 200 per group.
+
+    With `steps`, groups from 200 rows on have further boxes around the first one, each with half of the rows that are
+    left on either side, and no lines. Their number is log2(n) - 3, so the last one still rests on several rows.
     """
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
@@ -252,6 +267,53 @@ def boxes(store: Store, table: str, column: str, by: str | None = None, *, where
         raise PipelineError("Choose another column for the groups than the one with the values.")
     label = pl.col(_label(schema, by)) if by else pl.lit("All rows")
     rows = lf.filter(_finite(schema, column)).select(value=pl.col(column).cast(pl.Float64), label=label)
+    out, used, others, room = _boxes(rows, steps)
+    if not out:
+        raise PipelineError(f"{column} has no values in these rows.", "empty")
+    notes = [
+        "The box holds the middle half of the rows and the line in it is the middle value. The thin lines reach to "
+        "the last value within 1.5 times the length of the box. Rings are values beyond that."
+    ]
+    if stepped := [g for g in out if g["steps"]]:
+        notes = [
+            "The widest box holds the middle half of the rows, and each narrower one half of the rows that are left on "
+            "its side. The line is the middle value. Rings are values beyond the last box."
+        ]
+    if len(stepped) < len(out) and steps:
+        notes.append(
+            f"Groups with fewer than {DOTS} rows keep a plain box, with lines to the last usual value."
+        )
+    if any(g["all_points"] for g in out):
+        notes.append(f"In groups of up to {room} rows each dot is a row.")
+    if any(g["few"] for g in out):
+        notes.append(f"Groups with fewer than {SMALL} rows have no box, only their rows.")
+    if any(g["beyond"] > room for g in out):
+        notes.append(f"At most {room} of the unusual values are drawn per group.")
+    result = {
+        "column": column,
+        "by": by,
+        "groups": out,
+        "used": used,
+        "blank": scope["total"] - used,
+        "sentence": _box_sentence(column, by, out),
+        "notes": notes,
+        "scope": scope,
+        "doubt": doubts(lf, [column, *([by] if by else [])]),
+    }
+    return result | _left_out(_names(others["label"]), int(others["n"].sum()))
+
+
+def boxes_of(groups: dict[str, np.ndarray]) -> list[dict]:
+    """The boxes of values that have been read already, such as those of a test."""
+    parts = [
+        pl.DataFrame({"value": v.astype(float)}).with_columns(label=pl.lit(g)) for g, v in groups.items()
+    ]
+    return _boxes(pl.concat(parts).lazy())[0]
+
+
+def _boxes(rows: pl.LazyFrame, steps: bool = False) -> tuple[list[dict], int, pl.DataFrame, int]:
+    """One box for each `label` of the `value`s, the number of rows, the groups left out, and how many dots a group
+    may have."""
     value = pl.col("value")
     groups = (
         rows.group_by("label")
@@ -266,20 +328,28 @@ def boxes(store: Store, table: str, column: str, by: str | None = None, *, where
         )
         .collect(engine="streaming")
     )
-    if not groups.height:
-        raise PipelineError(f"{column} has no values in these rows.", "empty")
     ranked = groups.sort(["n", "label"], descending=[True, False], nulls_last=True)
     shown, others = ranked.head(MOST_GROUPS), ranked[MOST_GROUPS:]
     number = shown.schema["label"].is_numeric() or shown.schema["label"] == pl.Boolean
     shown = shown.sort("label" if number else "median", descending=not number, nulls_last=True)
     reach = 1.5 * (pl.col("q3") - pl.col("q1"))
-    room = max(50, min(DOTS, ALL_DOTS // shown.height))
+    room = max(50, min(DOTS, ALL_DOTS // max(shown.height, 1)))
     shown = shown.with_columns(
         place=pl.int_range(pl.len()),
         low=pl.col("q1") - reach,
         high=pl.col("q3") + reach,
         whole=pl.col("n") <= room,
     )
+    levels = _levels(rows, shown) if steps else {}
+    if levels:  # the last box takes the place of the lines
+        place = pl.col("place")
+        ends = [{p: pairs[-1][side] for p, pairs in levels.items()} for side in (0, 1)]
+        stepped = place.is_in(list(levels))
+        shown = shown.with_columns(
+            low=pl.when(stepped).then(place.replace_strict(ends[0], default=None)).otherwise("low"),
+            high=pl.when(stepped).then(place.replace_strict(ends[1], default=None)).otherwise("high"),
+            whole=pl.col("whole") & ~stepped,
+        )
     fences = shown.select("label", "place", "low", "high", "whole").lazy()
     placed = rows.join(fences, on="label", how="inner", nulls_equal=True)
     held = value.is_between("low", "high")
@@ -316,31 +386,31 @@ def boxes(store: Store, table: str, column: str, by: str | None = None, *, where
                 "few": few,
                 "all_points": line["whole"],
                 "points": points.get(i, []),
+                "steps": levels.get(i, []),
             }
         )
-    used = int(groups["n"].sum())
-    notes = [
-        "The box holds the middle half of the rows and the line in it is the middle value. The thin lines reach to "
-        "the last value within 1.5 times the length of the box. Rings are values beyond that."
+    return out, int(groups["n"].sum()), others, room
+
+
+def _levels(rows: pl.LazyFrame, shown: pl.DataFrame) -> dict[int, list[list[float]]]:
+    """For each group with enough rows, by its place: the ends of its boxes, from the middle half outwards."""
+    many = {p: int(math.log2(n)) - 3 for p, n in shown.select("place", "n").iter_rows() if n >= DOTS}
+    if not many:
+        return {}
+    value, deepest = pl.col("value"), max(many.values())
+    shares = [0.5 ** (k + 2) for k in range(deepest)]
+    placed = rows.join(shown.select("label", "place").lazy(), on="label", how="inner", nulls_equal=True)
+    ends = [
+        value.quantile(q, "linear").alias(f"{side}{k}")
+        for k, share in enumerate(shares)
+        for side, q in (("low", share), ("high", 1 - share))
     ]
-    if any(g["all_points"] for g in out):
-        notes.append(f"In groups of up to {room} rows each dot is a row.")
-    if any(g["few"] for g in out):
-        notes.append(f"Groups with fewer than {SMALL} rows have no box, only their rows.")
-    if any(g["beyond"] > room for g in out):
-        notes.append(f"At most {room} of the unusual values are drawn per group.")
-    result = {
-        "column": column,
-        "by": by,
-        "groups": out,
-        "used": used,
-        "blank": scope["total"] - used,
-        "sentence": _box_sentence(column, by, out),
-        "notes": notes,
-        "scope": scope,
-        "doubt": doubts(lf, [column, *([by] if by else [])]),
+    found = placed.group_by("place").agg(ends).collect(engine="streaming")
+    return {
+        line["place"]: [[line[f"low{k}"], line[f"high{k}"]] for k in range(many[line["place"]])]
+        for line in found.iter_rows(named=True)
+        if line["place"] in many
     }
-    return result | _left_out(_names(others["label"]), int(others["n"].sum()))
 
 
 def _box_sentence(column: str, by: str | None, groups: list[dict]) -> str:
@@ -516,13 +586,159 @@ def _bars_sentence(by: str, split: str, groups: list[dict], series: list[str], f
     return f"The largest bar is {by} = {most[1]} with {split} = {most[2]}: {show(most[0])}."
 
 
+def averages(
+    store: Store,
+    table: str,
+    value: str,
+    by: str,
+    *,
+    shows: str = "range",
+    where: str | None = None,
+) -> dict:
+    """The average of a number for each group or period, with how sure it is or how far the rows spread.
+
+    `shows="range"` gives the 95% range of the average: t times the standard deviation divided by the root of the number
+    of rows. For yes/no columns the figure is the share of yes, with the range of Wilson. `shows="spread"` gives one
+    standard deviation to each side. `by` is a column, or a date with a period such as `signup:month` or `signup:fit`.
+    """
+    if shows not in ("range", "spread"):
+        raise PipelineError("shows must be range or spread.")
+    lf, scope = filtered(store, table, where)
+    schema = lf.collect_schema()
+    share = schema.get(value) == pl.Boolean
+    if not share:
+        _number(schema, value)
+    elif shows == "spread":
+        raise PipelineError(f"'{value}' is yes or no, so it has a share and no spread. Show the 95% range.")
+    if by == value:
+        raise PipelineError("Choose another column for the groups than the one with the values.")
+    if by in schema:
+        _label(schema, by)
+    [by], notes = _fitting(lf, [by], schema)
+    key = _key(by, schema)[1].alias("group")
+    known = lf.filter(pl.col(value).is_not_null() if share else _finite(schema, value))
+    number = pl.col("value")
+    found = (
+        known.select(key, value=pl.col(value).cast(pl.Float64))
+        .group_by("group")
+        .agg(rows=pl.len(), mean=number.mean(), sd=number.std())
+        .collect(engine="streaming")
+    )
+    if not found.height:
+        raise PipelineError(f"{value} has no values in these rows.", "empty")
+    used, dated = int(found["rows"].sum()), by not in schema
+    overall = float((found["mean"] * found["rows"]).sum() / used)
+    period, undated = by.rpartition(":")[2], 0
+    if dated:
+        undated = int(found.filter(pl.col("group").is_null())["rows"].sum())
+        shown, others = found.drop_nulls("group").sort("group"), found.head(0)
+        if undated:
+            notes.append(
+                f"{_rows(undated)} without a date {'is' if undated == 1 else 'are'} not in the chart."
+            )
+        if not shown.height:
+            raise PipelineError(f"No row has both a date and a value of {value}.", "empty")
+    else:
+        ranked = found.sort(["rows", "group"], descending=[True, False], nulls_last=True)
+        shown, others = ranked.head(MOST_GROUPS), ranked[MOST_GROUPS:]
+        ordered = schema[by].is_numeric() or schema[by] == pl.Boolean
+        shown = shown.sort("group" if ordered else "mean", descending=not ordered, nulls_last=True)
+    names = [period_name(d, period) for d in shown["group"]] if dated else _names(shown["group"])
+    groups = [
+        {"name": name, "start": line["group"].isoformat() if dated else None}
+        | {k: line[k] for k in ("rows", "mean", "sd")}
+        | dict(zip(("low", "high"), _reach(line, share, shows), strict=True))
+        for name, line in zip(names, shown.iter_rows(named=True), strict=True)
+    ]
+    figure = "share of yes" if share else "average"
+    if shows == "range":
+        kind = (
+            "Wilson's range" if share else "average plus and minus t times SD divided by the root of the rows"
+        )
+        notes.append(
+            f"The lines are 95% ranges: how sure each {figure} is, not how far the rows spread ({kind}). More rows make "
+            "them shorter."
+        )
+    else:
+        notes.append(
+            "The lines are one standard deviation to each side: how far the rows spread, not how sure the average is. "
+            "More rows do not make them shorter."
+        )
+    single = sum(g["rows"] == 1 for g in groups)
+    if single and not share:
+        notes.append(f"{single:,} {'group has' if single == 1 else 'groups have'} one row, so no range.")
+    if shows == "range":
+        from .stats import _repeated_check
+
+        plain = by.rpartition(":")[0] if dated else by
+        notes += [
+            c["detail"]
+            .replace("The test counts", "The range counts")
+            .replace("its p-value is too small", "it is too short")
+            for c in _repeated_check(store, table, [value, plain], where)
+        ]
+    return {
+        "value": value,
+        "by": by,
+        "figure": figure,
+        "shows": shows,
+        "timed": dated,
+        "groups": groups,
+        "overall": overall,
+        "used": used,
+        "blank": scope["total"] - used,
+        "sentence": _average_sentence(value, by, groups, share, dated),
+        "notes": notes,
+        "scope": scope,
+        "doubt": doubts(lf, [value, *([by] if not dated else [])]),
+    } | _left_out(_names(others["group"]), int(others["rows"].sum()))
+
+
+def _reach(line: dict, share: bool, shows: str) -> tuple[float | None, float | None]:
+    """The two ends of the range of one group. A single row has none, except for a share."""
+    import scipy
+
+    n, mean, sd = line["rows"], line["mean"], line["sd"]
+    if share:
+        found = scipy.stats.binomtest(round(mean * n), n).proportion_ci(0.95, method="wilson")
+        return float(found.low), float(found.high)
+    if n < 2:
+        return None, None
+    reach = sd if shows == "spread" else float(scipy.stats.t.ppf(0.975, n - 1)) * sd / math.sqrt(n)
+    return mean - reach, mean + reach
+
+
+def _average_sentence(value: str, by: str, groups: list[dict], share: bool, dated: bool) -> str:
+    def said(group: dict) -> str:
+        figure = f"{group['mean']:.0%}" if share else show(group["mean"])
+        return f"{figure} in {group['name']}" if dated else f"{figure} for {by} = {group['name']}"
+
+    what = f"The share of {value}" if share else f"The average of {value}"
+    if len(groups) == 1:
+        return f"{what} is {said(groups[0])}."
+    top, low = (pick(groups, key=lambda g: g["mean"]) for pick in (max, min))
+    if top["mean"] == low["mean"]:
+        return f"{what} is the same everywhere."
+    return f"{what} is highest, {said(top)}, and lowest, {said(low)}."
+
+
 def density(
-    store: Store, table: str, x: str, y: str, *, where: str | None = None, within: dict | None = None
+    store: Store,
+    table: str,
+    x: str,
+    y: str,
+    *,
+    form: str = "squares",
+    where: str | None = None,
+    within: dict | None = None,
 ) -> dict:
     """Where most rows lie for two numbers: how many rows are in each field of a grid of at most 50 by 50.
 
     `within` = {"x": [low, high], "y": [low, high]} makes a finer grid of a part. Only fields with rows are listed.
+    With `form="hexagons"` the fields are hexagons, listed by their middle, and `field` has their width and height.
     """
+    if form not in ("squares", "hexagons"):
+        raise PipelineError("form must be squares or hexagons.")
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
     for column in (x, y):
@@ -544,6 +760,11 @@ def density(
     )
     if not n:
         raise PipelineError(f"No row has a value of both {x} and {y} here.", "empty")
+    shared = {"x": x, "y": y, "form": form, "used": n, "scope": scope, "doubt": doubts(lf, [x, y])}
+    shared["usable"] = used = usable if usable is not None else n
+    shared["blank"] = scope["total"] - used
+    if form == "hexagons":
+        return shared | _hexagons(rows, n, ends, (x, y))
     edges = {}
     for axis, column, (low, high) in (("x", x, ends[:2]), ("y", y, ends[2:])):
         whole = _whole(schema, column)
@@ -568,22 +789,50 @@ def density(
         _span(e[k], e[k + 1], _whole(schema, c))
         for e, k, c in ((edges["x"], fullest["i"], x), (edges["y"], fullest["j"], y))
     ]
-    used = usable if usable is not None else n
-    return {
-        "x": x,
-        "y": y,
+    return shared | {
         "x_edges": edges["x"].tolist(),
         "y_edges": edges["y"].tolist(),
         "cells": [list(row) for row in cells.select("i", "j", "n").iter_rows()],
         "most": fullest["n"],
-        "used": n,
-        "usable": used,
-        "blank": scope["total"] - used,
         "sentence": f"Half of the rows lie in {half:,} of the {fields:,} fields. The fullest one has "
         f"{_rows(fullest['n'])}: {x} {spans[0]} and {y} {spans[1]}.",
         "notes": [
             "The strength of the colour follows the logarithm of the number of rows. Empty fields stay empty."
         ],
-        "scope": scope,
-        "doubt": doubts(lf, [x, y]),
+    }
+
+
+def _hexagons(rows: pl.LazyFrame, n: int, ends: list[float], names: tuple[str, str]) -> dict:
+    """Each row goes to the nearest middle of two grids of points that lie half a step apart: that makes hexagons."""
+    steps, middles = [], []
+    for (low, high), across in zip((ends[:2], ends[2:]), HEXAGONS, strict=True):
+        steps.append((high - low) / across or abs(low) * 0.1 or 1.0)
+        middles.append(low if high > low else low - steps[-1])
+    a, b = ((pl.col(c) - start) / step for c, start, step in zip("xy", middles, steps, strict=True))
+    i, j, halfway_i, halfway_j = a.round(), b.round(), a.floor() + 0.5, b.floor() + 0.5
+    nearer = (a - i) ** 2 + 3 * (b - j) ** 2 < (a - halfway_i) ** 2 + 3 * (b - halfway_j) ** 2
+    cells = (
+        rows.select(
+            i=pl.when(nearer).then(i).otherwise(halfway_i), j=pl.when(nearer).then(j).otherwise(halfway_j)
+        )
+        .group_by("i", "j")
+        .agg(n=pl.len())
+        .collect(engine="streaming")
+        .sort("j", "i")
+        .select(x=pl.col("i") * steps[0] + middles[0], y=pl.col("j") * steps[1] + middles[1], n="n")
+    )
+    half = int((cells["n"].sort(descending=True).cum_sum() < n / 2).sum()) + 1
+    x, y, most = cells.row(int(cells["n"].arg_max()))
+    edge = steps[0] / 2, steps[1] / 3
+    return {
+        "x_edges": [cells["x"].min() - edge[0], cells["x"].max() + edge[0]],
+        "y_edges": [cells["y"].min() - edge[1], cells["y"].max() + edge[1]],
+        "cells": [list(row) for row in cells.iter_rows()],
+        "field": steps,
+        "most": most,
+        "sentence": f"Half of the rows lie in {half:,} of the {cells.height:,} hexagons that hold any. The fullest one "
+        f"has {_rows(most)}, around {names[0]} {show(x)} and {names[1]} {show(y)}.",
+        "notes": [
+            "The strength of the colour follows the logarithm of the number of rows. Empty fields stay empty."
+        ],
     }

@@ -278,6 +278,7 @@ IMMEDIATE: dict[str, Callable] = {
     "scatter": explore.scatter,
     "histogram": charts.histogram,
     "boxes": charts.boxes,
+    "averages": charts.averages,
     "grouped_bars": charts.grouped_bars,
     "density": charts.density,
     "clustermap": cluster.clustermap,
