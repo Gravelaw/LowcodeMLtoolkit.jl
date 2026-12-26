@@ -187,7 +187,7 @@ def make_split(
         whole = core.rename_outcomes(df[target], names)
         df = df.with_columns(whole)
     if event:
-        check_times(df, target, event, positive)
+        check_times(df, target, event, positive, store, table)
     used = df[target].is_not_null() & (df[event].is_not_null() if event else True)
     # A period with a blank value is not a period in which nothing happened, so these rows are kept until the periods
     # are known.
@@ -636,6 +636,7 @@ def feature_choice(
         if why := unusual.get(column):
             words = {
                 "names rows": "it only names the rows, and new rows have other names",
+                "empty": "it has no value in any row",
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]

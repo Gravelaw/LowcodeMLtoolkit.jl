@@ -4,6 +4,7 @@ Without a browser this test is skipped. Install one with `uv run playwright inst
 one in LOWCODEML_TEST_BROWSER. CI sets LOWCODEML_NEED_BROWSER, so there it cannot be skipped by mistake.
 """
 
+import datetime as dt
 import json
 import os
 import re
@@ -2762,8 +2763,12 @@ def test_words_and_changes_stay_when_something_else_changes(page, workbench, tmp
     assert p.store.table_entry("one")["roles"] == {"a": "ignore"}
 
     # Another window changes the project: the change stays on the page and can be saved after a look.
+    # The page is slow to load again, and Save works as soon as the message is there.
     use.select_option("id")
     p.roles("one", b="ignore")
+    page.evaluate("""() => { const quick = window.fetch; window.fetch = async (at, how) => {
+        if (!how?.method || how.method === "GET") await new Promise((go) => setTimeout(go, 800));
+        return quick(at, how); }; }""")
     save.click()
     expect(page.locator("#toasts")).to_contain_text("Your changes are still here")
     expect(use).to_have_value("id")
@@ -3812,6 +3817,40 @@ def test_a_forecast_finds_its_model(page, workbench, tmp_path):
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     assert not problems, problems
+
+
+def test_who_is_still_there_counts_until_a_day(page, workbench, tmp_path):
+    """The time is blank for everybody who stayed. The page offers to count them until the latest date in the table."""
+    rng = np.random.default_rng(0)
+    begin = [dt.date(2016, 1, 1) + dt.timedelta(int(d)) for d in rng.integers(0, 1000, 400)]
+    end = [s + dt.timedelta(int(d) + 1) for s, d in zip(begin, rng.exponential(480, 400), strict=True)]
+    end = [dt.date(2019, 1, 1), *(e if e <= dt.date(2019, 1, 1) else None for e in end[1:])]
+    rows = {"begin": begin, "end": end, "gone": ["yes" if e else "no" for e in end], "note": [None] * 400}
+    pl.DataFrame(rows).write_csv(tmp_path / "people.csv")
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = lc.create(tmp_path / "projects" / "shop", task="survival")
+    p.add(tmp_path / "people.csv")
+    p.steps("people", [{"op": "derive", "name": "days", "formula": "days_between(begin, end)"}])
+    page.goto(workbench)
+    page.get_by_role("link", name="shop", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="people").click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="How long until it happens?").click()
+    page.get_by_label("How long each row was watched").select_option("days")
+    page.get_by_label("Column that says if it had happened").select_option("gone")
+    page.get_by_role("button", name="Show curves").click()
+    box = page.get_by_role("dialog")
+    expect(box.get_by_label("Count them until")).to_have_value("2019-01-01")
+    box.get_by_role("button", name="Cancel").click()
+    expect(page.get_by_text("in all of them it has not happened yet")).to_be_visible()
+    page.get_by_role("button", name="Show curves").click()
+    box.get_by_role("button", name="Count them until this day").click()
+    expect(page.get_by_role("figure", name="How long until gone is yes")).to_be_visible()
+    expect(page.locator("#main").get_by_text("in all of them it has not happened yet")).to_be_hidden()
+    formula = 'days_between(begin, if_missing(end, date("2019-01-01")))'
+    assert lc.open(p.store.path).store.table_entry("people")["steps"][0]["formula"] == formula
+    page.get_by_role("navigation").get_by_role("link", name="Data").click()
+    expect(page.get_by_text("Not used (empty)").first).to_be_attached()
 
 
 def test_how_long_until_something_happens(page, workbench, tmp_path):
