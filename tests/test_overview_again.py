@@ -104,3 +104,17 @@ def test_the_target_stays_out_after_another_split(tmp_path):
     assert not [x for x in found["since"] if "m1" in x["columns"]]
     assert "left out" in " ".join(found["notes"])
     assert of(found, "m2", "m3")["status"] == "same"
+
+
+def test_columns_that_are_blank_together_stay_one_finding(shop):
+    def lab(seed, *names):
+        frame, hide = month(seed), pl.int_range(pl.len()) % 5 == 0
+        return frame.with_columns(
+            pl.when(hide).then(None).otherwise(pl.col("m0") * k).alias(n) for k, n in enumerate(names, 2)
+        )
+
+    p = shop(lab(1, "iron", "zinc", "lead"))
+    p.overview("t")
+    shop(lab(2, "iron", "zinc", "lead", "tin"))
+    [one] = [x for x in p.overview_since("t")["since"] if x["kind"] == "blanks"]
+    assert one["now"] and one["was"] and one["status"] in ("changed", "same")

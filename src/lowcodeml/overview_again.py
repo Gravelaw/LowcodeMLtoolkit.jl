@@ -40,6 +40,8 @@ def earlier(store: Store, table: str, understand: str | None = None, where: str 
         kept = read_json(file)
         if (kept["table"], kept["understand"], kept.get("where")) != (table, understand, where):
             continue
+        if kept.get("rules") != overview.RULES:
+            continue  # other rules find other things in the same rows
         if kept["made_of"] != now_ and kept["made"] > latest.get(kept["made_of"], {"made": ""})["made"]:
             latest[kept["made_of"]] = kept
     return sorted(latest.values(), key=lambda k: k["made"], reverse=True)
@@ -110,12 +112,34 @@ def since(
     return _compared(store, before, after) | {"choice": [_about(k) for k in choice]}
 
 
+def _same_blanks(was: dict[str, dict], now_: dict[str, dict]) -> dict[str, dict]:
+    """Columns that are blank together are one finding, and next month a column more or less may be among them. The
+    finding stays the same one when most of the columns do."""
+    free = {k: f for k, f in now_.items() if k not in was and f["kind"] == "blanks"}
+    out = {}
+    for key, f in was.items():
+        if key not in now_ and f["kind"] == "blanks":
+            alike = {k: _overlap(f, g) for k, g in free.items()}
+            best = max(alike, key=alike.get, default=None)
+            if best and alike[best] > 0.5:
+                del free[best]
+                key = best
+        out[key] = f
+    return out
+
+
+def _overlap(one: dict, other: dict) -> float:
+    a, b = set(one["columns"]), set(other["columns"])
+    return len(a & b) / len(a | b)
+
+
 def _compared(store: Store, before: dict, after: dict) -> dict:
     table, notes = after["table"], []
     here = {c["name"] for c in after["columns"]}
     there = {c["name"] for c in before["columns"]}
     was = {f["id"]: f for f in before["findings"]}
     now_ = {f["id"]: f for f in after["findings"]}
+    was = _same_blanks(was, now_)
     aside = store.table_entry(table).get("aside", {})
     hidden: set[str] = set()
     if before["split"] != after["split"]:
