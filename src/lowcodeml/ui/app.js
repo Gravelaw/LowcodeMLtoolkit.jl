@@ -253,7 +253,7 @@ async function show(moveFocus = true) {
     const shown = await draw(app);
     if (mine !== turn) return;
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
-    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about)), shown.actions && h("div", { class: "acts" }, shown.actions));
+    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about), app.id && app.view?.practice && h("small", { class: "tag" }, "Made-up data for practice")), shown.actions && h("div", { class: "acts" }, shown.actions));
     const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
@@ -325,6 +325,7 @@ document.getElementById("top").after(edge("Width of the menu", "menu", { pane: (
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
+  const typing = document.activeElement?.matches(".tables .table-search input") ? document.activeElement.selectionStart : null;
   const dark = document.documentElement.dataset.theme === "dark", { id, view } = app, shut = document.documentElement.dataset.menu === "folded";
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
@@ -359,6 +360,11 @@ function bar() {
   ].filter(Boolean));
   const list = top.querySelector(".tables ul");
   if (list) list.scrollTop = scrolled;
+  if (typing !== null) {
+    const search = top.querySelector(".tables .table-search input");
+    search?.focus();
+    search?.setSelectionRange(typing, typing);
+  }
   working(); // first, because its line takes room from the list
   showTable();
 }
@@ -405,7 +411,7 @@ function recentJobs() {
 const JOBS = {
   import: "Import a file", import_together: "Import several files as one table", refresh: "Update a table from its file", look: "Look into a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", alone: "Show rows without a match", save_alone: "Save rows without a match", suggest_names: "Look for nearly the same names", profile: "Measure columns",
   suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
-  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
+  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
 /** Where the form of the Model page opens with the best settings that a tuning found before it was stopped. */
@@ -481,7 +487,7 @@ function projectsPage() {
     title: "Projects",
     about: `Each project is a folder in ${app.info.workspace}. Nothing leaves this computer.`,
     actions: rows.length > 0 && begin,
-    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file."), begin)
+    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file. Without a file at hand, practice data shows how it works: made-up customers of a shop, some of whom leave, and their orders."), h("div", { class: "row" }, begin, button("Try it with practice data", async () => (location.hash = `#/${url((await post("practice", {})).project)}/data`))))
       : h("ul", { class: "cards" }, rows.map((p) => h("li", null,
         h("h2", null, icon("folder", 20), p.error ? p.id : h("a", { href: `#/${url(p.id)}/data` }, p.id)),
         h("p", { class: p.error ? "bad" : "" }, p.error ?? TASK_WORDS[p.task]),

@@ -50,6 +50,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `portable_network.py` | drawn networks: the blocks, their sizes, training with PyTorch, answers without it |
 | `networks.py` | saved networks and their versions, ready-made ones, blocks of one's own, checks against a table, PyTorch code |
 | `project.py` | the project folder, its manifest and the audit log |
+| `store_files.py` | the stored rows of a project, in Parquet or DuckDB files: reading, writing, what makes two tables the same |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
 | `reading.py`, `look.py` | how a file is written and the questions where that is in doubt; a file as it would arrive, before it is added |
 | `statfiles.py` | files from SAS, SPSS and Stata: rows, texts of columns, names for codes, marked blanks |

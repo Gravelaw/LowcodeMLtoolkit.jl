@@ -177,7 +177,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const outcomes = now.labels ?? now.classes, scarce = task === "classification" && now.class_rows ? rareWords(Object.fromEntries(outcomes.map((c, i) => [c, now.class_rows[i]]))) : null;
   const handle = handleField(app.query.handle ? app.query.handle / 1000 : spec?.handle, "The answer is yes for about as many new rows, those with the highest chances.");
   const calibrate = select([["auto", "Automatic"], ["yes", "Always"], ["no", "Never"]], spec ? spec.calibrate ?? "no" : "auto"), correct = field("Correct the chances", calibrate, `So that a chance of 30% happens in 30 of 100 cases. ${several ? "With three or more outcomes, automatic does it only for trees and networks whose rows have weights of their own" : "Automatic does it when the model weighs outcomes or learns from made-up rows, and for trees and networks whose rows have weights of their own"}. Training then takes up to six times as long. Known as calibration.`);
-  const learnWeight = checkbox(spec?.learn_weight !== false), weighs = now.weight && h("div", null, tick("Learn with the weights", learnWeight), h("small", null, `${now.once ? `Each ${now.once} counts once, however many rows it has` : `Each row counts by ${now.weight}`}. Scores use it in any case, so you can compare a model that learned without.`));
+  const learnWeight = checkbox(spec ? spec.learn_weight !== false : !app.view.checked.includes(now.table)), weighs = now.weight && h("div", null, tick("Learn with the weights", learnWeight), h("small", null, `${now.once ? `Each ${now.once} counts once, however many rows it has` : `Each row counts by ${now.weight}`}. Scores use it in any case, so you can compare a model that learned without.${app.view.checked.includes(now.table) ? " On a checked list one random row can stand for a thousand, so models usually learn better without." : ""}`));
   const count = h("span"), counted = () => (count.textContent = `Inputs: ${features.chosen.length} of ${usable.length}`);
   const differs = h("small"), differ = () => { // what is not learned from although the Data page has it as an input
     const others = usual.filter((c) => !features.chosen.includes(c)), kept = !spec && others.length > 0 && others.every((c) => away.includes(c));
@@ -251,7 +251,10 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       return [p, choices[p] ? select([...choices[p], ...(invents(p) ? [SMOTE] : [])].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
     const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box, standard]) => [p, field(SETTINGS[p] ?? p, box, [h("span", { class: "mono" }, p), p === "n_estimators" && standard === "auto" && ": auto stops in time"])]));
-    const of = Object.fromEntries(boxes), tidy = () => { if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd"; };
+    const of = Object.fromEntries(boxes), tidy = () => {
+      if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd";
+      for (const p of ["noise", "noise_kind"]) if (fields[p]) fields[p].hidden = of.rebuild_first.value.trim() === "0"; // only then is anything hidden
+    };
     // A usual value that follows another setting changes with it, unless somebody chose a value.
     for (const [p, follows] of Object.entries(app.info.models[key].usual ?? {})) for (const [other, values] of Object.entries(follows)) {
       let before = of[other].value;
@@ -261,6 +264,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       });
     }
     of.optimizer?.addEventListener("change", tidy);
+    of.rebuild_first?.addEventListener("input", tidy);
     tidy();
     return {
       fields,
@@ -423,7 +427,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const invented = setter?.class_weight?.value === SMOTE, beside = [...(asked.beside ?? []), ...(invented && besides.checked && !besides.parentElement.hidden ? ["weights"] : [])];
     const run = await app.run("train", {
       model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(!average.hidden && Number(averaged.value) !== 1 ? { seeds: Number(averaged.value) } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
-      prep: chosen, ...(now.weight && !learnWeight.checked ? { learn_weight: false } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
+      prep: chosen, ...(now.weight ? { learn_weight: learnWeight.checked } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
       ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : model.value === "baseline" ? {} : scaled.read()),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
     if (!run) return;
@@ -818,7 +822,7 @@ function treesPart({ training, validation, best, ended, first_of: several }, kee
 }
 
 /** The error of a neural network, round by round. */
-function learningPart(learning, keep) {
+export function learningPart(learning, keep) {
   if (learning.unit === "trees") return treesPart(learning, keep);
   const { training, validation, best, error, refitted } = learning;
   const title = "How the network learned", y = { log_loss: "Log loss", focal_loss: "Focal loss", percentage_error: "Error in percent", poisson_error: "Poisson loss", tweedie_error: "Tweedie loss", absolute_error: "Absolute error (scaled target)", huber_error: "Error, extreme ones count less (scaled target)", quantile_error: "Error of the level (scaled target)" }[error] ?? "Squared error (scaled target)";
