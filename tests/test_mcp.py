@@ -352,6 +352,8 @@ async def test_questions_and_the_report(home):
         )
         assert against["references"] == {"city": "Rome"}
         assert (await call("clustermap", **at))["pairs"]
+        averages = await call("averages", **at, value="income", by="city")
+        assert averages["groups"][0]["low"] < averages["groups"][0]["mean"]
         spread = await call("value_spread", **at, column="income", by="city", kind="boxes")
         assert len(spread["groups"]) == 3 and "points" not in spread["groups"][0]
         assert (await call("value_spread", **at, column="income"))["counts"]

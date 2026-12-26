@@ -3303,4 +3303,98 @@ def test_a_report_with_a_title_and_a_total_is_put_right_in_a_few_clicks(page, wo
     page.get_by_role("button", name="Save this fix").click()
     expect(page.get_by_text("Nothing stands out.")).to_be_visible(timeout=60_000)
     assert p.frame("sales")["Amount"].sum() == sum(range(50)) + 25
+
+
+def test_compare_several_groups_by_rank(page, workbench, tmp_path):
+    rng = np.random.default_rng(3)
+    arm = np.repeat(["low", "high", "placebo"], 9)
+    score = (rng.lognormal(3, 0.5, 27) + 25 * (arm == "high")).round(1)
+    pl.DataFrame({"arm": arm, "score": score}).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "ranks").add(tmp_path / "t.parquet")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/ranks/explore?table=t&q=groups&a=score&b=arm")
+    panel, button = page.locator(".panel").first, page.get_by_role("button", name="Test", exact=True)
+    panel.get_by_text("Options", exact=True).click()
+
+    def choice(name):
+        named = page.locator("span", has_text=re.compile(f"^{name}$"))
+        return panel.locator("label").filter(has=named).locator("select")
+
+    shuffle = panel.get_by_label("p-value from")
+    expect(shuffle).to_be_hidden()
+    choice("Compare").select_option("rank")
+    expect(shuffle).to_be_visible()
+    expect(panel.get_by_label("Smallest difference that matters")).to_be_hidden()
+    button.click()
+    expect(page.locator(".lead").first).to_contain_text(
+        "The clearest difference: a value from 'high' is larger"
+    )
+    expect(page.get_by_role("heading", name="score by arm")).to_be_visible()
+    expect(page.get_by_role("heading", name="Which groups differ")).to_be_visible()
+    expect(page.locator(".notice")).to_contain_text("Shuffled groups give a fairer p-value")
+    shuffle.select_option("yes")
+    button.click()
+    expect(page.locator(".notice", has_text="Shuffled groups give a fairer")).to_have_count(0)
+    choice("Measured on").select_option("arm")
+    expect(shuffle).to_be_hidden()
+
+
+def test_two_quick_clicks_do_not_leave_the_page_pale(page, workbench, tmp_path):
+    pl.DataFrame({"a": range(50)}).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "quick").add(tmp_path / "t.parquet")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/quick/data")
+    expect(page.get_by_role("heading", level=1)).to_be_visible()
+    page.evaluate("location.hash = '#/quick/explore'; setTimeout(() => location.hash = '#/quick/report', 5)")
+    expect(page.get_by_role("heading", level=1, name="Report")).to_be_visible()
+    page.wait_for_timeout(500)  # a page says that it is slow after 300 ms
+    expect(page.locator("#main")).not_to_have_attribute("aria-busy", "true")
+
+
+def test_averages_many_steps_hexagons_and_swap_on_explore(page, workbench, tmp_path):
+    rng = np.random.default_rng(1)
+    n = 1200
+    table = pl.DataFrame(
+        {
+            "arm": rng.choice(["placebo", "low", "high"], n),
+            "site": rng.choice(["Oslo", "Rome"], n),
+            "weight": rng.normal(70, 9, n).round(1),
+            "pressure": rng.normal(120, 12, n).round(1),
+            "day": pl.Series(np.datetime64("2024-01-01") + rng.integers(0, 120, n)).cast(pl.Date),
+        }
+    )
+    table.write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "more").add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/more/explore?table=t")
+    says, panel = page.locator(".says").first, page.locator(".panel").first
+
+    def choice(name):
+        named = page.locator("span", has_text=re.compile(f"^{name}$"))
+        return panel.locator("label").filter(has=named).locator("select")
+
+    choice("Show").select_option("averages")
+    choice("Average of").select_option("pressure")
+    choice("For each").select_option("arm")
+    expect(says.get_by_role("heading", name="Average pressure by arm")).to_be_visible()
+    expect(says).to_contain_text("how sure each average is")
+    choice("Lines show").select_option("spread")
+    expect(says).to_contain_text("one standard deviation to each side")
+    choice("For each").select_option("day:month")
+    expect(says.get_by_role("heading", name="Average pressure over time")).to_be_visible()
+    choice("Show").select_option("boxes")
+    expect(says).to_contain_text("Rings are values beyond that")
+    choice("Boxes").select_option("steps")
+    expect(says).to_contain_text("Rings are values beyond the last box")
+    choice("Show").select_option("grid")
+    panel.get_by_text("Options", exact=True).click()
+    choice("Fields").select_option("hexagons")
+    expect(says.locator(".lead")).to_contain_text("hexagons that hold any")
+    choice("Show").select_option("bars")
+    before = choice("For each").input_value(), choice("Split by").input_value()
+    panel.get_by_role("button", name="Swap the two").click()
+    assert (choice("Split by").input_value(), choice("For each").input_value()) == before
+    expect(says.get_by_role("heading", name=f"Number of rows by {before[1]} and {before[0]}")).to_be_visible()
     assert not problems
