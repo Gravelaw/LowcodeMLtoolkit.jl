@@ -8,7 +8,7 @@ import pytest
 from openpyxl import Workbook
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, data, origin
+from lowcodeml import PipelineError, data, origin, store_files
 from lowcodeml.cli import main
 
 
@@ -59,7 +59,7 @@ def test_a_list_says_nothing_about_the_search(checked):
         sheet.columns == ["id", "amount", "speed", "city", "verdict"] and sheet["verdict"].null_count() == 144
     )
     assert "Tromsø" in sheet["city"]
-    scores = pl.read_parquet(p.store.path / "runs" / run["id"] / "rows.parquet")["answer"].to_numpy()
+    scores = store_files.read(p.store.path / "runs" / run["id"] / "rows")["answer"].to_numpy()
     most = {f"p{i}" for i in np.argsort(-scores, kind="stable")[:120]}
     on_top = [i in most for i in sheet["id"]]
     assert sum(on_top) == 120 and not all(on_top[:120])  # mixed, not the flagged ones first
@@ -85,7 +85,7 @@ def test_a_checked_list_becomes_a_table_with_a_target(checked, tmp_path):
     )
     entry = p.store.table_entry(found["table"])
     assert entry["roles"] == {"id": "id", "verdict": "target", "stands_for": "weight"}
-    made_table = pl.read_parquet(data.view_path(p.store, found["table"]))
+    made_table = store_files.read(data.view_path(p.store, found["table"]))
     assert not {"unusual", "unusual_score", "random"} & set(made_table.columns)  # the old score is no input
     counts = dict(made_table["stands_for"].value_counts().iter_rows())
     assert counts == {1.0: 120, 120.0: 24} and made_table["stands_for"].sum() == 3000
@@ -119,16 +119,16 @@ def test_no_verdict_is_never_a_no(checked, tmp_path):
     part.write_csv(tmp_path / "part.csv")
     found = p.read_list(1, tmp_path / "part.csv")
     assert found["unchecked"] == 44 and found["rows"] == 100
-    table = pl.read_parquet(data.view_path(p.store, found["table"]))
+    table = store_files.read(data.view_path(p.store, found["table"]))
     assert table.height == 100 and table["stands_for"].sum() == pytest.approx(3000)
     assert any("44 rows have no verdict" in n for n in found["notes"])
     # Rows that are missing from the file are the same as rows without a verdict.
     sheet.head(100).write_csv(tmp_path / "cut.csv")
     same = p.read_list(1, tmp_path / "cut.csv")
     assert (same["table"], same["unchecked"]) == ("payments checked 2", 44)
-    assert pl.read_parquet(data.view_path(p.store, same["table"])).equals(table)
+    assert store_files.read(data.view_path(p.store, same["table"])).equals(table)
     # Only flagged rows: nothing is said about the others.
-    scores = pl.read_parquet(p.store.path / "lists" / "0001" / "rows.parquet")
+    scores = store_files.read(p.store.path / "lists" / "0001" / "rows")
     only = sheet.with_columns(verdict=pl.when(~scores["random"]).then("verdict"))
     only.write_csv(tmp_path / "only.csv")
     found = p.read_list(1, tmp_path / "only.csv")
@@ -213,9 +213,9 @@ def test_without_ids_rows_have_numbers(tmp_path):
     book.save(tmp_path / "back.xlsx")
     found = p.read_list(1, tmp_path / "back.xlsx")
     truth = np.array(list(real.values()))
-    listed = pl.read_parquet(p.store.path / "lists" / "0001" / "rows.parquet")
+    listed = store_files.read(p.store.path / "lists" / "0001" / "rows")
     assert found["flagged"]["real"] == truth[listed.filter(~pl.col("random"))["__row"].to_numpy()].sum()
-    kept = pl.read_parquet(data.view_path(p.store, found["table"]))
+    kept = store_files.read(data.view_path(p.store, found["table"]))
     assert "row" not in kept.columns and "table_checksum" not in kept.columns
     sheet.with_columns(table_checksum=pl.lit("t000000000000")).write_csv(tmp_path / "other.csv")
     with pytest.raises(PipelineError, match="another table"):
@@ -243,7 +243,7 @@ def test_a_survey_weight_goes_into_the_new_one(tmp_path):
     made = p.make_list(p.find_unusual("payments", handle="40/1000", learn_weight=False))
     judged(made, real).write_csv(tmp_path / "back.csv")
     found = p.read_list(1, tmp_path / "back.csv")
-    kept = pl.read_parquet(data.view_path(p.store, found["table"]))
+    kept = store_files.read(data.view_path(p.store, found["table"]))
     assert set((kept["stands_for"] / kept["people"]).round(6)) == {1.0, 120.0}
     assert p.store.table_entry(found["table"])["roles"]["people"] == "ignore"
 
@@ -254,7 +254,7 @@ def test_the_table_may_change_after_the_search(checked, tmp_path):
     p.steps("payments", [{"op": "derive", "name": "twice", "formula": "speed * 2"}])
     judged(made, real).write_csv(tmp_path / "back.csv")
     found = p.read_list(1, tmp_path / "back.csv")
-    assert "twice" not in pl.read_parquet(data.view_path(p.store, found["table"])).columns
+    assert "twice" not in store_files.read(data.view_path(p.store, found["table"])).columns
 
 
 def test_wrong_asks(checked, tmp_path):
@@ -284,7 +284,7 @@ def test_the_weighted_share_is_right_on_average(tmp_path):
         made = p.make_list(run, seed=seed)
         judged(made, real).write_csv(tmp_path / "back.csv")
         found = p.read_list(made["list"], tmp_path / "back.csv", f"t{seed}")
-        kept = pl.read_parquet(data.view_path(p.store, f"t{seed}"), columns=["verdict", "stands_for"])
+        kept = store_files.read(data.view_path(p.store, f"t{seed}"), columns=["verdict", "stands_for"])
         yes = (kept["verdict"].cast(pl.String).is_in(["yes", "true"])).to_numpy()
         weighed = float(np.average(yes, weights=kept["stands_for"]))
         assert weighed == pytest.approx(found["share"])
