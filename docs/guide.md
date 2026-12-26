@@ -120,8 +120,13 @@ p.profile("passengers")
 **Rules.** "Keep or remove rows…" can also keep all rows and only warn. Choose "Only warn: set a rule" and say what must be true: conditions such as "discharged is at least admitted", limits, allowed labels, the form of a text, or values that are not repeated. The page shows how many rows break it, and which. Under "More" you can let a rule stop: then a check fails, and a model gives no answer for such a row. A blank breaks no rule. Broken rules appear under "Found", and "Changes" lists all of them.
 
 ```python
-p.rules("stays", [{"formula": "discharged >= admitted", "level": "stop"},
-                  {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1}])
+p.rules(
+    "stays",
+    [
+        {"formula": "discharged >= admitted", "level": "stop"},
+        {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1},
+    ],
+)
 p.check("stays")
 ```
 
@@ -489,7 +494,7 @@ Yes gives the column the use Group or Time. No is remembered, also for next mont
 
 ```python
 p.related_rows("visits")["questions"]
-p.roles("visits", customer_id="group")   # yes
+p.roles("visits", customer_id="group")  # yes
 p.independent("visits", ["customer_id"])  # no
 ```
 
@@ -578,13 +583,22 @@ p.tune("lightgbm", space={"num_leaves": {"from": 8, "to": 64}, "prep.outliers": 
 
 `space` names the only settings to try, each with a range or a list of values. The search ends at the first limit it reaches: at most 200 trials, 40 if you say nothing. The number of cores does not change what is found, unless `minutes` ended the search. The minutes include training the best model on all rows: trials that still run when the time is up are stopped, and the run says how many. Only the first trial and the last training are finished however long they take, and the run says so when that took longer than the limit. `trial_seconds=60` stops any trial whose folds together take longer than that; the search then looks elsewhere. To be able to stop a trial, the app trains in processes of its own, which takes a few seconds to start. When the memory has no room for them, the run calls the limit approximate. Forecasts only start no new trial after the time.
 
-**A tuning that was stopped** keeps its finished trials. In the browser, the message and "Jobs" in the menu say how many there were, and "Use its settings" fills in the form with the best one. After Ctrl+C or a crash on the command line, `ithax-ml runs` names the file in the folder `searches` of the project with all finished trials. Delete it when you do not need it.
+**A tuning that was stopped** keeps its finished trials. In the browser, the message and "Jobs" in the menu say how many there were, and "Use its settings" fills in the form with the best one. On the command line, the first Ctrl+C ends the search and keeps the best model so far; the second one stops at once. After that, or after a crash, `ithax-ml runs` names the file in the folder `searches` of the project with all finished trials.
 
-**Let the app find the model.** `p.tune()` tries several kinds of models. All start with their usual settings, and the weaker half drops out after each stage. `models=["logistic", "lightgbm"]` limits the kinds, and `stack=True` tries the best three together at the end. The curved support vector machine is left out above 5,000 rows and the neural network above 100,000 rows, unless you name them.
+**Go on with a search.** A finished search, or one that was cut off, can try more: "Continue this search…" on the run, `p.tune(continue_from=12, trials=20)`, or `ithax-ml train --continue 12 --trials 20`. For one that was cut off, name its file. It learns from the old trials and ends as if there had been no break. Rows, columns, score and all other settings stay as they were; only the values to try can change (`space`). The best trial is trained once more: when it does not give its old score, because a package changed, the app refuses to mix old and new trials.
+
+**Take one trial.** A trial that is nearly as good and much faster, or easier to explain, can be the better choice, and the run names one when there is one. "Train trial 7" below the list of trials, `p.train(from_trial=(12, 7))` or `ithax-ml train --from-trial 12:7` makes it a run of its own.
+
+**Let the app find the model.** `p.tune()` tries several kinds of models. All start with their usual settings, and the weaker half drops out after each stage. `models=["logistic", "lightgbm"]` limits the kinds, and `stack=True` tries the best three together at the end. What to aim for and how much outcomes count are asked once for all kinds, such as `params={"class_weight": "balanced"}`. Kinds that cannot do it are left out, and the run says which. A setting for one kind has its name in front: `params={"lightgbm.learning_rate": 0.1}`, or `space={"lightgbm.num_leaves": {"from": 4, "to": 32}}`. On the Model page, open the kind under "Kinds of models".
+
+**A graphics card** takes one trial at a time, while trials on the processor go on beside it. With `params={"xgboost.device": "auto"}` only XGBoost uses it. When the card is missing or full, the processor takes over and the run says so.
+ The curved support vector machine is left out above 5,000 rows and the neural network above 100,000 rows, unless you name them.
 
 On the command line: `ithax-ml train auto --minutes 10`, or `ithax-ml train lightgbm --search --trials 40 --range num_leaves=8..64`. In the browser, choose "Find the best model", or a model and then "Search for good ones". "Finish now, keep the best" ends it early without losing anything. The run shows how the search went, the score of each kind, which settings mattered and every trial. When the best value lies at the edge of its range, it says so.
 
-A search is no substitute for better columns or more rows. The more trials, the more the best score is partly luck, above all with a few hundred rows. The locked test rows give the honest one.
+A search is no substitute for better columns or more rows.
+
+**How much of the best score is luck?** The more trials, the luckier the best one, above all with a few hundred rows. So the app repeats the choice up to 500 times on rows drawn at random (whole groups, when the split keeps groups together), and scores each winner on the rows that were not drawn. The run then says, for example, "Best of 40 trials: log loss 0.617. Expect about 0.633 on new rows". Nothing is trained for it, and the winner stays the same. The gain over the usual settings is called clear only when it holds over the folds and over these draws. From 10,000 rows, luck hardly moves the score, so only the gain is checked, and a gain in ROC AUC is never called clear. There is no check for splits by time, forecasts, survival, fewer than five trials, or an own Python score that is too slow for it. The locked test rows still give the final answer.
 
 **Save time on large grids.** With `stop_weak=True`, every combination is scored on the first fold, and only the best third (at least three) goes on to the others:
 
@@ -621,6 +635,16 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 | `custom_network` | a neural network that you draw yourself | needs PyTorch to train, see [Draw a neural network](#draw-a-neural-network) |
 
 **Trees that stop by themselves.** Too many trees learn the rows by heart, and small tables suffer most. So `n_estimators` is `auto`: a fifth of the training rows is left out, trees are added until those rows get no better for 50 rounds, and the model learns again from all training rows with the best number. The run says "Stopped at 48 trees" and draws the curve. The rows that give the score take no part. `max_trees` (2,000) and `patience` (50) are under "When the trees stop", and a number such as `n_estimators=200` works as before.
+
+**A range around a predicted number.** A model for numbers also learns how far off it usually is: "240, between 205 and 280 (8 in 10)". On average 8 of 10 real values lie inside. Rows that are hard to predict get a wider range.
+
+```python
+r = p.train("lightgbm", range=0.9)  # 0.5 to 0.99, "off", or {"share": 0.9, "width": "same"}
+r["range"]["inside"]  # the share of validation rows that lay inside
+p.predict(r, "new.csv", "out.csv", output="range")  # adds price_low and price_high
+```
+
+On the command line: `--answer-range 90` for training and `--output range` for scoring. In the browser: "Range around each answer" under "More", and "Write" on Deploy. The errors come from validation rows, so the model had not seen them; groups stay whole, and with a split by time only the latest two windows count. It takes at least 50 validation rows, and 20 groups when the split is by group. A model that aims for a level (`quantile`) has no range. The range holds on average over many rows, not for each kind of row, and not after a change that comes later: "Record of use" shows whether it still holds. For the target on another scale, both ends are turned back, so they need not lie equally far from the answer.
 
 **Combine models.** A stack trains the models you choose and averages their answers. How much each one counts is learned from training rows that the models had not seen.
 
@@ -697,10 +721,10 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 The answers stand for the average or for the middle (`--answer average` or `middle`). On a logarithm a model finds the middle, and sums of its answers come out a quarter or more too low. For the average, Ithax-ML adds a correction that it learns from training rows the model had not seen. That is the usual choice when you choose by RMSE or R²; for other scores it is the middle, which has the smaller typical error. Learning the correction takes up to six times as long. It is uncertain with fewer than 100 rows, or when a few values hold most of the sum, and the run then says so.
 
 ```python
-p.look_at_target()                                            # is there a long tail, and which scales fit?
-p.train("ridge", target_scale="log")                          # average for RMSE
+p.look_at_target()  # is there a long tail, and which scales fit?
+p.train("ridge", target_scale="log")  # average for RMSE
 p.train("ridge", target_scale={"scale": "log", "answer": "middle"})
-p.train("lightgbm", grid={"target.scale": ["none", "log"]})   # try both
+p.train("lightgbm", grid={"target.scale": ["none", "log"]})  # try both
 ```
 
 Counts and amounts with many zeros do better with the goals `poisson` and `tweedie`, which work with ratios already. A support vector machine aims near the middle by itself, so for RMSE and R² its answers get the same kind of correction. `log_target=True` is the older setting: the logarithm of 1 + the value, answering with the middle. Forecasts still use it. The metrics `rmsle` and `mape` measure relative errors.
@@ -814,7 +838,9 @@ With a column of weights, such as survey weights, trees and networks follow the 
 **Made-up rows (SMOTE).** Instead of weights, a model can learn from invented rows of the rare outcome, each between a real one and one of its nearest neighbours:
 
 ```python
-p.train("lightgbm", smote=True, beside=["weights"])  # as many as of the most common outcome, and once with weights
+p.train(
+    "lightgbm", smote=True, beside=["weights"]
+)  # as many as of the most common outcome, and once with weights
 p.train("lightgbm", smote={"neighbours": 5, "share": 0.5})  # half as many
 ```
 
@@ -1046,6 +1072,7 @@ ithax-ml live --model survival@production --outcomes what_happened.csv
 ```
 
 - *Drift.* Each day, week or month with 1,000 rows is compared with the training rows: the answers and every column.
+- *Ranges.* The web service, the stream and the record always hold the range of a predicted number. Once outcomes are known, you see how many lay inside, beside how many were promised.
 - *Accuracy.* Add what really happened when you know it: a table with the id of each row and the outcome, on Deploy, with `--outcomes`, or over HTTP as `{"outcomes": [{"id": 1, "actual": 1}]}` to `/v1/outcomes`. From 30 outcomes in a period you see the score with the range that chance allows, next to validation. One period clearly worse is a warning, two in a row are an alert.
 - *Outcomes that arrive late.* The first outcomes are often not like the rest: a customer who leaves is known at once, one who stays only later. So there is no verdict until 95% of the outcomes of a period are known, unless the missing ones cannot change it. Until then the page says how many are known, and the chart draws a ring. Under "How do outcomes arrive?" you can say that only rows picked at random are checked (then 30 are enough), or only some rows (then there is a score but no verdict). On the command line: `ithax-ml live --model survival --arrive random`.
 - *Silence.* Often nobody reports that nothing happened. When some outcomes came and nothing more for 30 days, the page asks once whether it did not happen for the others or whether you do not know. `--silence no --after 30` says it on the command line.
@@ -1147,7 +1174,9 @@ Blanks stay as rows, unless you tick "Leave out rows where all of them are blank
 ```python
 p.reshape("study")  # lists the numbered columns
 p.reshape("study", save="visits", families=["weight", "pain"], counter="visit")
-p.reshape("visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"])
+p.reshape(
+    "visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"]
+)
 ```
 
 ```

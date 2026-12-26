@@ -120,6 +120,13 @@ class Plan:
     fixed: dict  # settings of the model that stay
     stack: bool
     auto: bool
+    own: dict[str, dict] = field(default_factory=dict)  # with several kinds: what stays for each of them
+    unfit: list[dict] = field(
+        default_factory=list
+    )  # kinds that cannot aim for what was asked, with the reason
+
+    def fixed_of(self, model: str) -> dict:
+        return self.own.get(model, self.fixed)
 
     @property
     def prep(self) -> list[str]:
@@ -190,11 +197,6 @@ def plan(
                 _checked(model, task, params | {name: value})
         return Plan([model], int(trials), minutes, each, {model: space | ways}, params, False, False)
 
-    if params or own:
-        raise PipelineError(
-            "With the model auto, the settings are chosen for you. Name one model to set or limit its settings.",
-            "usage",
-        )
     names = search.get("models") or auto_models(task, rows)
     allowed = pf.FORECASTERS if task == "forecasting" else core.MODELS
     names = list(dict.fromkeys(names)) if isinstance(names, list) else [names]
@@ -203,6 +205,17 @@ def plan(
             fitting = [m for m in allowed if m not in core.ALONE]
             raise PipelineError(f"Cannot try '{name}'. Choose from: {', '.join(fitting)}.", "usage")
         _checked(name, task, {})
+    aims, set_, limits = _by_kind(params, own, names)
+    if aims and search.get("stack"):
+        raise PipelineError(
+            f"A stack cannot aim for {' and '.join(f'{k} {v}' for k, v in aims.items())}, because its models are put "
+            "together by their chances and averages. Leave the stack out.",
+            "usage",
+        )
+    unfit = [{"model": m, "why": why} for m in names if (why := _cannot(m, task, aims))]
+    names = [m for m in names if m not in {one["model"] for one in unfit}]
+    if not names:
+        raise PipelineError(f"None of these kinds of models can do that. {unfit[0]['why']}", "usage")
     if search.get("stack") and (task == "forecasting" or len(names) < 2):
         raise PipelineError(
             "Forecasts cannot be stacked."
@@ -214,8 +227,72 @@ def plan(
         raise PipelineError(
             f"Trying {len(names)} kinds of models takes at least {len(names)} trials.", "usage"
         )
-    space = {m: usual_space(m, task) | ways for m in names}
-    return Plan(names, int(trials), minutes, each, space, {}, bool(search.get("stack")), True)
+    space = {}
+    for name in names:
+        known, stays = _settings(name, task), {**aims, **set_.get(name, {})}
+        set_[name] = {k: v for k, v in stays.items() if k in known or k not in aims}
+        usual = usual_space(name, task)
+        # As with one model: naming the settings of a kind to try means only those.
+        chosen = limits.get(name) or {k: v for k, v in usual.items() if k not in set_[name]}
+        if both := [k for k in chosen if k in set_[name]]:
+            raise PipelineError(f"{name}.{both[0]} has a value, so it cannot be tried too.", "usage")
+        _checked(name, task, set_[name])
+        space[name] = {k: _place(name, k, v, usual.get(k)) for k, v in chosen.items()} | ways
+        for key in limits.get(name, ()):  # what is usual is allowed
+            place = space[name][key]
+            for value in place if isinstance(place, list) else place[:2]:
+                _checked(name, task, set_[name] | {key: value})
+    fixed = {m: v for m, v in set_.items() if v}
+    return Plan(names, int(trials), minutes, each, space, {}, bool(search.get("stack")), True, fixed, unfit)
+
+
+# What a model aims for. It is asked once for all kinds, because models with other goals cannot be compared.
+AIMS = ("objective", "quantile", "class_weight")
+
+
+def _settings(model: str, task: str) -> dict:
+    """The settings that a kind of model has, with their usual values."""
+    return _checked(model, task, {})["params"]
+
+
+def _by_kind(params: dict, space: dict, names: list[str]) -> tuple[dict, dict, dict]:
+    """The settings for all kinds, and those that stay and those to try for each kind, written as `kind.setting`."""
+    aims: dict = {}
+    parts: tuple[dict, dict] = ({}, {})
+    for out, given in zip(parts, (params, space), strict=True):
+        for name, value in given.items():
+            kind, dot, setting = name.partition(".")
+            if not dot:
+                if out is parts[0] and name in AIMS:
+                    aims[name] = value
+                    continue
+                raise PipelineError(
+                    f"With several kinds of models, say whose setting it is, such as {names[-1]}.{name}. Only what they "
+                    f"aim for is set for all: {', '.join(AIMS)}.",
+                    "usage",
+                )
+            if setting in AIMS:
+                raise PipelineError(
+                    f"What the models aim for is set once for all kinds: {setting}, not {name}.", "usage"
+                )
+            if kind not in names:
+                raise PipelineError(
+                    f"{kind} is not among the kinds of models to try: {', '.join(names)}.", "usage"
+                )
+            out.setdefault(kind, {})[setting] = value
+    return aims, *parts
+
+
+def _cannot(model: str, task: str, aims: dict) -> str | None:
+    """Why a kind of model cannot aim for this, or None. The usual aim is no reason to leave one out."""
+    known = _settings(model, task)
+    names = pf.FORECASTERS if task == "forecasting" else core.MODELS
+    label = names[model]["label"].partition(" (")[0]
+    if (goal := aims.get("objective", "squared")) != "squared" and "objective" not in known and goal != model:
+        return f"{label} has no goal to choose, so it cannot aim for {goal}."
+    if (much := aims.get("class_weight", "none")) != "none" and "class_weight" not in known:
+        return f"{label} knows no weights per outcome ({much})."
+    return None
 
 
 def _number(value: Any) -> bool:
@@ -297,6 +374,10 @@ class Search:
         self.plan, self.standards, self.prep = plan, standards, prep
         self.began, self.count, self.ended = time.monotonic(), 0, "trials"
         self.unfinished = 0  # trials that were running when the time was up
+        self.before = 0.0  # seconds that an earlier search took, when this one goes on from it
+        self.rounds: list[dict] = []  # which trials were asked for together, and the kinds that were still in
+        self.gaps = 0  # numbers of earlier trials that were left out
+        self.exact = True  # whether the rounds bring every sampler to where it is
         self.aside = 0.0  # seconds of the time limit that are kept for what comes after the trials
         self.stages = math.ceil(math.log2(len(plan.models))) + 1
         self.stage = 0
@@ -314,6 +395,16 @@ class Search:
 
     def round(self, enough: Callable[[], bool] | None = None) -> list[Trial]:
         """The next trials, or none when the search is over."""
+        found = self._next(enough)
+        if found:
+            self._note(found)
+        return found
+
+    def _note(self, trials: list[Trial]) -> None:
+        left = [k.model for k in self.kinds if k.left_after is None]
+        self.rounds.append({"trials": [t.number for t in trials], "left": left, "stage": self.stage})
+
+    def _next(self, enough: Callable[[], bool] | None = None) -> list[Trial]:
         stop = bool(enough and enough())
         if stop and self.count:
             self.ended = "stopped"
@@ -325,9 +416,9 @@ class Search:
             ):  # there has to be one model to keep
                 return first
             return first + self._more(self.kinds, min(ROUND, self.plan.trials) - 1)
-        room = min(ROUND, self.plan.trials - self.count)
+        room = min(ROUND, self.plan.trials - self.tried)
         if self.plan.minutes and room > 0:
-            left, each = self.time_left(), self.seconds / self.count
+            left, each = self.time_left(), self.seconds / self.tried
             room = min(room, int(left / each))
             if room < 1:
                 self.ended = "minutes"
@@ -341,8 +432,12 @@ class Search:
         return found
 
     @property
+    def tried(self) -> int:
+        return self.count - self.gaps
+
+    @property
     def seconds(self) -> float:
-        return max(time.monotonic() - self.began, 1e-6)
+        return self.before + max(time.monotonic() - self.began, 1e-6)
 
     def time_left(self) -> float:
         """Seconds until the trials have to end. Endless without a time limit."""
@@ -356,6 +451,11 @@ class Search:
         self.unfinished = len(trials)
         self.ended = "minutes"
 
+    def forget(self, trials: list[Trial]) -> None:
+        """Trials that nobody has room for now. Going on once more would ask for them again."""
+        self.cut(trials)
+        self.unfinished, self.ended = 0, "trials"
+
     def never(self) -> list[_Kind]:
         """The kinds that the time limit left no room for."""
         return [kind for kind in self.kinds if not kind.trials]
@@ -363,14 +463,14 @@ class Search:
     @property
     def share(self) -> float:
         """How much of what was allowed has been used, from 0 to 1."""
-        used = self.count / self.plan.trials
+        used = self.tried / self.plan.trials
         return min(1.0, max(used, self.seconds / (self.plan.minutes * 60) if self.plan.minutes else 0.0))
 
     def left(self) -> int:
         """About how many trials are still to come."""
-        left = self.plan.trials - self.count
-        if self.plan.minutes and self.count:
-            left = min(left, int(self.time_left() / (self.seconds / self.count)))
+        left = self.plan.trials - self.tried
+        if self.plan.minutes and self.tried:
+            left = min(left, int(self.time_left() / (self.seconds / self.tried)))
         return max(0, left)
 
     def _more(self, kinds: list[_Kind], room: int) -> list[Trial]:
@@ -457,6 +557,85 @@ class Search:
             own = core.MODELS[t.model]["params"]
             both |= {f"{t.model}.{k}": v for k, v in params(t).items() if k in own}
         return Trial(self.count, "stack", both, leading[0].prep)
+
+    # ---- going on from an earlier search
+
+    def replay(
+        self, rounds: list[dict], known: Callable[[Trial], tuple[float | None, dict] | None]
+    ) -> list[Trial]:
+        """Ask for the trials of an earlier search again, in the same order, which brings the samplers to where they
+        were. `known` gives the loss of a trial and how else it ended, or None when it has no result. The answer holds
+        the trials without one. What depended on the clock is read from `rounds`, not worked out again."""
+        waiting = []
+        for n, one in enumerate(rounds):
+            self.stage = one["stage"]
+            for kind in self.kinds:
+                if kind.model not in one["left"] and kind.left_after is None:
+                    kind.left_after = len(kind.trials)
+            first = [] if n else [self._standard(kind) for kind in self.kinds]
+            still = [k for k in self.kinds if k.left_after is None]
+            trials = first + self._more(still, len(one["trials"]) - len(first))
+            if [t.number for t in trials] != one["trials"]:
+                raise OtherPathError
+            self._note(trials)
+            for trial in trials:
+                if (found := known(trial)) is None:
+                    waiting.append(trial)
+                else:
+                    self.tell(trial, found[0], **found[1])
+        return waiting
+
+    def adopt(self, number: int, model: str, values: dict | None, loss: float | None, **ended: Any) -> Trial:
+        """Take in a trial of an earlier search as a known result. Without `values` it had the usual settings."""
+        import optuna
+
+        self.exact, self.count = False, number
+        kind = next(k for k in self.kinds if k.model == model)
+        if values is None:
+            trial = self._standard(kind)
+            self.tell(trial, loss, **ended)
+            return trial
+        kind.seen.add(self._key(kind, values))
+        own = {k: v for k, v in values.items() if not k.startswith("prep.")}
+        prep = {k.removeprefix("prep."): v for k, v in values.items() if k.startswith("prep.")}
+        trial = self._add(kind, Trial(number, model, own, prep, loss=loss, problem=ended.get("problem")))
+        at = {name: _place_of(value, kind.space[name]) for name, value in values.items()}
+        states, first = optuna.trial.TrialState, ended.get("first")
+        state = (
+            states.COMPLETE
+            if loss is not None
+            else states.FAIL
+            if first is None and not ended.get("slow")
+            else states.PRUNED
+        )
+        kind.study.add_trial(
+            optuna.trial.create_trial(
+                state=state,
+                value=loss,
+                params=at,
+                distributions=kind.places,
+                intermediate_values={} if first is None else {0: first},
+            )
+        )
+        return trial
+
+    def inside(self, model: str, values: dict) -> bool:
+        """Whether an earlier trial has values that this search may try too."""
+        space = next(k for k in self.kinds if k.model == model).space
+        return all(
+            name in values and _place_of(values[name], place) is not None for name, place in space.items()
+        )
+
+    def after(self, count: int, seconds: float, seed: int) -> None:
+        """Begin to ask after `count` trials that were taken in. The samplers must not repeat their first draws."""
+        import optuna
+
+        self.count, self.before = count, seconds
+        self.gaps = count - sum(len(kind.trials) for kind in self.kinds)
+        for at, kind in enumerate(self.kinds):
+            kind.study.sampler = optuna.samplers.TPESampler(
+                seed=(seed + at + 1000 * count) % 2**32, multivariate=True, constant_liar=True
+            )
 
     # ---- learning
 
@@ -549,6 +728,8 @@ class Search:
             "ended": self.ended,
             "unfinished": self.unfinished,
             "space": {m: {k: shown(v) for k, v in s.items()} for m, s in self.plan.space.items()},
+            **({"fixed": self.plan.own} if self.plan.own else {}),
+            **({"unfit": self.plan.unfit} if self.plan.unfit else {}),
             "kinds": kinds,
             "weights": self.weights(winner) if winner in self.plan.models else [],
         }
@@ -556,7 +737,7 @@ class Search:
     def words(self) -> str | None:
         """Why the search ended, for the notes of a run. Nothing to say when it did all trials it was asked for."""
         return {
-            "minutes": f"The search ended after {self.count} trial{'' if self.count == 1 else 's'}, because the time was up. "
+            "minutes": f"The search ended after {self.tried} trial{'' if self.tried == 1 else 's'}, because the time was up. "
             + (
                 f"{self.unfinished} more {'was' if self.unfinished == 1 else 'were'} stopped in the middle and "
                 f"{'does' if self.unfinished == 1 else 'do'} not count. "
@@ -564,9 +745,51 @@ class Search:
                 else ""
             )
             + "With a time limit, another computer may try more or fewer.",
-            "all": f"The search ended after {self.count} trials: nothing new was left to try.",
-            "stopped": f"The search was ended by hand after {self.count} trials.",
+            "all": f"The search ended after {self.tried} trials: nothing new was left to try.",
+            "stopped": f"The search was ended by hand after {self.tried} trials.",
         }.get(self.ended)
+
+
+class OtherPathError(Exception):
+    """The samplers propose other trials than they did, most likely because Optuna has another version."""
+
+
+def _place_of(value: Any, place: Any) -> Any:
+    """Where a value lies in a range or a list, as Optuna counts it. None when it lies outside."""
+    if isinstance(place, list):
+        return next((i for i, v in enumerate(place) if _alike(v) == _alike(value)), None)
+    if not _number(value) or not place[0] <= value <= place[1]:
+        return None
+    return type(place[0])(value)
+
+
+def quicker(run: dict) -> dict | None:
+    """The fastest trial that is about as good as the best one: within one standard error of it over the folds, and in
+    less than half the time. None when there is none, or with too few folds to tell."""
+    folds, trials = len(run.get("folds") or []), run.get("trials") or []
+    best = next(
+        (t for t in trials if t.get("trial") == run.get("best_trial")), None
+    )  # numbers of groups have none
+    if folds < 3 or best is None or best.get("sd") is None or run.get("averaged"):
+        return None
+
+    def loss(t: dict) -> float:
+        return core.loss(run["metric"], t.get("size", t["mean"]), run["spec"])
+
+    most = loss(best) + best["sd"] / math.sqrt(folds)
+    good = [
+        t for t in trials if t is not best and t["mean"] is not None and loss(t) <= most and t["seconds"] > 0
+    ]
+    fast = min(good, key=lambda t: t["seconds"], default=None)
+    if fast is None or fast["seconds"] >= best["seconds"] / 2:
+        return None
+    times = best["seconds"] / fast["seconds"]
+    many = f"{times:.0f}" if times >= 3 else f"{times:.1f}"
+    return {
+        "trial": fast["trial"],
+        "times": times,
+        "said": f"Trial {fast['trial']} is about as good and {many} times as fast.",
+    }
 
 
 def over_time(plan: Plan, seconds: float) -> str | None:

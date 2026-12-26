@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import (
     __version__,
+    again,
     alerts,
     combine,
     data,
@@ -283,11 +284,13 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 "spaces": {t: tuning.spaces_shown(t) for t in tuning.AUTO},
                 "auto": tuning.AUTO,
                 "auto_rows": tuning.AUTO_ROWS,
+                "card_rows": core.CARD_ROWS,
                 "xgboost": "xgboost" in tuning.auto_models("regression", 1),
                 "trials": {
                     "one": tuning.USUAL_TRIALS,
                     "auto": tuning.USUAL_TRIALS_AUTO,
                     "most": tuning.MAX_TRIALS,
+                    "more": again.MORE,
                 },
             },
             "networks": {"parts": BLOCKS},
@@ -399,6 +402,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {
             **found,
             "folder": str(store.path / "runs" / found["id"]),
+            "quicker": tuning.quicker(found),
             "split_info": training.get_split(store, found["split"]) if found["split"] else None,
             "rows_deleted": data.rows_deleted(store, found),
             "suspects": training.open_suspects(store, found),
@@ -621,6 +625,7 @@ def _settings(run: dict) -> dict:
         "directions": spec.get("directions") or {},
         "seeds": spec.get("seeds", 1),
         "target_scale": spec.get("target_scale"),
+        "range": spec.get("range"),
     }
 
 

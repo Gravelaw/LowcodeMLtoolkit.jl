@@ -1,5 +1,5 @@
 // Deploy: use a model on new rows, watch for drift, and move versions in and out of production.
-import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
+import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, inTen, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
 import { brief } from "./columns.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
 import { liveSection } from "./pages-live.js";
@@ -153,12 +153,13 @@ function predictForm(app, model, rows, result, ahead) {
   rows.onchange = suggest;
   suggest();
   const task = taskOf(app, model), found = { clustering: "How well it fits", anomaly: "The score" }[task], choice = found ?? ({ classification: "The chance", survival: "The chances over time" })[task];
-  const output = select([["label", task === "survival" ? "The risk" : "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), live = !model.startsWith("run:") && checkbox(false), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
+  const ranged = task === "regression" && sourceOf(app, model).run?.settings?.range;
+  const output = ranged ? select([["range", `The answer and its range (${inTen(ranged.share)})`], ["label", "The answer"]], "range") : select([["label", task === "survival" ? "The risk" : "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), live = !model.startsWith("run:") && checkbox(false), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
   const others = !ahead && checkbox(false);
   return form(ahead ? "Forecast" : "Predict", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
-    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}), ...(rows.same ? { rename: rows.same } : {}), ...(others ? { skip_bad: others.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
+    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice || ranged ? { output: contract.value && ranged ? "label" : output.value } : {}), ...(live ? { live: live.checked } : {}), ...(rows.same ? { rename: rows.same } : {}), ...(others ? { skip_bad: others.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
     if (!r) return;
     if (live && live.checked) app.lookForAlerts();
     const last = (path) => path.split(/[\\/]/).at(-1), fetched = (path) => async () => save(await blob(`${app.home()}/exports/${url(last(path))}`), last(path));
@@ -168,7 +169,7 @@ function predictForm(app, model, rows, result, ahead) {
       h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name.", live && live.checked && [" They count as use of the model, see ", h("a", { href: app.address("deploy", { tab: "watch", model }) }, "Watch"), "."]), chart,
       !chart && r.first && r.rows > r.first.length && h("p", null, `The first ${r.first.length} of ${num(r.rows)} rows. All of them are in the file.`),
       !chart && r.first && table(r.columns.map((key) => ({ key, num: typeof r.first[0]?.[key] === "number", sort: r.rows === r.first.length, ...(r.first.every((x) => Number.isInteger(x[key])) ? { render: (x) => String(x[key]) } : {}) })), r.first, { label: r.rows > r.first.length ? `The first ${r.first.length} of ${num(r.rows)} rows` : "All rows" })));
-  }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ." || task === "survival" && "A risk of 2 is twice the usual one. The chances say how likely it has happened by each time."), task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file), others && tick("Leave out rows with a value that does not fit, and answer the others", others)));
+  }, (choice || ranged) && field("Write", output, ranged ? "The range holds on average, over many rows like those learned from. It does not know of changes that come later." : task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ." || task === "survival" && "A risk of 2 is twice the usual one. The chances say how likely it has happened by each time."), task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file), others && tick("Leave out rows with a value that does not fit, and answer the others", others)));
 }
 
 function driftForm(app, model, rows, result, ahead) {
