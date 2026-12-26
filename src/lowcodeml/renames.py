@@ -184,6 +184,28 @@ def since(store: Store, table: str, kept: dict[str, list] | None) -> dict[str, s
     return {a: b for a, b in out.items() if a != b}
 
 
+def kept_by(recipe: dict) -> dict[str, dict] | None:
+    """What `names_kept` said about the tables of a saved recipe: {table: names}. None for one that was saved before
+    this was kept: then nobody knows if a name was given before or after it."""
+    named = recipe.get("named")
+    # For a short time a reshaped table kept the names of its only table alone.
+    flat = named is not None and "table" in recipe and not all(isinstance(v, dict) for v in named.values())
+    return {recipe["table"]: named} if flat or (named == {} and "table" in recipe) else named
+
+
+def unsure(store: Store, recipe: dict, made: dict[str, dict]) -> list[str]:
+    """Names that an older recipe uses, and that another column had before. They are taken as they are today."""
+    if kept_by(recipe) is not None:
+        return []
+    used = {(t, c) for entry in made.values() for t, c in entry["from"] if c is not None}
+    out = []
+    for table in sorted({t for t, _ in used} & store.manifest()["tables"].keys()):
+        followed = since(store, table, None)
+        other = {a for a, b in since(store, table, {}).items() if followed.get(a, a) != b}
+        out += [f"{c} of {table}" for c in sorted(other) if (table, c) in used]
+    return out
+
+
 def pass_on(
     store: Store, name: str, kind: str, made: dict[str, dict], options: dict
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -199,8 +221,8 @@ def pass_on(
     before, was = meta["source"].get("made"), meta["options"].get(kind)
     if not before or not was:
         return {}, {}
-    kept = was.get("named", {})
-    new = {t: since(store, t, kept.get(t, {})) for t in store.manifest()["tables"]}
+    kept = kept_by(was) or {}
+    new = {t: since(store, t, kept.get(t)) for t in store.manifest()["tables"]}
     old_name, new_name = was.get("names"), options[kind].get("names")  # "where visit is 1"
 
     def about(entry: dict, then: bool) -> str:

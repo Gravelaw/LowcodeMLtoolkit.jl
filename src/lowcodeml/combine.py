@@ -382,16 +382,13 @@ def saved(store: Store, name: str) -> dict | None:
     recipe = data.table_meta(store, name)["options"].get("combine")
     if not recipe or not {*_names(recipe)} <= store.manifest()["tables"].keys():
         return recipe
-    # Older recipes do not say what their names stood for. There were no new names then.
-    return _by_new_names(store, {k: v for k, v in recipe.items() if k != "named"}, recipe.get("named", {}))
+    return _by_new_names(store, {k: v for k, v in recipe.items() if k != "named"}, renames.kept_by(recipe))
 
 
 def _by_new_names(store: Store, recipe: dict, named: dict | None = None) -> dict:
     """A combination that was saved before a column of its tables was renamed uses the new name. `named` is what
     `renames.names_kept` said about its tables then."""
-    new = {
-        t: renames.since(store, t, (named or {}).get(t, {} if named == {} else None)) for t in _names(recipe)
-    }
+    new = {t: renames.since(store, t, (named or {}).get(t)) for t in _names(recipe)}
 
     def of_link(link: dict) -> dict:
         ours = new.get(link.get("to") or recipe["base"], {}) if recipe["base"] else {}
