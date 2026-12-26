@@ -4,7 +4,7 @@ The list holds flagged rows and, unmarked among them, random rows of the rest. C
 nothing about the cases the search missed. Each random row stands for many others, so a share worked out with these
 weights holds for the whole table.
 
-Lists are kept in the folder `lists/`: `list.json` says how the list was drawn and what was found, `rows.parquet`
+Lists are kept in the folder `lists/`: `list.json` says how the list was drawn and what was found, and the file `rows`
 which rows are on it. The table and the run are never changed.
 """
 
@@ -19,6 +19,7 @@ import polars as pl
 from . import data as tables
 from . import patterns, registry
 from . import portable as core
+from . import store_files as files
 from .portable import ROW, PipelineError
 from .project import Store, now, read_json, write_json
 from .training import Progress, get_run, raw_inputs, silent
@@ -125,7 +126,7 @@ def make_list(
         "checked": [],
     }
     with store.new_folder("lists") as work:
-        places.write_parquet(work / "rows.parquet")
+        files.write(store, places, work / "rows")
         write_json(work / "list.json", about)
     number = store.last_folder
     asked.write_csv(out, include_bom=True)  # without the mark, Excel misreads letters such as ø
@@ -165,7 +166,7 @@ def read_list(
     tables.check_name(table, "table name")
     if table in store.manifest()["tables"]:
         raise PipelineError(f"There is already a table named '{table}'. Choose another name.", "exists")
-    places = pl.read_parquet(store.path / "lists" / about["list"] / "rows.parquet", glob=False)
+    places = files.read(files.find(store.path / "lists" / about["list"] / "rows"))
     progress("Reading the verdicts")
     df = _as_searched(store, run, patterns.learned_rows(store, run)[ROW])
     listed = places.join(df, on=ROW, how="left", maintain_order="left")
