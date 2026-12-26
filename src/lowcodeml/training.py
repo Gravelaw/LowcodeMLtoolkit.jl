@@ -15,6 +15,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -591,6 +592,7 @@ def train(
     handle: float | str | None = None,
     calibrate: str = "auto",
     learn_weight: bool = True,
+    smote: dict | bool | None = None,
     seed: int = 42,
     threads: int | None = None,
     split_id: str | None = None,
@@ -622,6 +624,9 @@ def train(
 
     `calibrate` corrects the chances of a model, so that 30% happens in 30 of 100 cases: "yes", "no", or "auto" for
     two outcomes that were weighted while the model learned (`class_weight`).
+
+    `smote` adds made-up rows of a rare outcome while the model learns (SMOTE): true, or settings such as
+    `{"neighbours": 5, "share": 1.0}`. Scores and tests use real rows only.
 
     When the split has a column with weights, scores count each row by its weight. `learn_weight` false makes the model
     learn as if all rows counted the same; the scores stay weighted, so both can be compared.
@@ -704,6 +709,7 @@ def train(
         return asked_threads or (1 if small else folds.fitting_threads(name))
 
     threads = threads_for(kinds[0])
+    smote = _check_smote(smote, task, model, trials_params, plan)
     if split["settings"]["strategy"] == "horizon":
         if features or prep or prep_grid or threshold != 0.5:
             raise PipelineError(
@@ -778,7 +784,7 @@ def train(
             "at": at,
             "within": within,
         }
-        same |= {"calibrate": calibrate, "handle": handle, "learn_weight": learn_weight}
+        same |= {"calibrate": calibrate, "handle": handle, "learn_weight": learn_weight, "smote": smote}
         if handle is not None:
             same["threshold"] = None
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
@@ -816,6 +822,7 @@ def train(
         **({"handle": handle} if handle is not None else {}),
         **({"weight": split["weight"]} if split.get("weight") else {}),
         **({"learn_weight": False} if split.get("weight") and not learn_weight else {}),
+        **({"smote": smote} if smote else {}),
         "metric": metric,
         "metrics": mine,
         "split": split["settings"],
@@ -925,8 +932,13 @@ def train(
         if unsaid and spec["threshold"] is not None and core.undoes_weights(spec):
             rule = "weights"
             notes.append(
-                f"The answer is yes from a chance of {spec['threshold']:.1%}: there the weights of the outcomes "
-                "balance. Choose another limit with the threshold."
+                f"The answer is yes from a chance of {spec['threshold']:.1%}: there "
+                + (
+                    "both outcomes were seen equally often"
+                    if smote
+                    else "the weights of the outcomes balance"
+                )
+                + ". Choose another limit with the threshold."
             )
         elif rule:
             notes.append(
@@ -962,6 +974,9 @@ def train(
     if spec.get("weight"):
         plain = core.summarize(_rescore(df, {**spec, "weight": None}, best["actual"], best["oof"], own))
         notes += _weight_notes(spec, plain, core.summarize(best["scores"]), judge.weight)
+    made_up = _made_up(df, spec) if smote and model != "baseline" else None
+    if made_up:
+        notes.append(_made_up_words(made_up))
     alone = {**spec, "threshold": 0.5} if rule == "weights" else spec
     baseline = core.summarize(_baseline_scores(df, alone, pick, own))
     summary = core.summarize(best["scores"])
@@ -1002,6 +1017,7 @@ def train(
                 "spec": spec,
                 "summary": summary,
                 **({"weights": _about_weights(spec, judge.weight, df.height, plain)} if plain else {}),
+                **({"made_up": made_up} if made_up else {}),
                 "folds": best["scores"],
                 "baseline": baseline,
                 "trials": trials,
@@ -1044,6 +1060,55 @@ def train(
     if keep:
         keep.done()
     return trained(store, "model trained")
+
+
+def _check_smote(smote: Any, task: str, model: str, params: list[dict], plan: Any) -> dict | None:
+    smote = core.check_smote(smote)
+    if not smote:
+        return None
+    if task != "classification":
+        raise PipelineError("Made-up rows (SMOTE) are for a rare outcome, so the target must be an outcome.")
+    if model == "stack" or (plan and plan.stack):
+        raise PipelineError(
+            "Made-up rows do not work with a stack yet, because the chances of a stack are not corrected. Train one of "
+            "its models alone."
+        )
+    if model == "baseline":
+        raise PipelineError("The average learns nothing from made-up rows. Choose another model.")
+    asked = [v for one in params for k, v in one.items() if k.split(".")[-1] == "class_weight"]
+    for space in plan.space.values() if plan else ():
+        asked += [v for k, vs in space.items() if k.split(".")[-1] == "class_weight" for v in vs]
+    if any(v != "none" for v in asked):
+        raise PipelineError(
+            "Use either made-up rows or weights per outcome (class_weight), not both: a rare outcome would count twice."
+        )
+    return smote
+
+
+def _made_up(df: pl.DataFrame, spec: dict) -> dict:
+    """How many real and made-up rows of each outcome every fold and the final model learned from."""
+    codes, count = core.real_values(df, spec).astype(int), len(spec["classes"])
+
+    def one(rows: Any) -> dict:
+        real, made = core.smote_counts(spec, codes[rows], count)
+        return {"real": real.tolist(), "made_up": made.tolist()}
+
+    masks = core.fold_masks(df[core.FOLD].to_numpy(), spec["split"])
+    return {
+        "outcomes": spec["labels"] or spec["classes"],
+        "folds": [one(learn) for learn, _ in masks],
+        "final": one(slice(None)),
+    }
+
+
+def _made_up_words(found: dict) -> str:
+    parts = [
+        f"{found['folds'][0]['real'][i]:,} real and {made:,} made-up rows with {name}"
+        for i, (name, made) in enumerate(zip(found["outcomes"], found["folds"][0]["made_up"], strict=True))
+        if made
+    ]
+    said = "; ".join(parts[:3]) + (f"; and {len(parts) - 3} more outcomes" if len(parts) > 3 else "")
+    return f"The first fold learned from {said or 'real rows only'}. Validation and test: real rows only."
 
 
 def _about_weights(spec: dict, weight: np.ndarray | None, rows: int, plain: dict) -> dict:

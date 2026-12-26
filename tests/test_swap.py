@@ -48,6 +48,12 @@ SETUPS = {
     "not scaled": ("three", {"prep": {"scale": "off"}}, "random"),
     "rare outcomes count more": ("two", {"params": {"class_weight": "balanced"}}, "random"),
     "as many as can be handled": ("two", {"handle": "300/1000"}, "random"),
+    "made-up rows": ("two", {"smote": True, "prep": {"categories": "target", "groups": 3}}, "group"),
+    "made-up rows, three classes": (
+        "three",
+        {"smote": {"neighbours": 3, "share": 0.8}, "calibrate": "yes"},
+        "random",
+    ),
     "weights of the rows": ("two", {"params": {"class_weight": "balanced"}}, "weight"),
     "chances corrected, three classes": (
         "three",

@@ -14,7 +14,7 @@ import { searchForm, searchResult, withAuto } from "./tuning.js";
 import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, higher, levelPart, lossOf, makeScore, manageScores, metricName, scoreText, scoreWords, simplest, thresholdPart } from "./scores.js";
 
 const CHOICE = {
-  cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", ...TRAINING_CHOICE, ...GOAL,
+  cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", smote: "Made-up rows for the rare ones (SMOTE)", ...TRAINING_CHOICE, ...GOAL,
 };
 /** Whether a run does better than always the average, or than repeating the last season. `r`: a run, or its line in the list of runs. */
 export const beatsSimple = (r) => {
@@ -32,6 +32,7 @@ export const bestOf = (runs) => {
   const m = runs.at(-1).metric, cost = (r) => (r.summary[m] ? costOf(m, r.summary[m], r.own[m]) : Infinity);
   return runs.reduce((best, r) => (cost(r) < cost(best) ? r : best));
 };
+const SMOTE = "smote"; // the answer "made-up rows" beside the weights per outcome
 const SETTING = { objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)", extreme_from: "Extreme from this distance, in usual spreads", class_weight: "How much outcomes count", family: "The target holds" };
 export { metricName };
 export const person = () => input(localStorage.getItem("person") ?? "", { required: true });
@@ -159,7 +160,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const threshold = select([["", "Automatic: from 50%, or where the weights balance"], ["0.5", "From a chance of 50%"], ["best", "From where the chosen score is best"], ["best_f1", "From where F1 is best"], ["handle", "For the rows I can handle"]], app.query.handle ? "handle" : old?.threshold_rule === "weights" ? "" : old?.threshold_rule ?? (spec && task === "classification" ? (spec.threshold !== 0.5 ? "best_f1" : (spec.params.class_weight ?? "none") === "none" ? "" : "0.5") : "")), logTarget = checkbox(spec?.log_target);
   const outcomes = now.labels ?? now.classes, scarce = task === "classification" && now.class_rows ? rareWords(Object.fromEntries(outcomes.map((c, i) => [c, now.class_rows[i]]))) : null;
   const handle = handleField(app.query.handle ? app.query.handle / 1000 : spec?.handle, "The answer is yes for about as many new rows, those with the highest chances.");
-  const calibrate = select([["auto", "Automatic"], ["yes", "Always"], ["no", "Never"]], spec ? spec.calibrate ?? "no" : "auto"), correct = field("Correct the chances", calibrate, `So that a chance of 30% happens in 30 of 100 cases. ${several ? "With three or more outcomes, automatic leaves them as they are" : "Automatic does it when the model weighs outcomes"}. Training then takes up to six times as long. Known as calibration.`);
+  const calibrate = select([["auto", "Automatic"], ["yes", "Always"], ["no", "Never"]], spec ? spec.calibrate ?? "no" : "auto"), correct = field("Correct the chances", calibrate, `So that a chance of 30% happens in 30 of 100 cases. ${several ? "With three or more outcomes, automatic leaves them as they are" : "Automatic does it when the model weighs outcomes or learns from made-up rows"}. Training then takes up to six times as long. Known as calibration.`);
   const learnWeight = checkbox(spec?.learn_weight !== false), weighs = now.weight && h("div", null, tick("Learn with the weights", learnWeight), h("small", null, `Each row counts by ${now.weight}. Scores use it in any case, so you can compare a model that learned without.`));
   const count = h("span"), counted = () => (count.textContent = `Inputs: ${features.chosen.length} of ${usable.length}`);
   const differs = h("small"), differ = () => { // what is not learned from although the Data page has it as an input
@@ -180,11 +181,18 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (typeof standard === "string" && text.trim() === standard) return standard;
     throw new Error(typeof standard === "string" ? `"${text}" is neither a number nor "${standard}".` : `"${text}" is not a number.`);
   };
+  // Made-up rows keep their settings while the model changes.
+  const share = select([["1", "As many as of the most common one"], ["0.5", "Half as many"], ["0.25", "A quarter"], ["0.1", "A tenth"]], String(spec?.smote?.share ?? 1)), neighbours = input(spec?.smote?.neighbours ?? 5, { type: "number", min: 1, max: 50 }), besides = checkbox(true);
+  if (spec?.smote && !share.value) share.append(new Option(pct(spec.smote.share), spec.smote.share, true, true));
+  const made = h("div", { class: "form" }, h("small", null, "Adds invented rows between real ones, for training only. In studies this seldom ranked cases better than weights, and it distorts the chances, which are then corrected. It is known as SMOTE."),
+    h("div", { class: "two" }, field("Rows of a rare outcome", share, "Real and made-up ones together."), field("Neighbours", neighbours, "A new row lies between a real one and one of this many like it.")), tick("Also train it with weights instead, to compare", besides));
   // What a model aims for, and how much outcomes count, stay when another model takes its place.
   const aimed = {};
   const keepAim = (model, value) => {
     const usual = paramsOf(app.info.models[model], task);
     for (const p of Object.keys(SETTING)) if (p in usual && value(p) != null) String(value(p)) === String(usual[p]) ? delete aimed[p] : (aimed[p] = value(p));
+    if (value("class_weight") === SMOTE) aimed.class_weight = SMOTE; // also for a model that knows no weights
+    else if (aimed.class_weight === SMOTE && value("class_weight") != null) delete aimed.class_weight;
     if (value("objective") === "drawn") delete aimed.objective;
   };
   if (spec) {
@@ -194,10 +202,14 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   }
   /** The settings of one model. In a stack, the names get the model in front, such as "svm.C", and other goals than the average are left out: the shares would not add up. */
   const settings = (key, front = "") => {
-    const { choices } = app.info.models[key], all = Object.fromEntries(Object.entries(paramsOf(app.info.models[key], task)).filter(([p]) => !front || p in app.info.models[key].params)), old = spec?.model === (front ? "stack" : key) ? spec.params : {};
+    const invents = (p) => p === "class_weight" && !front && key !== "stack"; // weights or made-up rows, never both
+    const all = Object.fromEntries(Object.entries(paramsOf(app.info.models[key], task)).filter(([p]) => !front || p in app.info.models[key].params)), old = spec?.model === (front ? "stack" : key) ? spec.params : {};
+    const alone = task === "classification" && !front && !["stack", "baseline"].includes(key) && !("class_weight" in all); // this model knows no weights
+    const choices = { ...app.info.models[key].choices, ...(alone ? { class_weight: ["none"] } : {}) };
+    if (alone) all.class_weight = "none";
     const boxes = Object.entries(all).filter(([p]) => p !== "models" && p !== "network").map(([p, standard]) => {
-      const now = calmer?.[p]?.join(", ") ?? (front ? null : advised?.change[p]) ?? old[front + p] ?? (!front && SETTING[p] && (!choices[p] || choices[p].includes(aimed[p])) ? aimed[p] : null) ?? standard;
-      return [p, choices[p] ? select(choices[p].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
+      const now = calmer?.[p]?.join(", ") ?? (front ? null : advised?.change[p]) ?? (invents(p) && spec?.model === key && spec.smote ? SMOTE : null) ?? old[front + p] ?? (!front && SETTING[p] && (!choices[p] || choices[p].includes(aimed[p]) || (invents(p) && aimed[p] === SMOTE)) ? aimed[p] : null) ?? standard;
+      return [p, choices[p] ? select([...choices[p], ...(invents(p) ? [SMOTE] : [])].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
     const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box, standard]) => [p, field(SETTINGS[p] ?? p, box, [h("span", { class: "mono" }, p), p === "n_estimators" && standard === "auto" && ": auto stops in time"])]));
     const of = Object.fromEntries(boxes), tidy = () => { if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd"; };
@@ -215,12 +227,13 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       fields,
       tidy,
       boxes: Object.fromEntries(boxes),
-      goals: boxes.some(([p]) => SETTING[p]) ? h("div", { class: "form" }, goals(boxes.filter(([p]) => SETTING[p]))) : "",
+      goals: boxes.some(([p]) => SETTING[p]) ? h("div", { class: "form" }, goals(boxes.filter(([p]) => SETTING[p]), !front && made, () => (besides.parentElement.hidden = alone))) : "",
       nodes: boxes.length ? [h("div", { class: boxes.length > 1 ? "two" : null }, Object.entries(fields).filter(([p]) => !("max_trees" in fields) || !RARE.includes(p)).map(([, one]) => one)),
         "max_trees" in fields && fold("When the trees stop", h("small", null, "With auto, some training rows are left out while the trees are added. It stops when the error on them no longer falls, then learns from all rows with that number of trees."), h("div", { class: "two" }, RARE.map((p) => fields[p])))].filter(Boolean) : [h("small", null, "Nothing to set.")],
       add(params, grid) {
         for (const [p, box, standard] of boxes) {
-          if (choices[p]) params[front + p] = box.value;
+          if (p === "class_weight" && alone) continue;
+          if (choices[p]) params[front + p] = box.value === SMOTE ? "none" : box.value;
           else if (box.value.includes(",")) grid[front + p] = box.value.split(",").map((v) => value(v, standard));
           else params[front + p] = value(box.value, standard);
         }
@@ -363,8 +376,9 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const asForm = form("Train", async (say) => {
     const home = app.id, chosen = prep.read(), asked = read(), ways = model.value === "baseline" ? {} : tries.grid(chosen), grid = asked.search ? {} : { ...asked.grid, ...ways };
     const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
+    const invented = setter?.class_weight?.value === SMOTE, beside = [...(asked.beside ?? []), ...(invented && besides.checked && !besides.parentElement.hidden ? ["weights"] : [])];
     const run = await app.run("train", {
-      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(asked.beside?.length ? { beside: asked.beside } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen, ...(now.weight && !learnWeight.checked ? { learn_weight: false } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
       ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : { log_target: logTarget.checked }),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
@@ -418,15 +432,17 @@ const paramsOf = (model, task) => Object.fromEntries(Object.entries({ ...model.p
 /** Whether the chosen model has these settings, such as {objective: "quantile", quantile: 0.9}. */
 const settable = (boxes, aim) => Boolean(boxes) && Object.entries(aim).every(([p, v]) => boxes[p] && (boxes[p].tagName !== "SELECT" || [...boxes[p].options].some((o) => o.value === String(v))));
 /** Settings about what a model learns for, each on a line of its own. The level only matters when it aims for one. */
-function goals(boxes) {
-  const fields = Object.fromEntries(boxes.map(([p, box]) => [p, field(SETTING[p], box)])), aim = boxes.find(([p]) => p === "objective")?.[1];
+function goals(boxes, made, ready) {
+  const fields = Object.fromEntries(boxes.map(([p, box]) => [p, field(SETTING[p], box)])), aim = boxes.find(([p]) => p === "objective")?.[1], outcomes = boxes.find(([p]) => p === "class_weight")?.[1];
   const update = () => {
     if (aim && fields.quantile) fields.quantile.hidden = aim.value !== "quantile";
+    if (made) made.hidden = outcomes?.value !== SMOTE;
     if (aim && fields.extreme_from) fields.extreme_from.hidden = aim.value !== "huber";
   };
-  aim?.addEventListener("change", update);
+  if (outcomes && made) ready();
+  for (const box of [aim, outcomes]) box?.addEventListener("change", update);
   update();
-  return Object.values(fields);
+  return [...Object.values(fields), outcomes && made].filter(Boolean);
 }
 
 const keepPrep = (app, table, method, scope, run) => (title, text) => (extra) => app.keep({ title, table, run, text, scope, method, ...extra });
@@ -646,8 +662,9 @@ function whatDiffers(run, other, except = []) {
     out.push(...keys.slice(0, 3).map((k) => `${(SETTINGS[k] ?? SETTING[k] ?? k).split(",")[0].toLowerCase()} ${k in a.params ? CHOICE[a.params[k]] ?? a.params[k] : "as drawn"}`), ...(keys.length > 3 ? [`${keys.length - 3} more settings`] : []));
   }
   if (!same(a.prep, b.prep)) out.push("the preparation");
-  if ((a.calibrate ?? "no") !== (b.calibrate ?? "no")) out.push({ yes: "chances always corrected", no: "chances not corrected", auto: "chances corrected when outcomes are weighted" }[a.calibrate ?? "no"]);
+  if ((a.calibrate ?? "no") !== (b.calibrate ?? "no")) out.push({ yes: "chances always corrected", no: "chances not corrected", auto: "chances corrected when outcomes are weighted or rows made up" }[a.calibrate ?? "no"]);
   if (a.learn_weight !== b.learn_weight) out.push(a.learn_weight ? "learned with the weights" : "learned without the weights");
+  if (!same(a.smote ?? null, b.smote ?? null)) out.push(a.smote ? `made-up rows${b.smote ? `, ${pct(a.smote.share, 0)} and ${plural(a.smote.neighbours, "neighbour")}` : ""}` : "no made-up rows");
   if (a.log_target !== b.log_target) out.push(a.log_target ? "the logarithm" : "no logarithm");
   if (a.seed !== b.seed) out.push(`seed ${a.seed}`);
   return out.join(", ");

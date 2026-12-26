@@ -6,7 +6,7 @@ const OUTLIERS = [["keep", "Keep as they are"], ["iqr", "Limit outliers"], ["far
 export const NUMBER_FILLS = [["auto", "What suits each column"], ["median", "Middle value (median)"], ["mean", "Average"], ["common", "Most common value"], ["estimate", "Estimate from the other columns"], ["zero", "Zero"], ["keep", "Leave missing (tree models only)"]];
 export const LABEL_FILLS = [["own", "Count as an answer of their own"], ["common", "Most common label"]];
 const TRANSFORM = [["none", "No"], ["auto", "Only skewed columns"], ["power", "Every column"]];
-export const SCALE = [["standard", "Average and spread"], ["robust", "Middle and quartiles (robust)"], ["minmax", "Lowest to highest (min-max)"], ["off", "Off"]];
+const SCALE = [["standard", "Average and spread"], ["robust", "Middle and quartiles (robust)"], ["minmax", "Lowest to highest (min-max)"], ["off", "Off"]];
 /** Runs from before there was a choice hold true or false. */
 const scaleOf = (value) => (value === true ? "standard" : value === false ? "off" : value);
 const CATEGORIES = [["labels", "One column per label"], ["target", "Average target per label"], ["auto", "Average target if over 20 labels"]];

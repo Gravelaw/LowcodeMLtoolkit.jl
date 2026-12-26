@@ -145,6 +145,7 @@ _RUN_PARTS = [
     "table",
     "strategy",
     "rows",
+    "made_up",
     "summary",
     "baseline",
     "trials",
@@ -186,6 +187,7 @@ def run_view(run: dict) -> dict:
             "calibrate",
             "weight",
             "learn_weight",
+            "smote",
             "seed",
         )
         if k in spec
@@ -1577,6 +1579,13 @@ def _models(app: Server) -> None:
                 "when class_weight was used"
             ),
         ] = None,
+        smote: Annotated[
+            bool | dict[str, float] | None,
+            Field(
+                description="Add made-up rows of a rare outcome while learning: true, or {neighbours: 5, share: 1.0}. "
+                "Seldom better than class_weight or handle, so only when the user asks. Not together with class_weight"
+            ),
+        ] = None,
         learn_weight: Annotated[
             bool | None,
             Field(
@@ -1613,6 +1622,7 @@ def _models(app: Server) -> None:
             "handle": handle,
             "calibrate": calibrate,
             "learn_weight": learn_weight,
+            "smote": smote,
             "seed": seed,
         }
         more["label"] = label

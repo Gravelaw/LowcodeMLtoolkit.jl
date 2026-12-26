@@ -24,7 +24,7 @@ from test_prep import shop
 from test_scores import amounts
 from test_survival import patients
 from test_trust import rare
-from test_weights import drawn
+from test_weights import drawn, population
 from test_whole_rows import islands
 
 import lowcodeml as lc
@@ -3297,6 +3297,44 @@ def test_a_rare_outcome_from_the_target_to_the_limit(page, workbench, tmp_path):
     expect(run.get_by_text("You would handle 120 of 2,400 rows").first).to_be_visible()
     made = p.runs()[-1]
     assert made["spec"]["handle"] == 0.05
+    assert not problems, problems
+
+
+def test_made_up_rows_from_the_form_to_the_comparison(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "calls", task="classification")
+    population(6000, 1).write_csv(tmp_path / "calls.csv")
+    p.add(tmp_path / "calls.csv")
+    p.roles("calls", y="target")
+    p.split("calls", folds=3)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/calls/model'")
+    page.reload()
+    form = page.locator("#main form").first
+    take(page, "Model", "Logistic regression")
+    how, about = (
+        form.get_by_label("How much outcomes count"),
+        form.get_by_text("Adds invented rows between real ones"),
+    )
+    expect(about).to_be_hidden()
+    how.select_option("smote")
+    expect(about).to_be_visible()
+    take(page, "Model", "Neural network")  # it stays with a model that knows no weights
+    expect(how).to_have_value("smote")
+    expect(form.get_by_text("Also train it with weights instead")).to_be_hidden()
+    take(page, "Model", "Logistic regression")
+    expect(how).to_have_value("smote")
+    form.get_by_label("Rows of a rare outcome").select_option("0.5")
+    form.get_by_role("button", name="Train", exact=True).click()
+    run = page.locator("[data-run]")
+    expect(run.get_by_text("Validation and test: real rows only").first).to_be_visible(timeout=60_000)
+    expect(
+        run.get_by_text("What was changed: how much outcomes count as they come, made-up rows")
+    ).to_be_visible()
+    expect(how).to_have_value("smote")
+    expect(form.get_by_label("Rows of a rare outcome")).to_have_value("0.5")
     assert not problems, problems
 
 

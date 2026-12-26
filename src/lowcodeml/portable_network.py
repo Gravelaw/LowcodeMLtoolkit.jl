@@ -914,12 +914,14 @@ def fit(
     classes: int = 1,
     inner: Any = None,
     weight: np.ndarray | None = None,
+    own: np.ndarray | None = None,
+    odds: tuple[np.ndarray, int] | None = None,
 ) -> dict:
     """Train a drawn network and return it as plain data.
 
     It first learns with some training rows left out, which follow the split, and watches the error on those. The
     round with the lowest error counts. With few rows the network then learns again from all of them, for as many
-    rounds; with many it stays as it was in the best round."""
+    rounds; with many it stays as it was in the best round. `own` and `odds` are as in `portable.fit_model`."""
     if why := installed():
         raise PipelineError(why, "missing_package")
     import torch
@@ -937,14 +939,18 @@ def fit(
     torch.set_num_threads(1)  # folds run side by side, and their number would change the last digits
     try:
         try:
-            weights, curve = _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round)
+            weights, curve = _learn(
+                torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round, own, odds
+            )
         except torch.cuda.OutOfMemoryError as error:
             if params["device"] == "cuda":
                 raise PipelineError(
                     "The graphics card has too little memory. Use a smaller batch_size.", "gpu_memory"
                 ) from error
             device, reason = "cpu", "The graphics card has too little memory."
-            weights, curve = _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round)
+            weights, curve = _learn(
+                torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round, own, odds
+            )
     finally:
         torch.set_num_threads(before)
     notes = (
@@ -1212,7 +1218,7 @@ def _begins(goal: str, y: np.ndarray) -> tuple[float, float]:
     return _usual_range(y) if goal == "huber" else core._middle(y)
 
 
-def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round):
+def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round, own=None, odds=None):
     params, classify, seed = spec["params"], spec["task"] == "classification", spec["seed"]
     aim, f = loss_of(spec), torch.nn.functional
     goal = aim["loss"]
@@ -1233,9 +1239,15 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
     power = core.TWEEDIE_POWER
     limit = float(params["gradient_limit"]) or math.inf
 
-    def loss(said: Any, at: Any) -> Any:
-        """The mean error of these rows, in what the network tries to get right."""
-        truth = target[at]
+    apart = None if odds is None else torch.as_tensor(np.log(odds[0]).astype(np.float32), device=device)
+    alone = None if own is None else torch.as_tensor(own.astype(np.float32), device=device)
+
+    def loss(said: Any, at: Any, fairly: bool = False) -> Any:
+        """The mean error of these rows, in what the network tries to get right. With `fairly`, after dividing out how
+        much more often or strongly it sees an outcome."""
+        truth, much = target[at], counts
+        if fairly and apart is not None:
+            said, much = said - (apart if classes > 1 else apart[1] - apart[0]), alone
         if classes > 1:
             each = f.cross_entropy(said, truth, reduction="none")
         elif classify:
@@ -1258,7 +1270,7 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
                 each = gap.abs() if goal in ("absolute", "percentage") else gap * gap
         if goal == "focal":  # the surer the network is of the right class, the less a row counts
             each = (1 - torch.exp(-each)).clamp(min=1e-6) ** focus * each
-        return (each if counts is None else each * counts[at]).mean()
+        return (each if much is None else each * much[at]).mean()
 
     def begin(places: Any) -> tuple[list[dict], Any, Any, Any]:
         """A network that has learned nothing yet. What it measures comes from the rows it will learn from."""
@@ -1314,14 +1326,15 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
     def error(weights: list[dict], places: Any) -> float:
         with torch.no_grad():
             parts = [
-                (len(at), loss(_forward(torch, steps, weights, rows[at], False), at))
+                (len(at), loss(_forward(torch, steps, weights, rows[at], False), at, True))
                 for at in places.split(8192)
             ]
             return float(sum(n * v for n, v in parts) / len(places))
 
-    learn, check = (torch.as_tensor(np.flatnonzero(m), device=device) for m in inner(5)[-1])
+    learn, check = (torch.as_tensor(np.arange(len(x))[m], device=device) for m in inner(5)[-1])
     _enough_rows(steps, min(batch, len(learn)))
-    some = learn if len(learn) <= 20_000 else learn[:: len(learn) // 20_000]
+    some = learn if odds is None else learn[learn < odds[1]]
+    some = some if len(some) <= 20_000 else some[:: len(some) // 20_000]
     rounds, patience = int(params["max_epochs"]), int(params["patience"])
     curve: dict[str, Any] = {"training": [], "validation": [], "step_size": [], "gradient": []}
     steps_made = limited = 0

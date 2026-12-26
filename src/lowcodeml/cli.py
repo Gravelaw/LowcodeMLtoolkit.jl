@@ -332,6 +332,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="make chances real shares again; auto: when outcomes were weighted",
     )
     p.add_argument(
+        "--smote",
+        nargs="?",
+        const="100%",
+        metavar="SHARE",
+        help="add made-up rows of a rare outcome while learning, up to this share of the most common one (default: 100%%)",
+    )
+    p.add_argument(
+        "--neighbours", type=int, default=5, help="with --smote: how many neighbours a row looks at"
+    )
+    p.add_argument(
         "--no-weight",
         action="store_true",
         help="learn as if every row counted the same; the scores still use the column with the role weight",
@@ -780,6 +790,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             handle=args.handle,
             calibrate=args.calibrate,
             learn_weight=not args.no_weight,
+            smote=_smote(args),
             seed=args.seed,
             threads=args.threads,
             label=args.label,
@@ -1161,6 +1172,16 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
                 f"{file}: {error} Added before it: {tables}.", error.code, error.details
             ) from error
     return added
+
+
+def _smote(args: argparse.Namespace) -> dict | None:
+    if args.smote is None:
+        return None
+    try:
+        share = float(args.smote[:-1]) / 100 if args.smote.endswith("%") else float(args.smote)
+    except ValueError as error:
+        raise PipelineError(f"'{args.smote}' is not a share. Write 50% or 0.5.") from error
+    return {"neighbours": args.neighbours, "share": share}
 
 
 def show(result: Any) -> str:

@@ -2513,12 +2513,17 @@ def sample_weights(
     return weight / weight.mean()
 
 
+def uneven(spec: dict) -> bool:
+    """Whether a model learns from other shares of the outcomes than there are, by weights or by made-up rows."""
+    return spec["params"].get("class_weight", "none") != "none" or bool(spec.get("smote"))
+
+
 def undoes_weights(spec: dict) -> bool:
     """Whether outcomes count differently while the model learns and its chances are real shares again afterwards."""
     return (
         spec["task"] == "classification"
         and not is_multiclass(spec)
-        and spec["params"].get("class_weight", "none") != "none"
+        and uneven(spec)
         and spec.get("calibrate", "no") != "no"
         and spec["model"] != "stack"
     )
@@ -2531,8 +2536,11 @@ def weighted_limit(spec: dict, y: np.ndarray, rows: np.ndarray | None = None) ->
     chances of the weighted model that was 50%, so correcting them leaves the answers about as they were."""
     if not undoes_weights(spec) or len(np.unique(y)) < 2:
         return 0.5
-    weight = sample_weights(spec, y, None, rows)
-    no, yes = weight[np.argmax(y == 0)], weight[np.argmax(y == 1)]
+    if spec.get("smote"):
+        no, yes = smote_shares(spec, y, rows)
+    else:
+        weight = sample_weights(spec, y, None, rows)
+        no, yes = weight[np.argmax(y == 0)], weight[np.argmax(y == 1)]
     return float(np.clip(no / (no + yes), 1e-6, 1 - 1e-6))
 
 
@@ -2584,12 +2592,15 @@ def fit_model(
     weight: np.ndarray | None = None,
     fair: bool = False,
     rows: np.ndarray | None = None,
+    odds: tuple[np.ndarray, int] | None = None,
 ):
     """Fit one model and return it as plain JSON data. Nothing is pickled.
 
     `classes` above 1 means: `y` holds class numbers from 0, and the model gives a probability for each.
     `weight` says how much each row counts, for its outcome and by itself (`rows`), see `sample_weights`. With `fair`,
     chances are learned with `rows` alone.
+    `odds` holds how much more each outcome counts while the model learns, and how many of the rows are real; those
+    come first, and only they say when to stop.
     `inner(k)` splits these training rows again, for models that must check themselves while they learn.
     """
     from threadpoolctl import threadpool_limits
@@ -2644,7 +2655,11 @@ def fit_model(
         }
 
     if name in ("svm", "neural_network"):
-        fit = partial(_fit_svm, fair=fair, rows=rows) if name == "svm" else _fit_network
+        fit = (
+            partial(_fit_svm, fair=fair, rows=rows, odds=odds)
+            if name == "svm"
+            else partial(_fit_network, rows=rows, odds=odds)
+        )
         with threadpool_limits(1):
             return fit(params, classify, x.astype(np.float64, copy=False), y, seed, classes, inner, weight)
     names = prep_names(state)
@@ -2699,6 +2714,13 @@ def fit_model(
 
         def grow(learn: np.ndarray, check: np.ndarray, growth: _Growth) -> None:
             data = table(learn)
+            left_out = table(check, data)
+            real = learn if odds is None else _real_rows(learn, len(y), odds[1])
+            much = {k: None if rows is None else rows[at] for k, at in (("learn", real), ("check", check))}
+
+            def fairly(said: np.ndarray, of: Any) -> tuple[str, float, bool]:
+                which, at = ("check", check) if of is left_out else ("learn", real)
+                return "loss", _real_loss(said[: len(y[at])], y[at], odds[0], much[which]), False
 
             def after(env: Any) -> None:
                 errors = {name: value for name, _, value, _ in env.evaluation_result_list}
@@ -2706,10 +2728,11 @@ def fit_model(
                     raise lgb.callback.EarlyStopException(env.iteration, env.evaluation_result_list)
 
             lgb.train(
-                settings,
+                settings if odds is None else {**settings, "metric": "None"},
                 data,
                 num_boost_round=growth.most,
-                valid_sets=[data, table(check, data)],
+                feval=None if odds is None else fairly,
+                valid_sets=[data, left_out],
                 valid_names=["learn", "check"],
                 callbacks=[after],
                 keep_training_booster=True,
@@ -2727,11 +2750,25 @@ def fit_model(
     if survival:  # it learns from our own slopes, so that both kinds of trees learn for the same goal
         settings["base_score"] = 0.0
         return _fit_xgboost(params, settings, x, y[:, 0], categorical, seed, threads, goal=_cox_goal(y))
-    return _fit_xgboost(params, settings, x, y, categorical, seed, threads, weight, None, inner, classify)
+    return _fit_xgboost(
+        params, settings, x, y, categorical, seed, threads, weight, None, inner, classify, rows, odds
+    )
 
 
 class _CardStoppedError(Exception):
     """The graphics card gave up in the middle of a training."""
+
+
+def _real_loss(
+    chances: np.ndarray, y: np.ndarray, worth: np.ndarray, rows: np.ndarray | None = None
+) -> float:
+    """The log loss after dividing out how much more often or strongly each outcome was seen (`worth`). It says when to
+    stop: the plain chances of such a model fit real rows worse and worse although it still learns to tell them apart."""
+    if chances.ndim == 1:
+        chances = np.column_stack([1 - chances, chances])
+    chances = np.maximum(chances, 1e-15) / worth
+    right = chances[np.arange(len(y)), y.astype(int)] / chances.sum(axis=1)
+    return -_mean(np.log(np.maximum(right, 1e-15)), rows)
 
 
 class _Growth:
@@ -3062,7 +3099,7 @@ def _middle(y: np.ndarray) -> tuple[float, float]:
     return float(np.mean(y)), float(np.std(y)) or 1.0
 
 
-def _fit_svm(params, classify, x, y, seed, classes, inner, weight=None, fair=False, rows=None):
+def _fit_svm(params, classify, x, y, seed, classes, inner, weight=None, fair=False, rows=None, odds=None):
     """A support vector machine: one score per class, or one for two classes and for numbers.
 
     An SVM gives no chances, so scores become chances with a logistic curve (Platt). The curve is learned
@@ -3117,6 +3154,10 @@ def _fit_svm(params, classify, x, y, seed, classes, inner, weight=None, fair=Fal
         weights, start = weights * spread, start * spread + center
     else:
         scores, truth, much, counted = [], [], [], rows if fair else weight
+        if (
+            odds is not None and not fair
+        ):  # chances as the machine learned them, also when its rows were made up
+            counted = odds[0][y.astype(int)] * (1.0 if rows is None else rows)
         for learn, check in inner(3):
             if all(len(np.unique(t[learn])) == 2 for t in targets):
                 scores.append(np.column_stack([fit(learn, t).decision_function(x[check]) for t in targets]))
@@ -3147,7 +3188,7 @@ def _fit_svm(params, classify, x, y, seed, classes, inner, weight=None, fair=Fal
     return {**model, "coef": weights.tolist(), "intercept": start.tolist()}
 
 
-def _fit_network(params, classify, x, y, seed, classes, inner, weight=None):
+def _fit_network(params, classify, x, y, seed, classes, inner, weight=None, rows=None, odds=None):
     """A neural network for tables (a multilayer perceptron).
 
     It first learns with some training rows left out, and watches the error on those. The number of rounds
@@ -3160,6 +3201,8 @@ def _fit_network(params, classify, x, y, seed, classes, inner, weight=None):
     target = y.astype(int) if classify else (y - center) / spread
     labels = np.arange(max(classes, 2))
     rounds, patience = int(params["max_epochs"]), 15
+
+    own = rows
 
     def start(rows: int) -> Any:
         return (MLPClassifier if classify else MLPRegressor)(
@@ -3177,17 +3220,21 @@ def _fit_network(params, classify, x, y, seed, classes, inner, weight=None):
         net.partial_fit(x[rows], target[rows], **more)
 
     def error(net: Any, rows: np.ndarray) -> float:
+        if odds is not None:
+            much = None if own is None else own[rows]
+            return _real_loss(net.predict_proba(x[rows]), y[rows], odds[0], much)
         much = None if weight is None else weight[rows]
         if not classify:
             return _mean((net.predict(x[rows]) - target[rows]) ** 2, much)
-        chance = net.predict_proba(x[rows])[np.arange(int(rows.sum())), target[rows]]
+        chance = net.predict_proba(x[rows])[np.arange(len(target[rows])), target[rows]]
         return -_mean(np.log(np.clip(chance, 1e-15, 1.0)), much)
 
     learn, check = inner(5)[-1]
-    net, curve = start(int(learn.sum())), {"training": [], "validation": []}
+    real = learn if odds is None else _real_rows(learn, len(y), odds[1])
+    net, curve = start(len(target[learn])), {"training": [], "validation": []}
     for done in range(1, rounds + 1):
         step(net, learn)
-        curve["training"].append(error(net, learn))
+        curve["training"].append(error(net, real))
         curve["validation"].append(error(net, check))
         if done - 1 - int(np.argmin(curve["validation"])) >= patience:
             break
@@ -3248,7 +3295,19 @@ def _xgb_device(booster: Any) -> str:
 
 
 def _fit_xgboost(
-    params, objective, x, y, categorical, seed, threads, weight=None, goal=None, inner=None, classify=False
+    params,
+    objective,
+    x,
+    y,
+    categorical,
+    seed,
+    threads,
+    weight=None,
+    goal=None,
+    inner=None,
+    classify=False,
+    own=None,
+    odds=None,
 ):
     try:
         import xgboost as xgb
@@ -3303,12 +3362,23 @@ def _fit_xgboost(
     def grow(learn: np.ndarray, check: np.ndarray, growth: _Growth) -> None:
         class Watch(xgb.callback.TrainingCallback):
             def after_iteration(self, model: Any, epoch: int, evals_log: dict) -> bool:
-                errors = {name: next(iter(found.values()))[-1] for name, found in evals_log.items()}
+                errors = {name: list(found.values())[-1][-1] for name, found in evals_log.items()}
                 return growth.enough(errors["learn"], errors["check"])
 
         data, left_out = table(learn), table(check)
-        sets = [(data, "learn"), (left_out, "check")]
-        train(data, growth.most, evals=sets, verbose_eval=False, callbacks=[Watch()])
+        sets: list = [(data, "learn"), (left_out, "check")]
+        how: dict[str, Any] = {}
+        if odds is not None:
+            real = _real_rows(learn, len(y), odds[1])
+
+            def fairly(said: np.ndarray, of: Any) -> tuple[str, float]:
+                at = check if of is left_out else real
+                return "loss", _real_loss(
+                    said[: len(y[at])], y[at], odds[0], None if own is None else own[at]
+                )
+
+            how["custom_metric"] = fairly
+        train(data, growth.most, evals=sets, verbose_eval=False, callbacks=[Watch()], **how)
 
     def whole() -> tuple[Any, dict]:
         rounds, grown = _trees(params, y if classify else None, inner, grow)
@@ -4132,15 +4202,23 @@ def _fit_part(
                 model["notes"].append("There were too few rows to check how bold the chances are.")
         _settle(model, x, real, checked if isinstance(checked, np.ndarray) else None)
         return {"prep": state, "model": model}
+    made = None
+    if spec.get("smote") and spec["model"] != "baseline" and x.shape[1]:
+        x, y, rows, made = _with_made_up_rows(df, spec, mask, state, x, y, rows, max(2, classes), groups)
+        plain = inner
+
+        def inner(k: int) -> list:
+            return made.split(plain(k))
+
     settings = (spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
     outcome = sample_weights(spec, y, seen, rows)
-    weight = _both(outcome, rows)
+    weight, odds = _both(outcome, rows), _odds(outcome, y, made)
     if spec["model"] == "custom_network" and x.shape[1]:
-        model = network_engine().fit(spec, x, y, state, classes, inner, weight)
+        model = network_engine().fit(spec, x, y, state, classes, inner, weight, rows, odds)
     else:
-        model = fit_model(*settings, classes, inner, weight, corrects(spec, classes), rows)
+        model = fit_model(*settings, classes, inner, weight, corrects(spec, classes), rows, odds)
     if spec["task"] == "classification":
-        _correct_chances(df, spec, mask, model, settings, classes, inner, outcome, rows)
+        _correct_chances(df, spec, mask, model, settings, classes, inner, outcome, rows, made)
     if seen is not None:
         model["seen"] = seen.astype(int).tolist()
     if (
@@ -4154,6 +4232,257 @@ def _fit_part(
             "set limits for extreme numbers."
         )
     return {"prep": state, "model": model}
+
+
+# ---- made-up rows for a rare outcome (SMOTE)
+
+SMOTE = {"neighbours": 5, "share": 1.0}  # rows of a rare outcome, compared with those of the most common one
+MOST_MADE = 2_000_000
+NEAR_ROWS = 20_000  # rows of an outcome among which neighbours are looked for
+
+
+def check_smote(smote: Any) -> dict | None:
+    """The settings for made-up rows, or nothing when there shall be none."""
+    if smote in (None, False):
+        return None
+    asked = {} if smote is True else smote
+    if not isinstance(asked, dict) or set(asked) - set(SMOTE):
+        raise PipelineError("smote must be true, or settings such as {'neighbours': 5, 'share': 1.0}.")
+    out = {**SMOTE, **asked}
+    near, share = out["neighbours"], out["share"]
+    if isinstance(near, bool) or not isinstance(near, int) or not 1 <= near <= 50:
+        raise PipelineError("neighbours must be a whole number from 1 to 50.")
+    if isinstance(share, bool) or not isinstance(share, int | float) or not 0 < share <= 1:
+        raise PipelineError(
+            "share must be above 0 and at most 1: the rows of a rare outcome, compared with those of the most common one."
+        )
+    return {"neighbours": near, "share": float(share)}
+
+
+def smote_counts(spec: dict, codes: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Real and made-up rows of each outcome, for these training rows."""
+    real = np.bincount(codes.astype(int), minlength=count)
+    return real, np.where(real > 0, np.maximum(int(spec["smote"]["share"] * real.max()) - real, 0), 0)
+
+
+def smote_shares(spec: dict, codes: np.ndarray, rows: np.ndarray | None = None) -> np.ndarray:
+    """How many times as often each outcome is seen while the model learns. A made-up row counts as much as an
+    average one of its outcome, so weights of the rows do not change this."""
+    real, made = smote_counts(spec, codes, 2)
+    return (real + made) / np.maximum(real, 1)
+
+
+def _real_rows(learn: np.ndarray, n: int, real: int) -> np.ndarray:
+    """The rows of `learn` that were not made up, as numbers of rows."""
+    at = np.arange(n)[learn]
+    return at[at < real]
+
+
+class _MadeUp:
+    """Which rows behind the real ones were made up, and from which two. Rows that are left out to check a model take
+    their made-up rows with them."""
+
+    def __init__(self, n: int, parents: np.ndarray, codes: np.ndarray, spec: dict, count: int):
+        self.n, self.parents, self.codes, self.spec, self.count = n, parents, codes, spec, count
+        real, made = smote_counts(spec, codes[:n], count)
+        self.worth = (real + made) / np.maximum(real, 1)
+
+    def take(self, learn: np.ndarray) -> tuple[np.ndarray, _MadeUp]:
+        """The rows to learn from, when only these real ones may be known: as numbers of rows, the real ones first."""
+        real = np.flatnonzero(learn)
+        place = np.full(self.n, -1)
+        place[real] = np.arange(len(real))
+        whole = (place[self.parents] >= 0).all(axis=1)
+        _, need = smote_counts(self.spec, self.codes[real], self.count)
+        chosen = [np.zeros(0, dtype=int)]
+        for c in np.flatnonzero(need):
+            own = np.flatnonzero(whole & (self.codes[self.n :] == c))
+            if len(own):  # some are used twice where too few have both parents here, so that the shares stay
+                chosen.append(np.resize(own, need[c]))
+        made = np.concatenate(chosen)
+        within = _MadeUp(
+            len(real),
+            place[self.parents[made]],
+            self.codes[np.r_[real, self.n + made]],
+            self.spec,
+            self.count,
+        )
+        return np.r_[real, self.n + made], within
+
+    def split(self, folds: list) -> list:
+        return [(self.take(learn)[0], np.flatnonzero(check)) for learn, check in folds]
+
+
+def _split_made_up(made: _MadeUp, again: Callable[[int], list], k: int) -> list:
+    return made.split(again(k))
+
+
+def _with_made_up_rows(
+    df: pl.DataFrame,
+    spec: dict,
+    mask: np.ndarray | None,
+    state: list[dict],
+    x: np.ndarray,
+    y: np.ndarray,
+    rows: np.ndarray | None,
+    count: int,
+    groups: pl.Series | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, _MadeUp]:
+    """The training rows with made-up ones behind them (SMOTE-NC): each lies between a real row of a rare outcome and
+    one of its nearest neighbours with the same outcome.
+
+    The rows are made from the columns as they are read, so every kind of model gets them in its own form. Labels, and
+    columns of 0 and 1, are the most frequent among the neighbours. A blank stays blank where the first of the two rows
+    has one. Texts and the average target of a label come from that row too; the average was worked out without its own
+    answer (`training_matrix`). With `groups`, the two rows belong to different ones."""
+    codes, near = y.astype(int), spec["smote"]["neighbours"]
+    real, need = smote_counts(spec, codes, count)
+    for c in np.flatnonzero(need):
+        there = real[c] if groups is None else groups.filter(pl.Series(codes == c)).n_unique()
+        if there <= near:
+            what = "rows" if groups is None else "groups"
+            raise PipelineError(
+                f"Made-up rows need at least {near + 1} training {what} of every rare outcome in each fold; one has only "
+                f"{there}. Use fewer neighbours or folds, or weights per outcome instead.",
+                "too_few_rows",
+            )
+    if need.sum() > MOST_MADE:
+        raise PipelineError(
+            f"That would make up {need.sum():,} rows; {MOST_MADE:,} is the limit. Choose a lower share.",
+            "too_large",
+        )
+    whole = df if mask is None else df.filter(pl.Series(mask))
+    kinds: dict[str, str] = {}
+
+    def walk(states: list[dict]) -> None:
+        for s in states:
+            if s["kind"] in ("group", "unusual"):
+                walk(s["inner"])
+            elif s["kind"] in ("number", "bins", "onehot", "codes", "target"):
+                kinds.setdefault(s["name"], s["kind"])
+
+    walk(state)
+    numbers: dict[str, np.ndarray] = {}
+    labels: dict[str, tuple] = {}
+    for name, kind in kinds.items():
+        column = whole[name]
+        blank = column.is_null().to_numpy()
+        if kind in ("number", "bins"):
+            values = np.array(_as_float(column), dtype=np.float64)
+            values[blank] = np.nan
+            if not np.isin(values[np.isfinite(values)], (0.0, 1.0)).all():
+                numbers[name] = values
+                continue
+        text = column.cast(pl.String).fill_null("").to_numpy().astype(str)
+        _, first, code = np.unique(text, return_index=True, return_inverse=True)
+        if blank.any():  # a blank is no label
+            first, code = np.append(first, np.argmax(blank)), np.where(blank, len(first), code)
+        labels[name] = first, code, len(first) - 1 if blank.any() else -1
+    people = (
+        None if groups is None else np.unique(groups.cast(pl.String).fill_null(""), return_inverse=True)[1]
+    )
+    first, other, shown = _pairs(numbers, labels, codes, need, near, spec["seed"], people)
+    rng, columns = np.random.default_rng([spec["seed"], 35]), {}
+    gap = rng.random(len(first))
+    for name in dict.fromkeys([*kinds, *(c for c in spec["features"] if c in whole.columns)]):
+        if name in numbers:
+            v = numbers[name]
+            new = v[first] + gap * (v[other] - v[first])
+            new = np.where(np.isfinite(new), new, v[first])  # stays blank where the first row is blank
+            known = v[np.isfinite(v)]
+            columns[name] = np.round(new) if (known == np.floor(known)).all() else new
+            columns[name] = pl.Series(name, columns[name]).fill_nan(None)
+        elif kinds.get(name, "target") != "target":
+            columns[name] = whole[name][labels[name][0][shown[name]]]
+        else:
+            columns[name] = whole[name][first]
+    more = apply_prep(pl.DataFrame(columns), state, None, x.dtype.type)[0]
+    j = 0
+    for s in state:
+        width = len(prep_names([s]))
+        if s["kind"] == "target":
+            more[:, j : j + width] = x[first, j : j + width]
+        j += width
+    codes = np.r_[codes, codes[first]]
+    made = _MadeUp(len(y), np.column_stack([first, other]), codes, spec, count)
+    if rows is not None:
+        rows = np.r_[rows, (rows[first] + rows[other]) / 2]
+        rows = rows / rows.mean()
+    return np.asfortranarray(np.vstack([x, more])), np.r_[y, y[first]], rows, made
+
+
+def _pairs(
+    numbers: dict[str, np.ndarray],
+    labels: dict[str, tuple],
+    codes: np.ndarray,
+    need: np.ndarray,
+    near: int,
+    seed: int,
+    people: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    """For each new row: the real row it starts from, the neighbour it moves to, and the most frequent label among the
+    neighbours for each column of labels. Numbers are compared in units of their spread, whatever the model is given.
+    With `people`, the neighbours of a row belong to others."""
+    from scipy import sparse
+    from sklearn.neighbors import NearestNeighbors
+    from threadpoolctl import threadpool_limits
+
+    z = np.zeros((len(codes), len(numbers)))
+    for i, v in enumerate(numbers.values()):
+        known = np.isfinite(v)
+        if known.any() and (spread := v[known].std()) > 0:
+            z[known, i] = (v[known] - v[known].mean()) / spread
+    owner = np.arange(len(codes)) if people is None else people
+    firsts, others = [np.zeros(0, dtype=int)], [np.zeros(0, dtype=int)]
+    shown: dict[str, list] = {name: [np.zeros(0, dtype=int)] for name in labels}
+    for c in np.flatnonzero(need):
+        rng, own = np.random.default_rng([seed, 34, int(c)]), np.flatnonzero(codes == c)
+        # A different label is as far away as the middle spread of the numbers (SMOTE-NC).
+        apart = float(np.median(z[own].std(axis=0))) if numbers else 1.0
+        parts = [sparse.csr_matrix(z[own])]
+        for _, code, _ in labels.values():
+            cells = (np.full(len(own), (apart or 1.0) / math.sqrt(2)), (np.arange(len(own)), code[own]))
+            parts.append(sparse.csr_matrix(cells, shape=(len(own), int(code.max()) + 1)))
+        space = sparse.hstack(parts).tocsr()
+        space = space.toarray() if space.shape[1] <= 500 else space
+        some = some_rows(len(own), NEAR_ROWS, seed)
+        start = rng.integers(0, len(own), need[c])
+        asked, back = np.unique(start, return_inverse=True)
+        found = np.full((len(asked), near), -1)
+        left, wide = np.arange(len(asked)), min(near + 1, len(some))
+        with threadpool_limits(1):  # with more threads, equal distances could come in another order
+            search = NearestNeighbors().fit(space[some])
+            while len(left):  # further out for rows whose nearest ones are their own
+                close = some[search.kneighbors(space[asked[left]], wide, return_distance=False)]
+                foreign = owner[own[close]] != owner[own[asked[left]]][:, None]
+                done = (foreign.sum(axis=1) >= near) | (wide == len(some))
+                order = np.argsort(~foreign[done], axis=1, kind="stable")[:, :near]
+                rank = np.arange(near) % np.maximum(foreign[done].sum(axis=1), 1)[:, None]
+                found[left[done]] = np.take_along_axis(
+                    close[done], np.take_along_axis(order, rank[:, : order.shape[1]], axis=1), axis=1
+                )
+                left, wide = left[~done], min(4 * wide, len(some))
+        firsts.append(own[start])
+        others.append(own[found[back, rng.integers(0, near, need[c])]])
+        for name, (_, code, blank) in labels.items():
+            seen, mine = code[own][found], code[own][asked]
+            often = (
+                (seen[:, :, None] == seen[:, None, :]).sum(axis=2).argmax(axis=1)
+            )  # nearest first when even
+            label = seen[np.arange(len(asked)), often]
+            shown[name].append(np.where((mine == blank) | (label == blank), mine, label)[back])
+    return np.concatenate(firsts), np.concatenate(others), {k: np.concatenate(v) for k, v in shown.items()}
+
+
+def _odds(outcome: np.ndarray | None, y: np.ndarray, made: _MadeUp | None) -> tuple[np.ndarray, int] | None:
+    """How much more each outcome counts while a model learns, by weights or by made-up rows, and how many rows are
+    real."""
+    if made:
+        return made.worth, made.n
+    if outcome is None:
+        return None
+    codes = y.astype(int)
+    return np.array([outcome[np.argmax(codes == c)] for c in range(max(2, codes.max() + 1))]), len(y)
 
 
 def _both(outcome: np.ndarray | None, rows: np.ndarray | None) -> np.ndarray | None:
@@ -4174,8 +4503,8 @@ def corrects(spec: dict, classes: int) -> bool:
 
     With three or more outcomes the most likely one is the answer, and corrected chances would undo the weights there.
     So that is only done when somebody asks for it. Runs from before this existed have no such setting."""
-    wanted, weighted = spec.get("calibrate", "no"), spec["params"].get("class_weight", "none") != "none"
-    return wanted == "yes" or (wanted == "auto" and weighted and classes == 1)
+    wanted = spec.get("calibrate", "no")
+    return wanted == "yes" or (wanted == "auto" and uneven(spec) and classes == 1)
 
 
 def _correct_chances(
@@ -4188,29 +4517,32 @@ def _correct_chances(
     inner: Callable[[int], list],
     weight: np.ndarray | None,
     rows: np.ndarray | None = None,
+    made: _MadeUp | None = None,
 ) -> None:
     """Make chances real shares again, after outcomes counted more or less while the model learned.
 
     A weighted logistic regression only has the wrong start value, so the weights are divided out. For the others a
     curve on the log-odds is learned, from rows of the training part that the model had not seen, each counting the
-    same or by its own weight (`rows`), which stays in the chances: they are shares of what the rows stand for. The rows a run is scored on never take part."""
+    same or by its own weight (`rows`), which stays in the chances: they are shares of what the rows stand for. The rows a run is scored on never take part, and made-up rows
+    (`made`) are learned from but never used for the curve."""
     name, _, params, x, y, state, seed, threads = settings
     if name == "baseline" or not x.shape[1]:
         return
     warning = (
-        "Some outcomes counted more while the model learned, so its chances are not real shares. Use them "
-        "to rank and to decide, not as probabilities."
+        "Some outcomes counted more while the model learned, so its chances are not real shares: those of a rare outcome are "
+        "too high. Use them to rank and to decide, not as probabilities."
     )
     if not corrects(spec, classes):
-        if weight is not None:
+        if weight is not None or made:
             more = " calibrate=yes corrects them, and then the weights hardly change which outcome is the answer."
             model["notes"].append(warning + (more if spec.get("calibrate") == "auto" else ""))
         return
     if name == "svm":  # it has learned such a curve already
-        if weight is not None:
+        if weight is not None or made:
             model["notes"].append(_CORRECTED)
         return
-    codes, count = y.astype(int), max(2, classes)
+    places = np.arange(df.height) if mask is None else np.flatnonzero(mask)
+    codes, count = y[: len(places)].astype(int), max(2, classes)
     if name == "logistic" and weight is not None:
         worth = np.log([weight[np.argmax(codes == c)] for c in range(count)])
         if classes > 1:
@@ -4222,20 +4554,25 @@ def _correct_chances(
         model["notes"].append(_CORRECTED)
         return
 
-    found = np.full((len(y), *((classes,) if classes > 1 else ())), np.nan)
+    found = np.full((len(codes), *((classes,) if classes > 1 else ())), np.nan)
     once = {**params, "n_estimators": model["trees"]} if "trees" in model and "patience" in params else params
-    places = np.arange(df.height) if mask is None else np.flatnonzero(mask)
     try:
-        for learn, check in inner(5) if len(y) < ONE_CHECK_ROWS else inner(5)[-1:]:
+        whole = inner_folds(df, spec, mask, 5)
+        for learn, check in whole if len(codes) < ONE_CHECK_ROWS else whole[-1:]:
             if len(np.unique(codes[learn])) < count:
                 continue
             some = np.zeros(df.height, dtype=bool)
             some[places[learn]] = True
+            again = partial(inner_folds, df, spec, some)
+            if made:
+                learn, within = made.take(learn)
+                again = partial(_split_made_up, within, again)
             much = _both(weight, rows)
             much = None if much is None else much[learn] / much[learn].mean()
-            again = partial(inner_folds, df, spec, some)
+            own = None if rows is None else rows[learn] / rows[learn].mean()
+            odds = _odds(None if weight is None else weight[learn], y[learn], within if made else None)
             if name == "custom_network":
-                part = network_engine().fit(spec, x[learn], y[learn], state, classes, again, much)
+                part = network_engine().fit(spec, x[learn], y[learn], state, classes, again, much, own, odds)
             else:
                 part = fit_model(
                     name,
@@ -4249,25 +4586,27 @@ def _correct_chances(
                     classes,
                     again,
                     much,
-                    rows=None if rows is None else rows[learn] / rows[learn].mean(),
+                    rows=own,
+                    odds=odds,
                 )
             if classes > 1:  # how many outcomes the answers have
                 part["seen"] = list(range(classes))
-            found[check] = predict_model(part, x[check])
+            found[check] = predict_model(part, x[: len(codes)][check])
     except PipelineError as error:
         if error.code != "too_few_rows":
             raise
     seen = ~np.isnan(found if found.ndim == 1 else found[:, 0])
     # A forest gives chances of exactly 0 and 1. Half a row more of each outcome keeps their logarithm within reach.
+    rows = None if rows is None else rows[: len(codes)]
     curve: dict[str, Any] = {"way": "curve", "rows": int(seen.sum())}
     if model["kind"] == "random_forest":
         curve["soften"] = len(y)
     if np.bincount(codes[seen], minlength=count).min() < CURVE_ROWS:
         few = f"a curve needs {CURVE_ROWS} held-out training rows of every outcome"
-        if weight is None:
+        if weight is None and not made:
             model["notes"].append(f"The chances were not corrected: {few}.")
             return
-        worth = np.log([weight[np.argmax(codes == c)] for c in range(count)])
+        worth = np.log(made.worth if made else [weight[np.argmax(codes == c)] for c in range(count)])
         model["chances"] = {
             **curve,
             "way": "odds",
@@ -4276,7 +4615,8 @@ def _correct_chances(
             "shifts": (worth[0] - worth).tolist(),
         }
         model["notes"].append(
-            f"{_CORRECTED} This was done with the weights alone and is rougher, because {few}."
+            f"{_CORRECTED} This was done with {'the known shares' if made else 'the weights'} alone and is rougher, because "
+            f"{few}."
         )
         return
     curve |= _fit_curve(_log_chances(curve, found[seen]), codes[seen], None if rows is None else rows[seen])
@@ -4285,7 +4625,7 @@ def _correct_chances(
             "On rows it had not seen, higher chances did not go with more of that outcome. So every row now gets the "
             "average chance. Try other inputs or another model."
         )
-    elif weight is not None:
+    elif weight is not None or made:
         model["notes"].append(_CORRECTED)
     model["chances"] = curve
 

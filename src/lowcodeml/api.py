@@ -531,7 +531,11 @@ def _settings(run: dict) -> dict:
     prep = spec.get("prep")
     if prep and "scale" in prep:  # true and false are from before there was a choice
         spec = {**spec, "prep": {**prep, "scale": core.scale_of(prep)}}
-    return {**{k: spec.get(k) for k in names}, "learn_weight": spec.get("learn_weight", True)}
+    return {
+        **{k: spec.get(k) for k in names},
+        "learn_weight": spec.get("learn_weight", True),
+        "smote": spec.get("smote"),
+    }
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
