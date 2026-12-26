@@ -3458,7 +3458,7 @@ def test_a_visit_table_is_cleaned_beside_its_quality(page, workbench, tmp_path):
     assert p.frame("visits")["weight"].to_list() == [60 + i // 4 for i in rows]
     state.get_by_role("button", name="Undo the last fix").click()
     expect(state).to_contain_text("Undone.")
-    expect(line).to_contain_text("25.0%")
+    expect(line).to_contain_text("25.0%", timeout=60_000)  # measured again in a process of its own
 
     # In a project that only explores, an average can go into the table itself.
     click("← All fixes")
