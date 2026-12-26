@@ -439,6 +439,8 @@ def title_of(tool: str, asked: dict, found: dict) -> str:
         return f"{what} by {listed(asked.get('by') or [])}{of}"
     if tool == "explain_change":
         return f"What changed {asked['value']}{of}, split by {listed(asked['segments'])}"
+    if tool == "describe_groups":
+        return f"Overview of {asked['table']}" + (f" by {asked['group']}" if asked.get("group") else "")
     if tool == "compare_groups":
         return f"{asked['value']} by {asked['group']}{of}"
     if tool == "relate_columns":
@@ -452,7 +454,11 @@ def title_of(tool: str, asked: dict, found: dict) -> str:
         return f"Time until {asked['event']}, explained by {listed(asked['factors'])}{of}"
     if tool == "compare_runs":
         return f"Scores of the runs {listed([str(r) for r in asked['runs']])}"
-    return f"What run {found['run']} relies on" if tool == "importance" else f"Groups of run {found['run']}"
+    if tool in ("importance", "find_groups"):
+        return (
+            f"What run {found['run']} relies on" if tool == "importance" else f"Groups of run {found['run']}"
+        )
+    return f"{tool[0].upper()}{tool[1:].replace('_', ' ')}{of if asked.get('table') else ''}"
 
 
 def _bars(label: str, value: str, what: str) -> dict:

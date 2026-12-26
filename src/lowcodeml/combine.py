@@ -1824,7 +1824,7 @@ class _Columns:
                 ]
                 out.append(
                     f"The summary of {label} also counts rows dated {_and(parts)}. {data.NOT_KNOWN_YET}, and scores look "
-                    "too good. Then leave those rows out with a query, one that only joins earlier rows."
+                    'too good. Then choose "A summary of the time before" (known_by and dated).'
                 )
         return out
 

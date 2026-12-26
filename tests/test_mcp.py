@@ -404,6 +404,7 @@ async def test_questions_and_the_report(home):
         "Rows by city in people",
         "SQL on no table",
         "city and left in people",
+        "Overview of people by left",
     ]
     own = (
         "“Income rises 900%” (Title by an assistant.)\nPeople who left earn more. (Comment by an assistant.)"
@@ -435,6 +436,22 @@ async def test_the_words_of_an_assistant_are_marked_in_the_report(home):
     async with client:
         await Assistant(client, asked)("save_report", project="demo", summary="Theirs", replace=True)
         assert report.words(store)["by_assistant"] == ["summary", "title"]
+
+
+def test_every_kind_of_result_gets_a_title_from_its_question():
+    asked = {
+        "table": "t",
+        "value": "pay",
+        "group": "city",
+        "by": ["city"],
+        "first": "a",
+        "second": "b",
+        "runs": [1, 2],
+    }
+    asked |= {"outcome": "pay", "factors": ["a", "b"], "time": "days", "event": "left", "segments": ["city"]}
+    titles = {tool: report.title_of(tool, asked, {"run": "0001"}) for tool in report.REPORTED}
+    assert titles["survival_factors"] == "Time until left, explained by a and b in t"
+    assert titles["compare_runs"] == "Scores of the runs 1 and 2" and all(titles.values())
 
 
 async def test_tables_are_combined_without_sql(home):
