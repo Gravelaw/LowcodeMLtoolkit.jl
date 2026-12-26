@@ -121,17 +121,22 @@ def test_scores_equal_the_libraries():
 
 
 @pytest.mark.parametrize("method", core.PATTERNS)
-def test_a_row_gets_the_same_answer_alone_and_in_a_batch(shop, method):
-    task = core.PATTERNS[method]["task"]
-    run = (
-        shop.find_groups("shoppers", 3, method=method)
-        if task == "clustering"
-        else shop.find_unusual("shoppers", method=method)
-    )
+def test_a_row_gets_the_same_answer_alone_and_in_a_batch(tmp_path, method):
+    # Four times the customers, because one method needs 2,000 rows.
+    pl.concat([shoppers(seed)[0] for seed in range(4)]).with_columns(
+        id=pl.int_range(1, 4 * ROWS + 1)
+    ).write_csv(tmp_path / "shoppers.csv")
+    shop = lc.create(tmp_path / "large")
+    shop.add(tmp_path / "shoppers.csv")
+    shop.roles("shoppers", id="id")
+    if core.PATTERNS[method]["task"] == "clustering":
+        run = shop.find_groups("shoppers", 3, method=method)
+    else:
+        run = shop.find_unusual("shoppers", method=method)
     fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text("utf-8"))
     table = shop.frame("shoppers")
     batch, _ = core.predict_pipeline(fitted, table)
-    for i in (0, 6, 599):
+    for i in (0, 6, 599, 4 * ROWS - 1):
         np.testing.assert_array_equal(core.predict_pipeline(fitted, table[i])[0][0], batch[i])
 
 
@@ -632,3 +637,126 @@ def test_names_that_cannot_be_used(shop, groups, unusual):
             shop.name_groups(run, names, notes)
     with pytest.raises(PipelineError, match="No group resembles"):
         shop.name_groups(groups, offered=True)
+
+
+# ---- rows unlike their neighbours, and results side by side
+
+
+def crossed(rows: int = 4000) -> pl.DataFrame:
+    """Two far groups with twelve rows alone between them. Rows 1 to 12 are nobody's neighbours."""
+    rng = np.random.default_rng(4)
+    x = rng.normal(size=(rows, 2)) + np.where(rng.random(rows) < 0.5, -12, 12)[:, None]
+    x[:12] = rng.uniform(-3, 3, (12, 2))
+    kind = np.where(x[:, 0] > 0, "right", "left")
+    return pl.DataFrame({"id": np.arange(1, rows + 1), "a": x[:, 0], "b": x[:, 1], "side": kind})
+
+
+def test_neighbours_equal_the_library_and_keep_no_row():
+    from sklearn.neighbors import LocalOutlierFactor
+    from threadpoolctl import threadpool_limits
+
+    x = crossed().select("a", "b").to_numpy()
+    model = core._fit_pattern("neighbours", {"neighbours": 50}, x, 3, 1)
+    assert model == core._fit_pattern("neighbours", {"neighbours": 50}, x, 3, 4)
+    assert min(model["rows"]) >= 10 and len(model["centers"]) <= 200
+    centers = np.array(model["centers"])
+    assert not (centers[:, None] == x).all(axis=2).any()
+    theirs = LocalOutlierFactor(n_neighbors=model["neighbours"], novelty=True).fit(centers)
+    scores = core.predict_patterns(model, x)
+    np.testing.assert_allclose(scores, -theirs.score_samples(x), rtol=1e-9)
+    with threadpool_limits(4):
+        np.testing.assert_array_equal(core.predict_patterns(model, x), scores)
+    for i in (0, 77):
+        assert core.predict_patterns(model, x[i : i + 1])[0] == scores[i]
+
+
+def test_rows_between_groups_and_results_side_by_side(search, tmp_path, capsys, monkeypatch):
+    p = search("two", crossed())
+    p.roles("two", id="id")
+    far = p.find_unusual("two", handle="12/4000", features=["a", "b"])
+    near = p.find_unusual("two", handle="12/4000", features=["a", "b"], method="neighbours")
+    ids = {t["id"] for t in near["result"]["top"]}
+    between = set(range(1, 13))
+    assert len(ids & between) >= 10 and len({t["id"] for t in far["result"]["top"]} & between) <= 3
+    assert any("no single row" in n for n in near["notes"]) and any(
+        "between two groups" in n for n in near["notes"]
+    )
+
+    both = p.compare_unusual(far, near)
+    assert both["id"] == "id" and [r["flagged"] for r in both["runs"]] == [12, 12]
+    assert (
+        both["flagged_by_any"] == 24 - both["flagged_by_all"] and len(both["top"]) == both["flagged_by_any"]
+    )
+    for row in both["top"]:
+        assert any(row["flagged"]) and all(
+            (place <= 12) == flag for place, flag in zip(row["places"], row["flagged"], strict=True)
+        )
+    assert main(["unusual-side-by-side", "1", "2", "-p", str(p.store.path)]) == 0
+    assert "flagged_by_all" in capsys.readouterr().out
+    with pytest.raises(PipelineError, match="two or three different"):
+        p.compare_unusual(near, near)
+    p.steps("two", [{"op": "filter", "formula": "a < 100"}])
+    with pytest.raises(PipelineError, match="not about the same rows"):
+        p.compare_unusual(near, p.find_unusual("two", features=["a", "b"]))
+
+    # One row at a time over HTTP, in a file and in a stream: the same score.
+    p.register(near, "odd")
+    folder = registry.resolve(p.store, "odd@1")
+    p.predict(near, tmp_path / "two.csv", tmp_path / "out.csv", output="both", reasons=1)
+    scored = pl.read_csv(tmp_path / "out.csv")
+    rows = crossed().head(3).to_dicts()
+    client = TestClient(create_app(folder))
+    for i, row in enumerate(rows):
+        one = client.post("/v1/predict", json={"rows": [row]}).json()["predictions"][0]
+        assert one["unusual_score"] == scored["unusual_score"][i]
+    (tmp_path / "in.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    run_stream(
+        registry.OpenBundle(folder).scorer, FileSource(tmp_path / "in.jsonl", tmp_path / "at.json"),
+        JsonlSink(tmp_path / "said.jsonl"), JsonlSink(tmp_path / "bad.jsonl"), follow=False,
+    )  # fmt: skip
+    said = [json.loads(line) for line in (tmp_path / "said.jsonl").read_text().splitlines()]
+    assert (
+        scored["unusual_score"][0] in said[0].values()
+        or scored["unusual_score"][0] in said[0].get("prediction", {}).values()
+    )
+    p.export(near, tmp_path / "exported", score_table="two", output="both")
+    done = execute(tmp_path / "exported")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    # A large file gets reasons for flagged rows only.
+    monkeypatch.setattr(core, "SMALL", 1000)
+    p.predict(near, tmp_path / "two.csv", tmp_path / "large.csv", output="both", reasons=1)
+    large = pl.read_csv(tmp_path / "large.csv")
+    assert large.filter("unusual")["reason_1"].equals(scored.filter("unusual")["reason_1"])
+    assert large.filter(~pl.col("unusual"))["reason_1"].null_count() == large.height - 12
+
+
+def test_usual_among_neighbours_is_told_in_the_values_of_the_column(search):
+    table = crossed().with_columns(
+        when=pl.date(2024, 1, 1) + pl.duration(days=pl.when(pl.col("a") > 0).then(300).otherwise(0)),
+        big=(pl.col("a") / 4 + 5).exp(),
+    )
+    table = table.with_columns(
+        side=pl.when(pl.int_range(pl.len()) == 20).then(pl.lit("none")).otherwise("side")
+    )
+    p = search("told", table)
+    p.roles("told", id="id")
+    prep = {"transform": "auto"}
+    run = p.find_unusual("told", method="neighbours", features=["big", "when", "side"], prep=prep)
+    row = next(i for i, v in enumerate(table["a"]) if v > 11)
+    found = {r["column"]: r["usual"] for r in p.explain_row(run, id=row + 1)["reasons"]}
+    around = table.filter(pl.col("a") > 0)["big"]
+    assert around.min() < found["big"] < around.max() and found["side"] == "right"
+    assert found["when"] == "2024-10-27"
+
+
+def test_too_few_rows_for_neighbours(shop):
+    with pytest.raises(PipelineError, match="At least 2,000"):
+        shop.find_unusual("shoppers", method="neighbours")
+
+
+def test_the_curve_can_be_undone():
+    values = np.random.default_rng(0).normal(size=200)
+    for lam in (-1.5, 0.0, 0.4, 2.0, 2.7):
+        power = {"shift": 0.3, "unit": 2.0, "lambda": lam}
+        np.testing.assert_allclose(core._unbend(core._bend(values, power), power), values, atol=1e-9)

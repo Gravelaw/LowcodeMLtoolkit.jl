@@ -33,6 +33,14 @@ export function patternForm({ app, name, holder }, task) {
     const mixture = method.value === "gaussian_mixture";
     by.replaceChildren(...(mixture ? ["bic", ...app.info.group_metrics] : app.info.group_metrics).map((m) => h("option", { value: m }, metricName(m))));
   };
+  const near = input(50, { type: "number", min: 10, max: 200, required: true }), nearby = h("div", { hidden: true }, field("Neighbours", near, "More neighbours look at a wider surrounding."));
+  const METHODS = { distance: "Finds extreme values and values that do not fit together. The usual choice.", isolation_forest: "Makes no assumption about the shape of the data. Finds some rows between groups.", neighbours: "Finds rows that are odd for their surroundings. For tables from 2,000 rows, best from 20,000." }, about_method = h("small");
+  const told = () => {
+    about_method.textContent = METHODS[method.value] ?? "";
+    nearby.hidden = method.value !== "neighbours";
+  };
+  method.addEventListener("change", told);
+  told();
   method.addEventListener("change", scores);
   scores();
   const tails = select([["auto", "Yes, where they are long"], ["none", "No"]], "auto"), far = select([["far", "Limit them"], ["percentile", "Limit the outer 1% on each side"], ["keep", "Keep as they are"]], "far");
@@ -49,21 +57,47 @@ export function patternForm({ app, name, holder }, task) {
     const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value, ...(groups && { transform: tails.value, outliers: far.value }) }, seed: Number(seed.value), label: label.value.trim() };
     const made = groups
       ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null, metric: number.value ? null : by.value }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
-      : await app.run("find_unusual", { ...shared, handle: [Number(few.value), Number(many.value)], known: known.value ? { column: known.value, value: value.value } : null, rest_checked: Boolean(known.value) && restChecked.checked }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
+      : await app.run("find_unusual", { ...shared, params: method.value === "neighbours" ? { neighbours: Number(near.value) } : null, handle: [Number(few.value), Number(many.value)], known: known.value ? { column: known.value, value: value.value } : null, rest_checked: Boolean(known.value) && restChecked.checked }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
     if (made) app.go("explore", { table: name, q, run: made.id }, groups ? "The groups are found." : "The unusual rows are found.");
   }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : h("fieldset", null, h("legend", null, "How many rows can you check?"), h("div", { class: "row" }, few, "out of every", many), h("small", null, "Your choice. The data cannot say how many rows are wrong.")),
   !groups && field("Column with known cases", known, "Such as fraud that was found before. It never changes the answer; it only shows how many are found."), !groups && cases,
-  groups && field("Clearest by", by), field("Method", method), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
+  groups && field("Clearest by", by), field("Method", method), !groups && about_method, !groups && nearby, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   fold("Options", groups && field("Pull in long tails", tails, "Otherwise a few very large values can decide the groups."), groups && field("Far values", far, "Limiting them can hide a small group that lies far away. A note says when that may have happened."), field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
 }
 
 function earlierRuns(app, runs, current) {
   if (runs.length < 2) return h("span");
-  const scores = Object.keys(runs[0].summary);
-  return section("Results for this table", null, table([
+  const scores = Object.keys(runs[0].summary), picked = new Set(runs.slice(0, 2).map((r) => r.id)), beside = h("div", { class: "form" }), odd = runs[0].task === "anomaly";
+  const pick = (r) => {
+    const box = checkbox(picked.has(r.id), { "aria-label": `Compare run ${r.id}` });
+    box.addEventListener("change", () => (box.checked ? picked.add(r.id) : picked.delete(r.id)));
+    return box;
+  };
+  const compare = button("Compare side by side", async () => {
+    try {
+      beside.replaceChildren(...agreement(app, await app.act("compare_unusual", { run_ids: [...picked].sort() })));
+    } catch (error) {
+      beside.replaceChildren(notice("bad", error.message));
+    }
+  });
+  return section("Results for this table", odd ? [compare] : null, odd && h("p", null, h("small", null, "Tick two or three results to see which rows they agree on.")), table([
+    odd && { key: "pick", label: "Compare", render: pick },
     { key: "id", label: "Run", render: (r) => h("a", { href: app.runAddress(r), "aria-current": r.id === current.id ? "true" : null }, r.id) }, { key: "label", label: "Method", wrap: true },
     ...scores.map((key) => ({ key, label: metricName(key), num: true, render: (r) => num(r.summary[key]?.mean, 2) })), { key: "created", label: "Made", render: (r) => when(r.created) },
-  ], runs, { label: "Results", picked: (r) => r.id === current.id }));
+  ], runs, { label: "Results", picked: (r) => r.id === current.id }), beside);
+}
+
+/** What several searches for unusual rows agree on, and the place of each row in all of them. */
+function agreement(app, found) {
+  const { runs, top } = found, title = "Unusual rows side by side", words = `${plural(found.flagged_by_all, "row")} ${found.flagged_by_all === 1 ? "is" : "are"} flagged by ${runs.length === 2 ? "both" : "all three"} results, ${num(found.flagged_by_any)} by at least one.`;
+  const named = (r) => `Run ${r.run}: ${r.label}`;
+  return [h("h3", null, title), h("p", null, words), table([
+    { key: "label", label: "Result", wrap: true, render: named }, { key: "flagged", label: "Flagged rows", num: true }, { key: "alone", label: "Flagged by this one only", num: true },
+  ], runs, { label: "Results side by side" }), table([
+    { key: "row", label: found.id ?? "Row", render: (t) => String(t.id ?? t.row) },
+    ...runs.map((r, i) => ({ key: `r${i}`, label: `Place in run ${r.run}`, num: true, render: (t) => `${num(t.places[i])}${t.flagged[i] ? "" : " (not flagged)"}` })),
+  ], top, { label: "Place of each row" }), h("p", null, h("small", null, `Place 1 is the most unusual of ${num(found.rows)} rows. ${found.notes.join(" ")}`)),
+  h("div", null, button("Add to report", () => app.keep({ title: `${title}, ${found.table}`, table: found.table, run: runs[0].run, text: words, scope: `${num(found.rows)} rows`, method: runs.map(named).join("; "), notes: found.notes }), "text", { "aria-label": "Add the comparison to the report" }))];
 }
 
 // ---- shared parts

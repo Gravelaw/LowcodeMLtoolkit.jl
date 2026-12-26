@@ -220,6 +220,12 @@ def _check_model(model: dict, width: int | None) -> None:
         groups = len(_finite(model["weights"], (None,)))
         _finite(model["centers"], (groups, width))
         _finite(model["whiten"], (groups, width, width))
+    elif kind == "neighbours":
+        count = len(_finite(model["centers"], (None, width)))
+        for name in ("reach", "density"):
+            _finite(model[name], (count,))
+        if not isinstance(model["neighbours"], int) or not 1 <= model["neighbours"] <= count:
+            raise ValueError("the number of neighbours is wrong")
     elif kind == "forest":
         _finite(model["usual"], ())
         if not model["trees"]:

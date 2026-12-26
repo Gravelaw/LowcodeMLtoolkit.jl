@@ -363,6 +363,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--label", default="")
         p.add_argument("--save", metavar="NAME", help="also keep the rows with their answer as a table")
 
+    p = command("unusual-side-by-side", "What two or three searches for unusual rows agree on")
+    p.add_argument("runs", nargs="+")
     p = command("name-groups", "Give groups a name. It goes along into answers, versions and exports")
     p.add_argument("run")
     p.add_argument("names", nargs="*", type=_pair, metavar="NUMBER=NAME", help='such as 2="big spenders"')
@@ -796,6 +798,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.save:
             result["saved"] = project.save_result(result, args.save)
         return result, 0
+    if name == "unusual-side-by-side":
+        return project.compare_unusual(*args.runs), 0
     if name == "name-groups":
         return project.name_groups(args.run, dict(args.names), dict(args.note), offered=args.offered), 0
     if name == "code":

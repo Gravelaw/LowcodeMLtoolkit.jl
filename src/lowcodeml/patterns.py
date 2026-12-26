@@ -346,6 +346,10 @@ def _find(
             answers = values
             usual = _usual(df, fitted)
             view |= _describe_unusual(df, fitted, values, usual)
+            if method == "neighbours" and df.height < core.SMALL:
+                notes.append(
+                    f"With fewer than {core.SMALL:,} rows this method mostly misses rows that lie between two groups."
+                )
             notes += _unusual_notes(view, summary, share, asked.get("handle"))
             if case:  # only now, when nothing can change any more
                 case = _check_known(store, table, lf, df, fitted, values, case, asked["rest_checked"])
@@ -833,34 +837,65 @@ def _usual(df: pl.DataFrame, fitted: dict) -> dict:
     return {"matrix": blocks, "values": words}
 
 
-def _falls(fitted: dict, rows: pl.DataFrame, usual: dict) -> tuple[list[str], np.ndarray]:
-    """How much the score of each row falls when one column gets its usual value: rows by columns."""
+def _falls(fitted: dict, rows: pl.DataFrame, usual: dict) -> tuple[list[str], np.ndarray, list[list]]:
+    """How much the score of each row falls when one column gets its usual value: rows by columns. Also gives the
+    usual values, a list for each column. Among neighbours, usual is what the nearest averages have."""
     x, _ = core.apply_prep(rows, fitted["prep"])
-    before = core.predict_patterns(fitted["model"], x)
-    names, falls, place = [], [], 0
+    model = fitted["model"]
+    before = core.predict_patterns(model, x)
+    local = _around(model, x) if model["kind"] == "neighbours" else None
+    names, falls, said, place = [], [], [], 0
     for state in fitted["prep"]:
         width = len(core.prep_names([state]))
         if not width:
             continue
-        kept = x[:, place : place + width].copy()
-        x[:, place : place + width] = usual["matrix"][place : place + width]
-        falls.append(before - core.predict_patterns(fitted["model"], x))
-        x[:, place : place + width] = kept
-        names.append(state["name"])
+        at, name = slice(place, place + width), state["name"]
+        kept = x[:, at].copy()
+        x[:, at] = usual["matrix"][at] if local is None else local[:, at]
+        falls.append(before - core.predict_patterns(model, x))
+        x[:, at] = kept
+        names.append(name)
+        constant = [usual["values"][name]] * rows.height
+        said.append(constant if local is None else _in_words(state, local[:, at], rows.schema[name]))
         place += width
-    return names, np.column_stack(falls)
+    return names, np.column_stack(falls), said
+
+
+def _around(model: dict, x: np.ndarray) -> np.ndarray:
+    """The average of the nearest averages of each row."""
+    centers, out = np.array(model["centers"]), np.empty(x.shape)
+    for i in range(0, len(x), 1024):
+        near = core._nearest(x[i : i + 1024].astype(np.float64), centers, model["neighbours"])[1]
+        out[i : i + 1024] = centers[near].mean(axis=1)
+    return out
+
+
+def _in_words(state: dict, part: np.ndarray, dtype: pl.DataType) -> list:
+    """Prepared values of one column as they were before the preparation."""
+    if state["kind"] in ("onehot", "bins"):
+        names = [n.removeprefix(f"{state['name']} = ") for n in core.prep_names([state])]
+        return [names[i] for i in part.argmax(axis=1)]
+    values = part[:, 0] * state["spread"] + state["center"]
+    if state.get("power"):
+        values = core._unbend(values, state["power"])
+    if dtype == pl.Boolean:
+        return (values >= 0.5).tolist()
+    if dtype.is_temporal():
+        days = pl.Series(values * 86_400_000_000).cast(pl.Int64).cast(pl.Datetime("us"))
+        return [str(d)[:10] for d in days]
+    return values.tolist()
 
 
 def reasons(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[list[dict]]:
     """For each row, how much its score falls when one column gets its usual value. Largest first."""
-    names, falls = _falls(fitted, rows, usual)
+    names, falls, said = _falls(fitted, rows, usual)
     values = tables.json_rows(rows.select(names))
     return [
         [
             {
                 "column": names[j],
                 "value": values[i][names[j]],
-                "usual": usual["values"][names[j]],
+                "usual": said[j][i],
                 "contribution": float(falls[i, j]),
             }
             for j in np.argsort(-falls[i], kind="stable")
@@ -870,16 +905,24 @@ def reasons(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[list[dict]]:
 
 
 def reason_columns(fitted: dict, rows: pl.DataFrame, usual: dict, count: int) -> list[pl.Series]:
-    """The strongest reasons of every row as text columns. Empty where no column makes the row stand out."""
-    names, falls = _falls(fitted, rows, usual)
+    """The strongest reasons of every row as text columns. Empty where no column makes the row stand out. With
+    neighbours, a large file gets them for the flagged rows only, because each takes a new search."""
+    if fitted["model"]["kind"] == "neighbours" and rows.height > core.SMALL:
+        flagged = core.predict_pipeline(fitted, rows)[0] >= fitted["spec"]["threshold"]
+        at = np.flatnonzero(flagged)
+        found = reason_columns(fitted, rows[at], usual, count) if 0 < len(at) <= core.SMALL else []
+        blank = pl.Series([None] * rows.height, dtype=pl.String)
+        return [blank.scatter(at, c).alias(c.name) for c in found] or [
+            blank.alias(f"reason_{k + 1}") for k in range(min(count, len(usual["values"])))
+        ]
+    names, falls, said = _falls(fitted, rows, usual)
     words = [rows[c].cast(pl.String).fill_null("missing").to_list() for c in names]
-    known = [_short(usual["values"][c]) for c in names]
     top = np.argsort(-falls, axis=1, kind="stable")[:, :count]
     return [
         pl.Series(
             f"reason_{k + 1}",
             [
-                f"{names[j]} = {words[j][i]} (usual: {known[j]})" if falls[i, j] > 0 else None
+                f"{names[j]} = {words[j][i]} (usual: {_short(said[j][i])})" if falls[i, j] > 0 else None
                 for i, j in enumerate(top[:, k].tolist())
             ],
             dtype=pl.String,
@@ -890,6 +933,59 @@ def reason_columns(fitted: dict, rows: pl.DataFrame, usual: dict, count: int) ->
 
 def _short(value: Any) -> str:
     return f"{value:.4g}" if isinstance(value, float) else str(value)
+
+
+def compare_unusual(store: Store, run_ids: list) -> dict:
+    """Two or three searches for unusual rows of the same table, side by side: what they agree on, and the place of
+    each row in every one. It does not say which is right; only known cases can."""
+    chosen = [get_run(store, r) for r in run_ids]
+    if not 2 <= len({r["id"] for r in chosen}) == len(chosen) <= 3:
+        raise PipelineError("Choose two or three different results.", "usage")
+    for run in chosen:
+        if run["task"] != "anomaly":
+            raise PipelineError(f"Run {run['id']} did not look for unusual rows.", "usage")
+    if len({(r["table"], r["rows_checksum"], str(r.get("made_from"))) for r in chosen}) > 1:
+        raise PipelineError(
+            "These results are not about the same rows. Search the table again first.", "usage"
+        )
+    found = [learned_rows(store, r) for r in chosen]
+    scores = np.column_stack([f["answer"].to_numpy() for f in found])
+    limits = np.array([r["spec"]["threshold"] for r in chosen])
+    flagged = scores >= limits
+    # Equal scores share the best place, so an order of rows means nothing here.
+    places = np.column_stack([pl.Series(-s).rank("min").to_numpy() for s in scores.T]).astype(int)
+    votes = flagged.sum(axis=1)
+    order = np.lexsort((places.mean(axis=1), -votes))
+    top = [int(i) for i in order[:LISTED] if votes[i]]
+    ids = [None] * len(top)
+    if (name := chosen[0]["spec"]["id"]) and len({r["spec"]["id"] for r in chosen}) == 1:
+        lf, _ = tables.scoped_scan(store, chosen[0]["table"])
+        wanted = pl.DataFrame({ROW: found[0][ROW][top]})
+        ids = tables.json_rows(
+            wanted.join(lf.select(ROW, name).collect(), on=ROW, how="left", maintain_order="left")
+        )
+        ids = [r[name] for r in ids]
+    return {
+        "table": chosen[0]["table"],
+        "rows": len(scores),
+        "id": name,
+        "runs": [
+            {"run": r["id"], "label": r["label"], "flagged": int(flagged[:, i].sum())}
+            | {"alone": int((flagged[:, i] & (votes == 1)).sum())}
+            for i, r in enumerate(chosen)
+        ],
+        "flagged_by_all": int((votes == len(chosen)).sum()),
+        "flagged_by_any": int((votes > 0).sum()),
+        "top": [
+            {"row": int(found[0][ROW][i]) + 1, "id": ids[n], "places": places[i].tolist()}
+            | {"flagged": flagged[i].tolist()}
+            for n, i in enumerate(top)
+        ],
+        "notes": [
+            "Rows that all results flag are a good place to begin. A row that only one flags is not wrong: every "
+            "method looks for another kind of unusual."
+        ],
+    }
 
 
 def _describe_unusual(df: pl.DataFrame, fitted: dict, scores: np.ndarray, usual: dict) -> dict:

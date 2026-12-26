@@ -580,6 +580,20 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     expect(
         page.get_by_text(re.compile("of your .* known cases are among the 12 flagged rows"))
     ).to_be_visible()
+    # A second method, and what the two agree on.
+    page.get_by_role("combobox", name="Method").select_option("neighbours")
+    expect(page.get_by_role("spinbutton", name="Neighbours")).to_be_visible()
+    page.get_by_role("button", name="Find unusual rows").click()
+    expect(page.get_by_text("600 rows are too few to compare each with its neighbours")).to_be_visible(
+        timeout=60_000
+    )
+    page.get_by_role("combobox", name="Method").select_option("isolation_forest")
+    expect(page.get_by_role("spinbutton", name="Neighbours")).to_be_hidden()
+    page.get_by_role("button", name="Find unusual rows").click()
+    page.get_by_role("button", name="Compare side by side").click(timeout=60_000)
+    expect(page.get_by_text("flagged by both results")).to_be_visible()
+    expect(page.get_by_role("region", name="Place of each row")).to_contain_text("7")
+
     page.get_by_role("button", name="Why is id 7 unusual?").click()
     expect(page.get_by_role("figure", name="Why id 7 is unusual")).to_contain_text("spend = 900")
     page.get_by_role("link", name="Answer for new rows").click()

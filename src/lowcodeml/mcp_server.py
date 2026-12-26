@@ -1167,7 +1167,7 @@ def _questions(app: Server) -> None:
         rest_checked: Annotated[
             bool, Field(description="True only if the user says that all other rows were checked too")
         ] = False,
-        method: Literal["distance", "isolation_forest"] = "distance",
+        method: Literal["distance", "isolation_forest", "neighbours"] = "distance",
         features: list[str] | None = None,
         prep: Prep = None,
     ) -> dict:
@@ -1178,6 +1178,14 @@ def _questions(app: Server) -> None:
 
     def may_save(project: str, table: str, replace: bool, ctx: Context) -> Approval | Elicit[Approval]:
         return app.replacing(project, table, replace, ctx)
+
+    @app.tool("Compare searches for unusual rows")
+    def compare_unusual(
+        project: Project,
+        runs: Annotated[list[RunId], Field(min_length=2, max_length=3, description="Runs of find_unusual")],
+    ) -> dict:
+        """What two or three searches of the same table agree on, and the place of each row in all of them."""
+        return app.act(project, "compare_unusual", run_ids=runs)
 
     @app.tool("Save groups or scores as a table", risky=True)
     async def save_result(

@@ -255,6 +255,12 @@ class Project:
 
         return find_unusual(self.store, table, share, **options)
 
+    def compare_unusual(self, *runs: Any) -> dict:
+        """Two or three searches for unusual rows side by side: what they agree on, and each row's place in all."""
+        from .patterns import compare_unusual
+
+        return compare_unusual(self.store, [_run_id(r) for r in runs])
+
     def save_result(self, run: dict | str | int, name: str) -> dict:
         """Keep the rows with their group or score as a new table."""
         from .patterns import save_result

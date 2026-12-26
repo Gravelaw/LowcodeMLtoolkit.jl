@@ -249,6 +249,8 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 335 | How many flagged rows are right is shown only when all other rows were checked | Unknown does not mean no | Counting unknown rows as mistakes | Same work |
 | 336 | Names of groups are kept beside the run and copied into a version. Answers keep the number and get a second column | A run and a version never change, and programs that read the number go on working | Replacing the number by the name; names inside the model file | Same work |
 | 337 | A name is offered to a later group that shares 75% of the rows, and only a person takes it | Numbers change with every search, and the wrong name is worse than none | Giving names by themselves | Same work |
+| 338 | The third method for unusual rows compares a row with averages of neighbours (LOF), not with real rows. Distance stays first | Real rows would go into every model file and export. Averages of at least 10 rows also did better on card fraud: PR AUC 0.35 to 0.36, against 0.16 for the distance. In small tables with planted errors, distance is better | Keeping 5,000 real rows; making it the standard | Same work |
+| 339 | Several results are put side by side, not mixed into one score | In the council's trial an average of three methods was worse than the best of them, and nothing says which is best without known cases | An average; "Find the best method" | Same work |
 
 ## Dropped from the old project
 
