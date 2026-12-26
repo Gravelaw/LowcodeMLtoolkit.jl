@@ -466,6 +466,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--understand", metavar="COLUMN", help="show first what goes with this column")
     p.add_argument("--where", metavar="FORMULA", help="only rows where this is true")
     p.add_argument("--all", action="store_true", help="show all findings, not only the first five")
+    p.add_argument(
+        "--even-so", action="store_true", help="also when it can show locked test rows of another table"
+    )
 
     p = command("about", "What there is to know about a column, or how strongly two go together")
     p.add_argument("table")
@@ -1440,6 +1443,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             return project.keep_differences(args.table, args.other, *args.keep, by=args.by), 0
         return project.compare_tables(args.table, args.other, args.by), 0
     if name == "overview":
+        if args.even_so:
+            project.may_explore(args.table)
         return project.overview(args.table, args.understand, args.where) | {"all": args.all}, 0
     if name == "fills":
         return project.suggest_fills(args.table), 0
@@ -2534,6 +2539,7 @@ def show_tests(result: dict) -> str:
             lines.append(
                 f"  {t['number']:>4}  {'  '.join(numbers)}  {t['table']}: {columns}  {t['note'] or ''}".rstrip()
             )
+        lines += [f"  {c['time'][:10]}  {c['text']}" for c in q.get("changes", [])]
     return "\n".join(lines) or "No test was done yet."
 
 

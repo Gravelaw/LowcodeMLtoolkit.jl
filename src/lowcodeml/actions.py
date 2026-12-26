@@ -422,6 +422,7 @@ IMMEDIATE: dict[str, Callable] = {
     "kept_overview": overview.kept_overview,
     "first_look": overview.first_look,
     "set_aside": overview.set_aside,
+    "may_explore": data.set_fine,
     "explain_change": explore.explain_change,
     "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,

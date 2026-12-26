@@ -466,9 +466,9 @@ def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
     """The imported files behind these tables, each with the splits whose test rows were left out."""
     found: dict[str, set[str]] = {}
     for name in names:
-        lock = tables.lock_of(store, name)
+        locks = set(tables.splits_of(store, name))
         for sha, left_out in tables.origins(tables.table_meta(store, name)).items():
-            splits = set(left_out) | ({lock} if lock else set())
+            splits = set(left_out) | locks
             found[sha] = found[sha] & splits if sha in found else splits
     return {sha: sorted(splits) for sha, splits in found.items()}
 

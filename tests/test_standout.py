@@ -7,6 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import standout
 from lowcodeml.portable import PipelineError
 
 
@@ -63,6 +64,50 @@ def test_without_a_change_no_group_is_named(tmp_path):
         for how in ("sum", "mean"):
             named += bool(p.stands_out("sales", "sales", how=how)["moved"])
     assert named <= 6  # one in twenty is the aim
+
+
+def shops(seed, customers=150, heavy="spread", moved=None):
+    """Orders of customers who buy very unequally often. Every label is a fact of the customer."""
+    rng = np.random.default_rng(seed)
+    often = (
+        np.exp(rng.normal(size=customers))
+        if heavy == "spread"
+        else np.where(np.arange(customers) < 5, 60, 1.0)
+    )
+    who = rng.choice(customers, 6000, p=often / often.sum())
+    late = rng.random(6000) < 0.5
+    usual, since = rng.normal(100, 30, customers), rng.normal(0, 10, (customers, 2))
+    facts = {f"c{i}": rng.integers(0, 3 + i, customers)[who].astype(str) for i in range(8)}
+    price = usual[who] + since[who, late.astype(int)] + rng.normal(0, 30, 6000)
+    if moved:
+        price += 45 * (late & (facts["c0"] == moved))
+    return price, late, who, facts
+
+
+def moves(price, late, who, facts):
+    """The groups that are named, by the rule of the page."""
+    p = {
+        (c, label): standout._by_chance(price, late, labels == label, who, "mean")
+        for c, labels in facts.items()
+        for label in np.unique(labels)
+    }
+    return {group for group, chance in p.items() if chance < standout.SURE / len(p)}
+
+
+@pytest.mark.parametrize("heavy", ["spread", "a few"])
+def test_an_average_of_unequal_customers_names_few_groups_by_chance(heavy):
+    named = sum(bool(moves(*shops(seed, heavy=heavy))) for seed in range(100))
+    assert named <= 7  # one in twenty is the aim
+
+
+def test_an_average_of_unequal_customers_still_finds_what_moved():
+    found = [moves(*shops(seed, moved="1")) for seed in range(20)]
+    assert sum(("c0", "1") in groups for groups in found) >= 17
+
+
+def test_two_customers_are_no_group():
+    price, late, who, _ = shops(0)
+    assert standout._by_chance(price + 500 * (late & (who < 4)), late, who < 4, who, "mean") == 1
 
 
 def test_an_average_that_moved_in_one_group(tmp_path):

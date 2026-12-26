@@ -15,7 +15,8 @@ from contextvars import ContextVar
 from importlib import metadata
 
 from . import data as tables
-from .portable import PipelineError
+from . import renames
+from .portable import PipelineError, rename_in_formula
 from .project import Store, file_lock, now
 
 HOLM, FDR = "holm", "fdr"
@@ -46,12 +47,19 @@ def logged(test: Callable) -> Callable:
 def entries(store: Store) -> list[dict]:
     """The log, with exact repeats of an earlier test marked. A line cut off by a crash is skipped."""
     path, out, seen = store.path / "tests.jsonl", [], {}
+    renamed = functools.cache(
+        lambda table, names: _new_names(store, {"table": table, "names": json.loads(names)})
+    )
     for line in path.read_text(encoding="utf-8").split("\n") if path.exists() else []:
         try:
             entry = json.loads(line)
         except ValueError:
             continue
         same = [entry[k] for k in ("table", "method", "variables", "family", "p", "estimate", "rows")]
+        if names := renamed(
+            entry["table"], json.dumps(entry.get("names"))
+        ):  # the same column under another name
+            same[2] = _named_values(entry, names)
         # Without a p-value these say little about the rows, so the table itself must be the same too.
         if entry["p"] is None and entry.get("fingerprint"):
             same.append(entry["fingerprint"])
@@ -66,13 +74,14 @@ def _versions() -> dict[str, str]:
     return {"python": platform.python_version()} | {n: metadata.version(n) for n in names}
 
 
-def _earlier(log: list[dict], entry: dict) -> dict | None:
+def _earlier(store: Store, log: list[dict], entry: dict) -> dict | None:
     """The last time that the same was asked, and in words what differs since."""
     from .stats import show
 
     def asked(e: dict) -> str:
-        settings = {k: v for k, v in e["asked"]["settings"].items() if k != "family"}
-        return json.dumps([e["asked"]["test"], settings, e["table"], e["variables"]], sort_keys=True)
+        names = _new_names(store, e)
+        settings = {k: v for k, v in _by_new_names(e["asked"], names)["settings"].items() if k != "family"}
+        return json.dumps([e["asked"]["test"], settings, e["table"], _named_values(e, names)], sort_keys=True)
 
     if not entry.get("asked"):
         return None
@@ -137,6 +146,7 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
             "fingerprint": tables.fingerprint(store, table),
             "versions": _versions(),
             "asked": _asked.get(),
+            "names": renames.names_kept(store, table),
         }
         if "terms" in result:
             entry["factor_p_values"] = sum(t["term"] != "(intercept)" for t in result["terms"])
@@ -156,7 +166,7 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
                 "closed",
             )
     result["number"], result["repeat_of"] = entry["number"], log[-1]["repeat_of"]
-    result["earlier"] = _earlier(earlier, entry)
+    result["earlier"] = _earlier(store, earlier, entry)
     asked = [variables.get(k) for k in ("first", "second", "value", "group") if variables.get(k)]
     if len(asked) == 2 and (seen := overview.same_rows(store, table, *asked)):
         result["checks"].append(_check("same rows", False, seen))
@@ -232,6 +242,25 @@ def _settings(store: Store, name: str) -> dict:
     return {"closed": kept.get("closed", False), "adjustment": kept.get("adjustment", HOLM)}
 
 
+def _told(changes: list[dict], tests: int) -> list[str]:
+    """What was done to the list of a question, one sentence each, such as that it was opened again for more tests."""
+    said = []
+    for at, one in enumerate(changes):
+        after = changes[at + 1]["tests"] if at + 1 < len(changes) else tests
+        text = {"closed": "Closed", "opened": "Opened again", "adjustment": "Adjusted"}[one["what"]]
+        if one["what"] != "opened":
+            text += (
+                f" by {SAID[one['adjustment']]}"
+                if one["what"] == "adjustment"
+                else f", {SAID[one['adjustment']]}"
+            )
+        text += f", with {one['tests']} test{'' if one['tests'] == 1 else 's'}"
+        if one["what"] == "opened" and (more := after - one["tests"]):
+            text += f". {more} more {'was' if more == 1 else 'were'} added then"
+        said.append(f"{text}.")
+    return said
+
+
 def test_questions(store: Store) -> list[dict]:
     """The named questions of the tests, each with how many different tests it has, whether its list is closed, and
     how its p-values are adjusted."""
@@ -239,7 +268,13 @@ def test_questions(store: Store) -> list[dict]:
     for e in entries(store):
         if e["family"]:
             counts[e["family"]] = counts.get(e["family"], 0) + (e["repeat_of"] is None)
-    return [{"name": n, "tests": k, **_settings(store, n)} for n, k in counts.items()]
+    kept = store.manifest().get("test_questions", {})
+    out = []
+    for name, tests in counts.items():
+        changes = kept.get(name, {}).get("changes", [])
+        told = [{"time": c["time"], "text": t} for c, t in zip(changes, _told(changes, tests), strict=True)]
+        out.append({"name": name, "tests": tests, **_settings(store, name), "changes": told})
+    return out
 
 
 test_questions.__test__ = False
@@ -263,8 +298,23 @@ def set_question(store: Store, name: str, closed: bool | None = None, adjustment
             "open",
         )
     settings = {"closed": closed, "adjustment": (adjustment or names[name]["adjustment"]) if closed else HOLM}
-    store.update(lambda m: m.setdefault("test_questions", {}).update({name: settings}))
-    return names[name] | settings
+    before = {k: names[name][k] for k in settings}
+    if settings != before:
+        what = "adjustment" if closed == before["closed"] else "closed" if closed else "opened"
+        one = {
+            "time": now(),
+            "what": what,
+            "adjustment": settings["adjustment"],
+            "tests": names[name]["tests"],
+        }
+
+        def change(manifest: dict) -> None:
+            kept = manifest.setdefault("test_questions", {})
+            kept[name] = {**settings, "changes": [*kept.get(name, {}).get("changes", []), one]}
+
+        store.update(change)
+        store.audit("test question", question=name, **{k: v for k, v in one.items() if k != "time"})
+    return next(q for q in test_questions(store) if q["name"] == name)
 
 
 # ---- do again
@@ -278,15 +328,66 @@ def logged_test(store: Store, number: int) -> dict:
     if not entry.get("asked"):
         text = f"Test {number} was run by an older version of the app, which did not save every setting. Ask it anew."
         raise PipelineError(text, "missing")
+    if names := _new_names(store, entry):
+        entry["asked"] = _by_new_names(entry["asked"], names)
     return entry
+
+
+def _new_names(store: Store, entry: dict) -> dict[str, str]:
+    """Columns of its table that got another name since the test: {name then: name now}."""
+    if entry["table"] not in store.manifest()["tables"]:
+        return {}
+    return renames.since(store, entry["table"], entry.get("names"))
+
+
+# The settings of tests that name columns. `visit` is one too, but in a description of groups it is a moment.
+_COLUMNS = {
+    "value",
+    "group",
+    "pair",
+    "one_row",
+    "first",
+    "second",
+    "outcome",
+    "factors",
+    "cluster",
+    "references",
+}
+_COLUMNS |= {"time", "event", "within", "columns", "visit_column", "segments", "patient", "arm", "baseline"}
+
+
+def _named(value, names: dict[str, str]):
+    if isinstance(value, str):
+        return names.get(value, value)
+    if isinstance(value, list):
+        return [_named(v, names) for v in value]
+    return {_named(k, names): v for k, v in value.items()} if isinstance(value, dict) else value
+
+
+def _named_values(entry: dict, names: dict[str, str]) -> dict:
+    formulas = {k for k in ("where", "before", "after") if isinstance(entry["variables"].get(k), str)}
+    return {
+        k: rename_in_formula(v, names) if names and k in formulas else _named(v, names)
+        for k, v in entry["variables"].items()
+    }
+
+
+def _by_new_names(asked: dict, names: dict[str, str]) -> dict:
+    out = dict(asked["settings"])
+    for k, v in out.items():
+        if k in _COLUMNS or (k == "visit" and asked["test"] == "compare_visits"):
+            out[k] = _named(v, names)
+        elif k in ("where", "before", "after") and v:
+            out[k] = rename_in_formula(v, names)
+    return asked | {"settings": out}
 
 
 def test_again(store: Store, number: int) -> dict:
     """Do a test of the log again with the same settings. `earlier` in the answer compares the two."""
     from . import describe, explore, stats, survival, visits  # noqa: F401  they hold the tests
 
-    asked = logged_test(store, number)["asked"]
-    return _TESTS[asked["test"]](store, **asked["settings"])
+    entry = logged_test(store, number)
+    return _TESTS[entry["asked"]["test"]](store, **entry["asked"]["settings"])
 
 
 test_again.__test__ = False

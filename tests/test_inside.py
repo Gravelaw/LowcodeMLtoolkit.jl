@@ -94,3 +94,19 @@ def test_over_time(tmp_path):
     )
     note = link(tmp_path / "p", frame)["inside"]
     assert note["by"] == "day" and "inside each part of day" in note["text"]
+
+
+@pytest.mark.parametrize("bands", [2, 4, 5])
+def test_the_same_column_in_bands_says_nothing(bands):
+    from lowcodeml import inside, links
+
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        age = rng.uniform(20, 80, 2000).round()
+        pressure = 0.5 * age + rng.normal(0, 9, 2000)
+        cut = np.quantile(age, np.arange(1, bands) / bands)
+        df = pl.DataFrame(
+            {"a": age, "b": pressure, "age_group": [f"g{k}" for k in np.searchsorted(cut, age, side="right")]}
+        )
+        ready = links.Table([age, pressure], [True, True], names=["a", "b"])
+        assert inside.notes(df, ready, [(0, 1)], ["age_group"]) == [None]

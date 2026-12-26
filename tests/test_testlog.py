@@ -63,7 +63,47 @@ def test_two_ways_to_allow_for_many_tests(shop):
     assert [e["p_holm"] for e in log] == pytest.approx([0.04, 0.06, 0.06, 0.06])
     # An open list grows, so it goes back to Holm.
     shop.set_question("fares", closed=False)
-    assert shop.test_questions() == [{"name": "fares", "tests": 4, "closed": False, "adjustment": "holm"}]
+    [q] = shop.test_questions()
+    assert (q["name"], q["tests"], q["closed"], q["adjustment"]) == ("fares", 4, False, "holm")
+
+
+def test_a_list_that_was_opened_again_says_so(shop):
+    p = shop
+    p.compare_groups("trips", "fare", "side", family="fares")
+    p.set_question("fares", closed=True, adjustment="fdr")
+    p.set_question("fares", closed=True)  # changes nothing
+    p.set_question("fares", closed=False)
+    p.compare_groups("trips", "age", "side", family="fares")
+    p.set_question("fares", closed=True)
+    p.set_question("fares", adjustment="fdr")
+    said = [c["text"] for c in p.test_questions()[0]["changes"]]
+    assert said == [
+        "Closed, false discovery rate, with 1 test.",
+        "Opened again, with 1 test. 1 more was added then.",
+        "Closed, Holm, with 2 tests.",
+        "Adjusted by false discovery rate, with 2 tests.",
+    ]
+    assert sum(e["event"] == "test question" for e in p.store.audit_log()) == 4
+    assert "Opened again, with 1 test. 1 more was added then." in cli.show_tests(
+        {"tests": p.test_log(), "questions": p.test_questions()}
+    )
+
+
+def test_do_again_follows_a_new_name(shop):
+    p = shop
+    asked = [
+        p.compare_groups("trips", "fare", "side", family="fares"),
+        p.relate("trips", "fare", "age", where="age > 30"),
+        p.regression("trips", "fare", ["age", "deck"], references={"deck": "y"}),
+    ]
+    p.set_question("fares", closed=True)
+    # Another column takes the old name, so the name alone would lead to the wrong one.
+    p.rename("trips", {"fare": "price", "deck": "floor", "age": "years", "paid": "fare"})
+    for first in asked:
+        again = p.test_again(first["number"])
+        assert (again["p"], again["estimate"]) == (first["p"], first["estimate"]) and again["earlier"]["same"]
+        if first["p"] is not None:  # a regression says too little to be sure that it is the same
+            assert again["repeat_of"] == first["number"]
 
 
 def test_a_question_has_its_own_list(shop):

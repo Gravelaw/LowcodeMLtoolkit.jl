@@ -284,6 +284,12 @@ class Project:
 
         return keep(self.store, table, other, which, name, by)
 
+    def may_explore(self, table: str) -> dict:
+        """Say that a table may be explored, though it can show test rows of the table that it was made from."""
+        from .data import set_fine
+
+        return set_fine(self.store, table)
+
     def set_aside(
         self,
         table: str,

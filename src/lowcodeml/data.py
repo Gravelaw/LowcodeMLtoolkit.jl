@@ -345,7 +345,7 @@ class _Before:
         lf = _typed_rows(self.store, self.table, file_types(self.store, self.table))
         active = self.store.manifest().get("active_split")
         return (
-            _without_test_rows(self.store, lf, active["id"])
+            _without_test_rows(self.store, self.table, lf, active["id"])
             if active and active["table"] == self.table
             else lf
         )
@@ -1695,14 +1695,28 @@ _PEOPLE = re.compile(
 )
 
 
+_KINDS = re.compile(
+    r"^\W*(type|kind|group|class|segment|tier|level|cluster|category|grade|plan|size|stage|arm|cohort)\b",
+    re.IGNORECASE,
+)
+_FEW_PEOPLE = 10
+
+
 def names_people(lf: pl.LazyFrame, column: str) -> bool:
     """Whether a column that names things names people, so that a few different values are already enough to say that
-    rows belong together. A category_id is no person, and words in a column "customer" can be kinds of customers."""
+    rows belong together. A category_id is no person, words in a column "customer" can be kinds of customers, and a few
+    numbers in "customer" or "person" can be codes or the size of a household."""
     if not names_things(column) or not _PEOPLE.match(column):
         return False
-    if names_rows(column) or lf.collect_schema()[column] != pl.String:
+    if names_rows(column):
         return True
-    return bool(lf.select(pl.col(column).str.contains(r"\d").mean() > 0.5).collect().item())
+    if lf.collect_schema()[column] != pl.String:
+        if column.lower() not in ("customer", "person"):
+            return True
+        return lf.select(pl.col(column).drop_nulls().n_unique()).collect().item() >= _FEW_PEOPLE
+    names = lf.select(pl.col(column).drop_nulls().unique()).collect()[column]
+    kinds = names.len() and all(_KINDS.match(n) for n in names.head(_FEW_PEOPLE))
+    return not kinds and bool(lf.select(pl.col(column).str.contains(r"\d").mean() > 0.5).collect().item())
 
 
 def counts_things(lf: pl.LazyFrame, column: str) -> bool:
@@ -2606,7 +2620,7 @@ def lock_of(store: Store, table: str) -> str | None:
     found = locks(store.manifest())
     if table in found:
         return found[table]
-    if same := next((split for other, split in found.items() if _rows_alike(store, table, other)), None):
+    if same := next((split for other, split in found.items() if rows_alike(store, table, other)), None):
         return same
     held = held_rows(store, table)
     return next((f["split"] for f in held["from"].values() if not f.get("unclear")), None) if held else None
@@ -2630,21 +2644,71 @@ def held_rows(store: Store, table: str) -> dict | None:
     """What `locked.find` kept about test rows of other tables in this one. None for a table with test rows of its own,
     or with the very same rows as another: there the row numbers of the split count."""
     found = locks(store.manifest())
-    if table in found or any(_rows_alike(store, table, other) for other in found):
+    if table in found or any(rows_alike(store, table, other) for other in found):
         return None
     held = store.table_entry(table).get("locked")
-    if held and {*held["from"], *held.get("unclear", [])} == {_made_again.get()}:
+    if held and {*held["from"], *held.get("unclear", []), *held.get("ask", [])} == {_made_again.get()}:
         return None
     return held
 
 
+def locked_files(store: Store, table: str, split_id: str) -> list[Path]:
+    """Where the numbers of all locked rows of this table stand: those of its split, and those that were found by their
+    values. A table with test rows of its own can hold test rows of another table too."""
+    if held := held_rows(store, table):
+        return [locked.file_of(store, held["id"])]
+    more = store.table_entry(table).get("locked")
+    files = [locked.file_of(store, more["id"])] if more and more["rows"] else []
+    return [split_file(store, split_id, "test"), *files]
+
+
+def locked_name(store: Store, table: str, split_id: str) -> str:
+    """Changes with the rows that are locked in this table."""
+    if held := held_rows(store, table):
+        return held["id"]
+    files = locked_files(store, table, split_id)
+    return digest([split_id, files[1].stem]) if len(files) > 1 else split_id
+
+
+def splits_of(store: Store, table: str) -> list[str]:
+    """Every split whose test rows this table leaves out."""
+    if not (lock := lock_of(store, table)):
+        return []
+    held = store.table_entry(table).get("locked", {}).get("from", {})
+    return list(dict.fromkeys([lock, *(f["split"] for f in held.values() if not f.get("unclear"))]))
+
+
 def test_count(store: Store, table: str, split: dict) -> int:
     """How many rows of this table are locked."""
-    held = held_rows(store, table)
-    return held["rows"] if held else split["rows"]["test"]
+    if held := held_rows(store, table):
+        return held["rows"]
+    files = locked_files(store, table, split["id"])
+    if len(files) == 1 or not files[0].is_file():
+        return split["rows"]["test"]
+    return _locked_rows(files).select(pl.len()).collect().item()
 
 
-def _rows_alike(store: Store, one: str, two: str) -> bool:
+def _locked_rows(files: list[Path]) -> pl.LazyFrame:
+    return pl.concat(
+        [pl.scan_parquet(f, glob=False).select(pl.col(ROW).cast(pl.UInt32)) for f in files]
+    ).unique()
+
+
+def unsure(store: Store, table: str) -> list[str]:
+    """The tables whose test rows can hide in this one under another name, until a person says that it is fine."""
+    held = store.table_entry(table).get("locked") or {}
+    return [] if table in locks(store.manifest()) or held.get("fine") else held.get("ask", [])
+
+
+def set_fine(store: Store, table: str, revision: int | None = None) -> dict:
+    """A person says that a table may be explored, though it can show test rows of the table it was made from."""
+    if sources := unsure(store, table):
+        store.update(lambda m: m["tables"][table]["locked"].update(fine=True), revision)
+        store.audit("may show test rows", table=table, of=sources)
+    return {"table": table, "unsure": []}
+
+
+def rows_alike(store: Store, one: str, two: str) -> bool:
     """Whether row 5 of one table is row 5 of the other: the same file was added twice, or one is a copy of the other."""
     a, b = table_meta(store, one), table_meta(store, two)
     if (a["source"]["sha256"], a["dialect"]) == (b["source"]["sha256"], b["dialect"]):
@@ -2660,7 +2724,7 @@ def _rows_alike(store: Store, one: str, two: str) -> bool:
 def shares_locked(store: Store, table: str) -> list[str]:
     """Tables with locked test rows that come from the same file as this one, which can therefore show them."""
     own = origins(table_meta(store, table))
-    held = (held_rows(store, table) or {}).get("from", {})
+    held = store.table_entry(table).get("locked", {}).get("from", {})
     return [
         other
         for other, split in locks(store.manifest()).items()
@@ -2739,10 +2803,11 @@ def _whole_file(store: Store, table: str, scope: str) -> tuple[Path, list[str], 
         from .training import get_split
 
         split = get_split(store, lock)
-        if split["stale"] or split["table"] != table:
+        if split["stale"] or split["table"] != table or len(locked_files(store, table, lock)) > 1:
             path, apart, found = _changed_since(store, table, split)
             hidden, said = hidden_columns(store, table)
-            return path, apart + hidden, found | {"note": found["note"] + said}
+            note = found["note"] + _of_others(store, table) + said
+            return path, apart + hidden, found | {"note": note}
         note = f"{split['rows']['dev']:,} rows; the {split['rows']['test']:,} test rows are left out"
         found = {"scope": "development rows", "total": split["rows"]["dev"], "note": note}
         return split_file(store, lock, "dev"), [ROW, core.FOLD], found
@@ -2801,13 +2866,14 @@ def _changed_since(store: Store, table: str, split: dict) -> tuple[Path, list[st
     """The table as it is now, for a split that was made before its types or steps changed. The rows of the
     split would show the table without that change. Its test rows stay out."""
     view = view_path(store, table)
-    held, count = held_rows(store, table), test_count(store, table, split)
-    path = learn_file(view, held["id"] if held else split["id"])
+    path = learn_file(view, locked_name(store, table, split["id"]))
+    own = not split["stale"] and split["table"] == table  # then rows without a target are left out as before
     if not path.exists():
         temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}.parquet"
         temporary.parent.mkdir(exist_ok=True)
         try:
-            _without_test_rows(store, pl.scan_parquet(view, glob=False), split["id"], held).sink_parquet(
+            rows = split_file(store, split["id"], "dev") if own else view
+            _without_test_rows(store, table, pl.scan_parquet(rows, glob=False), split["id"]).sink_parquet(
                 temporary
             )
             replace(temporary, path)
@@ -2817,16 +2883,24 @@ def _changed_since(store: Store, table: str, split: dict) -> tuple[Path, list[st
         finally:
             temporary.unlink(missing_ok=True)
     rows = pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
-    note = f"{rows:,} rows of the table as it is now; the {count:,} test rows are left out"
-    return path, [ROW], {"scope": "development rows", "total": rows, "note": note}
+    as_now = "" if own else " of the table as it is now"
+    note = f"{rows:,} rows{as_now}; the {test_count(store, table, split):,} test rows are left out"
+    apart = [ROW, core.FOLD] if own else [ROW]
+    return path, apart, {"scope": "development rows", "total": rows, "note": note}
 
 
-def _without_test_rows(
-    store: Store, lf: pl.LazyFrame, split_id: str, held: dict | None = None
-) -> pl.LazyFrame:
-    file = locked.file_of(store, held["id"]) if held else split_file(store, split_id, "test")
-    test = pl.scan_parquet(file, glob=False).select(ROW)
-    return lf.join(test, on=ROW, how="anti", maintain_order="left")
+def _of_others(store: Store, table: str) -> str:
+    """Whose test rows stay out of a table that has its own."""
+    if held_rows(store, table):
+        return ""
+    held = store.table_entry(table).get("locked", {}).get("from", {})
+    whose = [name for name, f in held.items() if not f.get("unclear")]
+    return f", also those of {' and '.join(whose)}" if whose else ""
+
+
+def _without_test_rows(store: Store, table: str, lf: pl.LazyFrame, split_id: str) -> pl.LazyFrame:
+    test = _locked_rows(locked_files(store, table, split_id))
+    return lf.with_columns(pl.col(ROW).cast(pl.UInt32)).join(test, on=ROW, how="anti", maintain_order="left")
 
 
 def scoped_scan(store: Store, table: str, scope: str = "auto") -> tuple[pl.LazyFrame, dict]:
@@ -2840,7 +2914,7 @@ def rows_at(store: Store, table: str, at: int) -> tuple[pl.LazyFrame, str]:
     steps = store.table_entry(table)["steps"][:at]
     lf, held = pl.scan_parquet(_view(store, table, steps), glob=False), held_rows(store, table)
     if lock := lock_of(store, table):
-        lf = _without_test_rows(store, lf, lock, held)
+        lf = _without_test_rows(store, table, lf, lock)
     now = core.names_after(steps, table_meta(store, table)["types"])
     lf = lf.drop([now.get(c, c) for c in (held or {}).get("hidden", [])], strict=False)
     return lf, f"the rows before fix {at + 1}"
@@ -2852,7 +2926,7 @@ def _as_imported(store: Store, table: str) -> tuple[pl.LazyFrame, dict]:
     meta = table_meta(store, table)
     lf, rows, left_out = _typed_rows(store, table, meta["types"]), meta["rows"], ""
     if lock := lock_of(store, table):
-        lf = _without_test_rows(store, lf, lock, held_rows(store, table))
+        lf = _without_test_rows(store, table, lf, lock)
         test = test_count(store, table, read_json(store.path / "splits" / lock / "split.json"))
         rows, left_out = rows - test, f"; the {test:,} test rows are left out"
     said = hidden_columns(store, table)[1]

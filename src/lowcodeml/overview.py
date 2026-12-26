@@ -900,6 +900,7 @@ def _key(store: Store, table: str, understand: str | None, where: str | None) ->
         understand,
         _split(store, table),
         *([where] if where else []),
+        *([{"unsure": unsure}] if (unsure := tables.unsure(store, table)) else []),
     ]
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
@@ -985,6 +986,8 @@ def _about(result: dict, where: str | None) -> dict:
 
 def _look(store: Store, table: str, understand: str | None, where: str | None, progress: Progress) -> dict:
     target, _ = _target(store, table)
+    if sources := tables.unsure(store, table):
+        return _wait(store, table, understand, sources, progress)
     chosen = core.formula_columns(where) if where else set()
     progress("Picking some rows for a quick look")
     samples.prepare(store, table)
@@ -1010,7 +1013,13 @@ def _look(store: Store, table: str, understand: str | None, where: str | None, p
     findings = _in_turn(findings)
     _hand_over(store, table, findings, target)
     person = tables.person_of(store, table, lf)
-    questions = _questions(store, table, facts, person, target)
+    several_in_one, unseen = measures.look(store, table, facts["columns"], person)
+    if unseen:
+        found["notes"].append(
+            f"{_plural(unseen, 'column')} may hold several measures and {'was' if unseen == 1 else 'were'} not looked at closer, "
+            "because it would take too long."
+        )
+    questions = _questions(store, table, facts, several_in_one, person, target)
     more = {"columns": facts["columns"], "maybe_codes": facts["maybe_codes"], "questions": questions}
     more["measures"] = several
     more["could_predict"] = []
@@ -1023,6 +1032,32 @@ def _look(store: Store, table: str, understand: str | None, where: str | None, p
         roles = store.table_entry(table)["roles"]
         more["could_predict"] = could_predict(facts["columns"], roles, leave, goes)
     return _put_together(store, table, understand, scope, found, findings) | _plain(more)
+
+
+def _wait(store: Store, table: str, understand: str | None, sources: list[str], progress: Progress) -> dict:
+    """No finding about a table that can show locked test rows, until a person says that it is fine."""
+    facts = profile(store, table, progress=progress)
+    _, scope = tables.scoped_scan(store, table)
+    whose, found = " and ".join(sources), {"links": [], "pairs": 0, "notes": []}
+    question = {
+        "kind": "unsure",
+        "columns": [],
+        "text": f"May {table} be explored with test rows of {whose}?",
+        "why": f"It was made before test rows of {whose} were set aside, and takes the column to predict under another "
+        "name, so the app cannot tell which rows to leave out. Best make the table again: then it comes without them. "
+        "Findings about it now would spoil the last check of a model.",
+        "answers": [{"text": "Yes, show the findings", "action": "may_explore", "params": {}}],
+    }
+    question["id"] = _named("unsure", sources, None)
+    more = {
+        "columns": facts["columns"],
+        "maybe_codes": [],
+        "questions": [question],
+        "measures": [],
+        "could_predict": [],
+    }
+    out = _put_together(store, table, understand, scope, found, []) | _plain(more)
+    return out | {"nothing": f"Nothing is said about {table} yet, because it can show test rows of {whose}."}
 
 
 def first_look(
@@ -1039,7 +1074,7 @@ def first_look(
 
 def _first(store: Store, table: str, understand: str | None) -> dict | None:
     lf, scope = tables.scoped_scan(store, table)
-    if scope["total"] <= FIRST or not samples.ready(store, table):
+    if scope["total"] <= FIRST or not samples.ready(store, table) or tables.unsure(store, table):
         return None
     schema, types = lf.collect_schema(), tables.table_types(store, table)
     names = [c for c in schema if c != ROW]
@@ -1137,10 +1172,12 @@ def kept_overview(
     return _shown(store, max(same, key=lambda e: e["made"])) | {"old": True} if same else None
 
 
-def _questions(store: Store, table: str, facts: dict, person: str | None, target: str | None) -> list[dict]:
+def _questions(
+    store: Store, table: str, facts: dict, several: list[dict], person: str | None, target: str | None
+) -> list[dict]:
     """What only a person knows and what changes the findings, the most important first, each with its answers."""
     out = []
-    for one in measures.look(store, table, facts["columns"], person):
+    for one in several:
         column, by, (low, high) = one["column"], one["by"], one["example"]
         out.append(
             {

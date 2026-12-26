@@ -269,3 +269,105 @@ def test_rows_before_a_fix_come_without_test_rows(project, tmp_path):
     p.steps("february", [{"op": "filter", "formula": "size > 0"}])
     rows, _ = data.rows_at(p.store, "february", 0)
     assert not set(rows.collect()["number"]) & test_rows(p)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT number, churn AS money, size, price FROM orders",
+        "SELECT number, size, price, churn * 2 AS money FROM orders WHERE price > 5",
+        "SELECT number, size, price, column4 AS money FROM (FROM orders) AS t(number, customer, size, price, column4)",
+        "UNPIVOT (SELECT number, customer, size, churn FROM orders) ON size, churn INTO NAME what VALUE amount",
+    ],
+)
+def test_the_target_under_another_name(project, query):
+    p = project
+    p.save_query(query, "asked")
+    if "UNPIVOT" not in query:
+        p.save_query("SELECT number, size, price, money AS cash FROM asked", "second")
+    p.split("orders")
+    test = test_rows(p)
+    assert not shown(p, "asked") & test and shown(p, "asked")
+    if "UNPIVOT" not in query:
+        assert not shown(p, "second") & test and shown(p, "second")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT churn FROM orders",
+        "SELECT churn AS money FROM orders",
+        "SELECT churn * 2 AS money, size + 1 AS size FROM orders",
+        "SELECT customer, avg(churn) AS money, avg(size) AS size FROM orders GROUP BY customer",
+        "SELECT number, size * 2 AS size, churn, churn / 2 AS half FROM orders",
+        "SELECT size + 1 AS a, value FROM (UNPIVOT orders ON price, churn INTO NAME what VALUE value)",
+    ],
+)
+def test_no_findings_before_somebody_says_it_is_fine(project, query):
+    p = project
+    p.save_query(query, "asked")
+    p.split("orders")
+    r = overview.overview(p.store, "asked")
+    assert not r["findings"] and not r["links"] and [q["kind"] for q in r["questions"]] == ["unsure"]
+    assert overview.first_look(p.store, "asked") is None
+    with pytest.raises(lowcodeml.PipelineError, match="question in the overview"):
+        p.stands_out("asked")
+    [answer] = r["questions"][0]["answers"]
+    actions.run_action(p.store, answer["action"], {"table": "asked", **answer["params"]})
+    r = overview.overview(p.store, "asked")
+    assert "unsure" not in [q["kind"] for q in r["questions"]] and "Nothing is said" not in str(r["nothing"])
+    p.split("orders", seed=5)  # other rows are locked now, so it asks again
+    assert data.unsure(p.store, "asked") == ["orders"]
+
+
+def test_a_query_without_the_target_is_not_asked_about(project):
+    p = project
+    p.save_query(
+        "SELECT customer, count(*) AS n, avg(price * size) AS spent FROM orders GROUP BY customer", "one"
+    )
+    p.save_query("SELECT * EXCLUDE (churn, customer) FROM orders", "two")
+    p.save_query("SELECT size, price FROM orders", "three")
+    p.split("orders")
+    for table in ("one", "two", "three", "people"):
+        assert not data.unsure(p.store, table) and "locked" not in p.store.table_entry(table)
+
+
+def test_a_table_made_again_is_not_asked_about(project):
+    p = project
+    p.save_query("SELECT churn AS money FROM orders", "asked")
+    p.split("orders")
+    assert data.unsure(p.store, "asked")
+    p.save_query("SELECT churn AS money FROM orders", "asked")
+    assert not data.unsure(p.store, "asked") and len(p.query("FROM asked")) == 800
+
+
+def test_a_split_of_the_newer_file_opens_nothing(project, tmp_path):
+    p = project
+    p.split("orders")
+    first = test_rows(p)
+    add(p, tmp_path, orders(0, 1300), "next")
+    p.roles("next", churn="target", number="id")
+    p.split("next", seed=2)
+    split = data.locks(p.store.manifest())["next"]
+    second = test_rows(p, split)
+    assert first - second  # so the split by itself would show some of them
+    both = first | second
+    assert shown(p, "next") == set(range(1300)) - both
+    assert shown(p, "orders") == set(range(1000)) - both
+    note = data.scoped_file(p.store, "next")[2]["note"]
+    assert f"the {len(both):,} test rows are left out, also those of orders" in note
+    p.steps("next", [{"op": "filter", "formula": "size > 0"}])
+    assert shown(p, "next") == set(range(1300)) - both
+    p.save_query("SELECT * FROM next", "kept")
+    assert not shown(p, "kept") & both
+
+
+def test_a_split_of_a_copy_opens_nothing(project):
+    p = project
+    p.save_copy("orders", "copy")
+    p.split("orders")
+    p.roles("copy", churn="target", number="id")
+    p.split("copy", seed=4)
+    both = test_rows(p) | test_rows(p, data.locks(p.store.manifest())["copy"])
+    assert len(both) > 200
+    assert shown(p, "copy") == shown(p, "orders") == set(range(1000)) - both

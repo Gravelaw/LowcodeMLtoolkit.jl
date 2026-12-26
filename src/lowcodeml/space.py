@@ -241,7 +241,7 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
         )
         stems.add(view.stem)
         if lock := data.lock_of(store, table):
-            stems.add(data.learn_file(view, (data.held_rows(store, table) or {}).get("id", lock)).stem)
+            stems.add(data.learn_file(view, data.locked_name(store, table, lock)).stem)
     old = [
         path
         for snapshot, stems in current.items()

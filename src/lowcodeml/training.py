@@ -332,7 +332,6 @@ def make_split(
     held = locked.for_others(store, table, split_id)
 
     def lock(manifest: dict) -> None:
-        manifest["tables"][table].pop("locked", None)  # these are its own test rows now
         for name, found in held.items():
             if name in manifest["tables"]:
                 manifest["tables"][name].pop("locked", None)

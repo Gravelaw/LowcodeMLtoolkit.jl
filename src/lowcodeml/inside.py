@@ -7,6 +7,7 @@ the note only says that they differ."""
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 
 import numpy as np
@@ -109,6 +110,19 @@ def _by_chance(one: int, two: int) -> float:
     return (u + v) ** 2 - 1.2 * (u + v) * (1 / u + 1 / v) ** (1 / 3)
 
 
+def _cuts(way: Way, side: _Side) -> bool:
+    """Whether the groups are one side of the link cut into pieces, such as age in bands: each holds a range of its own.
+    Inside a band the age hardly differs, so a real link seems gone there. That a group and a side go together strongly
+    is not enough: so they do as well where a link truly comes from the groups."""
+    keep = side.present & (way.group >= 0)
+    if side.values.shape[1] > 1 or keep.sum() < links.FEWEST:
+        return False
+    group, value = links._codes(way.group[keep]), side.values[keep, 0]
+    ends = [np.quantile(value[group == g], (0.01, 0.99)) for g in range(group.max() + 1)]
+    ends.sort(key=lambda e: e[0] + e[1])
+    return len(ends) > 1 and all(a[1] < b[0] for a, b in itertools.pairwise(ends))
+
+
 @dataclass
 class _Look:
     way: Way
@@ -181,6 +195,7 @@ def note(table: links.Table, first: int, second: int, among: list[Way], weight: 
     sides = [_side(table.columns[i], table.numbers[i], table.people) for i in (first, second)]
     if None in sides:
         return None
+    among = [way for way in among if not any(_cuts(way, side) for side in sides)]
     looks = [found for way in among if (found := _look(way, *sides, table, weight))]
     if not looks:
         return None

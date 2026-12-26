@@ -6,7 +6,7 @@ const ASKED = {
   compare_groups: "groups", relate_numbers: "relate", relate_categories: "relate", regression: "regression", compare_visits: "visits",
   survival_curves: "howlong", survival_factors: "sooner", describe_groups: "glance", explain_change: "change",
 };
-const HOW = [["holm", "Holm: no false finding at all"], ["fdr", "False discovery rate: few of the findings false"]];
+const HOW = [["holm", "Holm: at most a 5% chance of any false finding"], ["fdr", "False discovery rate: about 5% of the findings false"]];
 
 /** What the address asks for: the settings of a test to do again, or nothing. */
 export async function askedBefore(app) {
@@ -60,7 +60,8 @@ export async function testLog(app, box, again) {
     const closed = checkbox(q.closed, { onchange: () => save({ closed: closed.checked }) });
     return h("div", { role: "group", "aria-label": q.name }, h("h3", null, q.name), h("p", null, h("small", null, `${plural(q.tests, "test")}. The adjusted p-value allows for the tests of this question only.`)),
       table(columns, some, { label: `Tests of ${q.name}` }),
-      h("div", { class: "row" }, h("label", { class: "check" }, closed, "This list is closed: no new tests"), field("Adjusted by", how, q.closed ? null : "The false discovery rate needs a closed list."), copy(some)));
+      h("div", { class: "row" }, h("label", { class: "check" }, closed, "This list is closed: no new tests"), field("Adjusted by", how, q.closed ? null : "The false discovery rate needs a closed list."), copy(some)),
+      q.changes.length > 0 && h("ul", { "aria-label": `What was done to the list of ${q.name}` }, q.changes.map((c) => h("li", null, h("small", null, `${when(c.time)}: ${c.text}`)))));
   });
   const rest = rows.filter((e) => !e.family), open = box.querySelector("details")?.open;
   box.replaceChildren(fold(`${plural(different, "test")} run in this project`, h("p", null, "About 1 in 20 tests looks unusual by chance alone. The adjusted p-value allows for how many you ran."), own,

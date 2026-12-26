@@ -23,6 +23,7 @@ FEWEST = 30  # rows behind a headline
 SURE = 0.05  # shared by all groups that are looked at
 LOOK = 30  # columns to look inside
 SHOWN = 8
+PEOPLE = 5  # an average of so few different people, counted by their rows, is no average of a group
 WORDS = {"sum": "total", "mean": "average", "rows": "number of rows"}
 
 
@@ -46,6 +47,8 @@ def stands_out(
     if months is not None and months not in SPANS:
         raise PipelineError(f"months must be one of {', '.join(map(str, SPANS))}.", "usage")
     how = how if value else "rows"
+    if tables.unsure(store, table):
+        raise PipelineError("Answer the question in the overview of this table first.", "unsure")
     lf, scope = explore.filtered(store, table, where)
     schema = lf.collect_schema()
     target, waits = overview._target(store, table)[0], overview._asleep(store, table)
@@ -215,23 +218,21 @@ def _moved(
             if max(count) < FEWEST or inside.all():
                 continue
             looked += 1
-            own, z = _figure(v, now, inside, how), _surprise(v, now, inside, who, how)
+            own, p = _figure(v, now, inside, how), _by_chance(v, now, inside, who, how)
             part = own["now"] - own["before"]
             if how == "mean":  # what this group did to the average of all
                 part = part * count[1] / rows[1]
             found.append(
                 {"column": column, "label": label, **own, "rows": count[1], "rows_before": count[0]}
-                | {"z": z, "part": part, "apart": _apart(own, whole, count, rows, how)}
+                | {"p": p, "part": part, "apart": _apart(own, whole, count, rows, how)}
             )
-    least = stats.norm.isf(SURE / max(looked, 1) / 2)
-    kept = [f for f in found if abs(f["z"]) > least and f["now"] != f["before"]]
+    kept = [f for f in found if f["p"] < SURE / max(looked, 1) and f["now"] != f["before"]]
     kept.sort(key=lambda f: -abs(f["apart"]))
     for f in kept:
         f["where"] = f"{explore._reference(f['column'])} == {_literal(f['label'])}"
         f["label"] = _said(known, f["column"], f["label"])
-        del f["z"]
-    se = _own_error(v, now, who, how)
-    sure = se > 0 and abs(whole["now"] - whole["before"]) > stats.norm.isf(SURE / 2) * se
+        del f["p"]
+    sure = _by_chance(v, now, None, who, how) < SURE
     return {"period": period, "change": whole | {"sure": bool(sure)}, "moved": kept[:SHOWN], "groups": looked}
 
 
@@ -263,33 +264,58 @@ def _spread(parts: np.ndarray, who: np.ndarray | None) -> float:
     return float(np.sqrt((parts**2).sum()))
 
 
-def _surprise(v: np.ndarray, now: np.ndarray, inside: np.ndarray, who: np.ndarray | None, how: str) -> float:
-    """How many standard errors this group moved away from what the others did."""
+def _by_chance(v: np.ndarray, now: np.ndarray, inside: np.ndarray | None, who, how: str) -> float:
+    """How likely a group moves this far away from the others by chance alone, or without `inside` all rows from their
+    earlier figure."""
     if how == "mean":
-        parts, gap = np.zeros(len(v)), 0.0
-        for side, sign in ((inside, 1), (~inside, -1)):
-            for when, turn in ((now, 1), (~now, -1)):
-                at = side & when
-                if at.sum() < 2:
-                    return 0.0
-                gap += sign * turn * v[at].mean()
-                parts[at] = sign * turn * (v[at] - v[at].mean()) / at.sum()
+        cells = [(now, 1), (~now, -1)]
+        if inside is not None:
+            cells = [(side & when, a * b) for side, a in ((inside, 1), (~inside, -1)) for when, b in cells]
+        return _means_apart(v, cells, who)
+    if inside is None:
+        parts = np.where(now, v, -v)
     else:
         whole, own = v[~now].sum(), v[~now & inside].sum()
         share = own / whole if whole else 0.0
         # The totals after, each less its share: what is left is this group's alone.
         growth = v[now].sum() / whole if whole else 1.0
         parts = v * (inside - share) * np.where(now, 1.0, -growth)
-        gap = parts.sum()
     error = _spread(parts, who)
-    return float(gap / error) if error else 0.0
+    return float(2 * stats.norm.sf(abs(parts.sum()) / error)) if error else 1.0
 
 
-def _own_error(v: np.ndarray, now: np.ndarray, who: np.ndarray | None, how: str) -> float:
-    if how != "mean":
-        return _spread(np.where(now, v, -v), who)
-    a, b = v[now], v[~now]
-    return _spread(np.where(now, (v - a.mean()) / len(a), -(v - b.mean()) / len(b)), who)
+def _means_apart(v: np.ndarray, cells: list[tuple[np.ndarray, int]], who: np.ndarray | None) -> float:
+    """The p-value of a sum of averages, each with its sign. People with many rows weigh more in an average, so it rests
+    on fewer people than it has: their number is counted from the shares of the rows, and t takes the place of the
+    normal curve. Each person is set against the average of the others, else a large one would hide its own share."""
+    gap, sizes, fewest = 0.0, [], []
+    parts = np.zeros(len(v) if who is None else int(who.max()) + 1)
+    for at, sign in cells:
+        rows = int(at.sum())
+        if rows < 2:
+            return 1.0
+        middle = v[at].mean()
+        gap += sign * middle
+        if who is None:
+            own, people = (v[at] - middle) / rows, rows
+            parts[at] = sign * own
+        else:
+            share = np.bincount(who[at], minlength=len(parts)) / rows
+            people = 1 / (share**2).sum()
+            if people < PEOPLE:
+                return 1.0
+            own = np.bincount(who[at], v[at] - middle, len(parts)) / rows / (1 - share)
+            parts += sign * own
+        sizes.append(float((own**2).sum()))
+        fewest.append(people - 1)
+    error = float(np.sqrt((parts**2).sum()))
+    if not error:
+        return 1.0
+    if who is not None:  # the same people before and after are not twice as many
+        sizes = [sum(two) for two in zip(sizes[::2], sizes[1::2], strict=True)]
+        fewest = [min(two) for two in zip(fewest[::2], fewest[1::2], strict=True)]
+    free = sum(sizes) ** 2 / sum(s**2 / f for s, f in zip(sizes, fewest, strict=True))
+    return float(2 * stats.t.sf(abs(gap) / error, free))
 
 
 # ---------------------------------------------------------------- in words
