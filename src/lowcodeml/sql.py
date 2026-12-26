@@ -378,10 +378,10 @@ def _all_columns(store: Store) -> dict[str, list[str]]:
 def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
     """The imported files behind these tables, each with the splits whose test rows were left out."""
     found: dict[str, set[str]] = {}
-    active = store.manifest().get("active_split")
     for name in names:
+        lock = tables.lock_of(store, name)
         for sha, left_out in tables.origins(tables.table_meta(store, name)).items():
-            splits = set(left_out) | ({active["id"]} if active and active["table"] == name else set())
+            splits = set(left_out) | ({lock} if lock else set())
             found[sha] = found[sha] & splits if sha in found else splits
     return {sha: sorted(splits) for sha, splits in found.items()}
 
@@ -391,29 +391,22 @@ def _without(store: Store, names: list[str]) -> list[str]:
     totals of everything."""
     from .training import get_split
 
-    active, found = store.manifest().get("active_split"), []
+    found = []
     for name in names:
         found += tables.table_meta(store, name)["source"].get("without", [])
-        if active and active["table"] == name and (test := get_split(store, active["id"])["rows"]["test"]):
+        if (lock := tables.lock_of(store, name)) and (test := get_split(store, lock)["rows"]["test"]):
             found.append(f"{test:,} test rows of {name}")
     return list(dict.fromkeys(found))
 
 
 def _test_row_notes(store: Store, names: list[str]) -> list[str]:
-    """The lock covers one table. Say so when another table comes from the same file."""
-    active = store.manifest().get("active_split")
-    if not active or active["table"] not in store.manifest()["tables"]:
-        return []
-    locked = tables.origins(tables.table_meta(store, active["table"]))
-    notes = []
-    for name in names:
-        own = tables.origins(tables.table_meta(store, name))
-        if name != active["table"] and any(active["id"] not in own[sha] for sha in own.keys() & locked):
-            notes.append(
-                f"'{name}' shares a source file with '{active['table']}', so it can show rows that are locked "
-                "there as test rows."
-            )
-    return notes
+    """The lock covers a table and those with the very same rows. Say so when another one comes from the same file."""
+    return [
+        f"'{name}' shares a source file with '{other}', so it can show rows that are locked there as test rows."
+        for name in names
+        if not tables.lock_of(store, name)
+        for other in tables.shares_locked(store, name)
+    ]
 
 
 # ---- DuckDB files
