@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 import pytest
 import scipy.stats
-from conftest import people
+from conftest import PATIENCE, people, until
 from fastapi.testclient import TestClient
 from playwright.sync_api import expect
 from test_jobs import wait
@@ -382,10 +382,7 @@ def test_finished_trials_are_told_when_a_tuning_is_stopped(split):
     asked = {"model": "lightgbm", "search": {"trials": 200}}
     job = runner.submit(split.store, "train", asked)
     path = split.store.path / "jobs" / job["id"] / kept.TRIALS
-    deadline = time.monotonic() + 60
-    while (kept.read(path) or {"trials": 0})["trials"] < 2:
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+    until(lambda: (kept.read(path) or {"trials": 0})["trials"] >= 2, "two finished trials")
     found = runner.cancel(split.store, job["id"])
     assert found["state"] == "cancelled"
     assert found["kept"]["trials"] >= 2
@@ -435,12 +432,10 @@ def test_a_stopped_command_tells_where_its_trials_are(split, capsys):
         "200",
     ]
     process = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    deadline = time.monotonic() + 60
-    while not kept.unfinished(split.store):
-        assert time.monotonic() < deadline and process.poll() is None
-        time.sleep(0.05)
+    until(lambda: kept.unfinished(split.store) or process.poll() is not None, "a file of the search")
+    assert process.poll() is None
     process.send_signal(signal.SIGINT)
-    _, said = process.communicate(timeout=30)
+    _, said = process.communicate(timeout=PATIENCE)
     assert process.returncode == 130
     assert "A tuning was cut off" in said and "searches" in said and "Traceback" not in said
     assert main(["runs", "-p", folder]) == 0
@@ -461,8 +456,7 @@ def test_the_browser_offers_the_best_settings_of_a_stopped_tuning(page, workbenc
     runner = JobRunner()  # one, because each writes how the job ended
     job = runner.submit(p.store, "train", {"model": "lightgbm", "search": {"trials": 200}}, "My tuning")
     path = p.store.path / "jobs" / job["id"] / kept.TRIALS
-    while (kept.read(path) or {"trials": 0})["trials"] < 3:
-        time.sleep(0.05)
+    until(lambda: (kept.read(path) or {"trials": 0})["trials"] >= 3, "three finished trials")
     status = runner.cancel(p.store, job["id"])
     file_ = p.store.path / "jobs" / job["id"] / "status.json"
     write_json(file_, {**read_json(file_), "state": "interrupted"})

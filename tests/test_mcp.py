@@ -6,7 +6,7 @@ import time
 
 import anyio
 import pytest
-from conftest import people
+from conftest import PATIENCE, people
 from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
@@ -347,6 +347,9 @@ async def test_questions_and_the_report(home):
         said = (await call("compare_groups", **at, **test))["sentence"]
         assert (await call("relate_columns", **at, first="age", second="income"))["estimate"]
         table = await call("describe_groups", **at, columns=["income", "city"], group="left")
+        # These people were seen once, so the tool says what it needs instead of an answer.
+        seen = {"outcome": "income", "patient": "id", "arm": "left", "visit": "city"}
+        assert await call.refused("compare_visits", **at, **seen)
         assert "parts" not in table and table["rows"][0]["name"] == "income, median (quartiles)"
         assert (await call("relate_columns", **at, first="city", second="left", method="pearson"))["p"]
         assert (await call("regression", **at, outcome="income", factors=["age"]))["terms"]
@@ -571,16 +574,17 @@ async def test_slow_work_is_handed_over_and_can_be_stopped(home, split, monkeypa
         # A call that the user stops takes its work along.
         with anyio.move_on_after(2):
             await call("train_model", **slow)
-        await stopped(split.store, app.started[-1][1])
+        await reached(split.store, app.started[-1][1])
         monkeypatch.setattr(mcp_server, "WAIT", 0)
         last = await call("train_model", **slow)
-    await stopped(split.store, last["job"])  # and so does closing the app
+    await reached(split.store, last["job"])  # and so does closing the app
     assert len(split.runs()) == 1
 
 
-async def stopped(store, job: str) -> None:
-    deadline = time.monotonic() + 20
-    while get_job(store, job)["state"] != "cancelled":
+async def reached(store, job: str, state: str = "cancelled") -> None:
+    """Like `until`, but the server in the same process goes on working."""
+    deadline = time.monotonic() + PATIENCE
+    while get_job(store, job)["state"] != state:
         assert time.monotonic() < deadline, get_job(store, job)
         await anyio.sleep(0.05)
 
@@ -596,8 +600,7 @@ async def test_a_second_app_leaves_waiting_jobs_alone(split):
     second.cancel(split.store, waiting["id"])
     first.cancel(split.store, busy["id"])
     last = first.submit(split.store, "train", {"model": "logistic"})
-    while get_job(split.store, last["id"])["state"] != "succeeded":
-        await anyio.sleep(0.05)
+    await reached(split.store, last["id"], "succeeded")
     assert get_job(split.store, waiting["id"])["state"] == "cancelled"
     assert len(split.runs()) == 1
 

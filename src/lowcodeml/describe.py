@@ -430,7 +430,7 @@ def _heads(groups: list[dict], group: str | None, difference: bool, tested: bool
         heads.append({"key": f"g{i}", "label": f"{name} ({g['n']:,})", "num": True})
     if difference:
         heads.append({"key": "difference", "label": "standardized difference", "num": True})
-    return [*heads, {"key": "p", "label": "p", "num": True}] if tested else heads
+    return [*heads, {"key": "p", "label": "p-value", "num": True}] if tested else heads
 
 
 def _lines(parts: list[dict], figures: str) -> list[dict]:

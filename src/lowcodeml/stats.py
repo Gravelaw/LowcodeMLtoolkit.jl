@@ -193,11 +193,21 @@ def _repeated_check(store: Store, table: str, columns: list[str], where: str | N
     return worst[1]
 
 
+def _range_of_mean(values: np.ndarray) -> dict:
+    """The 95% range of an average, as the chart of averages has it: t times SD divided by the root of the rows."""
+    n, mean = len(values), float(values.mean())
+    if n < 2:
+        return {"low": None, "high": None}
+    reach = float(scipy.stats.t.ppf(0.975, n - 1) * values.std(ddof=1) / math.sqrt(n))
+    return {"low": mean - reach, "high": mean + reach}
+
+
 def _describe(values: np.ndarray) -> dict:
     return {
         "n": len(values),
         "mean": float(values.mean()),
         "sd": float(values.std(ddof=1)),
+        **_range_of_mean(values),
         "median": float(np.median(values)),
     }
 
@@ -366,6 +376,13 @@ def _load(store: Store, table: str, columns: list[str], where: str | None) -> st
     return "\n".join(lines) + "\n"
 
 
+def same_code(names: list[str]) -> str:
+    """Code for what tells rows apart by one column, or by several together."""
+    if len(names) == 1:
+        return f"df[{names[0]!r}].cast(pl.String)"
+    return f"df.select(pl.concat_str(pl.col({names!r}).cast(pl.String), separator=' | ')).to_series()"
+
+
 def _as_stored(names: list[str], dtype: pl.DataType) -> list[str]:
     """The answers say yes and no where the table has true and false."""
     return [{"yes": "true", "no": "false"}.get(n, n) for n in names] if dtype == pl.Boolean else names
@@ -389,7 +406,7 @@ def compare_groups(
     group: str,
     *,
     groups: list[str] | None = None,
-    pair: str | None = None,
+    pair: str | list[str] | None = None,
     method: str = "mean",
     permutation: bool = False,
     one_row: str | None = None,
@@ -398,6 +415,8 @@ def compare_groups(
     family: str = "",
 ) -> dict:
     """Is a number different between groups? `method="rank"` compares ranks instead of means.
+
+    `pair` links two measurements of one case: a column, or several that name the case together.
 
     With `permutation` the p-values and ranges of the rank test come from shuffling the names of the groups, which is
     fairer below 10 rows per group. `one_row` (first, last or average) says what stands for each person when a column
@@ -410,15 +429,16 @@ def compare_groups(
     if (permutation or one_row) and (pair or method != "rank"):
         what = "Shuffling" if permutation else "One row for each"
         raise PipelineError(f"{what} is for the comparison by rank, between different subjects.")
+    pair = core.as_names(pair)
     person = _person(store, table, (value, group), where) if method == "rank" and not pair else None
     if one_row and not person:
         raise PipelineError(
             "No column of this table has the role group, so there is nothing to take one row of."
         )
-    columns = [value, group, *([c for c in (pair, person) if c])]
+    columns = [value, group, *pair, *([person] if person else [])]
     chosen = [str(g) for g in groups] if groups else None
     only = (group, chosen) if chosen else None
-    df, n, checks, scope = _rows(store, table, columns, where, independent=pair is None, only=only)
+    df, n, checks, scope = _rows(store, table, columns, where, independent=not pair, only=only)
     stored = df[group].dtype
     df = df.with_columns(words(df[group]))
     repeated = person is not None and df.select(person, group).is_duplicated().any()
@@ -510,7 +530,7 @@ def compare_groups(
         from .charts import boxes_of
 
         result["boxes"] = boxes_of(data)
-    variables = {"value": value, "group": group, "groups": chosen, "pair": pair, "where": where}
+    variables = {"value": value, "group": group, "groups": chosen, "pair": ", ".join(pair), "where": where}
     variables |= {"permutation": permutation, "one_row": one_row}
     return _record(store, table, result, variables, family)
 
@@ -672,7 +692,7 @@ def _without_p(result: dict, why: str) -> None:
     result["sentence"] = f"{text}: {why}. Choose which row of each to use, in the options."
 
 
-def _matched(df: pl.DataFrame, value: str, group: str, pair: str, names: list[str]):
+def _matched(df: pl.DataFrame, value: str, group: str, pair: list[str], names: list[str]):
     """The two values of every complete pair, and how many pair keys have only one side."""
     wide = df.with_columns(pl.col(group).cast(pl.String)).group_by(pair, maintain_order=True)
     sides = [
@@ -684,12 +704,12 @@ def _matched(df: pl.DataFrame, value: str, group: str, pair: str, names: list[st
     both = sides[0].join(sides[1], on=pair)
     if both.filter((pl.col("n0") > 1) | (pl.col("n1") > 1)).height:
         raise PipelineError(
-            f"Some values of '{pair}' appear more than once in a group, so pairs are ambiguous."
+            f"Some values of '{', '.join(pair)}' appear more than once in a group, so pairs are ambiguous."
         )
     matched = both.filter((pl.col("n0") == 1) & (pl.col("n1") == 1))
     lost = both.height - matched.height
     if matched.height < 3:
-        raise PipelineError(f"Only {matched.height} complete pairs were found using '{pair}'.")
+        raise PipelineError(f"Only {matched.height} complete pairs were found using '{', '.join(pair)}'.")
     a, b = (matched[g].list.first().to_numpy() for g in names)
     return a, b, lost
 
@@ -1066,7 +1086,7 @@ def regression(
     outcome: str,
     factors: list[str],
     *,
-    cluster: str | None = None,
+    cluster: str | list[str] | None = None,
     references: dict[str, str] | None = None,
     where: str | None = None,
     family: str = "",
@@ -1074,14 +1094,16 @@ def regression(
     """Effect of each factor with the others held equal. Yes/no outcomes use logistic regression.
 
     Every label is compared with one label of its factor. `references` names it, {factor: label}. Otherwise it is
-    placebo, control, none or no, if there is one, and the most common label if not.
+    placebo, control, none or no, if there is one, and the most common label if not. Rows that share their value in
+    `cluster`, a column or several together, may be alike.
     """
     import statsmodels.api as sm
 
     if not factors or outcome in factors:
         raise PipelineError("Choose at least one factor, different from the outcome.")
-    names = [outcome, *factors, *([cluster] if cluster else [])]
-    df, n, checks, scope = _rows(store, table, names, where, independent=cluster is None)
+    cluster = core.as_names(cluster)
+    names = [outcome, *factors, *cluster]
+    df, n, checks, scope = _rows(store, table, names, where, independent=not cluster)
     checks += _code_checks(df, factors)
     if not cluster:
         checks += _repeated_check(store, table, [outcome, *factors], where)
@@ -1108,13 +1130,13 @@ def regression(
     covariance = (
         {
             "cov_type": "cluster",
-            "cov_kwds": {"groups": np.unique(df[cluster].cast(pl.String).to_numpy(), return_inverse=True)[1]},
+            "cov_kwds": {"groups": np.unique(core.alike(df, cluster).to_numpy(), return_inverse=True)[1]},
         }
         if cluster
         else {}
     )
     if cluster:
-        count = df[cluster].n_unique()
+        count = core.alike(df, cluster).n_unique()
         checks.append(
             _check("clusters", count >= 30, f"{count} clusters; below about 30 the intervals are too narrow.")
         )
@@ -1161,7 +1183,7 @@ def regression(
         store,
         table,
         result,
-        {"outcome": outcome, "factors": factors, "cluster": cluster, "where": where},
+        {"outcome": outcome, "factors": factors, "cluster": ", ".join(cluster), "where": where},
         family,
     )
 
@@ -1260,7 +1282,7 @@ def _regression_code(
     schema: pl.Schema,
     outcome: str,
     factors: list[str],
-    cluster: str | None,
+    cluster: list[str],
     where: str | None,
     references: dict[str, str],
     answer: str | None,
@@ -1288,10 +1310,10 @@ def _regression_code(
         lines.append(f"df = df.with_columns(({word} == {answer!r}).cast(pl.Int8).alias({outcome!r}))")
     fit = "fit()" if answer is not None else 'fit(cov_type="HC3", use_t=True)'
     if cluster:
-        lines.append(f"clusters = df[{cluster!r}].cast(pl.String).rank('dense').to_numpy()")
+        lines.append(f"clusters = {same_code(cluster)}.rank('dense').to_numpy()")
         fit = f'fit(cov_type="cluster", cov_kwds={{"groups": clusters}}, use_t={answer is None})'
     names = list(dict.fromkeys([outcome, *factors]))
-    head = _load(store, table, [outcome, *factors, *([cluster] if cluster else [])], where)
+    head = _load(store, table, [outcome, *factors, *cluster], where)
     head = head.replace(
         "from scipy import stats\n", "import pandas as pd\nimport statsmodels.formula.api as smf\n"
     )
@@ -1355,6 +1377,11 @@ def _record(store: Store, table: str, result: dict, variables: dict, family: str
             handle.write(("\n" if torn else "") + json.dumps(entry, ensure_ascii=False) + "\n")
         log = _entries(store)
     result["number"], result["repeat_of"] = entry["number"], log[-1]["repeat_of"]
+    from . import overview  # it uses this file
+
+    asked = [variables.get(k) for k in ("first", "second", "value", "group") if variables.get(k)]
+    if len(asked) == 2 and (seen := overview.same_rows(store, table, *asked)):
+        result["checks"].append(_check("same rows", False, seen))
     different = sum(e["repeat_of"] is None and e["p"] is not None for e in log)
     if different >= 5 and result["p"] is not None:
         text = f"{different} different tests were run in this project. Expect about 1 in 20 to look unusual by chance; see the test log for adjusted p-values."

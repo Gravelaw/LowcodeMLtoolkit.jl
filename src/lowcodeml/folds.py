@@ -83,6 +83,11 @@ def usable_cores() -> int:
     return max(1, min(8, allowed, psutil.cpu_count(logical=False) or allowed))
 
 
+def at_once(most: int = 4) -> int:
+    """How many columns to work on at the same time. One in a job that runs beside another one."""
+    return min(most, usable_cores(), pl.thread_pool_size())
+
+
 def stay(trials: int) -> int:
     """How many trials go on after their first fold, when weak trials stop early."""
     return max(3, math.ceil(trials / 3))
