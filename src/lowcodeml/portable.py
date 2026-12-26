@@ -6839,6 +6839,7 @@ PATTERNS: dict[str, dict] = {
             "network": "",  # a drawing of one's own, in place of the two settings below
             "middle": 8,
             "layers": "64, 32",
+            "over_time": "auto",  # numbered columns are readings in order; auto: those that combining tables made
             "noise": 0.2,
             "noise_kind": "swap",
             "learning_rate": 0.001,
@@ -6847,7 +6848,7 @@ PATTERNS: dict[str, dict] = {
             "max_epochs": 100,
             "patience": 10,
         },
-        "choices": {"noise_kind": ["swap", "blank"]},
+        "choices": {"noise_kind": ["swap", "blank"], "over_time": ["auto", "yes", "no"]},
         "measure": "score",
     },
 }
@@ -7028,7 +7029,15 @@ def _fit_rebuilder(spec: dict, x: np.ndarray, state: list[dict]) -> dict:
                 f"The middle lets {middle} numbers through instead of {params['middle']}, because a row has only "
                 f"{x.shape[1]} after the preparation. A wider one could copy each row."
             )
-        series = engine.series_in(prep_names([s for s in state if s["kind"] == "number"]))
+        names, way = [s["name"] for s in state if s["kind"] == "number"], params.get("over_time", "auto")
+        # Names such as V1, V2 and V3 say nothing about time.
+        if way == "auto":
+            names = [n for n in names if re.search(r"_back_\d+$", n)]
+        series = {} if way == "no" else engine.series_in(names)
+        if way == "yes" and not series:
+            raise PipelineError(
+                "No columns are readings in order. Their names have to end in a number, such as speed_1 and speed_2."
+            )
         graph = engine.squeezed(middle, layer_sizes(params["layers"]), bool(series))
     learned = engine.rebuild(spec, rows, state, graph)
     wrong = np.square(engine.predict(learned, rows) - rows)

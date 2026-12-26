@@ -73,13 +73,15 @@ export function patternForm({ app, name, holder }, task) {
 /** The settings of the network that rebuilds rows. A drawn one takes the place of the two sizes. */
 function rebuilder(app) {
   const { params: usual, choices } = app.info.patterns.autoencoder, WORDS = { ...TRAINING, noise: "Share of values hidden while it learns" };
+  const READS = { auto: "Those from Combine tables", yes: "All numbered columns", no: "None" };
+  const series = select(choices.over_time.map((c) => [c, READS[c]]), usual.over_time);
   const network = select([["", "Ready-made, by the sizes below"]], ""), middle = input(usual.middle, { type: "number", min: 1, max: 512, required: true }), layers = input(usual.layers, { required: true }), sizes = h("div", { class: "form" },
-    field("Numbers in the middle", middle, "Each row has to pass through so few. Fewer lets only the main pattern through."), field("Layers before the middle", layers, "Their sizes, from the row inwards. Behind the middle they come again, the other way round."));
+    field("Numbers in the middle", middle, "Each row has to pass through so few. Fewer lets only the main pattern through."), field("Layers before the middle", layers, "Their sizes, from the row inwards. Behind the middle they come again, the other way round."), field("Columns that are readings in order", series, "Such as speed_back_1 and speed_back_2. It then reads them one after the other, with a memory."));
   network.addEventListener("change", () => (sizes.hidden = network.value !== ""));
   app.act("networks", {}).then(({ networks }) => network.append(...networks.filter((n) => !n.damaged).map((n) => h("option", { value: n.name }, n.name))), () => {}); // without the list, the ready-made one is there
-  const others = Object.entries(usual).filter(([key]) => !["network", "middle", "layers"].includes(key)).map(([key, value]) => [key, choices[key] ? select(choices[key].map((c) => [c, TRAINING_CHOICE[c]]), value) : input(value, { type: "number", min: 0, step: "any", required: true })]);
+  const others = Object.entries(usual).filter(([key]) => !["network", "middle", "layers", "over_time"].includes(key)).map(([key, value]) => [key, choices[key] ? select(choices[key].map((c) => [c, TRAINING_CHOICE[c]]), value) : input(value, { type: "number", min: 0, step: "any", required: true })]);
   const node = h("div", { class: "form", hidden: true }, field("Network", network), sizes, fold("How it learns", h("div", { class: "two" }, others.map(([key, box]) => field(WORDS[key], box)))));
-  return { node, params: () => ({ network: network.value, middle: Number(middle.value), layers: layers.value, ...Object.fromEntries(others.map(([key, box]) => [key, choices[key] ? box.value : Number(box.value)])) }) };
+  return { node, params: () => ({ network: network.value, middle: Number(middle.value), layers: layers.value, over_time: series.value, ...Object.fromEntries(others.map(([key, box]) => [key, choices[key] ? box.value : Number(box.value)])) }) };
 }
 
 /** What the simpler methods say about the same rows, how the network learned, and which columns it can rebuild. */

@@ -248,10 +248,25 @@ p.explain_row(
 - The standard method measures the distance from the average row and knows which columns move together, so it also finds a normal weight with an impossible height. Many extreme rows can hide each other: remove the obvious ones and look again.
 - `method="isolation_forest"` makes no assumption about the shape of the data, but misses more when there are many yes/no and label columns. Rows that lie between two groups are missed by the distance, and found by the forest about one time in three.
 - `method="neighbours"` (LOF) asks whether a row is odd for its surroundings, so it also finds rows between groups when the table has 20,000 rows or more. It needs 2,000. The model keeps averages of at least 10 rows and no single row. In the published card fraud table it found 398 of 492 cases in the top 1%, the distance 302.
+- `method="autoencoder"` lets a small network learn what usual rows have in common, also in curves, and marks the rows that it cannot rebuild. It needs PyTorch and takes longer, see below.
 - No method is best for all tables. `p.compare_unusual(1, 2)` puts two or three results side by side: the rows that all flag, and the place of each row in every one. On the command line: `ithax-ml unusual-side-by-side 1 2`; in the browser, tick them under "Results for this table".
 - Unusual is not the same as wrong.
 - The number becomes a fixed limit on the score, so a row gets the same answer alone or in a file. A later file can therefore have more or fewer flagged rows than planned, and scoring says so.
 - `share=0.02` says the same as a share.
+
+**Let a network rebuild each row.** An autoencoder squeezes a row through a few numbers and gives it back. What most rows follow gets through; a row that does not follow it comes back wrong.
+
+```python
+u = p.find_unusual("parts", method="autoencoder", params={"middle": 8, "layers": "64, 32"}, known="broken=yes")
+u["result"]["beside"]  # what the distance and the isolation forest flag among the same rows
+u["result"]["rebuilt"]  # how well each column comes back
+```
+
+- `middle` is how many numbers a row has to pass through, at most half of its columns. `layers` are the sizes before it. `noise` hides a share of the values while it learns, 20% unless you change it, taken from another row (`noise_kind="swap"`) or left at the average (`"blank"`). `network` takes a network that you drew instead of the two sizes.
+- The result always shows the distance and the isolation forest beside it, and a note tells you to prefer one of them when it finds as many of your known cases. That happens: in the published card fraud table the network found 247 of 492 cases in the top 1%, the forest 285 and the distance 302. On made-up parts whose measures hang together in curves, it found more than both.
+- Each column counts by how well it usually comes back, so a small slip in a column that hangs closely on others weighs more than a large one in a column that hangs on none.
+- With the last rows of a log side by side (see "The last rows side by side"), it reads them in order with a memory, and so finds histories that run another way, such as a machine before it fails. For other numbered columns, say so with `over_time="yes"`.
+- On the command line: `ithax-ml unusual parts --method autoencoder --param middle=4 --param noise=0.1`.
 
 **Check the result with known cases.** `p.find_unusual("payments", handle="20/1000", known="fraud=1")` leaves the column `fraud` out, ranks the rows, and only then counts how many known cases were flagged: "14 of your 20 known cases are among the 570 flagged rows (70%, between 48% and 85%)".
 
@@ -492,7 +507,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `groups` | 0, or 2 to 50 | puts similar rows together and tells the model which group a row is in |
 | `unusual` | yes or no | tells the model how unusual the whole row is compared with the training rows |
 | `pca` | a share or a number | mixes the numbers into fewer components |
-| `squeeze` | 0 to 100 | adds this many columns that sum up the whole row: the narrow middle of a network that learns to rebuild each row (autoencoder), so relations in curves count too. Needs PyTorch for training. `squeeze_layers`, `squeeze_noise` and `squeeze_rounds` change the network. Try `pca` first |
+| `squeeze` | 0 to 100 | adds this many columns that sum up the whole row: the narrow middle of a network that learns to rebuild each row (autoencoder), so relations in curves count too. Needs PyTorch for training. On made-up curved data it lowered the error of a straight-line model by 13% and hardly helped trees. `squeeze_layers`, `squeeze_noise` and `squeeze_rounds` change the network. Try `pca` first |
 | `numeric_missing` | `median`, `mean`, `common`, `zero`, `estimate`, `auto`, `keep` | fills blank numbers. `estimate` works out a likely value from up to 10 other columns. `auto` decides per column, see below. `keep` leaves them, for tree models only |
 | `label_missing` | `own`, `common` | a blank label counts as an answer of its own, or as the most common label |
 | `missing_flag`, `max_categories`, `max_words` | | marking blanks, and how many labels and words to keep |
@@ -682,6 +697,8 @@ Everything works without a mouse too: the list "Keys" at the right names the key
 | | `poisson`, `tweedie` | counts, or amounts with many zeros. The answer is always above 0 |
 
 The score that compares runs is another choice. You make it with "Choose by" on the Model page, and it can be any score, whatever the loss is. For numbers, "What to aim for" on that page can also put another loss above the one in the drawing, for this run alone. In Python that is `params={"output.loss": "focal"}` for a setting of the drawing, or `"objective": "absolute"` for the run.
+
+**Learn the rows first.** With few rows, a network can first learn to give the rows back, with some of their values hidden, and only then look at the target. Its layers then begin with what the columns have in common. Set "Rounds of learning the rows first" on the Model page to 50, or `params={"rebuild_first": 50}`; it is off unless you do. `noise` and `noise_kind` say how much is hidden and how. In four trials with 150 and 600 made-up rows the error fell by 2% to 15%. It takes up to four times as long.
 
 **Let several networks answer together.** "Members" in the block "Answer" trains several small networks in one drawing, and the answer is their average, which is usually steadier than a single one. The members share almost all weights: each has only its own factors behind the first block and its own last step, so 8 members are hardly larger than one network. They do take longer, up to 8 times for 8. On six real tables, 8 members had a lower error than one network on every one: between 8% and 14% lower on four (cancer, planets, video views, card fraud), and hardly lower on two (diabetes, chess). A boosted tree was still better on planets and video views, and far quicker. 8 is a good start on a processor and 32 on a graphics card. In Python that is `params={"output.members": 8}`. The PyTorch code has a function `together` that takes the average.
 

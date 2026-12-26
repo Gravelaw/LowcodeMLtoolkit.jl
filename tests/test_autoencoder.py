@@ -138,8 +138,27 @@ def test_histories_that_run_another_way_are_found(torch, tmp_path):
     assert run["known"]["found"] >= 10
 
 
+def test_numbered_columns_are_readings_only_when_somebody_says_so(torch):
+    rows = np.random.default_rng(0).normal(size=(60, 4))
+    kinds = {}
+    for stem in ("V", "speed_back_"):
+        table = pl.DataFrame({f"{stem}{i + 1}": rows[:, i] for i in range(4)})
+        for way in ("auto", "yes", "no"):
+            spec = {
+                "task": "anomaly", "model": "autoencoder", "features": table.columns, "share": 0.1, "seed": 1,
+                "threads": 1, "params": {"max_epochs": 1, "over_time": way}, "prep": core.check_prep({}),
+            }  # fmt: skip
+            steps = core.fit_patterns(table, spec)["model"]["network"]["steps"]
+            kinds[stem, way] = any(s["kind"] == "recurrent" for s in steps)
+    named = {**spec, "features": ["age", "size"], "params": {"over_time": "yes"}}
+    with pytest.raises(PipelineError, match="end in a number"):
+        core.fit_patterns(pl.DataFrame({"age": rows[:, 0], "size": rows[:, 1]}), named)
+    assert kinds == {(stem, way): way == "yes" or (way == "auto" and stem != "V") for stem, way in kinds}
+
+
 def test_wrong_settings_are_named(plant):
     for params, words in (
+        ({"over_time": "maybe"}, "auto, yes, no"),
         ({"layers": "64, x"}, "one to six whole numbers"),
         ({"middle": 0}, "middle must be"),
         ({"noise": 0.95}, "noise must be"),
