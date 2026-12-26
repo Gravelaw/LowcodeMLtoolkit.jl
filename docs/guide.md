@@ -1009,4 +1009,4 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 
 **Long work.** Training runs in its own process. After 45 seconds the assistant gets a job number and checks again. Closing the app stops the work that it started.
 
-**Check the answer.** An assistant can still choose a wrong column or draw a wrong conclusion. The numbers in the report are always computed by Ithax-ML, and a comment from the assistant is marked as one.
+**Check the answer.** An assistant can still choose a wrong column or draw a wrong conclusion. The numbers in the report are always computed by Ithax-ML, and a title or comment from the assistant is marked as one.
