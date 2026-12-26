@@ -23,11 +23,16 @@ const FIELDS = {
 };
 const FIELD_HINTS = {
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
-  slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others. Known as attention dropout.", waves: "More waves can follow finer patterns.", ranges: "Each column is cut so that about as many rows fall into each range. More can follow finer patterns, and need more rows.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
-  bias: "One learned number per unit that is added. Known as bias. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
+  slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others.", waves: "More waves can follow finer patterns.", ranges: "Each column is cut so that about as many rows fall into each range. More can follow finer patterns, and need more rows.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
+  bias: "One learned number per unit that is added. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
   penalty: "Multiplies the penalty of the training for this block. 0: none. Known as weight decay.", speed: "Multiplies the size of a step for this block. Known as learning rate.", learns: "No keeps the weights as they begin.",
   loss: "The network makes this small while it learns. The score that compares runs is chosen with each run, and can be another one.", focus: "0.1 is almost cross-entropy. Larger lets the rows it already gets right count less. Known as gamma.",
-  momentum: "The share that each step adds to the averages that predictions use. Known as momentum.", epsilon: "Keeps columns that hardly vary from being blown up. Known as epsilon.", learned: "Lets the network undo the common scale where that helps.",
+  momentum: "The share that each step adds to the averages that predictions use.", epsilon: "Keeps columns that hardly vary from being blown up.", learned: "Lets the network undo the common scale where that helps.",
+};
+// What the settings are called in PyTorch, for people who look them up there.
+const IN_PYTORCH = {
+  units: "out_features", size: "embedding_dim", slope: "negative_slope", heads: "num_heads", dropout: "dropout", rate: "p", over: "BatchNorm1d, LayerNorm, RMSNorm", momentum: "momentum", epsilon: "eps", learned: "affine", bias: "bias",
+  start: "kaiming_normal_, xavier_normal_", penalty: "weight_decay", speed: "lr", learns: "requires_grad",
 };
 const VALUES = {
   relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
@@ -507,11 +512,16 @@ function builder(app, state) {
     if (folded) folded.open = more.some((r) => r.changed());
     return [rows.filter((r) => !r.rule.more).map((r) => r.node), folded];
   }
+  /** What a setting does, and its name in PyTorch. */
+  function hintOf(kind, key) {
+    const what = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : FIELD_HINTS[key];
+    return [what, IN_PYTORCH[key] && `In PyTorch: ${IN_PYTORCH[key]}.`].filter(Boolean).join(" ") || undefined;
+  }
   /** One setting as a field. What is typed counts when the field is left, or at once for a choice. */
   function setting(key, rule, value, use, kind) {
     const label = labelOf(kind, key);
     if (rule.columns) return columnsField(value, use);
-    if (rule.choices) return field(label, choiceOf(rule, value, use), FIELD_HINTS[key]);
+    if (rule.choices) return field(label, choiceOf(rule, value, use), hintOf(kind, key));
     const box = input(value, { type: "number", min: rule.low, max: rule.high, step: rule.whole ? 1 : rule.high > 1 || rule.standard % 0.05 ? "any" : 0.05 }), wrong_ = h("small", { class: "bad", role: "alert" });
     const base = { penalty: 0.01, speed: 0.001 }[key], effect = h("small"), work = () => (effect.textContent = base === undefined ? "" : `With the usual training: ${num(Number(box.value))} × ${base} = ${Number((Number(box.value) * base).toPrecision(3))}.`);
     work();
@@ -522,8 +532,7 @@ function builder(app, state) {
       box.setAttribute("aria-invalid", String(bad));
       if (!bad) use(v);
     });
-    const hint = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : FIELD_HINTS[key];
-    return h("div", null, field(label, box, hint), base !== undefined && effect, wrong_);
+    return h("div", null, field(label, box, hintOf(kind, key)), base !== undefined && effect, wrong_);
   }
   function columnsField(value, use) {
     const all = (found?.columns ?? []).map((c) => c.name), names = [...new Set(all)], own = Array.isArray(value), spot = h("div");

@@ -539,7 +539,7 @@ function detail(app, run) {
     notesOf(run),
     mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
-    run.beside?.length > 0 && besideParts(app, run),
+    run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : "Always the average"),
     jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
     found, net, figures, fair,
@@ -553,7 +553,7 @@ function detail(app, run) {
 }
 
 /** How a run does against those trained beside it, on the same rows and folds. */
-function besideParts(app, run) {
+function besideParts(app, run, keep) {
   const spot = h("div", { class: "form", role: "status" }, h("small", null, "Comparing with the runs beside it…")), up = higher(run.metric, run.spec.metrics?.[run.metric]);
   const verdict = (c) => {
     if (!c.difference) return "No difference";
@@ -569,13 +569,18 @@ function besideParts(app, run) {
   app.act("beside", { run_id: run.id }).then(({ beside }) => {
     if (!beside.length) return spot.remove();
     const found = beside.filter((c) => c.interval), ends = found.reduce(([low, high], c) => [Math.min(low, c.interval[0]), Math.max(high, c.interval[1])], [0, 0]);
-    return spot.replaceChildren(h("h3", null, "Is it better?"), table([
+    const name = metricName(run.metric), title = "Compared with the runs beside it", about = `${name}, ${up ? "higher" : "lower"} is better, on the same validation rows. Without a clear difference, prefer the simpler or quicker one.`;
+    const add = () => keep(title, about)({
+      columns: [{ key: "run", label: "Compared with" }, { key: "changed", label: "What was changed" }, { key: "verdict", label: "Verdict" }, { key: "difference", label: "Difference", num: true }, { key: "range", label: "95% range" }, { key: "score", label: name, num: true }, { key: "theirs", label: `${name}, the other`, num: true }, { key: "seconds", label: "Seconds", num: true }, { key: "their_seconds", label: "Seconds, the other", num: true }],
+      rows: beside.map((c) => ({ run: `Run ${c.run}, ${c.label}`, changed: changed(c), verdict: verdict(c), difference: c.difference, range: c.interval ? range(c.interval) : "", score: c.score.mean, theirs: c.their_score.mean, seconds: c.seconds, their_seconds: c.their_seconds })),
+    });
+    return spot.replaceChildren(h("div", { class: "row" }, h("h3", null, "Is it better?"), button("Add to report", add, "text")), table([
       { key: "run", label: "Compared with", head: true, wrap: true, render: (c) => [h("a", { href: app.address("model", { ...app.query, reuse: null, run: c.run }) }, `Run ${c.run}`), ` ${c.label}`, h("small", { class: "differs" }, `What was changed: ${changed(c)}`)] },
       { key: "verdict", label: "Verdict", wrap: true, render: verdict },
       { key: "difference", label: "Difference and 95% range", render: (c) => (c.interval ? h("span", { class: "row" }, rangeMark(c.difference, c.interval, ends), h("span", null, `${num(c.difference, 3)} (${range(c.interval)})`)) : num(c.difference, 3)) },
       { key: "scores", label: metricName(run.metric), render: (c) => `${scoreText(run.metric, c.score.mean)} instead of ${scoreText(run.metric, c.their_score.mean)}` },
       { key: "time", label: "Time", render: (c) => (Math.max(c.seconds, c.their_seconds) < 10 ? "a few seconds each" : `${num(c.seconds, 3)} s instead of ${num(c.their_seconds, 3)} s`) },
-    ], beside, { label: "Compared with the runs beside it" }), h("small", null, `${metricName(run.metric)}, ${up ? "higher" : "lower"} is better, on the same validation rows. Without a clear difference, prefer the simpler or quicker one.`));
+    ], beside, { label: "Compared with the runs beside it" }), h("small", null, about));
   }).catch((error) => spot.replaceChildren(problem(error)));
   return spot;
 }
@@ -700,14 +705,14 @@ const plain = (v) => (typeof v === "number" ? v.toLocaleString("en-US", { maximu
 
 /** How the training of a drawn network went: a verdict, one thing to try next, and its curves. Runs from before the verdict have only the first curve. */
 function howItLearned(app, run, keep) {
-  const { learning, training_advice: advice } = run, [title, what] = learningPart(learning, keep), change = Object.entries(advice?.change ?? {});
+  const { learning, training_advice: advice } = run, tried = Object.entries(advice?.change ?? {}).map(([p, v]) => `Try ${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advice.now[p])}`).join(", "), [title, what] = learningPart(learning, (name, text, ...more) => keep(name, [advice?.said, tried && `${tried}.`, text].filter(Boolean).join(" "), ...more)), change = Object.entries(advice?.change ?? {});
   const detail = (name, key, y, about) => {
     const points = learning[key].map((v, i) => ({ x: i + 1, y: v, tip: `round ${i + 1}: ${num(v, 3)}` }));
     return chart({ title: name, keep: keep(name, about), svg: lines(name, [{ name, tone: "--c1", points }], { x: "Rounds through the training rows", y }), data: { columns: [{ key: "round", label: "Round", num: true }, { key: "value", label: y, num: true }], rows: points.map((p) => ({ round: p.x, value: p.y })) }, note: about });
   };
   return h("div", { class: "form" }, h("h3", null, title),
     advice && h("p", null, advice.said),
-    change.length > 0 && h("p", null, button(`Try ${change.map(([p, v]) => `${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advice.now[p])}`).join(", ")}`, () => {
+    change.length > 0 && h("p", null, button(tried, () => {
       app.go("model", { run: run.id, reuse: 1, advised: 1 });
       openPanel();
     })),
