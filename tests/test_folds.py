@@ -332,9 +332,9 @@ def fake_card(monkeypatch, fits_on_the_card):
     """Let the first fits run "on the card" and note what each fit was asked for."""
     asked, real = [], folds._fit
 
-    def fit(df, spec, number, state, took):
+    def fit(df, spec, number, state, *more):
         asked.append(spec["params"]["device"])
-        found = real(df, {**spec, "params": {**spec["params"], "device": "cpu"}}, number, state, took)
+        found = real(df, {**spec, "params": {**spec["params"], "device": "cpu"}}, number, state, *more)
         there = len(asked) <= fits_on_the_card and asked[-1] != "cpu"
         found["fitted"]["model"]["device"] = {"actual": "cuda" if there else "cpu"}
         return found

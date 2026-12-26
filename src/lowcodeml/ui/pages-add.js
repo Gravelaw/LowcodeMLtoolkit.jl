@@ -1,7 +1,7 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
 import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, notice, num, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
 
-const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
+const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
 const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 const columnsOf = (result) => result.columns.map((c) => c.toLowerCase()).sort().join("\n");
@@ -32,7 +32,7 @@ export function addData(app) {
     if (running) return;
     const wrong = [...chosen].filter((f) => !usable(f.name)).map((f) => f.name);
     for (const f of chosen) if (usable(f.name)) add(`${f.name}/${f.size}/${f.lastModified}`, { upload: f }, f.name, f.size);
-    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, Parquet, SQLite or DuckDB files. For a folder, open it and choose the files in it.`)] : []));
+    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB files. For a folder, open it and choose the files in it.`)] : []));
     if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }

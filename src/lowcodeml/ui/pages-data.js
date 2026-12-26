@@ -13,7 +13,7 @@ import { inputsOf, targetDialog, targetOf } from "./pages-target.js";
 export async function dataPage(app) {
   const names = Object.keys(app.view.tables), add = (kind) => button([icon("plus"), "Add data…"], () => addData(app), kind);
   if (app.query.view === "space") return { title: "Disk space", about: "Files that no table uses any more, and what would be lost without them.", actions: h("a", { href: app.address("data") }, "Back to the tables"), body: await spacePage(app) };
-  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, Parquet, SQLite or DuckDB files, one or several at once. They are copied into the project, so the originals are never changed."), add("main")) };
+  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, JSON, Parquet, SQLite or DuckDB files, one or several at once. They are copied into the project, so the originals are never changed."), add("main")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);

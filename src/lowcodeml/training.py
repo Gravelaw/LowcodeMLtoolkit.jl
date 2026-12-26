@@ -95,6 +95,8 @@ def make_split(
         raise PipelineError("A stratified split needs a classification target.")
 
     warnings += tables.outdated_note(store, table)
+    if strategy != "horizon":
+        warnings += _repeated_ids(store, table, by_role, strategy)
     settings = {"strategy": strategy, "folds": 5 if folds is None else folds}
     settings |= {"test_size": test_size, "seed": seed}
     if strategy in ("group", "time"):
@@ -173,6 +175,24 @@ def make_split(
         "split created", split=split_id, table=table, checksum=checksum, test_rows=record["rows"]["test"]
     )
     return get_split(store, split_id)
+
+
+def _repeated_ids(store: Store, table: str, by_role: dict[str, str], strategy: str) -> list[str]:
+    """The same thing in several rows: some may be learned from and the others tested on."""
+    if strategy == "group":
+        return []
+    said = []
+    for column, (rows, different) in tables.repeated_names(store, table, by_role.get("id")).items():
+        if different >= 0.9 * rows:
+            text = f"{rows - different:,} rows repeat a value of '{column}'. A copy can"
+            advice = f"Remove rows with the same {column}, or give it the use Group."
+        elif strategy == "time":
+            continue
+        else:
+            text = f"'{column}' has {different:,} values in {rows:,} rows. Rows with the same {column} can"
+            advice = "Give it the use Group to keep them together."
+        said.append(f"{text} end up on both sides of the split, so scores can look too good. {advice}")
+    return said
 
 
 def _spelling(store: Store, table: str, target: str) -> dict[str, str] | None:
@@ -311,17 +331,18 @@ def feature_choice(
         role = roles.get(column)
         if column == split["target"] or role in ("id", "ignore", "group", "time", "target"):
             continue
+        if why := unusual.get(column):
+            words = {
+                "names rows": "it only names the rows, and new rows have other names",
+                "row number": "it only says where a row stood in the file",
+                "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
+            }[why]
+            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
+            continue
         if role is None and split["types"].get(column) == "text":
             notes.append(
                 f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
             )
-            continue
-        if why := unusual.get(column):
-            words = {
-                "names rows": "it only names the rows, and new rows have other names",
-                "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
-            }[why]
-            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
             continue
         if split["target"] in found.get(column, []):
             notes.append(

@@ -43,6 +43,7 @@ CHUNK = 8 << 20
 MAX_CLASSES = 100  # different values that a target may have in a classification project
 LARGE = 20_000  # rows; below this, checking every type at once is as fast as guessing first
 TEXT_FILES = {".csv", ".tsv", ".txt"}
+JSON_FILES = {".json", ".jsonl", ".ndjson"}
 EXCEL_FILES = {".xlsx", ".xlsm", ".xls", ".xlsb", ".ods"}
 DATABASE_FILES = {".sqlite", ".sqlite3", ".db", ".duckdb", ".ddb"}  # the content says which of the two it is
 
@@ -137,6 +138,7 @@ def add_table(
             meta["types"], notes = infer_types(
                 lf, meta["rows"], prefer_comma=comma, view=view if fits else None
             )
+            meta["row_numbers"] = _row_numbers(lf, meta["types"])
             if view.exists():  # keep it under the name that a table with these types looks for
                 kept = work / _view_name(meta["types"], [], "")
                 with contextlib.suppress(OSError):
@@ -279,6 +281,8 @@ def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent)
         return work / "source.parquet", new_meta(path.name, sha, size, {}, [])
     if suffix in TEXT_FILES:
         return _copy_text(real, work, options, path, progress)
+    if suffix in JSON_FILES:
+        return _copy_json(real, work, options, path, progress)
     if suffix in EXCEL_FILES:
         return _copy_excel(real, work, options, path, progress)
     if suffix in DATABASE_FILES:
@@ -287,7 +291,8 @@ def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent)
         progress("Reading the database")
         return (_copy_duckdb if duck else _copy_sqlite)(real, work, options, path)
     raise PipelineError(
-        f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, Parquet, SQLite or DuckDB.",
+        f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, JSON, Parquet, SQLite "
+        "or DuckDB.",
         "unsupported",
     )
 
@@ -327,10 +332,15 @@ def _copy_text(
     target, notes = work / "source.csv", []
     sha, size = _copy(source, target, progress)
     progress("Checking how the file is written")
-    encoding = options["encoding"] or _detect_encoding(target)
-    if encoding != "utf-8":
-        _transcode(target, encoding)
-        if not options["encoding"]:
+    encoding, damaged = (options["encoding"], 0) if options["encoding"] else _detect_encoding(target)
+    if encoding != "utf-8" or damaged:
+        _transcode(target, encoding, damaged=bool(damaged))
+        if damaged:
+            notes.append(
+                f"{damaged:,} place{'' if damaged == 1 else 's'} in the file cannot be read as text, such as a letter "
+                "that was cut in half. They show as \ufffd. Everything else is complete."
+            )
+        elif not options["encoding"]:
             notes.append(f"Read as {encoding}. Set the encoding if letters look wrong.")
     _fix_line_ends(target)
     with open(target, encoding="utf-8", newline="") as handle:
@@ -387,18 +397,19 @@ def _fix_line_ends(path: Path) -> None:
     converted.replace(path)
 
 
-def _detect_encoding(path: Path) -> str:
+def _detect_encoding(path: Path) -> tuple[str, int]:
+    """How the file writes its letters, and how many places are damaged in a file that is otherwise UTF-8."""
     with open(path, "rb") as handle:
         start = handle.read(4)
     if start.startswith(codecs.BOM_UTF8):
-        return "utf-8-sig"
+        return "utf-8-sig", 0
     if start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return "utf-16"
+        return "utf-16", 0
     if len(start) == 4 and 0 in start:  # plain letters in UTF-16 have a zero in every second byte
         if start[1] == start[3] == 0 and start[0] and start[2]:
-            return "utf-16-le"
+            return "utf-16-le", 0
         if start[0] == start[2] == 0 and start[1] and start[3]:
-            return "utf-16-be"
+            return "utf-16-be", 0
     decoder = codecs.getincrementaldecoder("utf-8")()
     try:
         with open(path, "rb") as handle:
@@ -406,15 +417,32 @@ def _detect_encoding(path: Path) -> str:
                 decoder.decode(chunk)
         decoder.decode(b"", final=True)
     except UnicodeDecodeError:
-        return "cp1252"
-    return "utf-8"
+        return _mostly_utf8(path)
+    return "utf-8", 0
 
 
-def _transcode(path: Path, encoding: str) -> None:
+def _mostly_utf8(path: Path) -> tuple[str, int]:
+    """Programs that cut long text after so many bytes leave half letters in a file of good ones. In a file of
+    another encoding, hardly any letter beyond plain English happens to be valid UTF-8."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    good = bad = 0
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(CHUNK)
+            text = decoder.decode(chunk, final=not chunk)
+            marks = text.count("\ufffd") - chunk.count(b"\xef\xbf\xbd")  # some files hold the sign itself
+            bad += max(marks, 0)
+            good += len(text) - len(text.encode("ascii", "ignore")) - text.count("\ufffd")
+            if not chunk:
+                break
+    return ("utf-8", max(bad, 1)) if good > 20 * bad else ("cp1252", 0)
+
+
+def _transcode(path: Path, encoding: str, *, damaged: bool = False) -> None:
     converted = path.with_suffix(".utf8")
     try:
         with (
-            open(path, encoding=encoding, newline="") as reader,
+            open(path, encoding=encoding, errors="replace" if damaged else None, newline="") as reader,
             open(converted, "w", encoding="utf-8", newline="") as w,
         ):
             while text := reader.read(CHUNK):
@@ -424,6 +452,104 @@ def _transcode(path: Path, encoding: str) -> None:
             f"The file is not valid {encoding}. Choose another encoding.", "encoding"
         ) from error
     converted.replace(path)
+
+
+def _copy_json(
+    source: Path, work: Path, options: dict, original: Path, progress: Progress
+) -> tuple[Path, dict]:
+    """A list of records, a list inside an object, or one record per line. Fields inside a field become columns such
+    as `snippet.title`; a list inside a record stays as text."""
+    raw, notes = work / "original", []
+    if source.stat().st_size * 10 > free_memory():  # Python needs about that much to hold the records
+        raise PipelineError(
+            "This JSON file is too large to read here. Save it as CSV or Parquet.", "too_large"
+        )
+    sha, size = _copy(source, raw, progress)
+    progress("Reading the records")
+    encoding = options["encoding"] or "utf-8-sig"
+    try:
+        text = raw.read_text(encoding)
+        raw.unlink()
+        by_line = original.suffix.lower() != ".json"
+        lines = [line for line in text.splitlines() if line.strip()] if by_line else []
+        content = [json.loads(line) for line in lines] if by_line else json.loads(text)
+    except (UnicodeDecodeError, LookupError) as error:
+        raise PipelineError(
+            f"The file is not valid {encoding}. Choose another encoding.", "encoding"
+        ) from error
+    except (json.JSONDecodeError, RecursionError) as error:
+        if not by_line and (each := _records_by_line(text)):
+            content = each
+        else:
+            raise PipelineError(f"This is not valid JSON: {_first_line(error)}.", "unreadable") from error
+    records = _records(content, options["sheet"], notes)
+    names: dict[str, None] = {}
+    flat = []
+    for record in records:
+        flat.append(row := _flat(record))
+        names.update(dict.fromkeys(row))
+    if not names:
+        raise PipelineError("The file has no data rows.", "empty")
+    with open(work / "source.csv", "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(names)
+        writer.writerows([row.get(n) for n in names] for row in flat)
+    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(list(names), notes)}
+    return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
+
+
+def _records_by_line(text: str) -> list | None:
+    """Files called .json often hold one record per line."""
+    try:
+        found = [json.loads(line) for line in text.splitlines() if line.strip()]
+    except (json.JSONDecodeError, RecursionError):
+        return None
+    return found if all(isinstance(r, dict) for r in found) else None
+
+
+def _records(content, wanted: str | None, notes: list[str]) -> list[dict]:
+    def is_table(value) -> bool:
+        return isinstance(value, list) and bool(value) and all(isinstance(r, dict) for r in value)
+
+    if is_table(content):
+        return content
+    if isinstance(content, dict):
+        lists = [k for k, v in content.items() if is_table(v)]
+        if wanted is not None and wanted not in lists:
+            raise PipelineError(
+                f"No list named '{wanted}'. Lists: {', '.join(lists) or 'none'}.", "not_found"
+            )
+        if len(lists) > 1 and wanted is None:
+            raise PipelineError(
+                f"The file has several lists of records: {', '.join(lists)}. Choose one as the sheet.",
+                "usage",
+            )
+        if lists:
+            chosen = wanted or lists[0]
+            if others := [k for k in content if k != chosen]:
+                notes.append(f"Read the list '{chosen}'. Not used: {', '.join(others)}.")
+            return content[chosen]
+        lengths = {len(v) if isinstance(v, list) else -1 for v in content.values()}
+        if len(lengths) == 1 and lengths.isdisjoint({-1, 0}):  # one list of values per column
+            return [dict(zip(content, values, strict=True)) for values in zip(*content.values(), strict=True)]
+    raise PipelineError(
+        'A JSON file needs a list of records, such as [{"name": "Ada", "age": 36}], or an object that holds '
+        "one.",
+        "unreadable",
+    )
+
+
+def _flat(record: dict, before: str = "") -> dict:
+    out = {}
+    for key, value in record.items():
+        name = f"{before}{key}"
+        if isinstance(value, dict) and value:
+            out |= _flat(value, f"{name}.")
+        elif isinstance(value, dict | list):
+            out[name] = json.dumps(value, ensure_ascii=False) if value else None
+        else:
+            out[name] = str(value).lower() if isinstance(value, bool) else value
+    return out
 
 
 def _detect_separator(head: str, header_row: int) -> str:
@@ -833,14 +959,68 @@ def names_rows(column: str) -> bool:
     return bool(_NAMES_ROWS.search(column)) and not _AMOUNTS.match(column)
 
 
+_COUNTS_ROWS = re.compile(
+    r"^(row|record|rec|line|sr|serial|s|unnamed: ?0)?[ _.]*(id|no|nr|num|number|index|idx|#)?\.?$",
+    re.IGNORECASE,
+)
+
+
+def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
+    """Columns that count the rows from 0 or 1. They say where a row stood in the file, which a model can take for a
+    pattern when the file is sorted. The name must say so too: a day can count from 1 as well."""
+    maybe = [c for c, kind in types.items() if kind == "integer" and _COUNTS_ROWS.match(c)]
+    if not maybe:
+        return []
+    steps = [
+        (pl.col(c).cast(pl.String).str.strip_chars().cast(pl.Int64, strict=False) - pl.col(ROW)).alias(c)
+        for c in maybe
+    ]
+    ends = lf.select(steps).select(
+        pl.col(c).is_in([0, 1]).all() & (pl.col(c).n_unique() == 1) & pl.col(c).is_not_null().all()
+        for c in maybe
+    )
+    return [c for c, yes in ends.collect(engine="streaming").row(0, named=True).items() if yes]
+
+
+def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[str, tuple[int, int]]:
+    """Columns that say which thing a row is about, where a thing has several rows: (rows, different values).
+
+    Without the use Id (`marked`) the name must say so, and the values must look like it. Either nearly all are
+    different, so a repeat is a copy, or most things have several rows, such as a video on each day. A few values,
+    such as category_id, are labels."""
+    lf = pl.scan_parquet(view_path(store, table), glob=False)
+    roles = store.table_entry(table)["roles"]
+    names = [c for c in lf.collect_schema() if c == marked or (names_rows(c) and c not in roles)]
+    if not names:
+        return {}
+    counts = lf.select(
+        *(pl.col(c).count().alias(f"{i}") for i, c in enumerate(names)),
+        *(pl.col(c).drop_nulls().n_unique().alias(f"{i} different") for i, c in enumerate(names)),
+    )
+    seen = counts.collect(engine="streaming").row(0, named=True)
+    found = {}
+    for i, name in enumerate(names):
+        rows, different = seen[f"{i}"], seen[f"{i} different"]
+        copies, several = different >= 0.9 * rows, max(50, 0.01 * rows) <= different <= rows / 3
+        if different < rows and (name == marked or copies or several):
+            found[name] = (rows, different)
+    return found
+
+
 def left_out(store: Store, table: str, target: str | None = None) -> dict[str, str]:
     """Columns that are no input of a model unless somebody chooses them (role "feature"), and why: "names rows",
-    or "same rows" when they were summarised from the rows that the target was summarised from."""
+    "row number", or "same rows" when they were summarised from the rows that the target was summarised from."""
     roles = store.table_entry(table)["roles"]
     target = target or next((c for c, r in roles.items() if r == "target"), None)
     columns = [*table_types(store, table), *derived_columns(store, table)]
-    out = {c: "names rows" for c in columns if names_rows(c)}
-    if recipe := table_meta(store, table)["options"].get("combine"):
+    labels = {c for c, kind in store.table_entry(table)["types"].items() if kind == "category"}  # somebody said so
+    out = {c: "names rows" for c in columns if names_rows(c) and c not in labels}
+    meta = table_meta(store, table)
+    out |= dict.fromkeys(meta.get("row_numbers", []), "row number")
+    # A first column without a name holds the row numbers that a program wrote beside its table.
+    if meta["types"].get("column 1") == "integer":
+        out["column 1"] = "row number"
+    if recipe := meta["options"].get("combine"):
         from .combine import summarised_together
 
         out |= dict.fromkeys(summarised_together(recipe, target, columns), "same rows")
