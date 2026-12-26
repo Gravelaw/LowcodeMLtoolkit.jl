@@ -402,8 +402,12 @@ class InTime:
         names = [f"key{i}" for i in range(1, len(mine) + 1)]
         used = list(dict.fromkeys(c for _, c, _ in added if c is not None))
         order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}", NR] if self._last(added) else []
+        # Strictly before is the same as a microsecond later and not after. A window that ends with the row itself takes
+        # a third less time than one that ends before it.
+        later = self.strict and self.dates
+        counts = f"{known} + to_microseconds(1)" if later else known
         rows = ", ".join([
-            *(f"{k} AS {n}" for k, n in zip(theirs, names, strict=True)), f"{known} AS {_AT}", f"1 AS {_ONE}",
+            *(f"{k} AS {n}" for k, n in zip(theirs, names, strict=True)), f"{counts} AS {_AT}", f"1 AS {_ONE}",
             *(f"{quoted(c)} AS {quoted(c)}" for c in used), *order,
         ])  # fmt: skip
         asking = [f"{k} AS {n}" for k, n in zip(mine, names, strict=True)]
@@ -412,18 +416,16 @@ class InTime:
             f"{'count(' + _ONE + ')' if column is None else link.calculated(column, measure)} OVER earlier AS v{i}"
             for i, (_, column, measure) in enumerate(added)
         ]
-        far = "UNBOUNDED" if reach == math.inf else f"to_microseconds({round(reach * 1e6)})"
+        far = "UNBOUNDED" if reach == math.inf else f"to_microseconds({round(reach * 1e6) - later})"
         there = [" AND ".join(f"{x} IS NOT NULL" for x in side) for side in ([*theirs, known], [*mine, now])]
-        order_by, end = _AT, "CURRENT ROW"  # which has all rows of its moment with it
-        if self.strict and self.dates:
-            end = "to_microseconds(1) PRECEDING"
-        elif self.strict:  # of the same number, the rows that ask come first
+        order_by = _AT  # the current row has all rows of its moment with it
+        if self.strict and not self.dates:  # of the same number, the rows that ask come first
             order_by = f"{_AT}, nr IS NULL"
         return (
             "SELECT * EXCLUDE (found) FROM (SELECT\n    " + ",\n    ".join(["nr", f"count({_ONE}) OVER earlier AS found", *lines])
             + f"\n  FROM (SELECT {rows} FROM {source} WHERE {there[0]}\n    UNION ALL BY NAME SELECT {', '.join(asking)} "
             f"FROM {first} WHERE {there[1]})\n  WINDOW earlier AS (PARTITION BY {', '.join(names)} ORDER BY {order_by} "
-            f"RANGE BETWEEN {far} PRECEDING AND {end}))\n  WHERE nr IS NOT NULL AND found > 0"
+            f"RANGE BETWEEN {far} PRECEDING AND CURRENT ROW))\n  WHERE nr IS NOT NULL AND found > 0"
         )  # fmt: skip
 
     @staticmethod
