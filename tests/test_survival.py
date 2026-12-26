@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import lowcodeml as lc
-from lowcodeml import cli, portable, profile, survival, training
+from lowcodeml import cli, portable, profile, summary, survival, training
 from lowcodeml.portable import PipelineError
 from lowcodeml.serve import create_app
 from lowcodeml.watch import add_outcomes
@@ -326,3 +326,30 @@ def test_command_line(trial, capsys):
     assert "grade" in capsys.readouterr().out
     assert cli.main(["train", "cox", "--at", "250", "--within", "study", *where]) == 0
     assert "oncordance" in capsys.readouterr().out
+
+
+def test_groups_can_be_named_by_several_columns_together(tmp_path):
+    """Two studies with centres of the same names: rows are compared only when both are the same."""
+    p = lc.create(tmp_path / "centres", task="survival")
+    rows = patients().with_columns(centre=pl.int_range(pl.len()) % 2)
+    both = pl.concat_str(["study", "centre"], separator="-")
+    add(p, rows.with_columns(both=both), "patients")
+    asked = ("patients", "days", "progressed")
+    for apart, one in (["study", "centre"], "both"), (["study"], "study"):
+        curves = [p.survival_curves(*asked, group="arm", within=w) for w in (apart, one)]
+        factors = [p.survival_factors(*asked, ["age", "arm"], within=w) for w in (apart, one)]
+        assert curves[0]["p"] == pytest.approx(curves[1]["p"], rel=1e-9)
+        assert factors[0]["terms"][0]["interval"] == pytest.approx(factors[1]["terms"][0]["interval"])
+    for r in p.survival_curves(*asked, group="arm", within=["study", "centre"]), factors[0]:
+        done = subprocess.run(
+            [sys.executable, "-W", "ignore", "-c", r["code"]], cwd=tmp_path, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+    p.roles("patients", days="target", progressed="event", patient="id", centre="ignore", both="ignore")
+    p.split("patients")
+    runs = [p.train("cox", within=w) for w in (["study", "centre"], "both")]
+    scores = [run["summary"]["concordance_within"]["mean"] for run in runs]
+    assert scores[0] == pytest.approx(scores[1])
+    assert "only rows with the same study and centre" in summary.in_plain_words(runs[0])
+    with pytest.raises(PipelineError, match="No column named 'nowhere'"):
+        p.train("cox", within=["study", "nowhere"])
