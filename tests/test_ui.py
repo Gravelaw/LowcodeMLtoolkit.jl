@@ -2252,6 +2252,26 @@ def test_the_words_for_the_report_stay_after_a_visit_to_another_page(page, workb
     page.goto(f"{home}/report")
     expect(page.get_by_label("Summary")).to_have_value("What matters most")
 
+    # Leaving the box saves the words. A page opened meanwhile must not show the ones that were read just before.
+    page.evaluate("""() => {
+        const real = window.fetch, wait = (ms) => new Promise((done) => setTimeout(done, ms));
+        let read;
+        const once = new Promise((done) => (read = done));
+        window.fetch = async (address, options) => {
+            if (!String(address).endsWith("words/report")) return real(address, options);
+            if (options?.method === "PUT") return Promise.race([once, wait(1500)]).then(() => real(address, options));
+            const answer = await real(address, options);
+            read();
+            await wait(500);
+            return answer;
+        };
+    }""")
+    page.get_by_label("Summary").fill("Something else")
+    page.goto(f"{home}/data?table=t")
+    expect(page.get_by_label("a is used as", exact=True)).to_be_visible()
+    page.goto(f"{home}/report")
+    expect(page.get_by_label("Summary")).to_have_value("Something else")
+
 
 FOCUS = "document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent"
 
