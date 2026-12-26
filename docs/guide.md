@@ -16,7 +16,7 @@ Three ideas apply everywhere:
 | Deploy | Predict, check drift, watch a model in use, promote, roll back, copy commands |
 | Report | Collect findings and save them as one HTML file |
 
-**Before a model can learn**, press "Choose what to predict…" on the Data page, on card 3. Three short steps follow: the column to predict, the columns to learn from, and the test rows. The second step names columns that may give the answer away or hold nothing, and asks which whole numbers are codes, such as 1 = north, 2 = east. You can come back and change each step.
+**Before a model can learn**, press "Choose what to predict…" on the Data page, in step 3. Three short steps follow: the column to predict, the columns to learn from, and the test rows. The second step names columns that may give the answer away or hold nothing, and asks which whole numbers are codes, such as 1 = north, 2 = east. You can come back and change each step.
 
 The strip on top shows the rows to learn from and the locked test rows. Its "Next" link names the next step.
 
@@ -179,7 +179,7 @@ Write a column name with spaces as `[Total due]`.
 
 **Without a formula.** In the browser, open the Data page and press "Clean this table…". It lists what was found, and has a form for every common fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save. Every fix is a step under "2 Clean", where you can undo it. The file itself never changes.
 
-**Where it is saved.** A fix is saved in the table at once, as a line in `project.toml`. The rows as imported stay in the `data` folder of the project. The Clean card shows the table before and after, "See it as imported" shows the first rows, and "Where?" names the folders. To keep a cleaned version apart, press "Save as a new table or file…":
+**Where it is saved.** A fix is saved in the table at once, as a line in `project.toml`. The rows as imported stay in the `data` folder of the project. The step Clean, above the table, shows it before and after, "See it as imported" shows the first rows, and "Where?" names the folders. To keep a cleaned version apart, press "Save as a new table or file…":
 
 ```python
 p.save_copy("passengers", "passengers cleaned")  # restore=True also undoes the steps on the first table
@@ -499,7 +499,7 @@ A name stands for one question: a run that predicts something else needs a new n
 
 **Groups and unusual rows as a model.** Register, promote, score, serve, stream, export and check drift with the same commands. There is no test score, so the gates differ: stable when learned from other rows, clearer than in shuffled data and than in one cloud without groups (groups), and a warning that a new version gives the group numbers or scores a new meaning. The output has the group with `group_probability` or `group_distance`, or `unusual` with `unusual_score`. The limit stays the one that was learned, so more flagged rows than before is itself a signal.
 
-Services that are already running keep their version until they are restarted. `serve` prints its version at the start, and `/health` and every answer name it. `ithax-ml model rollback survival --from 3` does nothing when version 3 is not in production any more.
+**What is running goes along with production.** `serve` and `stream` started with `--model survival` or `--model survival@production` change to the new version within seconds after a promotion or a roll back. No answer is lost: the old version answers until the new one is opened and checked. When it cannot be opened, the old one goes on, the service says so in its window, and `/health` has `could_not_open_version`. Started with `--model survival@3` or a packaged file, they never change. Every answer names its version. Because a promotion reaches everybody who sends rows, `check` also says when the new version needs a column that the live one does not. `ithax-ml model rollback survival --from 3` does nothing when version 3 is not in production any more.
 
 **Move a model.** `ithax-ml model package survival@production --out survival.lcml` writes one file. On the other machine, `ithax-ml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. LightGBM models are also checked line by line before LightGBM reads them. Still, open models only from people you trust: XGBoost models do not get that check. A model with its own `steps.py` runs only with `--allow-code`.
 
@@ -536,6 +536,7 @@ ithax-ml live --model survival@production --outcomes what_happened.csv
 - *Accuracy.* Add what really happened when you know it: a table with the id of each row and the outcome, on Deploy, with `--outcomes`, or over HTTP as `{"outcomes": [{"id": 1, "actual": 1}]}` to `/v1/outcomes`. From 30 outcomes in a period you see the score with the range that chance allows, next to validation. One period clearly worse is a warning, two in a row are an alert.
 - *No id column?* Each answer of the service and the stream comes with a prediction id. Send it back with the outcome, and name the columns with `--key` and `--actual`. A scored file needs an id column.
 - *Forecasts.* Add the history again once it holds the new periods. Each forecast is compared with what happened. There is no drift.
+- *After a change of version.* Each version has its own record, also when a running service changed. Outcomes sent to the service count for the version that gave the answer. With `--watch use/`, each further version writes to a folder inside, such as `use/0004`.
 - *Another computer.* A packaged model writes to a folder: `--watch use/`. Bring it in with `ithax-ml live --model survival@1 --collect use/`. Doing it twice does no harm.
 
 The record holds counts, the answers, the outcomes and checksums of ids, not the values of new rows. "Free up disk space" can delete it. `ithax-ml live` ends with code 5 on an alert.

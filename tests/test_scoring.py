@@ -260,7 +260,7 @@ def test_service_answers_strange_requests(model, new_rows):
             answer = client.post("/v1/predict", content=body, headers=send)
             assert answer.status_code == 422
             assert answer.json()["errors"]
-        client.app.state.bundle.scorer.records = None  # any unexpected crash
+        client.app.state.follower.now.scorer.records = None  # any unexpected crash
         assert client.post("/v1/predict", json={"rows": new_rows[1]}).status_code == 500
         assert 'requests_total{status="500"} 1' in client.get("/metrics").text
 

@@ -56,6 +56,13 @@ def workbench(tmp_path):
     process.wait(10)
 
 
+def step(page, title):
+    """Open a step of the row above a table. Only the one that is still to do is open by itself."""
+    head = page.locator(".step-row > button").filter(has_text=title)
+    if head.get_attribute("aria-expanded") == "false":
+        head.click()
+
+
 def take(page, legend, name):
     """Open the choice in the left panel and take one of its cards."""
     page.get_by_role("button", name=re.compile(f"^{legend}: ")).click()
@@ -141,6 +148,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     expect(page.get_by_text("80 test rows are left out")).to_be_visible()
     field("Table name").fill("cities")
     click("Save as table")
+    step(page, "SQL query")
     expect(page.get_by_role("link", name="Open the query")).to_be_visible()
 
     go("Report")
@@ -719,6 +727,7 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     page.get_by_role("radio", name="Leave them out").check()
     expect(page.locator(".lead")).to_contain_text("The result has 2 rows")
     page.get_by_role("button", name="Save as a new table").click()
+    step(page, "Combined tables")
     expect(page.get_by_role("link", name="Change the combination")).to_be_visible()
     assert p.frame("players_track").height == 2
 
@@ -958,6 +967,7 @@ def test_tables_are_linked_on_a_diagram(page, workbench, tmp_path):
     ).click()  # the settings are those of the chosen table
     expect(page.get_by_role("group", name="Columns to add from trainers")).to_be_visible()
     page.get_by_role("button", name="Save as a new table").click()
+    step(page, "Combined tables")
     page.get_by_role("link", name="Change the combination").click()
     expect(line).to_have_count(3)
     wide = p.query("SELECT name, number_of_plays, highest_week, years FROM players_combined")
@@ -1007,6 +1017,7 @@ def test_a_combination_is_tried_on_rows_that_the_user_chooses(page, workbench, t
     expect(page.get_by_text("All 300 rows, not only the sample.")).to_be_visible()
     expect(preview.locator("tbody tr")).to_have_count(2)
     page.get_by_role("button", name="Save as a new table").click()
+    step(page, "Combined tables")
     expect(page.get_by_role("link", name="Change the combination")).to_be_visible()
     assert p.frame("players_plays").height == 300
     assert not problems
@@ -1032,6 +1043,7 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     expect(page.get_by_label("Select Old working copies")).to_be_checked()
     page.get_by_role("link", name="Back to the tables").click()
 
+    step(page, "File")
     page.get_by_role("button", name="Details…").click()
     page.get_by_role("button", name="Remove this table…").click()
     asked = page.get_by_role("dialog", name="Remove people?")
@@ -1192,6 +1204,7 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     assert df.filter((pl.col("round") > 6) & (pl.col("college name") == "Rome")).is_empty()
     assert df["round"].null_count() == 20  # a blank is not "more than 6", so its row stays
 
+    step(page, "Prepare for models")
     click("Scale, fill, encode…")
     page.get_by_label("Automatic").check()
     page.get_by_role("dialog").get_by_role("button", name="Save").click()
@@ -1249,6 +1262,7 @@ def test_what_was_saved_is_shown_and_can_be_undone(page, workbench, tmp_path):
     page.get_by_role("link", name="Rows", exact=True).click()
     expect(main).to_contain_text("rows of the table as it is now; the 20 test rows are left out")
     expect(main.get_by_role("table").get_by_text("blank", exact=True)).to_have_count(0)
+    step(page, "Clean")
     page.get_by_role("link", name="See it as imported").click()
     expect(main).to_contain_text("80 rows as they were imported, without your fixes")
     expect(main.get_by_role("table").get_by_text("blank", exact=True).first).to_be_visible()
@@ -1264,6 +1278,7 @@ def test_what_was_saved_is_shown_and_can_be_undone(page, workbench, tmp_path):
     assert p.frame("players cleaned").height == 75
     assert p.store.table_entry("players")["steps"] == []
 
+    step(page, "Copy")
     click("Details…")
     click("Save as a new table or file…", dialog)
     dialog.get_by_role("radio", name="A file").check()
@@ -1734,6 +1749,7 @@ def test_what_was_typed_stays_and_nothing_jumps(page, workbench, tmp_path):
 
     # Escape asks once more when something was filled in, and its message can be read above the dialog.
     page.get_by_role("navigation").get_by_role("link", name="Data").click()
+    step(page, "Target and test rows")
     page.get_by_role("button", name="Change split…").click()
     page.get_by_label("Test rows (%)").fill("30")
     page.keyboard.press("Escape")
@@ -2397,6 +2413,7 @@ def test_what_is_found_is_named_before_test_rows_and_fixed_in_all_columns(page, 
     page.get_by_role("link", name="study").first.click()
     words = "codes for “not known” in QOL (6 columns)"
     expect(page.locator(".steps")).to_contain_text(words)
+    step(page, "Target and test rows")
     page.get_by_role("button", name="Set test rows aside…").click()
     expect(dialog).to_contain_text(words)
     which = dialog.get_by_label("Outcome to predict").locator("option")
@@ -2734,3 +2751,38 @@ def test_a_summary_that_counts_rows_twice_says_so_beside_the_result(page, workbe
     said = page.locator(".query-answer .notice")
     expect(said).to_contain_text("the total of fee (orders) counts it more than once")
     expect(said).to_contain_text("start from orders and summarize lines")
+
+
+def test_only_the_step_that_is_still_to_do_is_open(page, workbench, tmp_path):
+    rows = range(200)
+    pl.DataFrame({"size": rows, "left": [["yes", "no"][i % 3 == 0] for i in rows]}).write_csv(
+        tmp_path / "a.csv"
+    )
+    p = lc.create(tmp_path / "projects" / "steps", task="classification")
+    p.add(tmp_path / "a.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="steps").first.click()
+    heads, bodies = page.locator(".step-row > button"), page.locator(".steps > .part:visible")
+    expect(heads).to_have_count(4)
+    expect(
+        page.get_by_role("group", name="Target and test rows")
+    ).to_be_visible()  # nothing to clean was found
+    expect(bodies).to_have_count(1)
+    expect(heads.nth(1)).to_contain_text("nothing stands out")
+    expect(heads.nth(2)).to_contain_text("not chosen yet")
+
+    heads.nth(0).focus()
+    page.keyboard.press("Enter")
+    expect(heads.nth(0)).to_have_attribute("aria-expanded", "true")
+    expect(page.get_by_role("group", name="File")).to_contain_text("200 rows")
+    expect(bodies).to_have_count(1)
+    page.get_by_role("link", name="Rows", exact=True).click()  # what somebody opened stays open
+    expect(page.get_by_role("group", name="File")).to_be_visible()
+    heads.nth(0).click()
+    expect(bodies).to_have_count(0)
+
+    p.roles("a", left="target")
+    p.split("a")
+    page.reload()
+    expect(heads.nth(2)).to_contain_text("left, 40 aside")
+    expect(bodies).to_have_count(0)  # everything is done, so the table has the room

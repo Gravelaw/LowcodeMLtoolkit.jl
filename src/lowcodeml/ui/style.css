@@ -900,7 +900,7 @@ summary::marker {
 .strip,
 section,
 .split > .panel,
-.steps > .part,
+.steps,
 .says > details,
 .says > div > details:only-child,
 .cards > li {
@@ -1272,8 +1272,7 @@ section > header > .tools {
     padding-bottom: 14px;
   }
 }
-.panel > .part,
-.steps > .part {
+.panel > .part {
   display: grid;
   gap: 8px;
 }
@@ -1281,22 +1280,68 @@ section > header > .tools {
   padding-top: 16px;
   border-top: 1px solid var(--line);
 }
+/* How a table was made: one row, and below it a line for the step that is still to do. */
 .steps {
+  gap: 0;
+  padding: 0;
+}
+.step-row {
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+}
+.step-row > button {
+  display: flex;
+  flex: 1 1 0;
+  gap: 9px;
+  justify-content: flex-start;
+  min-width: 0;
+  padding: 6px 12px;
+  background: none;
+  border-color: transparent;
+  color: inherit;
+  text-align: start;
+}
+.step-row > button:hover {
+  background: var(--tint);
+}
+.step-row > button[aria-expanded="true"] {
+  background: var(--tint);
+}
+.step-row > button.gold {
+  background: var(--gold-bg);
+  color: var(--gold-ink);
+}
+.step-row > .gold[aria-expanded="true"] {
+  border-color: var(--gold);
+}
+.step-row > button > span:last-child {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 14px;
+  min-width: 0;
+}
+.step-row :is(b, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .steps > .part {
-  justify-items: start;
-  padding: 16px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  align-items: center;
+  min-height: 56px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
 }
-.steps > .part > button:last-of-type:not(.text) {
-  margin-top: 4px;
+.steps > .part > .notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  padding: 8px 14px;
 }
-.steps > .gold {
-  background: var(--gold-bg);
-  border-color: transparent;
-  color: var(--gold-ink);
+.steps > .part[hidden] {
+  display: none;
 }
 .gold small {
   color: inherit;
@@ -1322,6 +1367,9 @@ section > header > .tools {
   background: var(--tint);
   border-radius: 50%;
   font-size: 13px;
+}
+.step-row > [aria-expanded="true"]:not(.gold) .number {
+  background: var(--bg);
 }
 .gold .number {
   background: var(--gold);
@@ -1796,7 +1844,7 @@ dialog.large {
 .changes li > .tools {
   gap: 0 8px;
 }
-dialog .changes li > .tools {
+:is(dialog, .steps) .changes li > .tools {
   display: inline-flex;
   margin-left: 14px;
 }
@@ -1842,9 +1890,6 @@ dialog .changes li > .tools {
   min-width: 30px;
 }
 /* Two lines from the start, so that the table below stays where it is when something was found. */
-.found-line {
-  min-height: 3.2em;
-}
 /* Room for what is still being worked out, so that nothing below it moves under the mouse. */
 .looking {
   align-content: start;
@@ -2147,8 +2192,11 @@ dialog .changes li > .tools {
   .split:has(> .pane-line[aria-expanded="false"]) > .panel {
     display: grid;
   }
-  .steps {
-    grid-template-columns: 1fr 1fr;
+  .step-row {
+    flex-wrap: wrap;
+  }
+  .step-row > button {
+    flex-basis: 40%;
   }
 }
 @media (width < 640px) {
@@ -2170,12 +2218,8 @@ dialog .changes li > .tools {
   .strip,
   section,
   .split > .panel,
-  .steps > .part,
   .says > details {
     padding: 16px;
-  }
-  .steps {
-    grid-template-columns: minmax(0, 1fr);
   }
   .next {
     width: 100%;

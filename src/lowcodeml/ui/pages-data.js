@@ -1,5 +1,5 @@
-// Data: how a table is made (file, steps, test rows) in a row of cards, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, step, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+// Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
@@ -20,9 +20,9 @@ export async function dataPage(app) {
   const combine = to({ view: "combine", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("join"), "Combine tables"]), sql = to({ view: "sql", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("sql"), "Query with SQL"]);
   if (app.query.view === "combine") return { title: "Combine tables", about: "Put columns or rows of several tables together. Nothing is saved until you say so.", actions: sql, body: combinePage(app) };
   if (app.query.view === "sql") return { title: "Query with SQL", about: "Ask your tables anything. A query only reads, so it cannot change them.", actions: combine, body: sqlPage(app) };
-  const count = plural(Object.keys(info.types).length + info.derived.length, "column"), things = h("div", { class: "found-line" });
+  const count = plural(Object.keys(info.types).length + info.derived.length, "column"), things = h("div", { class: "found-line" }), inShort = h("span");
   const tabs = h("nav", { class: "tabs", "aria-label": "Show" }, to({ table: name }, count, view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows"));
-  const cards = made(app, name, info, things), known = profiles.get(stateOf(app, name));
+  const known = profiles.get(stateOf(app, name)), steps = made(app, name, info, things, inShort);
   if (app.query.choose) { // a link that opens the dialog. The address forgets it, so the same link works twice.
     const at = app.query.choose;
     delete app.query.choose;
@@ -36,18 +36,22 @@ export async function dataPage(app) {
     const parts = foundParts(app, name), short = parts.join(", ").length < 50;
     const said = [...(short ? parts : [`${parts.length} kinds of problems`]), holes > 0 && `${plural(holes, "column")} with blanks`].filter(Boolean).join(", ");
     things.replaceChildren(h("p", null, said ? `Found: ${said}.${ended ? "" : " Looking for more…"}` : ended ? "Nothing stands out." : "Looking for problems…"));
-    things.parentElement?.classList.toggle("gold", said !== "" && !info.steps.length);
+    const { count } = changesOf(info), open = parts.length > 0 && !count;
+    inShort.textContent = count ? plural(count, "change") : parts.length ? (short && parts.length === 1 ? parts[0] : `${plural(parts.length, "kind")} of problems`) : holes > 0 ? `${plural(holes, "column")} with blanks` : ended ? "nothing stands out" : info.rows > QUICK ? "not looked through" : "looking…";
+    steps.gold(2, open);
   };
   const look = (say) => lookThrough(app, name, say).then((result) => {
     if (!result) return offer();
     const next = cleanFirst(app, name), link = things.isConnected && next && document.querySelector("#main .next a");
     ended = true;
     told();
+    steps.due(true);
     if (foundIn(app, name).size) listed();
     if (link?.textContent === "Set test rows aside") Object.assign(link, { href: next[1], textContent: next[0] });
   });
   const offer = () => {
     const { node, say } = progress();
+    told();
     things.replaceChildren(holes > 0 && h("p", null, `Found: ${plural(holes, "column")} with blanks.`), button("Look for problems", () => look(say), "text"), node);
   };
   const findings = () => {
@@ -67,7 +71,7 @@ export async function dataPage(app) {
     if (ended || info.rows <= QUICK) told();
     findings(); // after the measuring, which has the list of columns to fill
   };
-  if (known || info.rows <= QUICK) told();
+  told();
   if (known) measured(known);
   else if (view === "rows" || info.rows > QUICK) findings();
   return {
@@ -75,17 +79,24 @@ export async function dataPage(app) {
     about: `${plural(info.rows, "row")} and ${count}${sinceImport(info)}`,
     actions: [combine, sql, button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "main")],
     table: name,
-    body: [h("div", { class: "steps" }, cards), h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
+    body: [steps.node, h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
   };
 }
 
 // ---- how the table is made
 
-function made(app, name, info, things) {
-  const mine = app.view.split?.table === name ? app.view.split : null;
-  const said = h("div"), made = info.options.combine;
+/** Which step somebody opened or closed by hand, for as long as the same one is due. */
+const opened = new Map();
+
+/**
+ * The steps of a table in one row, each with where it stands. Only the one that is still to do is open below, on a line
+ * of its own, so that the table stays in sight. `inShort` and `things` say what was found, briefly and in full.
+ */
+function made(app, name, info, things, inShort) {
+  const mine = app.view.split?.table === name ? app.view.split : null, models = app.view.task !== "analysis";
+  const said = info.options.combine, from = info.source;
   const update = async () => {
-    const result = await app.run("save_combine", { name, ...made }, `Update ${name}`, { always: true });
+    const result = await app.run("save_combine", { name, ...said }, `Update ${name}`, { always: true });
     if (!result) return;
     toast(`Updated ${name}. ${plural(result.rows, "row")} now.`);
     app.reload();
@@ -95,28 +106,50 @@ function made(app, name, info, things) {
     toast(words);
     return app.reload();
   });
-  const target = targetOf(info), choose = (at) => () => targetDialog(app, name, at);
-  return [
-    h("div", { class: "part" }, step(1, made ? "Combined tables" : info.source.inputs ? "SQL query" : info.source.copied ? "Copy" : "File"), h("p", null, info.source.name),
-      info.source.without && notice("warn", `Made without the ${info.source.without.join(" and ")}. Its totals do not count them.`),
-      info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${made ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, made && button("Update this table", update)),
-      info.source.inputs && h("a", { href: app.address("data", { view: made ? "combine" : "sql", from: name }) }, made ? "Change the combination" : "Open the query"), h("small", null, `${plural(info.original.rows, "row")}, ${size(info.source.bytes)}`), button("Details…", () => whereDialog(app, name, () => removeTable(app, name)), "text")),
-    h("div", { class: "part" }, step(2, "Clean"), things, any && [beforeAfter(info), changes],
+  const target = targetOf(info), choose = (at) => () => targetDialog(app, name, at), where = () => whereDialog(app, name, () => removeTable(app, name));
+  const steps = [
+    { title: said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : from.name, gold: info.outdated.length > 0 || Boolean(from.without), body: [
+      h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
+      from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
+      info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
+      from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, said ? "Change the combination" : "Open the query"), button("Details…", where, "text")] },
+    { title: "Clean", now: inShort, body: [things, any && beforeAfter(info), any && changes,
       button("See what to clean…", () => cleanDialog(app, name), "text"),
       count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),
       any && button("Save as a new table or file…", () => saveAsDialog(app, name), "text"),
-      h("small", null, any ? "Saved in this project. " : "Changes are saved in this project. ", `${info.source.inputs || info.source.copied ? "The rows it was made from stay" : `${info.source.name} stays`} as ${info.source.inputs || info.source.copied ? "they are" : "it is"}. `, button("Where?", () => whereDialog(app, name, () => removeTable(app, name)), "text", { "aria-label": `Where is ${name} saved?` }))),
-    app.view.task !== "analysis" && h("div", { class: "part" }, step(3, "Target and test rows"),
+      h("small", null, any ? "Saved in this project. " : "Changes are saved in this project. ", `${from.inputs || from.copied ? "The rows it was made from stay" : `${from.name} stays`} as ${from.inputs || from.copied ? "they are" : "it is"}. `, button("Where?", where, "text", { "aria-label": `Where is ${name} saved?` }))] },
+    models && { title: "Target and test rows", now: !target ? "not chosen yet" : `${target}, ${mine ? (mine.settings.strategy === "horizon" ? (mine.rows.test ? `last ${plural(mine.settings.horizon, "period")} aside` : "no test") : `${num(mine.rows.test)} aside`) : "no test rows yet"}`, gold: mine?.warnings.length > 0, body: [
       target ? h("p", null, "Predict ", h("b", null, target), app.view.task === "forecasting" ? "" : ` from ${plural(inputsOf(info).length, "column")}`) : h("p", null, "What do you want to predict, and from which columns?"),
-      mine ? [
-        h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`),
-        mine.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
-        mine.warnings.length > 0 && notice("warn", mine.warnings.join(" ")),
-      ] : target && h("small", null, "No test rows yet. They keep the final score honest."),
-      target ? h("div", { class: "row" }, button(app.view.task === "forecasting" ? "Change target…" : "Change target or columns…", choose("target"), "text"), button(mine ? "Change split…" : "Set test rows aside…", choose("rows"), mine ? "text" : "")) : button("Choose what to predict…", choose("target"))),
-    ["classification", "regression"].includes(app.view.task) && h("div", { class: "part" }, step(4, "Prepare for models"), h("p", null, prepWords(app, info)[0]), h("small", null, prepWords(app, info)[1]),
-      button("Scale, fill, encode…", () => prepDialog(app, name), "text")),
-  ];
+      mine ? h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`) : target && h("small", null, "No test rows yet. They keep the final score honest."),
+      mine?.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
+      mine?.warnings.length > 0 && notice("warn", mine.warnings.join(" ")),
+      target && button(app.view.task === "forecasting" ? "Change target…" : "Change target or columns…", choose("target"), "text"),
+      target ? button(mine ? "Change split…" : "Set test rows aside…", choose("rows"), mine ? "text" : "") : button("Choose what to predict…", choose("target"))] },
+    ["classification", "regression"].includes(app.view.task) && { title: "Prepare for models", now: prepWords(app, info)[0].toLowerCase(), body: [
+      h("p", null, prepWords(app, info)[1]), button("Scale, fill, encode…", () => prepDialog(app, name), "text")] },
+  ].filter(Boolean);
+  const heads = steps.map(({ title, now, gold }, i) => h("button", { type: "button", class: gold ? "gold" : null, "aria-expanded": "false", "aria-controls": `step-${i + 1}`, onclick: () => {
+    opened.set(key, { due, open: open === i + 1 ? 0 : i + 1 });
+    show(open === i + 1 ? 0 : i + 1);
+  } }, h("span", { class: "number", "aria-hidden": "true" }, String(i + 1)), h("span", null, h("b", null, title), h("small", null, now))));
+  const bodies = steps.map(({ title, body }, i) => h("div", { class: "part", id: `step-${i + 1}`, role: "group", "aria-label": title, hidden: true }, body));
+  const key = JSON.stringify([app.id, name]), gold = (step, on) => heads[step - 1].classList.toggle("gold", on);
+  let open = 0, due = 0;
+  function show(step) {
+    open = step;
+    heads.forEach((head, i) => head.setAttribute("aria-expanded", String(i + 1 === step)));
+    bodies.forEach((body, i) => { body.hidden = i + 1 !== step; });
+  }
+  /** Open the step that is still to do. `looked`: the search for problems has ended. A choice by hand stays. */
+  function setDue(looked) {
+    const ready = mine && !mine.stale, clean = !any && !ready && (cleanFirst(app, name) || (!looked && info.rows <= QUICK));
+    due = info.outdated.length ? 1 : clean ? 2 : models && !ready ? 3 : 0;
+    if (!due && looked && open === 2) due = 2; // nothing was found: closing it now would move the table
+    const kept = opened.get(key);
+    show(kept?.due === due ? kept.open : due);
+  }
+  setDue(foundIn(app, name).size > 0);
+  return { node: h("div", { class: "steps" }, h("div", { class: "step-row" }, heads), bodies), gold, due: setDue };
 }
 
 /** Ask, then take a table out of the project. Opened from the menu beside its name and from its details. */
