@@ -1001,6 +1001,7 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | Score on the test rows | It is only honest once, and it is recorded |
 | Make a version live, or roll back | It changes what others use |
 | Remove or replace a table | Later work would use other rows |
+| Replace a title or summary that you wrote for the report | They are your words |
 | Split again, change the task, or import the split file once more | The locked test rows could be seen |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.

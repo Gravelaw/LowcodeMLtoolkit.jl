@@ -26,6 +26,8 @@ SERIES, TIME, STEP = "series", "time", "step"
 LEVEL = 0.8  # share of real values the range around a forecast should hold
 MAX_CELLS = 50_000_000
 MAX_TRAINING_ROWS = 300_000
+FARTHEST = 10  # an answer further from the recent level than this many units is not learned
+CHANGES = 6  # a learned model needs starts by which the series has changed this often
 
 # name: (periods in a season, name of the season, seconds for periods shorter than a day)
 EVERY: dict[str, tuple[int, str, int | None]] = {
@@ -466,6 +468,25 @@ def _rolling(y: np.ndarray, width: int):
     return mean + middle, spread, count
 
 
+def _spread_so_far(y: np.ndarray) -> np.ndarray:
+    """The spread of all known values up to and including each period. Later values must not count."""
+    known = ~np.isnan(y)
+    first = np.take_along_axis(y, known.argmax(axis=1)[:, None], axis=1)
+    apart = np.where(known, y - first, 0.0)  # exactly 0 for as long as nothing has changed
+    count = np.maximum(np.cumsum(known, axis=1), 1)
+    mean = np.cumsum(apart, axis=1) / count
+    return np.sqrt(np.maximum(np.cumsum(apart**2, axis=1) / count - mean**2, 0.0))
+
+
+def _changes(y: np.ndarray) -> np.ndarray:
+    """How often each series has got another value than the one known before, up to and including each period."""
+    out = np.zeros(y.shape, int)
+    for line, values in zip(out, y, strict=True):
+        at = np.flatnonzero(~np.isnan(values))
+        line[at[1:]] = np.diff(values[at]) != 0
+    return np.cumsum(out, axis=1)
+
+
 def past_features(
     panel: dict, settings: dict, lags: int, series: np.ndarray, origins: np.ndarray, calm: bool = True
 ):
@@ -475,9 +496,9 @@ def past_features(
     serves series of any size, and a rising series does not leave the range the model has seen. Returns the
     matrix, its column names, and the level and spread that turn answers back into real units.
 
-    With `calm` the unit is at least half of the spread of the whole history given. After some quiet
-    periods the recent spread is almost 0, and one sale would then count as a million units. Models from before
-    this rule have no `calm` and must be asked without it.
+    With `calm` the unit is at least half of the spread of all values up to and including the origin. After some
+    quiet periods the recent spread is almost 0, and one sale would then count as a million units. Models from
+    before this rule have no `calm` and must be asked without it.
     """
     y, season, horizon = panel["y"], settings["season"], int(settings["horizon"])
     width = max(season, 4)
@@ -487,11 +508,7 @@ def past_features(
     at = level[series, origins]
     unit = spread[series, origins]
     if calm:
-        known = ~np.isnan(y)
-        count = np.maximum(known.sum(axis=1), 1)
-        middle = np.where(known, y, 0.0).sum(axis=1) / count
-        whole = np.sqrt((np.where(known, y - middle[:, None], 0.0) ** 2).sum(axis=1) / count)
-        unit = np.fmax(unit, 0.5 * whole[series])
+        unit = np.fmax(unit, 0.5 * _spread_so_far(y)[series, origins])
     unit = np.where(unit > 1e-6 * (np.abs(at) + 1e-6), unit, np.maximum(np.abs(at), 1.0))
     pad = max(lags, 2 * width, 2 * season + horizon)
     padded = np.pad(y, ((0, 0), (pad, 0)), constant_values=np.nan)
@@ -525,10 +542,13 @@ def _learn(panel: dict, spec: dict) -> dict:
     params.pop("lags")
     width = max(settings["season"], 4)
     _, _, count = _rolling(y, width)
+    changes = _changes(y)
     # Usually an origin needs a full window of history. A short table gets by with less.
     for enough in (width, max(width // 2, 2)):
         ready = (count >= min(enough, width)) & ~np.isnan(y)
         ready &= np.cumsum(~np.isnan(y), axis=1) >= enough
+        # Before the first sale the spread is 0, and nobody can say how much a change of 1 is.
+        ready &= changes >= CHANGES
         series, origins = np.nonzero(ready[:, :-1])
         if len(series) * horizon >= 30:
             break
@@ -541,8 +561,16 @@ def _learn(panel: dict, spec: dict) -> dict:
         ahead = np.pad(y, ((0, 0), (0, horizon)), constant_values=np.nan)
         steps = np.arange(1, horizon + 1)
         answer = ((ahead[series[:, None], origins[:, None] + steps] - at[:, None]) / unit[:, None]).ravel()
-        use = np.isfinite(answer)
+        # A quiet first day, then a machine starts: seen from that day the jump is 80 units, and learned as such it
+        # would later make forecasts of ten times the largest value ever.
+        use = np.abs(answer) <= FARTHEST
         x, answer = x[use], answer[use]
+    if changes[:, :-1].max(initial=0) < CHANGES:
+        raise PipelineError(
+            f"The values changed less than {CHANGES} times before the first window, so this model has nothing to learn "
+            "from. Use the last value or exponential smoothing.",
+            "too_few",
+        )
     if not len(series) or len(answer) < 20:
         raise PipelineError(
             "The history before the first window is too short for this model. Use exponential smoothing, fewer "
@@ -609,6 +637,9 @@ def forecast(fitted: dict, panel: dict) -> tuple[np.ndarray, list[dict] | None]:
             )
             found = _answer(fitted, x).reshape(len(part), horizon) * unit[:, None] + at[:, None]
             found = np.where(np.isfinite(found), found, simple)
+            if fitted["model"].get("calm"):  # nothing says how far a series moves that never did
+                still = _changes(part)[:, -1] == 0
+                found[still] = _last_values(part)[still, None]
         out[alive] = found
     if spec["log_target"]:
         out = np.expm1(np.minimum(out, 700))

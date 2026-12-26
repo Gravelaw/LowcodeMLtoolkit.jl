@@ -1435,9 +1435,29 @@ def _questions(app: Server) -> None:
         said += f"{chr(10) if said else ''}{comment} (Comment by an assistant.)" if comment else ""
         return report.keep_finding(store, None, {**found, "comment": said}, name=(tool, arguments))
 
+    def may_write(
+        project: str, title: str | None, summary: str | None, ctx: Context
+    ) -> Approval | Elicit[Approval]:
+        """Words that a person wrote are only replaced when they agree."""
+        old = report.words(app.store(project))
+        marked = old.get("by_assistant", [])
+        lost = [
+            f"the {name} “{one_line(old[name], 200)}” with “{one_line(new, 200)}”"
+            for name, new in (("title", title), ("summary", summary))
+            if new is not None and old.get(name) and new != old[name] and name not in marked
+        ]
+        if not lost:
+            return ALREADY
+        return ask(
+            ctx,
+            f"Replace {' and '.join(lost)}?",
+            "change them on the Report page, or run: ithax-ml report --title",
+        )
+
     @app.tool("Save the report as a file")
     def save_report(
         project: Project,
+        answer: Annotated[Answered, Resolve(may_write)],
         out: Annotated[
             str, Field(description="Name of the .html file in the exports folder")
         ] = "report.html",
@@ -1446,14 +1466,15 @@ def _questions(app: Server) -> None:
         replace: Replace = False,
     ) -> dict:
         """Write the report as one HTML file that opens offline. It is the same file as from the workbench. Only
-        change the title or the summary when the user asks for it."""
+        change the title or the summary when the user asks for it. Both are marked as written by an assistant."""
+        approved(answer)
         store = app.store(project)
         file = store.path / "exports" / Path(out).name
         if file.exists() and not replace:
             raise PipelineError(f"{file.name} already exists in the exports folder.", "exists")
         file.parent.mkdir(exist_ok=True)
         if title is not None or summary is not None:
-            report.save_words(store, title, summary)
+            report.save_words(store, title, summary, assistant=True)
         return {"file": str(report_page.save_page(store, file)), "results": len(report.findings(store))}
 
 

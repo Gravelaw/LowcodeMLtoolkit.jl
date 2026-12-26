@@ -393,6 +393,9 @@ def write_page(store: Store) -> str:
     """The whole report as HTML, from the kept results and the saved words."""
     words, findings = report.words(store), report.shown(store)
     title, summary = words.get("title") or usual_title(store), (words.get("summary") or "").strip()
+    marked = words.get("by_assistant", [])
+    if summary and "summary" in marked:
+        summary += " (Summary by an assistant.)"
     today, long = datetime.now().astimezone(), len(findings) > 2
     by = f"{today.day} {today:%B %Y}, made with Ithax-ML {__version__}"
     links = [(f"#result-{i}", f.get("title") or "Result") for i, f in enumerate(findings, 1)]
@@ -409,6 +412,7 @@ def write_page(store: Store) -> str:
         escape(by, quote=False),
         "</div>",
         _text("h1", title),
+        _text("p", "Title by an assistant." if "title" in marked else "", class_="by"),
     )
     main = _tag(
         "main",

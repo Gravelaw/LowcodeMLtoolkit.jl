@@ -130,6 +130,56 @@ def test_forecasts_of_rare_sales_do_not_explode(tmp_path, model):
     assert p.train(model)["summary"]["mae"]["mean"] < 3  # hundreds of thousands before
 
 
+def test_a_quiet_first_day_does_not_make_forecasts_explode(tmp_path):
+    """A meter reads about 3 for a day, then a machine starts. Learned as 80 units, that made forecasts of 400."""
+    rng = np.random.default_rng(1)
+    hours = np.arange(500)
+    load = np.where((hours > 30) & (rng.random(500) < 0.6), 20 + 15 * rng.random(500), 3.0) + rng.normal(
+        0, 0.1, 500
+    )
+    p = lc.create(tmp_path / "p", task="forecasting")
+    when = [dt.datetime(2024, 1, 1) + dt.timedelta(hours=int(h)) for h in hours]
+    p.add(table(tmp_path, "meter", {"when": when, "kwh": load}))
+    p.roles("meter", when="time", kwh="target")
+    panel = forecasting._panel(p.store, p.split("meter", horizon=24, folds=3))
+    spec = p.train("lightgbm")["spec"]
+    for start in range(200, 460, 20):
+        part = {**panel, "y": panel["y"][:, :start]}
+        assert pf.forecast(pf.fit_forecaster(part, spec), part)[0].max() < 2 * load.max()
+
+
+def test_later_values_change_nothing_about_earlier_rows():
+    y = np.r_[np.zeros(20), [4.0, 0, 0, 5, 0, 1], np.zeros(20), [900.0, 0, 800.0]][None]
+    settings, at = {"season": 7, "horizon": 2, "every": "number"}, (np.zeros(30, int), np.arange(10, 40))
+    whole, early = (
+        pf.past_features({"names": ["a"], "first": 0, "y": part}, settings, 6, *at) for part in (y, y[:, :40])
+    )
+    for a, b in ((whole[0], early[0]), (whole[2], early[2]), (whole[3], early[3])):
+        assert np.allclose(a, b, equal_nan=True, atol=1e-9)
+
+
+def test_a_series_that_never_changed_gets_its_last_value(tmp_path):
+    p = lc.create(tmp_path / "p", task="forecasting")
+    days = [dt.date(2024, 1, 1) + dt.timedelta(i) for i in range(100)]
+    varied = {
+        "day": days * 2,
+        "item": ["a"] * 100 + ["b"] * 100,
+        "n": [5.0 + i % 7 for i in range(100)] + [3.0] * 100,
+    }
+    p.add(table(tmp_path, "t", varied))
+    p.roles("t", day="time", item="group", n="target")
+    split = p.split("t", horizon=5)
+    run = p.train("ridge")
+    panel = forecasting._panel(p.store, split)
+    made, _ = pf.forecast(pf.fit_forecaster(panel, run["spec"]), panel)
+    assert made[1].tolist() == [3.0] * 5
+    p.add(table(tmp_path, "still", {"day": days, "n": [3.0] * 100}))
+    p.roles("still", day="time", n="target")
+    p.split("still", horizon=5)  # it is now the table that a training takes
+    with pytest.raises(PipelineError, match="changed less than 6 times"):
+        p.train("ridge")
+
+
 def test_a_model_from_before_keeps_its_own_units():
     panel = {"names": ["a"], "first": 0, "y": np.array([[0.0, 9.0, 0, 9, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0.1, 0]])}
     settings, at = {"season": 1, "horizon": 1, "every": "number"}, (np.array([0]), np.array([14]))
@@ -161,7 +211,7 @@ def test_an_unfinished_last_day_is_named(tmp_path, hours, said):
 def blanks(folder, **options):
     p = lc.create(folder / "p", task="forecasting")
     days = [dt.date(2024, 1, 1) + dt.timedelta(i) for i in range(100) if i not in (30, 31)]
-    values = [None if d == dt.date(2024, 2, 20) else 5.0 for d in days]
+    values = [None if d == dt.date(2024, 2, 20) else 5.0 + d.day % 7 for d in days]
     if "combine" in options:
         days, values = [*days, dt.date(2024, 1, 10)], [*values, None]
     p.add(table(folder, "t", {"day": days, "n": values}))

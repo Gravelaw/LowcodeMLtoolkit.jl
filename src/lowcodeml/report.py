@@ -304,17 +304,27 @@ def words(store: Store) -> dict:
 
 
 def save_words(
-    store: Store, title: str | None = None, summary: str | None = None, before: dict | None = None
+    store: Store,
+    title: str | None = None,
+    summary: str | None = None,
+    before: dict | None = None,
+    assistant: bool = False,
 ) -> dict:
-    """Save the title and the summary; what is left out stays. `before`: what the writer saw, see `comment_on`."""
+    """Save the title and the summary; what is left out stays. `before`: what the writer saw, see `comment_on`.
+    What an assistant writes is marked, until a person writes something else."""
     new = {k: v for k, v in (("title", title), ("summary", summary)) if v is not None}
     with file_lock(store.path / ".findings.lock"):
         stored = words(store)
+        marked = set(stored.get("by_assistant", []))
         for name, text in new.items():
             if text != stored.get(name, ""):
                 _check_unchanged(f"The {name}", stored.get(name, ""), (before or {}).get(name))
-        write_json(store.path / "report.json", stored | new)
-    return stored | new
+                marked = marked | {name} if assistant and text else marked - {name}
+        stored = {k: v for k, v in stored.items() if k != "by_assistant"} | new
+        if marked:
+            stored["by_assistant"] = sorted(marked)
+        write_json(store.path / "report.json", stored)
+    return stored
 
 
 # ---- results from outside the browser

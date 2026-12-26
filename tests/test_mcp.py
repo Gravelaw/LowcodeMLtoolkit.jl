@@ -11,12 +11,13 @@ from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import mcp_server
+from lowcodeml import mcp_server, report, report_page
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
 from lowcodeml.jobs import JobRunner, get_job
 from lowcodeml.mcp_server import LARGEST, Server, answer, brief, prune
+from lowcodeml.project import Store
 
 pytestmark = pytest.mark.anyio
 
@@ -398,6 +399,31 @@ async def test_questions_and_the_report(home):
     )
     assert kept[0]["comment"] == own
     assert [c["num"] for c in kept[1]["columns"]] == [False, True]
+
+
+async def test_the_words_of_an_assistant_are_marked_in_the_report(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        ask = {"tool": "summarize", "arguments": {"table": "people", "by": ["city"]}}
+        await call("add_to_report", project="demo", title="", **ask)
+        await call("save_report", project="demo", title="Income up 900%", summary="All is well")
+        store = Store(home / "work" / "demo")
+        page = report_page.write_page(store)
+        assert "Title by an assistant." in page and "All is well (Summary by an assistant.)" in page
+        # A person writes another summary: no mark any more, and no assistant takes it away without a yes.
+        report.save_words(store, summary="Mine")
+        assert "Summary by an assistant" not in report_page.write_page(store)
+    client, asked = connect(server(home).mcp, NO)
+    async with client:
+        await Assistant(client, asked).refused("save_report", project="demo", summary="Theirs", replace=True)
+        assert "Replace the summary “Mine” with “Theirs”?" in asked[-1]
+        assert report.words(store)["summary"] == "Mine"
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        await Assistant(client, asked)("save_report", project="demo", summary="Theirs", replace=True)
+        assert report.words(store)["by_assistant"] == ["summary", "title"]
 
 
 async def test_tables_are_combined_without_sql(home):
