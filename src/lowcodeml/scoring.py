@@ -331,6 +331,8 @@ def _check_model(model: dict, width: int | None) -> None:
             raise ValueError("the last layer does not fit the answer")
     elif kind == "graph":
         portable_network.check(model, width, len(seen) if many else 1)
+        for other in model.get("others", []):
+            portable_network.check(other, model["width"], 1)
     elif kind == "random_forest":
         count = len(seen) if many else 1
         if not isinstance(model["trees"], int) or model["trees"] < 1 or len(model["texts"]) != count:

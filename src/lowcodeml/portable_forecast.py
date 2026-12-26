@@ -35,6 +35,7 @@ MAX_SEASON = 10_080  # periods, a week of minutes
 MOST_PARTS = 50_000  # series that can be added up to totals
 ALL = "all"  # the name of the total of every series
 MOST_LABELS = 20  # labels of a known column that count on their own; the others count as one
+MOST_PAST = 512  # past values that a network over the whole past reads
 CHANGES = 6  # a learned model needs starts by which the series has changed this often
 
 # name: (periods in a season, name of the season, seconds for periods shorter than a day)
@@ -106,6 +107,20 @@ FORECASTERS: dict[str, dict] = {
         },
         "choices": _TREES,
     },
+    "past_network": {
+        "label": "Neural network on the whole past (PyTorch)",
+        "params": {
+            "lags": 0,
+            "objective": "absolute",
+            "quantile": 0.5,
+            "units": 128,
+            "dropout": 0.1,
+            "learning_rate": 0.001,
+            "max_epochs": 200,
+            "seeds": 1,
+        },
+        "choices": _TREES,
+    },
     "custom_network": {
         "label": core.MODELS["custom_network"]["label"],
         "params": {"lags": 0, **core.model_settings("custom_network", "regression")},
@@ -117,7 +132,11 @@ FORECASTERS: dict[str, dict] = {
     # Settings of a member are written with its name in front, such as "arima.orders".
     "average": {"label": "Average of several models", "params": {"models": ["ets", "arima"]}},
 }
-NETWORKS = {"neural_network", "custom_network"}  # they need numbers of about the same size, and no blanks
+NETWORKS = {
+    "neural_network",
+    "past_network",
+    "custom_network",
+}  # they need numbers of about the same size, and no blanks
 ALONE = ("average", "custom_network")  # these cannot be part of an average
 LEARNERS = {
     "ridge",
@@ -172,6 +191,7 @@ SHORT = {
     "lightgbm": "LightGBM",
     "xgboost": "XGBoost",
     "neural_network": "neural network",
+    "past_network": "network on the whole past",
     "baseline": "the last season",
     "last_value": "the last value",
     "season_average": "the last seasons averaged",
@@ -236,7 +256,9 @@ def check_forecaster(name: str, params: dict) -> dict:
         if orders and any(orders[3:]) and params["season"] == "no":
             raise PipelineError("The last three orders are for the season, so season can't be no.")
     lags = params.get("lags", 0)
-    most = MOST_RELATED_LAGS if name == "related" else 400
+    most = {"related": MOST_RELATED_LAGS, "past_network": MOST_PAST, "custom_network": MOST_PAST}.get(
+        name, 400
+    )
     if not isinstance(lags, int | float) or not float(lags).is_integer() or not 0 <= lags <= most:
         raise PipelineError(f"lags must be a whole number from 0 (automatic) to {most}.")
     for key, least, most, words in (
@@ -1081,6 +1103,8 @@ def learning_rows(panel: dict, spec: dict) -> dict:
 
 
 def _learn(panel: dict, spec: dict) -> dict:
+    if on_whole_past(spec):
+        return _learn_whole(panel, spec)
     settings, params = spec["split"], {k: v for k, v in spec["params"].items() if k != "lags"}
     made = learning_rows(panel, spec)
     x, names, answer, known = (made[k] for k in ("x", "names", "answer", "known"))
@@ -1105,9 +1129,246 @@ def _learn(panel: dict, spec: dict) -> dict:
 
 
 def _answer(fitted: dict, x: np.ndarray) -> np.ndarray:
+    if "past" in fitted["model"]:
+        nets = [fitted["model"], *fitted["model"].get("others", [])]
+        return sum(core.network_engine().predict(net, x) for net in nets) / len(nets)
     if "wash" in fitted["model"]:
         x = _washed(x, fitted["model"]["wash"])
     return core.predict_model(fitted["model"], np.nan_to_num(x) if fitted["spec"]["model"] == "ridge" else x)
+
+
+# ---------------------------------------------------------------- networks on the whole past
+
+FEWEST_STRETCHES = 200
+MOST_STRETCHES = 100_000
+MOST_NUMBERS = 60_000_000  # in all stretches together
+
+
+def whole_past(
+    units: int = 128, dropout: float = 0.1, objective: str = "absolute", level: float = 0.5
+) -> dict:
+    """The ready-made network over the whole past, as a drawing. It is TiDE (Das and others, 2023): dense layers read
+    everything and give each period ahead a line of numbers, what is known in advance about a period stands beside its
+    line, and a straight path leads from the past to the answer."""
+    nodes = [
+        ("everything", "input", {}),
+        ("dense_1", "dense", {"units": units}),
+        ("dropout_1", "dropout", {"rate": dropout}),
+        ("dense_2", "dense", {"units": units}),
+        ("periods", "per_step", {"size": 8}),
+        ("known", "readings", {"part": "ahead"}),
+        ("beside", "join", {"how": "beside"}),
+        ("dense_3", "dense", {"units": 32}),
+        ("past", "readings", {"part": "past"}),
+        ("row", "pool", {"how": "all"}),
+        ("straight", "per_step", {"size": 1}),
+        ("both", "join", {"how": "beside"}),
+        ("output", "output", {"loss": objective, "level": level}),
+    ]
+    edges = [
+        "everything",
+        "dense_1",
+        "dropout_1",
+        "dense_2",
+        "periods",
+        "beside",
+        "dense_3",
+        "both",
+        "output",
+    ]
+    lines = [list(pair) for pair in itertools.pairwise(edges)]
+    lines += [["known", "beside"], ["past", "row"], ["row", "straight"], ["straight", "both"]]
+    return {
+        "format": 1,
+        "nodes": [{"id": key, "kind": kind, "settings": s} for key, kind, s in nodes],
+        "edges": lines,
+    }
+
+
+def drawn_for_whole(graph: dict) -> bool:
+    """Whether a drawing reads the past in order. Any other one works on the table of the trees."""
+    parts = [graph, *(graph.get("blocks") or {}).values()]
+    return any(n.get("kind") in ("readings", "per_step") for part in parts for n in part.get("nodes") or [])
+
+
+def on_whole_past(spec: dict) -> bool:
+    if spec["model"] != "custom_network":
+        return spec["model"] == "past_network"
+    return bool(spec.get("networks")) and drawn_for_whole(spec["networks"][spec["params"]["network"]])
+
+
+def past_count(settings: dict, given: int, periods: int) -> int:
+    """How many past values a stretch has: a week of hours, three years of months, else three seasons."""
+    usual = {"hour": 168, "month": 36}.get(settings["every"]) or 3 * max(settings["season"], 1)
+    return max(2, min(int(given) or min(max(usual, 24), MOST_PAST), periods))
+
+
+def _yearly(settings: dict, periods: int) -> bool:
+    """Whether the history is long enough to tell summer from winter, where the season does not say it already."""
+    a_year = {"day": 365, "weekday": 261, "week": 52}
+    a_year |= {name: 365 * 86400 // EVERY[name][2] for name in WITHIN_A_DAY}
+    return settings["every"] in a_year and periods >= 2 * a_year[settings["every"]]
+
+
+def stretches(panel: dict, settings: dict, about: dict, series: np.ndarray, origins: np.ndarray):
+    """One row per (series, origin): its past in order, and what is known about the periods to forecast.
+
+    Each past is moved to average 0 and spread 1, with the smallest unit of `past_features`; a blank counts as the
+    average. `about` holds how many past values there are, whether the year counts, and what `read_known` gave. Returns
+    the matrix, the names of its columns, and the level and unit that turn answers back."""
+    y, horizon, past = panel["y"], int(settings["horizon"]), about["past"]
+    rows, back = np.arange(len(series))[:, None], np.arange(past)
+    padded = np.pad(y, ((0, 0), (past, 0)), constant_values=np.nan)
+    x = padded[series[:, None], origins[:, None] + past - back]
+    held = ~np.isnan(x)
+    count = np.maximum(held.sum(axis=1, keepdims=True), 1)
+    at = np.where(held, x, 0.0).sum(axis=1, keepdims=True) / count
+    spread = np.sqrt((np.where(held, x - at, 0.0) ** 2).sum(axis=1, keepdims=True) / count)
+    unit = np.fmax(spread, 0.5 * _spread_so_far(y)[series, origins][:, None])
+    unit = np.where(unit > 1e-6 * (np.abs(at) + 1e-6), unit, np.maximum(np.abs(at), 1.0))
+    blocks, names = [(x - at) / unit], [f"value_back_{i + 1}" for i in back]
+
+    steps = delay_of(settings) + np.arange(1, horizon + 1)
+    numbers = panel["first"] + origins[:, None] + steps
+    ahead: dict[str, np.ndarray] = {
+        "how far": np.broadcast_to(np.arange(1, horizon + 1) / horizon, numbers.shape)
+    }
+    seasons = {"season": settings["season"], "longer season": settings.get("second_season", 0)}
+    turns = {name: (numbers % length) / length for name, length in seasons.items() if length > 1}
+    if about["yearly"]:
+        days = period_dates(numbers.ravel(), {**settings, "period_end": False}).dt.ordinal_day().to_numpy()
+        turns["year"] = days.reshape(numbers.shape) / 365.25
+    for name, turn in turns.items():
+        for wave in range(1, min(3, max(seasons.get(name, 6) // 2, 1)) + 1):
+            ahead[f"{name} wave {wave} a"] = np.sin(2 * np.pi * wave * turn)
+            ahead[f"{name} wave {wave} b"] = np.cos(2 * np.pi * wave * turn)
+    for name, listed in event_periods(settings).items():
+        ahead[name] = np.isin(numbers, listed).astype(float)
+    alone: dict[str, np.ndarray] = {}
+    for name, known in about["known"].items():
+        entry = panel["known"][name]
+        x, labels = entry["x"], entry["labels"]
+        if (labels is None) != ("middle" in known):
+            raise PipelineError(
+                f"'{name}' holds {'numbers' if labels is None else 'labels'}, unlike in training."
+            )
+        x = x if labels is None else np.where(x < 0, np.nan, x)
+
+        def coded(values: np.ndarray, name=name, known=known, labels=labels) -> dict[str, np.ndarray]:
+            if labels is None:
+                return {name: (values - known["middle"]) / known["spread"]}
+            place = {label: i for i, label in enumerate(labels)}
+            return {
+                f"{name} = {_words(one)}": np.where(np.isnan(values), np.nan, values == place.get(one, -1))
+                for one in known["labels"]
+            }
+
+        if known["use"] == "ahead":
+            places = origins[:, None] + steps
+            inside = places < x.shape[1]
+            ahead |= coded(np.where(inside, x[series[:, None], np.minimum(places, x.shape[1] - 1)], np.nan))
+            continue
+        latest = np.maximum.accumulate(np.where(np.isnan(x), -1, np.arange(x.shape[1])), axis=1)
+        if known["use"] == "fixed":
+            alone |= coded(_at(x, series, latest[series, -1]))
+            continue
+        now = latest[series, np.minimum(origins, x.shape[1] - 1)]
+        if labels is None:  # the last known value stands in for a blank, as it would on the day
+            wide = np.pad(latest, ((0, 0), (past, 0)), constant_values=-1)
+            seen = _at(x, series[:, None], wide[series[:, None], origins[:, None] + past - back])
+            blocks.append(coded(seen)[name])
+            names += [f"{name}_back_{i + 1}" for i in back]
+        else:
+            alone |= {f"{key}, last known": v for key, v in coded(_at(x, series, now)).items()}
+        alone[f"{name}, periods since then"] = np.where(now < 0, 1.0, np.minimum((origins - now) / past, 1.0))
+    for name, values in ahead.items():
+        blocks.append(values)
+        names += [f"{name}_ahead_{h + 1}" for h in range(horizon)]
+    for name, values in alone.items():
+        blocks.append(values[rows[:, 0], None])
+        names.append(name)
+    out = np.concatenate([np.asarray(b, dtype=np.float32) for b in blocks], axis=1)
+    return np.clip(np.nan_to_num(out, copy=False), -FAR, FAR), names, at[:, 0], unit[:, 0]
+
+
+def stretch_source(name: str, known: dict, settings: dict) -> str:
+    """What a column of `stretches` tells about: past values, a column of the table, a listed day or the calendar."""
+    stem = re.sub(r"_(back|ahead)_\d+$", "", name)
+    if stem == "value" and "_back_" in name:
+        return "recent values"
+    if stem in event_periods(settings):
+        return "holidays and events"
+    ends = ("", " = ", ", periods since then")
+    return next(
+        (c for c in known if any(stem == c or (e and stem.startswith(c + e)) for e in ends)), "the calendar"
+    )
+
+
+def _at(x: np.ndarray, series: np.ndarray, places: np.ndarray) -> np.ndarray:
+    """Values by series and place. A place of -1 is none."""
+    return np.where(places >= 0, x[series, np.maximum(places, 0)], np.nan) if x.shape[1] else places * np.nan
+
+
+def learning_stretches(panel: dict, spec: dict, most: int = MOST_STRETCHES) -> dict:
+    """What a network over the whole past learns from: `x` with its `names`, the `answer` with a column for each period
+    ahead, and the start of each row."""
+    settings, y = spec["split"], panel["y"]
+    horizon, reach = int(settings["horizon"]), reach_of(settings)
+    past = past_count(settings, spec["params"]["lags"], y.shape[1])
+    about = {"past": past, "yearly": _yearly(settings, y.shape[1]), "known": read_known(panel)}
+    ready = np.cumsum(~np.isnan(y), axis=1) >= min(past, 2 * horizon)
+    ready &= _changes(y) >= CHANGES  # before that, nobody can say how much a change of 1 is
+    wide = np.pad(y, ((0, 0), (0, reach)), constant_values=np.nan)
+    later = np.flip(np.cumsum(np.flip(~np.isnan(wide), axis=1), axis=1), axis=1)  # known values from here on
+    ready &= later[:, delay_of(settings) + 1 :][:, : y.shape[1]] > 0
+    series, origins = np.nonzero(ready[:, :-1])
+    if len(series) < FEWEST_STRETCHES:
+        raise PipelineError(
+            f"There are {len(series):,} stretches of the past to learn from, and a network over the whole past needs "
+            f"{FEWEST_STRETCHES}. Use exponential smoothing, or give it a longer history or more series.",
+            "too_few",
+        )
+    _, names, _, _ = stretches(panel, settings, about, series[:1], origins[:1])
+    count, limit = len(series), min(most, MOST_NUMBERS // len(names))
+    if len(series) > limit:
+        chosen = np.sort(np.random.default_rng(spec["seed"]).choice(len(series), limit, replace=False))
+        series, origins = series[chosen], origins[chosen]
+    x, names, at, unit = stretches(panel, settings, about, series, origins)
+    steps = delay_of(settings) + np.arange(1, horizon + 1)
+    answer = (wide[series[:, None], origins[:, None] + steps] - at[:, None]) / unit[:, None]
+    # As with the trees: a machine that starts after quiet days would look like a jump of a hundred units.
+    far = np.abs(answer) > FARTHEST * (3 if about["known"] or settings.get("events") else 1)
+    notes = []
+    if jumps := int(far.sum()):
+        notes.append(
+            f"{jumps:,} of {int(np.isfinite(answer).sum()):,} changes in the history were over {FARTHEST} times the "
+            "usual spread, and the model did not learn from them. So it does not expect jumps that large."
+        )
+    answer[far] = np.nan
+    some = np.isfinite(answer).any(axis=1)
+    out = {"x": x[some], "names": names, "answer": answer[some], "starts": origins[some]}
+    return out | {"count": count, "about": about, "notes": notes}
+
+
+def _learn_whole(panel: dict, spec: dict) -> dict:
+    made, params = learning_stretches(panel, spec), {k: v for k, v in spec["params"].items() if k != "lags"}
+    seeds, drawn = 1, spec.get("networks")
+    if spec["model"] == "past_network":
+        seeds = int(params["seeds"])
+        drawn = {
+            "whole past": whole_past(*(params[k] for k in ("units", "dropout", "objective", "quantile")))
+        }
+        params = {k: params[k] for k in ("learning_rate", "max_epochs")} | {"network": "whole past"}
+        params = core.check_model("custom_network", "regression", params)
+    parts = latest_starts(made["starts"], reach_of(spec["split"]))
+    state = [{"kind": "number", "name": name} for name in made["names"]]
+    nets = []
+    for more in range(seeds):
+        one = {**spec, "task": "steps", "params": params, "networks": drawn, "seed": spec["seed"] + more}
+        nets.append(core.network_engine().fit(one, made["x"], made["answer"], state, inner=lambda k: [parts]))
+    model = nets[0] | ({"others": nets[1:]} if seeds > 1 else {})
+    model["notes"] = [*model["notes"], *made["notes"]]
+    return model | made["about"] | {"columns": made["names"], "rows": len(made["x"]), "calm": True}
 
 
 # ---------------------------------------------------------------- networks on that table
@@ -1908,14 +2169,17 @@ def forecast(fitted: dict, panel: dict) -> tuple[np.ndarray, list[dict] | None]:
         else:  # one of LEARNERS
             here = some({**panel, "y": y}, alive)
             where = np.arange(len(part)), np.full(len(part), part.shape[1] - 1)
-            x, _, at, unit = past_features(
-                here,
-                settings,
-                fitted["model"]["lags"],
-                *where,
-                fitted["model"].get("calm", False),
-                fitted["model"].get("known"),
-            )
+            if "past" in fitted["model"]:
+                x, _, at, unit = stretches(here, settings, fitted["model"], *where)
+            else:
+                x, _, at, unit = past_features(
+                    here,
+                    settings,
+                    fitted["model"]["lags"],
+                    *where,
+                    fitted["model"].get("calm", False),
+                    fitted["model"].get("known"),
+                )
             found = _answer(fitted, x).reshape(len(part), horizon) * unit[:, None] + at[:, None]
             found = np.where(np.isfinite(found), found, simple)
             if fitted["model"].get("calm"):  # nothing says how far a series moves that never did

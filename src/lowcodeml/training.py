@@ -996,10 +996,10 @@ def train(
         if isinstance(search, dict) and not grid:
             search = {**search, **({"space": tried} if space else {})}
             if len(graphs) == 1:
-                seen = networks.look(store, features, prep, log_target, split["id"], target_scale)
-                usual = networks.ranges(
-                    *graphs.values(), seen["inputs"], seen["outputs"], params.get("optimizer", "adamw")
-                )
+                [graph] = graphs.values()
+                seen = networks.look(store, features, prep, log_target, split["id"], target_scale, graph)
+                aim = params.get("optimizer", "adamw")
+                usual = networks.ranges(graph, seen["inputs"], seen["outputs"], aim, seen.get("ahead", False))
     if search not in (None, False) or model == "auto":
         if grid:
             raise PipelineError(
@@ -1041,7 +1041,7 @@ def train(
             )
         options = {"metric": metric, "log_target": log_target, "seed": seed, "threads": threads}
         options |= {"plan": plan, "label": label, "graphs": graphs}
-        options["progress"] = _Rounds(progress) if graphs else progress
+        options["progress"] = _Rounds(progress)
         for one in _with_ends(plan, trials_params) if graphs else ():
             networks.check_trial({k: v for k, v in one.items() if k != "lags"}, graphs, "regression")
         return forecasting.train(store, split, kinds[0], trials=trials_params, **options)

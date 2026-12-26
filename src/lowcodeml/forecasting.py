@@ -724,7 +724,7 @@ def train(
     guess, base = best_guess(panel, spec, own)
     aim = core.mean_loss(metric, core.summarize(base["scores"]), spec)
 
-    with PeakMemory() as memory, portable_network.watched_by(progress.round if graphs else None):
+    with PeakMemory() as memory, portable_network.watched_by(progress.round):
         log, best, tests, leaders = [], None, {}, {}
         several = plan or len(trials) > 1
         words = score_words(metric, spec)
@@ -927,7 +927,7 @@ def train(
         engine = Path(core.__file__).read_bytes()
         (work / "portable.py").write_bytes(engine)
         (work / "portable_forecast.py").write_bytes(Path(pf.__file__).read_bytes())
-        if graphs:
+        if any(one["model"]["kind"] == "graph" for one in pf.fitted_members(fitted)):
             shutil.copyfile(portable_network.__file__, work / "portable_network.py")
         if code is not None:
             (work / "steps.py").write_bytes(code)
@@ -993,7 +993,7 @@ def train(
 
 
 @functools.lru_cache(maxsize=8)
-def _look(path: str, split_id: str, log_target: bool) -> dict:
+def _look(path: str, split_id: str, log_target: bool, whole: bool) -> dict:
     from .training import get_split
 
     store = Store(path)
@@ -1002,23 +1002,34 @@ def _look(path: str, split_id: str, log_target: bool) -> dict:
     spec = {"model": "custom_network", "params": pf.check_forecaster("custom_network", {}), "split": settings}
     spec |= {"seed": 0, "log_target": log_target}
     panel = pf.cut(_panel(store, split), pf.window_origins(settings)[-1])
+    about = {"outputs": 1, "target": split["target"], "table": split["table"]}
+    if whole:
+        made = pf.learning_stretches(pf._to_log(panel, spec), spec, 100)
+        inputs = [
+            {"name": name, "of": [name], "label": False, "at": at, "plain": True, "blank": None}
+            for at, name in enumerate(made["names"])
+        ]
+        return about | {
+            "inputs": inputs,
+            "outputs": settings["horizon"],
+            "rows": made["count"],
+            "ahead": True,
+        }
     made = pf.learning_rows(pf._to_log(panel, spec), spec)
-    return {
+    return about | {
         "inputs": [
             {"name": name, "of": [name], "label": False, "at": at}
             for at, name in enumerate(pf.washed_names(made["names"], pf._learn_wash(made["x"])))
         ],
-        "outputs": 1,
         "rows": len(made["answer"]),
-        "target": split["target"],
-        "table": split["table"],
     }
 
 
-def look(store: Store, split: dict, log_target: bool = False) -> dict:
-    """The columns a drawn network sees when it forecasts: those of the table that ridge and the trees learn from. They
-    are scaled already, so there is nothing to advise."""
-    found = _look(str(store.path.resolve()), split["id"], log_target)
+def look(store: Store, split: dict, log_target: bool = False, graph: dict | None = None) -> dict:
+    """The columns a drawn network sees when it forecasts: those of the table that ridge and the trees learn from, or, when
+    it reads the past in order, the stretches of the past. They are scaled already, so there is nothing to advise."""
+    whole = pf.drawn_for_whole(graph or {})
+    found = _look(str(store.path.resolve()), split["id"], log_target, whole)
     nothing = {"labels": {}, "tails": [], "bent": [], "target_tail": 0.0, "text": [], "averaged": []}
     return {**found, **nothing, "advice": []}
 
@@ -1362,20 +1373,24 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
     out: dict = {"metric": "mase", "rows": 0, "permutation": []}
     if spec["model"] not in pf.LEARNERS:
         return out
-    settings, horizon = spec["split"], spec["split"]["horizon"]
+    settings, horizon, whole = spec["split"], spec["split"]["horizon"], "past" in model
     work = pf._to_log(panel, spec)
     y, delay = work["y"], pf.delay_of(settings)
     start = pf.window_origins(settings)[-1] - panel["first"]
     origins = np.arange(start, y.shape[1] - 1)
     series, at = (a.ravel() for a in np.meshgrid(np.arange(len(y)), origins, indexing="ij"))
-    limit = max(20_000 // horizon, 1)
+    limit = max(20_000 // (1 if whole else horizon), 1)
+    limit = min(limit, 5_000) if whole else limit
     rng = np.random.default_rng(spec["seed"])
     if len(series) > limit:
         chosen = np.sort(rng.choice(len(series), limit, replace=False))
         series, at = series[chosen], at[chosen]
-    x, names, level, unit = pf.past_features(
-        work, settings, model["lags"], series, at, model.get("calm", False), model.get("known")
-    )
+    if whole:
+        x, names, level, unit = pf.stretches(work, settings, model, series, at)
+    else:
+        x, names, level, unit = pf.past_features(
+            work, settings, model["lags"], series, at, model.get("calm", False), model.get("known")
+        )
     named = pf.sources(model.get("known") or {}, pf.event_periods(settings))
     ahead = np.pad(y, ((0, 0), (0, pf.reach_of(settings))), constant_values=np.nan)
     real = ahead[series[:, None], at[:, None] + delay + np.arange(1, horizon + 1)]
@@ -1390,8 +1405,11 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
     if known >= 20:
         reference, groups = error(x), {}
         for j, name in enumerate(names):
-            kind = next((g for start, g in _GROUPS.items() if name.startswith(start)), "the calendar")
-            group = named.get(name, kind)
+            if whole:
+                group = pf.stretch_source(name, model["known"], settings)
+            else:
+                kind = next((g for start, g in _GROUPS.items() if name.startswith(start)), "the calendar")
+                group = named.get(name, kind)
             groups.setdefault(group, []).append(j)
         for group, columns in groups.items():
             worse = []

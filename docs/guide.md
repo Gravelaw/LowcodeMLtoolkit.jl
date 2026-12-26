@@ -993,7 +993,8 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 | `related` | 2 to 10 series together, each from the past of all of them (VAR) |
 | `ridge`, `lightgbm`, `xgboost` | one model for all series, from past values, rolling averages, the same season before, the calendar and other columns |
 | `neural_network` | the same table, read by a neural network; for many series or a long history |
-| `custom_network` | the same table, read by a [network that you draw](#draw-a-neural-network); needs PyTorch to train |
+| `past_network` | a neural network that reads the past of each series in order and gives all periods at once; for hundreds of series or long ones; needs PyTorch to train |
+| `custom_network` | a [network that you draw](#draw-a-neural-network), over the same table or over the whole past; needs PyTorch to train |
 | `average` | two or three of the others, each with the same share |
 
 **Columns you know in advance.** Say for each other column when its value is known, by the use you give it: `p.roles("sales", promo="ahead", visitors="until_now", size="fixed")`.
@@ -1021,6 +1022,10 @@ Give a column with the measured weather the use `ahead` only if you will have a 
 **Related series.** `p.train("related")` forecasts 2 to 10 series together, such as income, spending and unemployment: each follows from the last values of all. With a single series, up to nine columns of numbers with the use `until_now` take the place of the others. They are forecast along, but not scored. `lags` is the number of past values, 1 to 6, chosen by itself. When most levels drift, it learns from the changes between periods. It needs every value up to the same period, and five known periods for each weight, and it knows no season. That one series helps to forecast another does not prove that it is the cause.
 
 **A neural network** in the place of the trees needs no other step: blanks become 0 with a column that marks them, and columns are scaled, both learned anew at each start. It learns until the error on the latest eighth of the starts no longer falls, so it never stops by what comes later. Its answer is the middle unless you choose another goal. On 100 public hourly series its error was 12% lower than that of LightGBM, and on 200 monthly ones 2% lower; on a single short series, smoothing or ARIMA is the better start. The range comes from the errors at the starts, as for every model. In the network builder, the columns of the forecast stand beside your drawing.
+
+**A network over the whole past.** `p.train("past_network")` does not read a table of past values and averages. It reads the last two or three seasons of a series in order, up to 512 values, together with what is known in advance about each period to forecast, and says all periods at once. On 100 public hourly series its `mase` was 0.73, and on 200 monthly ones 0.92. Learning takes one to three minutes for each start on long data, so the page says how long to expect. It needs at least 200 stretches of the past to learn from; with fewer, use smoothing. `lags` sets how many past values it reads, and `seeds` averages up to 5 networks. Known as TiDE.
+
+To change it, open the network builder and begin with "Whole past", "Straight lines" or "Trend and rest". The block "Readings over time" gives the past or the periods ahead, "A line per period ahead" gives each period numbers of its own, "Cut into lines" makes pieces such as weeks, and "Average of neighbours" finds the trend. A drawing that reads the whole past only works in a forecasting project.
 
 **An average** is often steadier than one model: `p.train("average", params={"models": ["ets", "arima"]})`. Settings of a member have its name in front, such as `arima.orders`. A member that is worse than the simple guess is left out and named. The range and the verdict come from the errors of the average itself. `p.tune(stack=True)` also tries the average of the best kinds.
 

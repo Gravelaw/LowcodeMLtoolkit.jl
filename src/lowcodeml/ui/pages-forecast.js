@@ -12,7 +12,7 @@ import { GOAL, allScores, chooseBy, metricName, scoreText, simplest } from "./sc
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
 const GAPS = [["missing", "Unknown"], ["zero", "Zero: nothing happened"]];
 const AUTO = [["auto", "Find out"], ["yes", "Yes"], ["no", "No"]];
-const LEARNERS = new Set(["ridge", "lightgbm", "xgboost", "neural_network"]);
+const LEARNERS = new Set(["ridge", "lightgbm", "xgboost", "neural_network", "past_network"]);
 const periodWords = (every, n = 2) => (every === "number" ? (n === 1 ? "step" : "steps") : /^\d/.test(every) ? `periods of ${every}` : n === 1 ? every : `${every}s`);
 /** What one place on the time axis stands for. */
 const eachIs = (every) => (every === "number" ? "" : /^\d/.test(every) ? `Periods of ${every}` : `One ${every} each`);
@@ -51,7 +51,7 @@ const WORDS = { cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU",
 const WHY = {
   baseline: "The same day last week, or month last year.", last_value: "Tomorrow is like today.", season_average: "The usual value for this day or hour. Often hard to beat.", ets: "Follows level, trend and season. A good first model.",
   arima: "Learns how each value follows from the last ones, and what a holiday or a price adds, in words.", average: "Two or three kinds, each with the same share. Often steadier than one alone.",
-  related: "For 2 to 10 series that move together, each learned from the past of all.", ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.", neural_network: "For many series. Tends to beat trees when the history is long.", custom_network: "You put the layers together, or begin with a ready-made one.",
+  related: "For 2 to 10 series that move together, each learned from the past of all.", ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.", neural_network: "For many series. Tends to beat trees when the history is long.", past_network: "Reads the past of a series in order and gives all periods at once. For hundreds of series or long ones. Slower than the others.", custom_network: "You put the layers together, or begin with a ready-made one.",
 };
 
 export function forecastTrainForm(app, now, old) {
@@ -72,8 +72,8 @@ export function forecastTrainForm(app, now, old) {
   const says = (keys) => {
     const reads = new Set(keys.flatMap((k) => (k === "related" && settings.group ? [] : all[k].reads))), cannot = Object.keys(settings.known ?? {}).filter((c) => !reads.has(settings.known[c]));
     if (settings.events && !reads.size) cannot.push("holidays and events");
-    const minutes = (of * (settings.folds + 1) * 0.25) / 60;
-    leaves.textContent = [cannot.length && `This model does not use ${cannot.join(", ")}. Ridge, boosted trees and networks do.`, keys.includes("arima") && of > 200 && `ARIMA learns each of the ${num(of)} series alone, at every start. That can take about ${num(minutes, 2)} minutes.`].filter(Boolean).join(" ");
+    const minutes = (of * (settings.folds + 1) * 0.25) / 60, whole = Math.min(1, now.rows.dev / 100_000) * (settings.folds + 1) * 2.2;
+    leaves.textContent = [cannot.length && `This model does not use ${cannot.join(", ")}. Ridge, boosted trees and networks do.`, keys.includes("arima") && of > 200 && `ARIMA learns each of the ${num(of)} series alone, at every start. That can take about ${num(minutes, 2)} minutes.`, keys.includes("past_network") && (whole > 1 ? `The network learns anew at every start. That can take about ${num(whole, 2)} minutes, several times that for a search.` : "The network learns anew at every start. That takes about a minute.")].filter(Boolean).join(" ");
   };
   /** The boxes for the settings of one model: [name, box, whether it holds words]. */
   const settingsOf = (key, front = "") => {

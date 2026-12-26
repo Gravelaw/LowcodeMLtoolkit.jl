@@ -469,7 +469,7 @@ def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch):
     for model in pf.FORECASTERS:
         folder = tmp_path / model
         folder.mkdir()
-        sold().write_csv(folder / "sold.csv")
+        sold(days=200).write_csv(folder / "sold.csv")  # long enough for a network over the whole past
         shop = lc.create(folder / "shop", task="forecasting")
         shop.add(folder / "sold.csv")
         shop.roles("sold", sales="target", day="time", shop="group", promo="ahead")

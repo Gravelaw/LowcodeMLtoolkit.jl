@@ -12,18 +12,19 @@ import { searchForm } from "./tuning.js";
 /** What the list at the left says about a block, in very few words. */
 const HINTS = {
   input: "what the table holds", embedding: "for many labels", tokens: "what Attention reads", dense: "the usual layer", attention: "compares lines", activation: "bends the numbers",
-  readings: "a log, in order", recurrent: "reads line by line", window: "short patterns",
+  readings: "a log, in order", recurrent: "reads line by line", window: "short patterns", per_step: "for whole forecasts", cut: "pieces of a series", neighbours: "smooths a series",
   normalize: "keeps one scale", dropout: "less learning by heart", join: "brings paths together", pool: "after Attention", output: "the prediction",
 };
 const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
-  columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
+  part: "Part of the series", length: "Lines in each piece", columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
   slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
   loss: "Loss, what it learns to get right", level: "Level, 0.9: 9 in 10 stay below", extreme_from: "Extreme from this distance, in usual spreads", focus: "Focus on the hard rows", members: "Members, networks that learn side by side",
   latest: "The latest reading is", longest: "Longest series", memory: "Kind of memory", layers: "Layers", direction: "Reads", gives: "Gives on", window: "Lines at a time", gaps: "Distance between them", sees: "Looks at", order: "Order of the lines",
   momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift", learns: "Learns",
 };
 const FIELD_HINTS = {
+  part: "In a forecast of whole series, the past is what is known up to the start. Ahead is what is known in advance about each period to forecast.", length: "The number of lines must divide by it. 7 makes a line for each week of daily values.",
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
   slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others.", waves: "More waves can follow finer patterns.", ranges: "Each column is cut so that about as many rows fall into each range. More can follow finer patterns, and need more rows.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
   bias: "One learned number per unit that is added. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
@@ -42,7 +43,7 @@ const IN_PYTORCH = {
 };
 const VALUES = {
   relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
-  batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", average: "Their average", largest: "The largest", last: "The last one", all: "All of them, side by side",
+  batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", take_away: "Take the others from the first", average: "Their average", largest: "The largest", last: "The last one", all: "All of them, side by side",
   yes: "Yes", no: "No", auto: "To suit the activation", he: "He, for ReLU", glorot: "Glorot (Xavier), for tanh and sigmoid",
   squared: "Squared error, aims for the average", huber: "Huber, extreme values count less", absolute: "Absolute error, aims for the middle", percentage: "Error in percent", quantile: "A low or high level (quantile)", poisson: "Poisson, for counts", tweedie: "Tweedie, for amounts with many zeros",
   cross_entropy: "Cross-entropy, for chances", focal: "Focal, for rare outcomes",
@@ -50,7 +51,7 @@ const VALUES = {
 };
 // Where the same value means something else in one setting.
 const VALUES_OF = {
-  latest: { first: "Number 1", last: "The highest number" }, memory: { gru: "GRU, the usual one", lstm: "LSTM" }, direction: { forward: "From the oldest to the latest", both: "Both ways" },
+  part: { all: "All of it", past: "The past", ahead: "The periods ahead" }, latest: { first: "Number 1", last: "The highest number" }, memory: { gru: "GRU, the usual one", lstm: "LSTM" }, direction: { forward: "From the oldest to the latest", both: "Both ways" },
   gives: { last: "What it knows at the end", every: "What it knows at every line" }, sees: { earlier: "Only earlier lines", around: "Lines on both sides" },
   order: { none: "Does not matter", waves: "Counted back from the last (waves)", learned: "Learned for each place" },
 };
@@ -527,8 +528,8 @@ function builder(app, state) {
   }
   /** What a setting does, and its name in PyTorch. */
   function hintOf(kind, key) {
-    const what = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : key === "units" && ["recurrent", "window"].includes(kind) ? "How many numbers it gives on for each line." : FIELD_HINTS[key];
-    const theirs = key === "units" ? { recurrent: "hidden_size", window: "out_channels" }[kind] ?? IN_PYTORCH[key] : IN_PYTORCH[key];
+    const what = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : kind === "per_step" ? "How many numbers each period gets." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : key === "units" && ["recurrent", "window"].includes(kind) ? "How many numbers it gives on for each line." : FIELD_HINTS[key];
+    const theirs = key === "size" && kind === "per_step" ? null : key === "units" ? { recurrent: "hidden_size", window: "out_channels" }[kind] ?? IN_PYTORCH[key] : IN_PYTORCH[key];
     return [what, theirs && `In PyTorch: ${theirs}.`].filter(Boolean).join(" ") || undefined;
   }
   /** One setting as a field. What is typed counts when the field is left, or at once for a choice. */

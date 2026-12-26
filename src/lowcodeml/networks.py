@@ -23,6 +23,7 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import portable_forecast as pf
 from . import portable_network as pn
 from .own_code import home_folder
 from .portable import PipelineError
@@ -455,6 +456,44 @@ def _over_time() -> dict:
     return graph
 
 
+def _straight_lines() -> dict:
+    """The last value and a straight line through all past values."""
+    graph = _chain(
+        _node("past", "readings", part="past"),
+        _node("last", "pool", how="last"),
+        _node("both", "join", how="beside"),
+        _node("output", "output", loss="absolute"),
+    )
+    graph["nodes"] += [_node("change", "join", how="take_away"), _node("row", "pool", how="all")]
+    graph["edges"] = [
+        ["past", "change"],
+        ["last", "change"],
+        ["change", "row"],
+        ["row", "both"],
+        *graph["edges"],
+    ]
+    return graph
+
+
+def _trend_and_rest() -> dict:
+    graph = _chain(
+        _node("past", "readings", part="past"),
+        _node("trend", "neighbours", window=25),
+        _node("trend_row", "pool", how="all"),
+        _node("both", "join", how="beside"),
+        _node("output", "output", loss="absolute"),
+    )
+    graph["nodes"] += [_node("rest", "join", how="take_away"), _node("rest_row", "pool", how="all")]
+    graph["edges"] = [
+        ["past", "rest"],
+        ["trend", "rest"],
+        ["rest", "rest_row"],
+        ["rest_row", "both"],
+        *graph["edges"],
+    ]
+    return graph
+
+
 TEMPLATES: dict[str, dict] = {
     "simple": {
         "label": "Simple",
@@ -499,13 +538,35 @@ TEMPLATES: dict[str, dict] = {
         "make": _over_time,
         "needs": "readings",
     },
+    "whole_past": {
+        "label": "Whole past",
+        "about": "Reads the past of a series in order, with what is known in advance about each period to forecast. The same "
+        'as "Neural network on the whole past" in the list of models. Known as TiDE.',
+        "make": pf.whole_past,
+        "needs": "series",
+    },
+    "straight_lines": {
+        "label": "Straight lines",
+        "about": "Each period to forecast is a straight line through all past values. Quick, and hard to beat on some series. "
+        "Known as NLinear.",
+        "make": _straight_lines,
+        "needs": "series",
+    },
+    "trend_and_rest": {
+        "label": "Trend and rest",
+        "about": "Splits the past into its trend and what is left, with a straight line through each. Known as DLinear.",
+        "make": _trend_and_rest,
+        "needs": "series",
+    },
 }
 
 
-def templates() -> list[dict]:
+def templates(task: str = "forecasting") -> list[dict]:
+    """The ready-made networks. Those that forecast whole series show only where there is something to forecast."""
     return [
         {"name": n, "label": t["label"], "about": t["about"], "needs": t.get("needs"), "graph": t["make"]()}
         for n, t in TEMPLATES.items()
+        if t.get("needs") != "series" or task == "forecasting"
     ]
 
 
@@ -513,7 +574,7 @@ def options(store: Store) -> dict:
     """What the builder can begin with: the networks of the project, ready-made ones, and blocks."""
     return {
         "networks": list_networks(store),
-        "templates": templates(),
+        "templates": templates(store.manifest()["task"]),
         "blocks": list_blocks(),
         "parts": pn.BLOCKS,
         "pytorch": pn.installed(),
@@ -757,8 +818,10 @@ def look(
     log_target: bool = False,
     split_id: str | None = None,
     target_scale: dict | str | None = None,
+    graph: dict | None = None,
 ) -> dict:
-    """The columns a network would see with the present split, and what the preparation should change for it."""
+    """The columns a network would see with the present split, and what the preparation should change for it. For a
+    forecast they depend on the drawing (`graph`)."""
     from . import training
 
     split = training.get_split(store, split_id)
@@ -767,7 +830,7 @@ def look(
     if split["settings"]["strategy"] == "horizon":
         from . import forecasting
 
-        return forecasting.look(store, split, bool(log_target))
+        return forecasting.look(store, split, bool(log_target), graph)
     names, _ = training.feature_choice(store, split, features, prep)
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
@@ -852,10 +915,11 @@ def check_network(
     from . import tuning
 
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
-    table = look(store, features, prep, log_target, target_scale=target_scale)
-    said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"], _task(store))
+    table = look(store, features, prep, log_target, target_scale=target_scale, graph=graph)
+    ahead = table.get("ahead", False)
+    said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"], _task(store), ahead)
     said["problems"] += [p for p in table["advice"] if not p.get("log_target")]
-    if any(s["kind"] == "readings" for s in said["steps"]) and not table["prep"]["missing_flag"]:
+    if any(s["kind"] == "readings" for s in said["steps"]) and not (ahead or table["prep"]["missing_flag"]):
         said["problems"].append(
             {
                 "node": None,
@@ -885,7 +949,7 @@ def check_network(
     ]
     said["table"] = {k: table[k] for k in ("rows", "outputs", "table", "target")}
     said["table"]["log_target"] = any(p.get("log_target") for p in table["advice"])
-    found = ranges(graph, table["inputs"], table["outputs"]) if said["ready"] else {}
+    found = ranges(graph, table["inputs"], table["outputs"], ahead=ahead) if said["ready"] else {}
     said["ranges"] = {name: tuning.shown(place) for name, place in found.items()}
     said["settings"] = pn.tunable(graph) if said["ready"] else {}
     said["pytorch"] = pn.installed()
@@ -1004,7 +1068,9 @@ def _round(value: float) -> float:
 # ---------------------------------------------------------------- searching
 
 
-def ranges(graph: dict, inputs: list[dict], outputs: int, optimizer: str = "adamw") -> dict[str, Any]:
+def ranges(
+    graph: dict, inputs: list[dict], outputs: int, optimizer: str = "adamw", ahead: bool = False
+) -> dict[str, Any]:
     """Where a search looks for the settings of this network, as in `tuning.SPACES`. Only settings that can change alone:
     making one of two paths wider that are added up would not work."""
     usual = core.STEP_SIZES.get(optimizer, 0.001)
@@ -1026,7 +1092,7 @@ def ranges(graph: dict, inputs: list[dict], outputs: int, optimizer: str = "adam
         else:
             continue
         ends = place if isinstance(place, list) else [place[0], place[1]]
-        if len(ends) < 2 or not all(_works(graph, {name: v}, inputs, outputs) for v in ends):
+        if len(ends) < 2 or not all(_works(graph, {name: v}, inputs, outputs, ahead) for v in ends):
             continue
         kinds[setting].append((name, place))
     for name, place in [*kinds["units"], *kinds["rate"], *kinds["repeat"], *kinds["size"]][:MOST_TRIED]:
@@ -1034,9 +1100,9 @@ def ranges(graph: dict, inputs: list[dict], outputs: int, optimizer: str = "adam
     return found
 
 
-def _works(graph: dict, change: dict, inputs: list[dict], outputs: int) -> bool:
+def _works(graph: dict, change: dict, inputs: list[dict], outputs: int, ahead: bool = False) -> bool:
     try:
-        return pn.inspect(pn.with_settings(graph, change), inputs, outputs)["ready"]
+        return pn.inspect(pn.with_settings(graph, change), inputs, outputs, ahead=ahead)["ready"]
     except PipelineError:
         return False
 
@@ -1163,9 +1229,11 @@ _WAVES_CODE = '''def order(moments, size):
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> str:
     """The network as a PyTorch module that can be read, changed and used without Ithax-ML."""
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
-    table = look(store)
+    table = look(store, graph=graph)
     with pn.plainly():
-        steps = pn.measure(pn.take_apart(graph), table["inputs"], table["outputs"])
+        steps = pn.measure(
+            pn.take_apart(graph), table["inputs"], table["outputs"], ahead=table.get("ahead", False)
+        )
     return code_of(steps, table["inputs"], _task(store))
 
 
@@ -1180,6 +1248,21 @@ _LOSS_CODE = {
     "cross_entropy": "nn.functional.{entropy}(said, truth)",
     "focal": "((1 - torch.exp(-each)) ** {focus} * each).mean()",
 }
+
+
+_AROUND_CODE = '''def around(x, window, there=None):
+    """The average of each line and those around it. Beyond an end, the last line there counts again. Lines that hold
+    nothing do not count."""
+    lines = x.shape[1]
+    at = torch.arange(lines)[:, None] + torch.arange(window) - (window - 1) // 2
+    at = at.clamp(0, lines - 1).to(x.device)
+    if there is None:
+        return x[:, at].mean(dim=2)
+    held = there[:, at, None]
+    return (x[:, at] * held).sum(dim=2) / held.sum(dim=2).clamp(min=1)
+
+
+'''
 
 
 _APART_CODE = '''
@@ -1349,6 +1432,36 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             )
             if own:
                 run.append(f"{me} = apart({me}, self.{me}_apart)")
+        elif kind == "per_step":
+            made = step["out"][0] * s["size"]
+            make.append(
+                f"self.{me} = nn.Linear({size}, {made}{'' if s['bias'] == 'yes' else ', bias=False'})"
+            )
+            if bend := _bend_code(s, "activation"):
+                make.append(f"self.{me}_bend = {bend}")
+            said = f"self.{me}_bend(self.{me}({come}))" if bend else f"self.{me}({come})"
+            run.append(f"{me} = {said}.reshape(len(x), {step['out'][0]}, {s['size']})")
+        elif kind == "cut":
+            held = f"({come} * {full}[:, :, None])" if full else come
+            run.append(f"{me} = {held}.reshape(len(x), {step['out'][0]}, {s['length']})")
+        elif kind == "neighbours":
+            run.append(f"{me} = around({come}, {s['window']}{f', {full}' if full else ''})")
+        elif kind == "output" and len(step["in"][0]) == 2:  # one number from each line
+            if members > 1:
+                make.append(
+                    f"self.{me}_weights = nn.Parameter(torch.randn({members}, {size}, 1) * 0.1 / {size}**0.5)"
+                )
+                shift = ""
+                if s["bias"] == "yes":
+                    make.append(f"self.{me}_shift = nn.Parameter(torch.zeros({members}, 1, 1))")
+                    shift = f" + self.{me}_shift"
+                run.append(
+                    f"{me} = {come}.reshape(-1, {members}, *{come}.shape[1:]) @ self.{me}_weights{shift}"
+                )
+                run.append(f"{me} = {me}.flatten(0, 1)[:, :, 0]")
+            else:
+                make.append(f"self.{me} = nn.Linear({size}, 1{'' if s['bias'] == 'yes' else ', bias=False'})")
+                run.append(f"{me} = self.{me}({come})[:, :, 0]")
         elif kind == "output" and members > 1:
             units = step["out"][-1]
             wide = {"he": f"(2 / {size})**0.5", "glorot": f"(2 / {size + units})**0.5"}
@@ -1430,7 +1543,10 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
             hide = f", key_padding_mask=(~{full}) * {pn.FAR}" if full else ""
             run.append(f"{me} = self.{me}({come}, {come}, {come}, need_weights=False{hide})[0]")
         elif kind == "join":
-            sign = {"add": " + ", "multiply": " * "}.get(s["how"])
+            sign = {"add": " + ", "multiply": " * ", "take_away": " - "}.get(s["how"])
+            if s["how"] == "take_away":  # one row can be taken from every line
+                rows = [len(shape) == 1 and len(step["out"]) == 2 for shape in step["in"]]
+                got = [f"{one}[:, None]" if row else one for one, row in zip(got, rows, strict=True)]
             run.append(f"{me} = " + (sign.join(got) if sign else f"torch.cat([{', '.join(got)}], dim=-1)"))
         elif kind == "pool":
             run += _pool_code(me, come, s["how"], full)
@@ -1458,6 +1574,7 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
     for text, used in (
         (_READINGS_CODE, "readings" in kinds),
         (_MEMORY_CODE, "recurrent" in kinds),
+        (_AROUND_CODE, "neighbours" in kinds),
         (_WAVES_CODE, any(s["settings"].get("order") == "waves" for s in steps)),
     ):
         helper += text.splitlines() if used else []

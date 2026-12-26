@@ -5351,3 +5351,39 @@ def test_networks_forecast_from_the_model_page(page, workbench, tmp_path, torch)
     page.get_by_role("button", name="Open this drawing").click()
     expect(page.get_by_text("Ready to train.")).to_be_visible()
     assert not problems, problems
+
+
+def test_a_network_over_the_whole_past_is_trained_and_drawn(page, workbench, tmp_path, torch):
+    """How long it takes is said first. The same network opens as a drawing, with its blocks in words."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    promotions(4, 200, 7).write_csv(tmp_path / "sales.csv")
+    p = lc.create(tmp_path / "projects" / "p", task="forecasting")
+    p.add(tmp_path / "sales.csv")
+    p.roles("sales", sales="target", day="time", shop="group", promo="ahead", kind="fixed")
+    p.split("sales", horizon=7, folds=2)
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", "Neural network on the whole past")
+    expect(page.get_by_text("The network learns anew at every start.")).to_be_visible()
+    page.locator('label.field:has(> span:text-is("Rounds, at most")) input').fill("5")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()
+
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="Build a neural network").click()
+    page.get_by_role("link", name="Whole past").click()
+    expect(page.get_by_text("Ready to train.")).to_be_visible()
+    boxes = page.locator(".net-canvas .net-box")
+    boxes.filter(has=page.get_by_text("the periods ahead", exact=True)).click()
+    expect(page.get_by_label("Part of the series", exact=True)).to_have_value("ahead")
+    boxes.filter(has=page.get_by_text("8 for each period", exact=True)).click()
+    page.get_by_label("Numbers for each", exact=True).fill("4")
+    page.get_by_label("Numbers for each", exact=True).press("Tab")
+    expect(boxes.filter(has=page.get_by_text("4 for each period", exact=True))).to_be_visible()
+    expect(page.get_by_text("Ready to train.")).to_be_visible()
+    assert not problems, problems
