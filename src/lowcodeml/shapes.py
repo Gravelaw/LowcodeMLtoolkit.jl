@@ -72,7 +72,7 @@ def density_of(
 
 
 def _numbers(store: Store, table: str, column: str, by: str | None, where: str | None):
-    lf, scope = filtered(store, table, where)
+    lf, scope = filtered(store, table, where, names=[by])
     lf = with_parts(lf, [by])
     schema = lf.collect_schema()
     charts._number(schema, column)
@@ -102,7 +102,7 @@ def _largest(
         return [("All rows", df[column].to_numpy())], charts._left_out([], 0)
     ranked = df.group_by(by).agg(n=pl.len()).sort(["n", by], descending=[True, False], nulls_last=True)
     top, others = ranked.head(most), ranked[most:]
-    if top.schema[by].is_numeric() or top.schema[by] == pl.Boolean:
+    if charts.has_order(top.schema[by]) or top.schema[by] == pl.Boolean:
         top = top.sort(by, nulls_last=True)
     groups = []
     for value, name in zip(top[by], charts._names(top[by]), strict=True):
@@ -140,8 +140,8 @@ def _shaped(values: np.ndarray, places: np.ndarray, height: np.ndarray, at: np.n
     return [[float(x), float(y), float(s)] for x, y, s in zip(places[at], height[at], share, strict=True)]
 
 
-def _listed(groups: list[dict]) -> str:
-    said = [f"{show(g['median'])} for {g['name']}" for g in groups]
+def _listed(groups: list[dict], by: str) -> str:
+    said = [f"{show(g['median'])} for {by} = {g['name']}" for g in groups]
     return said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
 
 
@@ -190,10 +190,12 @@ def curves(
             }
         )
     if flat:
-        out["notes"].append(f"No curve for {', '.join(flat)}: fewer than {DIFFERENT} different values.")
+        out["notes"].append(
+            f"No curve for {by} = {', '.join(flat)}: fewer than {DIFFERENT} different values."
+        )
     out["notes"].append("A curve can hide two peaks that lie close together. Less smoothing shows them.")
     one = drawn[0]
-    said = f"The middle value of {column} is {_listed(drawn)}." if by else _quarters_sentence(one)
+    said = f"The middle value of {column} is {_listed(drawn, by)}." if by else _quarters_sentence(one)
     return out | {"groups": drawn, "smoothing": smoothing, "sentence": said} | left_out
 
 
@@ -223,7 +225,7 @@ def cumulative(
     else:
         edges = charts.class_edges(values, whole, None) + (0.5 if whole else 0)
         at = float(min(edges, key=lambda e: abs(e - middle)))
-    shares = [f"{(own <= at).mean():.0%}{f' for {name}' if by else ''}" for name, own in groups]
+    shares = [f"{(own <= at).mean():.0%}{f' for {by} = {name}' if by else ''}" for name, own in groups]
     listed = shares[0] if len(shares) == 1 else f"{', '.join(shares[:-1])} and {shares[-1]}"
     of = "" if by else " of the values"
     return (

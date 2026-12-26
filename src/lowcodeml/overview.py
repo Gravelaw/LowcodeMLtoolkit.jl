@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import clean, explore, links, samples
+from . import clean, codes, explore, links, measures, samples
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -24,13 +24,14 @@ from .profile import describe, profile
 from .project import Progress, Store, now, read_json, silent, write_json
 from .stats import show
 
-RULES = 4  # goes up when the same table would get other findings
+RULES = 5  # goes up when the same table would get other findings
 FIRST, FINAL = 20_000, 100_000  # rows for the first answer and for the final links
 WIDEST = 300  # columns whose links with each other are compared
 SHOWN, CLASSES = 8, 6
 FEW_ROWS = 30
 RARE, LONG_TAIL, MANY_LABELS, MANY_BLANKS = 0.05, 1.0, 20, 0.05
 ALIKE = 0.9
+NEARLY_ALL = 0.9  # of the rows have a date of their own, so each is a moment in time
 KEPT_LINKS = 60
 
 
@@ -53,23 +54,6 @@ def _asleep(store: Store, table: str) -> bool:
     """Whether the target must wait: in a project that predicts, before test rows are set aside."""
     active = store.manifest().get("active_split")
     return _task(store) != "analysis" and not (active and active["table"] == table)
-
-
-def _person(store: Store, table: str, lf: pl.LazyFrame) -> str | None:
-    """The column whose rows belong together: by its use, or the likeliest by its name and values."""
-    roles, schema = store.table_entry(table)["roles"], lf.collect_schema()
-    for wanted in ("group", "id"):
-        for column in [c for c, r in roles.items() if r == wanted and c in schema]:
-            count, different = (
-                lf.select(pl.col(column).count(), pl.col(column).drop_nulls().n_unique().alias("u"))
-                .collect(engine="streaming")
-                .row(0)
-            )
-            if different < count:
-                return column
-    # Nearly all different means copies of rows, and copies are a finding of their own.
-    several = {c: rows / k for c, (rows, k) in tables.repeated_names(store, table).items() if k <= rows / 3}
-    return max(several, key=several.get, default=None)
 
 
 def _in_order(store: Store, table: str, lf: pl.LazyFrame) -> str | None:
@@ -99,6 +83,7 @@ def _comparable(
 ) -> tuple[list[str], dict[str, str]]:
     """Columns that can have a link, and why the others cannot."""
     roles, out = store.table_entry(table)["roles"], tables.left_out(store, table)
+    mixed = measures.mixed(store, table)
     names, why = [], {}
     for f in facts:
         name, role = f["name"], roles.get(f["name"])
@@ -110,6 +95,8 @@ def _comparable(
             why[name] = "It is left out."
         elif role == "weight":
             why[name] = "It says how much a row counts for in a model. Here each row counts once."
+        elif name in mixed:
+            why[name] = f"It is something else for each {mixed[name]}."
         elif f["unique"] < 2:
             why[name] = "Every row has the same value." if f["count"] else "It is empty."
         elif f["kind"] == "category" and f["unique"] > links.LABELS:
@@ -124,6 +111,12 @@ def strongest(
 ) -> dict:
     """The links that are more than chance, among all columns and with the column to understand."""
     lf, scope = tables.scoped_scan(store, table)
+    if by := measures.mixed(store, table).get(understand or ""):
+        out = strongest(store, table, facts, None, most)
+        out["notes"].append(
+            f"{understand} is something else for each {by}, so nothing is compared with it as one column."
+        )
+        return out
     target, event = _target(store, table)
     asleep = _asleep(store, table)
     aside = {c for c in (target, event) if c} if asleep or understand == target else set()
@@ -153,7 +146,7 @@ def strongest(
     if scope["total"] < FEW_ROWS or len(names) + bool(understand) < 2:
         out["notes"].append("Too few to look for links.")
         return out
-    person, moment = _person(store, table, lf), _in_order(store, table, lf)
+    person, moment = tables.person_of(store, table, lf), _in_order(store, table, lf)
     if len(names) > WIDEST:
         blank = {f["name"]: f["missing"] for f in facts}
         among = set(sorted(names, key=lambda c: blank[c])[:WIDEST])
@@ -164,7 +157,19 @@ def strongest(
         among = set(names)
     read = list(dict.fromkeys([*names, *goal, *([person] if person else []), *([moment] if moment else [])]))
     out |= {"person": person, "in_order": moment}
+    if not moment and "time" not in store.table_entry(table)["roles"].values():
+        schema = lf.collect_schema()
+        dates = [f["name"] for f in facts if f["name"] in schema and schema[f["name"]].is_temporal()]
+        own = {f["name"] for f in facts if f["unique"] >= NEARLY_ALL * scope["total"]}
+        if date := next((c for c in dates if c in own), None):
+            out["notes"].append(
+                f"The rows may be in time order. Set the use Time for {date}, or links can be chance."
+            )
     some = samples.some_rows(store, table, read, most)
+    words = [
+        c for c, e in codes.codes_of(store, table).items() if e["kind"] == "labels" and c in some.columns
+    ]
+    some = some.with_columns(pl.col(words).cast(pl.String))  # somebody said that these numbers have no order
     whole, df, per = _side_by_side(some, names, person, moment)
     if whole is None:
         out["notes"].append(f"Too few different values of {person} to look for links.")
@@ -625,12 +630,15 @@ def _plain(value: Any) -> Any:
 def _about_target(store: Store, table: str, facts: dict[str, dict], understand: str | None) -> list[dict]:
     """The column of interest by itself: a rare yes, or a long tail."""
     fact, out = facts.get(understand or ""), []
-    if not fact:
+    if not fact or (fact["kind"] == "number" and codes.is_label(store, table, understand)):
         return out
     if fact["kind"] == "category" and 2 <= fact["unique"] <= links.OUTCOMES and fact["count"]:
         least = min(fact["top"], key=lambda t: t["count"]) if fact.get("top") else None
         if least and least["count"] / fact["count"] < RARE:
-            text = f"Only {_plural(least['count'], 'row')} of {fact['count']:,} have {understand} = {least['value']}."
+            said = codes.say(codes.codes_of(store, table), understand, [least["value"]])[0]
+            if tables.table_types(store, table).get(understand) == "boolean":  # as in every other sentence
+                said = {"true": "yes", "false": "no"}.get(said.lower(), said)
+            text = f"Only {_plural(least['count'], 'row')} of {fact['count']:,} have {understand} = {said}."
             out.append(
                 _finding(
                     "rare",
@@ -719,6 +727,35 @@ def _over_time(store: Store, table: str, understand: str | None, schema: pl.Sche
                 )
             )
     return out
+
+
+def _of_measures(several: list[dict], total: int) -> list[dict]:
+    """Results that were entered twice, and tests whose results come in several units."""
+    out = []
+    for m in several:
+        if m["repeats"]:
+            first, count = m["repeats"][0], m["repeated"]
+            text = f"Entered twice: {first['text']}"
+            text += (
+                f" {count - 1:,} more {'was' if count == 2 else 'were'} entered twice." if count > 1 else ""
+            )
+            why = "Only one can be right, or they were taken at different times. All of them stand under each measure."
+            weight = count / max(total, 1)
+            out.append(
+                _finding("entered twice", 1, [m["column"], m["by"]], text, weight, why=why, rows=count)
+            )
+        for part in m["parts"]:
+            if len(units := part.get("units") or []) > 1:
+                text = f"The results of {part['label']} come in {len(units)} units: {_several(units)}."
+                why = "Their numbers cannot be compared before all have the same unit."
+                columns = [m["column"], m["unit"]]
+                found = _finding("two units", 1, columns, text, part["rows"] / max(total, 1), why=why)
+                out.append(found | {"id": f"{found['id']}-{_short(part['label'])}"})
+    return out
+
+
+def _short(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:6]
 
 
 def _blank(suggested: dict) -> list[dict]:
@@ -813,6 +850,8 @@ def _key(store: Store, table: str, understand: str | None) -> str:
         str(path.relative_to(store.path)),
         entry["roles"],
         entry.get("known_before"),
+        entry.get("codes"),
+        entry.get("measures"),
         _task(store),
         understand,
         _split(store, table),
@@ -863,18 +902,25 @@ def overview(
     schema, by_name = lf.collect_schema(), {f["name"]: f for f in facts["columns"]}
     progress("Looking for links between columns")
     found = strongest(store, table, facts["columns"], understand)
-    findings = _about_target(store, table, by_name, understand or target) + _together(lf, schema, found)
+    mixed = measures.mixed(store, table)
+    own = None if (understand or target) in mixed else understand or target
+    findings = _about_target(store, table, by_name, own) + _together(_said(store, table, lf), found)
     progress("Looking for faults")
     suggested = clean.suggest(store, table)
     findings += _wrong(suggested, facts["columns"], scope["total"])
-    findings += _over_time(store, table, understand, schema)
+    several = measures.describe(store, table, found["person"]) if mixed else []
+    findings += _of_measures(several, scope["total"])
+    findings += _over_time(store, table, None if understand in mixed else understand, schema)
     findings += _blank(suggested)
     usable, _ = _comparable(store, table, facts["columns"], set())
+    usable = [c for c in usable if not codes.is_label(store, table, c)]
     findings += _shape(lf, facts["columns"], usable)
     findings = _in_turn(findings)
     _hand_over(store, table, findings, target)
-    questions = _questions(store, table, facts, found["person"], target)
+    person = tables.person_of(store, table, lf)
+    questions = _questions(store, table, facts, person, target)
     more = {"columns": facts["columns"], "maybe_codes": facts["maybe_codes"], "questions": questions}
+    more["measures"] = several
     result = _put_together(store, table, understand, scope, found, findings) | _plain(more)
     write_json(place, result)
     return _shown(store, result)
@@ -893,15 +939,21 @@ def first_look(store: Store, table: str, understand: str | None = None) -> dict 
     some = samples.some_rows(store, table, names, FIRST)
     facts = [{"name": c, "type": types.get(c, "derived"), **describe(some[c])} for c in names]
     found = strongest(store, table, facts, understand, FIRST)
-    findings = _in_turn(_together(some.lazy(), schema, found))
+    findings = _in_turn(_together(_said(store, table, some.lazy()), found))
     _hand_over(store, table, findings, _target(store, table)[0])
     more = {"columns": facts, "maybe_codes": [], "questions": [], "first": some.height}
     return _shown(store, _put_together(store, table, understand, scope, found, findings) | _plain(more))
 
 
-def _together(lf: pl.LazyFrame, schema: pl.Schema, found: dict) -> list[dict]:
+def _said(store: Store, table: str, lf: pl.LazyFrame) -> pl.LazyFrame:
+    """The rows with the names of codes, for the sentences."""
+    known = codes.codes_of(store, table)
+    return codes.named(lf, known, list(known), in_order=True)
+
+
+def _together(lf: pl.LazyFrame, found: dict) -> list[dict]:
     """The findings about links: with the column to understand, between others, and families that say the same."""
-    families = found.get("families", [])
+    schema, families = lf.collect_schema(), found.get("families", [])
     apart = [k for k in found["links"] if not any(set(k["columns"]) <= set(f) for f in families)]
     out = [_link_finding(lf, schema, k, found, 2) for k in found.get("with", [])[:4]]
     out += [_link_finding(lf, schema, k, found, 3) for k in apart[:4]]
@@ -978,6 +1030,29 @@ def kept_overview(store: Store, table: str, understand: str | None = None, old: 
 def _questions(store: Store, table: str, facts: dict, person: str | None, target: str | None) -> list[dict]:
     """What only a person knows and what changes the findings, the most important first, each with its answers."""
     out = []
+    for one in measures.look(store, table, facts["columns"], person):
+        column, by, (low, high) = one["column"], one["by"], one["example"]
+        out.append(
+            {
+                "kind": "measures",
+                "columns": [column, by],
+                "text": f"Is {column} something else for each {by}?",
+                "why": f"The middle value is {show(low['median'])} for {low['label']} and {show(high['median'])} for "
+                f"{high['label']}. If these are different measures, an average of all of them says nothing.",
+                "answers": [
+                    {
+                        "text": f"Yes, one measure per {by}",
+                        "action": "measures",
+                        "params": {"columns": {column: by}},
+                    },
+                    {
+                        "text": "No, it is one measure",
+                        "action": "measures",
+                        "params": {"columns": {column: False}},
+                    },
+                ],
+            }
+        )
     if person and store.table_entry(table)["roles"].get(person) != "group":
         fact = next(f for f in facts["columns"] if f["name"] == person)
         out.append(

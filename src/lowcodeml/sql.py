@@ -214,6 +214,9 @@ def keep_result(
     if name in known and "inputs" not in tables.table_meta(store, name)["source"]:
         raise PipelineError(f"'{name}' was imported from a file. Choose another name.", "exists")
 
+    if defaults is None:
+        defaults = {"types": {}, "roles": {}}
+
     def fetch(work: Path) -> tuple[Path, dict]:
         result, notes, _, names = _run(store, sql, work)
         if name in names:
@@ -231,6 +234,11 @@ def keep_result(
             meta["source"]["without"] = without
         kept = pl.scan_parquet(result, glob=False).collect_schema().names()
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
+        if came_from is None:
+            defaults["codes"] = _codes(store, names, result, kept)
+            said = [store.table_entry(n).get("titles", {}) for n in names]
+            same = {c: {t[c] for t in said if c in t} for c in kept}
+            defaults["titles"] = {c: t.pop() for c, t in same.items() if len(t) == 1}
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if made_up := _guessed(store, names, kept, came_from or {}):
@@ -258,9 +266,10 @@ def keep_result(
                     for link in options["copied"]
                 ]
     options = {"sql": sql.strip(), **options}
-    result = tables.add_table(
-        store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
-    )
+    with tables.made_again(name):
+        result = tables.add_table(
+            store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
+        )
     if names:
         tables.set_steps(store, name, [*store.table_entry(name)["steps"], {"op": "rename", "names": names}])
         said = ", ".join(f"{a} is now {b}" for a, b in names.items())
@@ -320,11 +329,23 @@ def _percent_notes(
     return list(out.values())
 
 
-def _no_new_values(before: Path, after: Path, column: str) -> bool:
+def _codes(store: Store, names: list[str], result: Path, kept: list[str]) -> dict[str, dict]:
+    """The names for codes of columns that came through unchanged. Two tables that name a column differently say
+    nothing about it."""
+    out: dict[str, dict] = {}
+    for table in names:
+        for column, entry in store.table_entry(table).get("codes", {}).items():
+            if column in kept and _no_new_values(tables.scoped_file(store, table)[0], result, column, False):
+                out[column] = entry if out.get(column, entry) == entry else {}
+    return {c: e for c, e in out.items() if e}
+
+
+def _no_new_values(before: Path, after: Path, column: str, numbers: bool = True) -> bool:
     was, now = (pl.scan_parquet(p, glob=False) for p in (before, after))
-    if column not in was.collect_schema() or not now.collect_schema()[column].is_numeric():
+    if column not in was.collect_schema() or (numbers and not now.collect_schema()[column].is_numeric()):
         return False
-    was, now = (f.select(pl.col(column).cast(pl.Float64)).drop_nulls().unique() for f in (was, now))
+    kind = pl.Float64 if now.collect_schema()[column].is_numeric() else pl.String
+    was, now = (f.select(pl.col(column).cast(kind)).drop_nulls().unique() for f in (was, now))
     return now.join(was, on=column, how="anti").select(pl.len()).collect(engine="streaming").item() == 0
 
 
@@ -451,7 +472,9 @@ def _without(store: Store, names: list[str]) -> list[str]:
     found = []
     for name in names:
         found += tables.table_meta(store, name)["source"].get("without", [])
-        if (lock := tables.lock_of(store, name)) and (test := get_split(store, lock)["rows"]["test"]):
+        if (lock := tables.lock_of(store, name)) and (
+            test := tables.test_count(store, name, get_split(store, lock))
+        ):
             found.append(f"{test:,} test rows of {name}")
     return list(dict.fromkeys(found))
 
@@ -469,8 +492,32 @@ def _test_row_notes(store: Store, names: list[str]) -> list[str]:
 # ---- DuckDB files
 
 
-def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[str]]:
-    """Read one query, or the only table, from a DuckDB file. The file is opened for reading only."""
+def _inside(connection: duckdb.DuckDBPyConnection) -> list[tuple[str, tuple[str, str], int | None, int]]:
+    """The tables and views of a DuckDB file: name, place, rows if known, and number of columns."""
+    found = connection.execute(
+        "SELECT schema_name, table_name, estimated_size, column_count FROM duckdb_tables() WHERE NOT internal "
+        "UNION ALL SELECT schema_name, view_name, NULL, column_count FROM duckdb_views() WHERE NOT internal "
+        "ORDER BY 1, 2"
+    ).fetchall()
+    return [(t if s == "main" else f"{s}.{t}", (s, t), rows, columns) for s, t, rows, columns in found]
+
+
+def tables_inside(source: Path, work: Path) -> list[dict]:
+    """What a DuckDB file holds, without reading any rows."""
+    try:
+        with _connect(work, [], source) as connection:
+            _lock(connection)
+            return [{"name": n, "rows": rows, "columns": c} for n, _, rows, c in _inside(connection)]
+    except duckdb.Error as error:
+        raise explained(error, "") from error
+
+
+def copy_duckdb(
+    source: Path, work: Path, sql: str | None, table: str | None = None, limit: int | None = None
+) -> tuple[Path, list[str]]:
+    """Read one query or table from a DuckDB file, which is opened for reading only. Without either, its only table."""
+    from .parts import several
+
     if sql:
         _check(sql)
     notes: list[str] = []
@@ -478,17 +525,18 @@ def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[s
         with _connect(work, [], source) as connection:
             _lock(connection)
             if not sql:
-                found = connection.execute(
-                    "SELECT schema_name, table_name FROM duckdb_tables() WHERE NOT internal UNION ALL "
-                    "SELECT schema_name, view_name FROM duckdb_views() WHERE NOT internal ORDER BY ALL"
-                ).fetchall()
-                names = [t if s == "main" else f"{s}.{t}" for s, t in found]
-                if len(found) != 1:
+                found = _inside(connection)
+                places = {name: place for name, place, _, _ in found}
+                if not found:
+                    raise PipelineError("The database holds no tables.", "empty")
+                if table is None and len(found) > 1:
+                    raise several([{"name": n, "rows": r, "columns": c} for n, _, r, c in found], "tables")
+                if table is not None and table not in places:
                     raise PipelineError(
-                        f"Choose what to read with an SQL query. Tables: {', '.join(names) or 'none'}."
+                        f"No table named '{table}'. Tables: {', '.join(places)}.", "not_found"
                     )
-                sql = f"SELECT * FROM {'.'.join(map(quoted, found[0]))}"
-            return write(connection, sql, work / "source.parquet", None, notes), notes
+                sql = f"SELECT * FROM {'.'.join(map(quoted, places[table or found[0][0]]))}"
+            return write(connection, sql, work / "source.parquet", limit, notes), notes
     except duckdb.Error as error:
         raise explained(error, sql or "") from error
 

@@ -32,7 +32,7 @@ export function stateLine(p) {
 
 export async function pipelinesPage(app) {
   const { pipelines } = await act(app, "pipelines"), back = h("a", { href: app.address("data") }, "Back to the tables");
-  if (!pipelines.length) return { title: "Pipelines", actions: back, body: empty("No pipeline yet", h("p", null, "A pipeline copies tables of a database again, makes everything behind a finished table again, and replaces all of it at once. Open the finished table, and choose “Keep this table up to date…” in its first step.")) };
+  if (!pipelines.length) return { title: "Pipelines", actions: back, body: empty("No pipeline yet", h("p", null, "A pipeline reads files and folders and copies tables of a database again, makes everything behind a finished table again, and replaces all of it at once. Open the finished table, and choose “Keep this table up to date…” in its first step.")) };
   const one = pipelines.find((p) => p.name === app.query.name) ?? (pipelines.length === 1 ? pipelines[0] : null);
   if (!one) {
     const trouble = (p) => ["bad", "warn", ""].indexOf(state(p)[1]);
@@ -76,7 +76,7 @@ function trouble(app, p, runs) {
   return null;
 }
 
-const WAYS = { remote: ["Copied from", (b) => b.source], file: ["Stays as it is", (b) => b.source], combine: ["Combined", null], reshape: ["Reshaped", null], sql: ["Made with SQL", null], copy: ["Copied", null] };
+const WAYS = { remote: ["Copied from", (b) => b.source], watched: ["Read again from", (b) => b.source], file: ["Stays as it is", (b) => b.source], combine: ["Combined", null], reshape: ["Reshaped", null], sql: ["Made with SQL", null], copy: ["Copied", null] };
 /** The tables as boxes from left to right, on a phone below each other. The list of steps says the same in words. */
 function picture(app, { boxes, table: end }) {
   const depth = {};
@@ -107,7 +107,7 @@ function past(p, runs) {
   if (!runs.length) return null;
   const rows = (r) => (r.rows?.[p.table] ? `${num(r.rows[p.table][1])}, before ${num(r.rows[p.table][0])}` : "");
   const long = (r) => (r.seconds == null ? "" : r.seconds < 90 ? `${Math.max(1, Math.round(r.seconds))} s` : `${Math.round(r.seconds / 60)} min`);
-  const moved = (r) => h("div", null, Object.entries(r.copied ?? {}).map(([t, c]) => h("div", null, `${t}: ${c.added == null ? "" : `${num(c.added)} new, ${num(c.changed)} changed, ${num(c.removed)} gone. `}Read ${plural(c.read, "row")}${c.way === "changed" ? ", only what changed" : ""}`)));
+  const moved = (r) => h("div", null, Object.entries(r.copied ?? {}).map(([t, c]) => h("div", null, c.said ?? `${t}: ${c.added == null ? "" : `${num(c.added)} new, ${num(c.changed)} changed, ${num(c.removed)} gone. `}Read ${plural(c.read, "row")}${c.way === "changed" ? ", only what changed" : ""}`)));
   const said = (r) => [r.error, r.reason && `Used anyway: ${r.reason}`, r.tries && `Tried ${r.tries.length + 1} times.`].filter(Boolean).join(" ");
   return section("Runs", null, table([
     { key: "started", label: "When", render: (r) => h("span", { title: when(r.started) }, ago(r.started)) }, { key: "result", label: "Result", render: (r) => RESULT[r.result] ?? r.result },

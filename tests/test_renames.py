@@ -56,6 +56,24 @@ def test_uses_types_rules_formulas_and_preparation_follow(project):
     assert run["spec"]["target"] == "gone" and "Pay in €" in run["spec"]["features"]
 
 
+def test_names_of_codes_and_several_measures_follow(project, tmp_path):
+    p = project
+    p.names("people", branch={1: "North", 2: "South"})
+    p.measures("people", income="city")
+    found = p.rename("people", {"branch": "Branch no", "income": "Pay in €", "city": "town"})
+    assert "the names of its codes" in found["follows"]
+    entry = p.store.manifest()["tables"]["people"]
+    assert list(entry["codes"]) == ["Branch no"] and entry["measures"] == {"Pay in €": "town"}
+    # The next version of the file still has its own names, and what was said stays.
+    people(500, seed=9).write_csv(tmp_path / "people.csv")
+    p.add(tmp_path / "people.csv", "people")
+    entry = p.store.manifest()["tables"]["people"]
+    assert list(entry["codes"]) == ["Branch no"] and entry["measures"] == {"Pay in €": "town"}
+    p.steps("people", [])
+    entry = p.store.manifest()["tables"]["people"]
+    assert list(entry["codes"]) == ["branch"] and entry["measures"] == {"income": "city"}
+
+
 def test_undo_brings_the_old_name_back(project):
     p = project
     entry = json.dumps(p.store.manifest()["tables"]["people"], sort_keys=True)

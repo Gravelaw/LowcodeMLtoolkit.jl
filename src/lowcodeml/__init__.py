@@ -68,8 +68,38 @@ class Project:
 
     # ---- data
 
-    def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
-        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file.
+    def look(self, path: str | Path, **options: Any) -> dict:
+        """A file as it would arrive: names, types, the first rows, and questions where something is in doubt, each with
+        the setting that answers it. Nothing is added. Takes the options of `add` that say how to read a file."""
+        from .look import look
+
+        return look(
+            path, folder=self.store.path / ".tmp" if (self.store.path / ".tmp").is_dir() else None, **options
+        )
+
+    def add(
+        self,
+        path: str | Path | list[str | Path] | Any,
+        name: str | None = None,
+        *,
+        origin: str | None = None,
+        parts: bool | list[str] | None = None,
+        as_one: bool = False,
+        files: str | None = None,
+        **options: Any,
+    ) -> dict | list[dict]:
+        """Import a file. Options: like, sheet, header_row, separator, encoding, sql for a database file, types such as
+        {"id": "text", "note": "leave_out"}, and more, see `data.import_table`. Where something is in doubt nothing is
+        imported, and the error names the setting that answers it.
+
+        `sheet` is one sheet of a workbook, table of a database or file in a zip. `parts` takes several of them, or all
+        with True, each as a table. With `as_one` they become one table, whose column `from_file` (`source_column`) names
+        the part of each row; then `path` can also be a folder, or a list of files. `files` is a pattern such as "*.csv"
+        for a folder. Parts that differ are refused until differ="keep", or `same` such as {"Quantity": "Qty"}.
+
+        Rows that your script made or fetched go in as they are: a Polars, pandas or Arrow table instead of a path, with
+        a name, and `origin` in your words, such as "orders of June, from the shop database". A password does not belong
+        there.
 
         With like="sales", or under the name of a table there is, the file is compared with that table. Values that
         do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
@@ -79,14 +109,56 @@ class Project:
         "last": 24, "unit": "months"}). Options then: columns (names, or "all"), where, since, large, see
         `remote.copy_table`. `lowcodeml.databases()` lists the connections of this computer.
         """
-        from .data import import_table
+        from . import parts as several
+        from . import places
+        from .data import add_rows, import_table, table_name
 
         if isinstance(path, str) and ":" in path:
             from . import remote
 
             if found := remote.named(path):
                 return remote.copy_table(self.store, *found, name, **options)
-        return import_table(self.store, path, name, **options)
+        paths_ = isinstance(path, (str, Path)) or (
+            isinstance(path, list) and all(isinstance(p, (str, Path)) for p in path)
+        )
+        if not paths_:
+            if not name:
+                raise PipelineError('Give these rows a name: p.add(rows, "orders").', "usage")
+            if parts is not None or as_one or files:
+                raise PipelineError("parts, as_one and files are for files.", "usage")
+            return add_rows(self.store, path, name, origin=origin, **options)
+        if origin is not None:
+            raise PipelineError("A file has its own name as origin. Leave out origin.", "usage")
+        if not as_one and parts is None:
+            if isinstance(path, list):
+                raise PipelineError(
+                    "Add files one by one, or as_one=True to make one table of them.", "usage"
+                )
+            return import_table(self.store, path, name, **options)
+        paths = [Path(p) for p in path] if isinstance(path, list) else [Path(path)]
+        if len(paths) == 1 and paths[0].is_dir():
+            paths = several.files_in(paths[0], files)
+        first = Path(path[0] if isinstance(path, list) else path)
+        named = parts if isinstance(parts, list) else None
+        chosen = several.parts_of(paths, named)
+        if as_one:
+            if first.is_dir():
+                place = places.of_folder(first, paths, files, named)
+            elif named:
+                place = places.of_files(self.store, [{"path": p.path, "sheet": p.name} for p in chosen])
+            else:
+                place = places.of_files(self.store, [{"path": p} for p in paths])
+            return several.import_together(
+                self.store, chosen, name or table_name(first), source=first.name, place=place, **options
+            )
+        return several.import_each(self.store, chosen, several.names_for(chosen, name), **options)
+
+    def refresh(self, table: str, **options: Any) -> dict:
+        """Read the file or the folder of a table once more. `fresh` says whether anything was new, and `said` what. Then
+        the table is replaced, as `add` does under its name. Options: accept_blanks and own_types, as for `add`."""
+        from .refresh import refresh
+
+        return refresh(self.store, table, **options)
 
     def update(self, table: str, **options: Any) -> dict:
         """Copy a table of a database once more, with the rows it has now. Options: large, accept_blanks, own_types."""
@@ -138,6 +210,9 @@ class Project:
         both have, whose blanks are filled), and alike=True for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
         sets those one by one, see `combine.check`.
 
+        `same` pairs names that are spelled differently: same={"Acme Ltd.": "Acme Ltd"}, the name in `base` and the one
+        in the other table. `suggest_names` finds such pairs, and `unmatched` shows the rows without a match.
+
         In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
         back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
         summarizes only the time before each row. on=[] matches by time alone.
@@ -164,9 +239,39 @@ class Project:
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
+    def unmatched(
+        self,
+        base: str,
+        tables: str | list[str],
+        save: str | None = None,
+        on: Any = None,
+        side: str = "first",
+        **options: Any,
+    ) -> dict:
+        """The rows that `combine` with the same settings finds no match for, of `base` or with side="other" of the
+        added table. Shows them, or keeps them as a table with `save`. With several added tables, `of` names one."""
+        from . import alone, combine
+
+        others = [tables] if isinstance(tables, str) else tables
+        recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
+        return alone.rows(self.store, side, name=save, **recipe)
+
+    def suggest_names(self, base: str, tables: str | list[str], on: Any = None, **options: Any) -> dict:
+        """Names of `base` without a match, each with those of the other table that are nearly the same. Nothing is
+        changed. Give the pairs that are right to `combine` as same={"Acme Ltd.": "Acme Ltd"}. Options: spelling
+        ("normal" or "loose"), column, of, and those of `combine`."""
+        from . import alone, combine
+
+        others = [tables] if isinstance(tables, str) else tables
+        return alone.suggest_names(
+            self.store, **{"base": base, "tables": others, "on": combine.pairs(on), **options}
+        )
+
     def stack(self, tables: list[str], save: str | None = None, **options: Any) -> dict:
         """Put tables with the same columns under each other. Shows the result, or keeps it with `save`.
 
+        A column with another name in one table gets that of the others with rename={"feb": {"Quantity": "Qty"}}. One
+        that is numbers here and text there is read with read={"amount": "number"}, or kept with "text".
         Without `save`, sample chooses the rows of the preview, as for `combine`.
         """
         from . import combine
@@ -201,6 +306,27 @@ class Project:
         if each_id_once is not None:
             set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
+
+    def names(self, table: str, file: str | Path | None = None, **columns: dict | None) -> dict:
+        """Names for the codes of columns: `names("trial", phase={2: "Phase II", 3: "Phase III"})`, or from a `file`
+        with column, code and name, or a data dictionary of REDCap. None takes the names of a column away. Charts and
+        tables say the names, and every number stays as it is. Without anything it answers the names that there are."""
+        from . import codes
+
+        out = codes.from_file(self.store, table, file) if file else {}
+        if columns:
+            codes.set_names(self.store, table, columns)
+        return out | {"codes": codes.codes_of(self.store, table)}
+
+    def measures(self, table: str, **columns: str | bool | None) -> dict:
+        """Say that a column holds something else for each label of another: `measures("lab", value="test")`. Then each
+        test is described by itself. False says that it is one measure, None takes the answer back. Without columns it
+        answers what was said, and the facts of each measure with the results that were entered twice."""
+        from . import measures
+
+        if columns:
+            measures.set_measures(self.store, table, columns)
+        return measures.facts(self.store, table)
 
     def related_rows(self, table: str) -> dict:
         """Rows that may belong together, such as several of one customer, as questions to answer before `split`.
@@ -399,9 +525,9 @@ class Project:
         **more: Any,
     ) -> dict:
         """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options (see the guide)."""
-        from .chartmaker import chart
+        from .chartmaker import chart, with_unused
 
-        return chart(self.store, table, across, up, colour, **more)
+        return with_unused(chart(self.store, table, across, up, colour, **more))
 
     def find_kind(self, text: str) -> list[dict]:
         """Kinds of chart by their name here, in Plotly, in Seaborn or in Altair."""

@@ -15,6 +15,7 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from . import renames
+from .measures import LIMIT
 from .portable import ROW, PipelineError
 from .profile import describe, known_facts
 from .project import Store
@@ -603,6 +604,8 @@ def _in_labels(name: str, counts: pl.DataFrame, kind: str | None) -> list[dict]:
             }
         )
     known = counts.filter(~pl.col("same").is_in(list(words)))
+    if kind in ("text", "category") and (limits := _beyond_measuring(name, known)):
+        return found + limits
     if kind in ("text", "category") and (wrong := _nearly_numbers(known)):
         found.append(
             {
@@ -815,6 +818,44 @@ def _shape(form: str) -> str:
     }
     parts = re.split(r"(yyyy|yy|mmmm|mmm|mm|dd|hh|mi|ss|am)", form)
     return "".join(words.get(p, two if i % 2 else re.escape(p)) for i, p in enumerate(parts))
+
+
+def _beyond_measuring(name: str, known: pl.DataFrame) -> list[dict]:
+    """Results such as <12 among numbers: the device could not measure less. Which number stands for that is a choice
+    that only a person can make, so there are two ways and no ready step."""
+    beyond = known.filter(pl.col("value").str.contains(LIMIT))
+    numbers = known.filter(pl.col("value").cast(pl.Float64, strict=False).is_finite().fill_null(False))
+    if not beyond.height or numbers["rows"].sum() < 10 or beyond.height + numbers.height < known.height:
+        return []
+    rows, below = int(beyond["rows"].sum()), beyond["value"].str.contains("<", literal=True)
+    side = "below" if below.all() else "beyond" if below.any() else "above"
+    column = _in_formula(name)
+    bare = f'replace(replace(replace(replace({column}, "<", ""), ">", ""), "=", ""), " ", "")'
+    mark = " or ".join(
+        f'contains({column}, "{sign}")' for sign, has in (("<", below.any()), (">", not below.all())) if has
+    )
+    marked = f"{name}_{side}_limit"
+    said = _quoted(beyond["value"].to_list())
+    return [
+        {
+            "kind": "beyond the limit",
+            "columns": [name],
+            "rows": rows,
+            "text": f"{name} is {side} the limit of measurement in {rows:,} rows, such as {said}",
+            "why": "As text it has no average. A blank forgets that the result was low or high. The limit keeps it, "
+            "with a second column that marks these rows.",
+            "choices": [
+                {"label": "Make them blank", "types": {name: "number"}},
+                {
+                    "label": "Use the limit and mark it",
+                    "steps": [
+                        {"op": "derive", "name": f"{name}_number", "formula": f"number({bare})"},
+                        {"op": "derive", "name": marked, "formula": mark},
+                    ],
+                },
+            ],
+        }
+    ]
 
 
 def _in_units(name: str, values: pl.Series, schema: pl.Schema) -> list[dict]:

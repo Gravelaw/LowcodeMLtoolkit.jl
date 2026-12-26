@@ -263,3 +263,18 @@ def test_the_command(project, capsys):
     assert main(["chart", *here, "--find", "boxenplot"]) == 0
     assert "Box with many steps (steps)" in capsys.readouterr().out
     assert main(["chart", *here]) != 0
+
+
+def test_an_unknown_option_is_refused(tmp_path):
+    p = lc.create(tmp_path / "p")
+    pl.DataFrame({"a": np.arange(90.0), "b": np.arange(90.0) % 7, "third": 1.0}).write_parquet(
+        tmp_path / "t.parquet"
+    )
+    p.add(tmp_path / "t.parquet")
+    with pytest.raises(PipelineError, match="Unknown option 'size'"):
+        p.chart("t", "a", "b", kind="bubbles", options={"size": "third"})
+    drawn = p.chart("t", "a", kind="histogram", options={"smoothing": 2})
+    assert (
+        drawn["result"]["notes"][-1]
+        == "Not used: smoothing. A chart of the kind histogram has no such option."
+    )

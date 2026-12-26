@@ -44,6 +44,7 @@ from . import (
 )
 from . import data as tables
 from . import portable as core
+from . import refresh as by_file
 from . import store_files as files
 from .draft import Draft
 from .portable import PipelineError
@@ -66,6 +67,7 @@ from .scoring import Scorer
 KEEP = 3  # versions
 LEAST = 50  # percent of the rows of last time
 RUNS = 400  # in the history
+ASKED = {"remote", "watched"}  # tables that a run asks for new rows
 WAITS = (60, 300, 900)  # seconds before a scheduled run asks a server again
 BUSY = "This project is being updated by another run. Try again when it is done."
 RECORDS = {"meta.json"}
@@ -109,7 +111,8 @@ def chain(store: Store, table: str) -> list[str]:
 
 
 def _way(store: Store, table: str) -> str:
-    """How a table was made: remote, file, combine, reshape, sql, copy or found."""
+    """How a table was made: remote, watched, file, combine, reshape, sql, copy or found. A watched table comes from files
+    or a folder that can be read again, and nobody knows any more where the file of a "file" is."""
     meta = tables.table_meta(store, table)
     if "remote" in meta["options"]:
         return "remote"
@@ -117,7 +120,23 @@ def _way(store: Store, table: str) -> str:
         return "copy"
     if "made_from" in meta["source"]:
         return "found"
-    return next((k for k in ("combine", "reshape", "sql") if k in meta["options"] and _parents(meta)), "file")
+    return next(
+        (k for k in ("combine", "reshape", "sql") if k in meta["options"] and _parents(meta)),
+        _file(store, table),
+    )
+
+
+def _file(store: Store, table: str) -> str:
+    return "watched" if store.table_entry(table).get("place") else "file"
+
+
+def watched(store: Store, name: str) -> list[str]:
+    """The tables whose files a run reads. Who may read only some folders has to ask for these first."""
+    return [
+        t
+        for t in chain(store, _all(store.manifest())[find(store, name)]["table"])
+        if _way(store, t) == "watched"
+    ]
 
 
 def _make_again(store: Store, table: str, progress: Progress) -> None:
@@ -191,9 +210,10 @@ def proposal(store: Store, table: str) -> dict:
     """What a new pipeline for this table would do, and what stands in its way."""
     steps, stops = chain(store, table), []
     ways = {t: _way(store, t) for t in steps}
-    if "remote" not in ways.values():
+    if not ASKED & set(ways.values()):
         stops.append(
-            "None of the tables behind it comes from a database, so there is nothing to ask for new rows."
+            "None of the tables behind it comes from a database, or from a file or folder that can be read again, so "
+            "there is nothing to ask for new rows."
         )
     stops += [
         f"{t} was made by a search for groups or unusual rows, which a pipeline can't repeat yet."
@@ -208,7 +228,7 @@ def proposal(store: Store, table: str) -> dict:
         if t in locks
     ]
     once = {}
-    for t in dict.fromkeys([*(t for t in steps if ways[t] == "remote"), table]):
+    for t in dict.fromkeys([*(t for t in steps if ways[t] in ASKED), table]):
         if columns := _id_of(store, t):
             once[t] = columns
     return {
@@ -527,7 +547,7 @@ def _run(
             "locked_rows",
         )
     ways = {t: _way(draft, t) for t in steps}
-    sources = [t for t in steps if ways[t] == "remote"]
+    sources = [t for t in steps if ways[t] in ASKED]
     if missing := [t for t in steps if ways[t] == "found"]:
         raise PipelineError(f"{missing[0]} can't be made again by a pipeline yet.", "no_pipeline")
     if info.get("answers"):  # nothing is copied for a model that can't answer
@@ -538,7 +558,8 @@ def _run(
     try:
         if anyway is None:
             copier = _Copier(draft, folder, info, large, everything, progress, line)
-            _copy_sources(copier, sources, who)
+            _copy_sources(copier, [t for t in sources if ways[t] == "remote"], who)
+            _read_files(copier, [t for t in sources if ways[t] == "watched"], who, alone=len(sources))
         else:
             accepted = _take_stopped(store, draft, name, steps)
             line["reason"] = anyway.strip()[:500]
@@ -547,7 +568,7 @@ def _run(
         progress("Checking the copied rows")
         _check(draft, name, sources, before, done, info["least"], accepted, base, line)
         for t in steps:
-            if ways[t] == "copy" or (ways[t] != "remote" and tables.outdated(draft, t)):
+            if ways[t] == "copy" or (ways[t] not in ASKED and tables.outdated(draft, t)):
                 progress(f"Making {t} again")
                 _make_again(draft, t, progress)
         rest = [t for t in steps if t not in sources]
@@ -558,7 +579,8 @@ def _run(
         _check(draft, name, rest, before, done, info["least"], accepted, base, line)
     finally:
         _remember(folder, draft.made)
-    if all(draft.now["tables"][t] == base["tables"][t] for t in steps):
+    if all(_same(draft.now["tables"][t], base["tables"][t]) for t in steps):
+        _marks(store, draft, steps)
         (folder / "stopped.json").unlink(missing_ok=True)
         if info.get("waits"):  # an earlier version turns out to be what the source has
             store.update(lambda m: m["pipelines"][name].pop("waits", None))
@@ -584,6 +606,24 @@ def _run(
         "news": line.get("news", []),
         "now_outdated": [t for t in tables.now_outdated(store, table) if t not in steps],
     }
+
+
+def _same(one: dict | None, other: dict | None) -> bool:
+    """Whether two entries stand for the same rows and settings. When a file was last looked at does not count."""
+    return one is not None and other is not None and one | {"place": None} == other | {"place": None}
+
+
+def _marks(store: Store, draft: Draft, steps: list[str]) -> None:
+    """Files with a new time and the old content: remember the time, so that nobody has to read them again."""
+    new = {t: draft.now["tables"][t] for t in steps if draft.now["tables"][t] != draft.start["tables"][t]}
+
+    def change(manifest: dict) -> None:
+        for t, entry in new.items():
+            if manifest["tables"].get(t) == draft.start["tables"][t]:
+                manifest["tables"][t] = entry
+
+    if new:
+        store.update(change)
 
 
 def _answer(store: Store, name: str, info: dict, folder: Path, progress: Progress, line: dict) -> str:
@@ -724,6 +764,33 @@ def _copy_sources(copier: _Copier, sources: list[str], who: str) -> None:
                 time.sleep(wait)
 
 
+def _read_files(copier: _Copier, which: list[str], who: str, alone: int) -> None:
+    """Read files and folders again where something in them is new. `alone` is how many sources the pipeline has."""
+    away = []
+    for t in which:
+        place = copier.draft.table_entry(t)["place"]
+        for wait in (*(WAITS if who == "schedule" else ()), None):
+            try:
+                done = by_file.refresh(copier.draft, t, progress=copier.progress)
+            except PipelineError as error:
+                if place["kind"] != "folder" and error.code == by_file.AWAY:
+                    away.append(str(error))  # often a list that somebody added once
+                    break
+                # Somebody still writes the file, or the drive is away for a moment.
+                if error.code not in ("being_written", by_file.AWAY) or wait is None:
+                    raise
+                copier.line.setdefault("tries", []).append(str(error))
+                copier.progress(f"{error} Trying again in {wait // 60} minutes")
+                time.sleep(wait)
+                continue
+            rows = tables.table_meta(copier.draft, t)["rows"]
+            copier.line.setdefault("copied", {})[t] = {"way": "files", "read": rows, "said": done["said"]}
+            break
+    if away and len(away) == alone:
+        raise PipelineError(" ".join(away), by_file.AWAY)
+    copier.line.setdefault("news", []).extend(f"{said} Its rows stay as they were." for said in away)
+
+
 def _check(
     draft: Draft,
     name: str,
@@ -789,7 +856,7 @@ def _take_stopped(store: Store, draft: Draft, name: str, steps: list[str]) -> li
     if not kept:
         raise PipelineError("There are no rows that wait for a decision. Press Update.", "stale")
     now_ = store.manifest()["tables"]
-    if kept["base"].keys() != set(steps) or any(now_.get(t) != e for t, e in kept["base"].items()):
+    if kept["base"].keys() != set(steps) or any(not _same(now_.get(t), e) for t, e in kept["base"].items()):
         raise PipelineError("A table was changed since that run. Press Update to try again.", "stale")
     draft.update(lambda m: m["tables"].update(kept["tables"]))
     return [*kept["accepted"], *([u["table"], u["rule"]] for u in kept["unmet"])]
@@ -981,7 +1048,7 @@ def status(store: Store, name: str) -> dict:
         with contextlib.suppress(OSError, ValueError):
             kept = read_json(folder / "versions" / f"{number}.json")
             rows = kept["rows"].get(info["table"])
-            now_ = all(store.manifest()["tables"].get(t) == e for t, e in kept["tables"].items())
+            now_ = all(_same(store.manifest()["tables"].get(t), e) for t, e in kept["tables"].items())
             out["versions"].append({"version": number, "time": kept["time"], "rows": rows, "in_use": now_})
     if kept := _stopped(store, name):
         out["stopped"] = {k: kept[k] for k in ("time", "unmet", "looked")}
@@ -1074,7 +1141,7 @@ def late_words(store: Store, table: str) -> str | None:
 def refreshable(store: Store, table: str) -> bool:
     """Whether something behind a table can be asked for new rows."""
     with contextlib.suppress(PipelineError):
-        return any(_way(store, t) == "remote" for t in chain(store, table))
+        return any(_way(store, t) in ASKED for t in chain(store, table))
     return False
 
 
@@ -1146,6 +1213,11 @@ def in_words(
                     f". Only what changed by {how['changed']}: look back {_days(how['back'])}, {by}, and copy "
                     f"everything every {_days(how['full'])}"
                 )
+            later.append(t)
+        elif way == "watched":
+            kind, called = entry["place"]["kind"], meta["source"]["name"]
+            again = f"the folder {called}, with its new and changed files," if kind == "folder" else called
+            out.append(f"Read {again} as {t}, when something changed")
             later.append(t)
         elif way == "file":
             out.append(f"Take {t} as it is, from {meta['source']['name']}")

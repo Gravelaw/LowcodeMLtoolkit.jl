@@ -20,7 +20,7 @@ from pathlib import Path
 import duckdb
 import polars as pl
 
-from . import data, sql
+from . import data, matches, sql
 from .combine import MEASURES, _Link, _Table
 from .portable import PipelineError
 from .project import Store, file_lock, now, read_json, write_json
@@ -89,7 +89,13 @@ def try_query(store: Store, text: str, recipe: dict | None = None, limit: int = 
 
 
 def suggest_link(store: Store, table: str, to: list[str]) -> dict:
-    """The columns that most likely link a table to one of `to`, by their names and values."""
+    """The columns that linked a table to one of `to` before, otherwise those that most likely do, by their names and
+    values."""
+    kinds, before = _kinds(store, [*to, table]), matches.kept(store)
+    for name in to:
+        link = matches.between(before, name, table)
+        if link and link["on"] and matches.fits(link, kinds[name], kinds[table]):
+            return {"to": name, "on": link["on"], "before": True}
     with (
         sql.workspace(store) as folder,
         sql.session(store, [*to, table], Path(folder)) as (connection, _, _),

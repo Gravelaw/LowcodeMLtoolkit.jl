@@ -6,7 +6,7 @@ Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
-- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table the rows cannot be told apart, so there the result says that locked rows can be among them.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are not recognised." If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. Totals and averages that were made before the split can still include test rows, and the result says so.
 
 | Page | What you do there |
 | --- | --- |
@@ -93,12 +93,25 @@ p.add("titanic.csv", "passengers")
 p.profile("passengers")
 ```
 
-**Open a messy file.** The separator, the encoding and the column types are detected from every row. Results list what was guessed under `notes`.
+**See a file before it is added.** "Add data…" shows the first eight rows of each file, with a list under each name that holds its type. Change a type there, or choose "leave out" for a column nobody needs. Where something is in doubt, such as a title above the names, a file without names or lines that are too short, a question stands above the rows, and nothing is added until you answer it. "Settings of the file" has the rest: separator, letters, quotes, lines to leave out. The rows of a large file are read from its start, middle and end, so the window opens at once.
+
+```python
+seen = p.look("titanic.csv", types={"ticket": "text"})
+seen["questions"]                       # each with the setting that answers it
+p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
+```
+
+`ithax-ml add titanic.csv --look` prints the same, and `--type ticket=text` chooses a type. In Python and on the command line, a file with an open question is refused, and the message names the setting.
 
 | Situation | Option |
 | --- | --- |
 | Title rows above the header | `header_row=3` |
-| One sheet of a workbook | `sheet="March"` |
+| Names in two rows, such as 2023 above Q1 | `name_rows=2` |
+| A row with units below the names | `skip_below=1` |
+| Codes that an SPSS file marks as missing stay numbers | `missing_codes="keep"` |
+| Names for the codes of a SAS file are in a file of their own | `catalog="names.sas7bcat"` |
+| Another separator, quote or comment sign | `separator="|"`, `quote="'"`, `comment="#"` |
+| One sheet of a workbook, table of a database or file in a zip | `sheet="March"` |
 | Prices such as `$1,200.50` | column type `amount` |
 | Prices such as `1.200,50` | column type `amount_comma` |
 | Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
@@ -111,7 +124,19 @@ p.profile("passengers")
 | Several lists in one JSON file | `sheet="items"` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps, and compares the file with that table |
 
-**A report with a title and a total.** When the column names seem to stand further down, "Add data…" shows the first rows and asks, before anything is imported. Elsewhere the first note names the row, and `ask_header=True` stops instead. A last row that says "Total" or "Sum", with a number that is the sum of the rows above, is found on "Clean this table". The fix removes every row with that word, so the total of the next file goes too. When rows are scored, no row is removed, so a total there still gets a prediction.
+**Several parts in one go.** A workbook, a SQLite or DuckDB file and a zip can hold many tables. "Add data…" lists them to tick, and "Make one table" puts them under each other, with a column `from_file` that says where each row came from. Models leave that column out until you give it a use, because new rows come from other files. For a folder that the app may read, there is "Use this folder as one table". Parts with other columns are named first, with those that are perhaps the same under another name, and so is a file that is there twice.
+
+```python
+p.add("year.xlsx", parts=True)                       # each sheet a table
+p.add("year.xlsx", parts=["Jan", "Feb"], as_one=True)
+p.add("sales/", as_one=True, files="*.csv", same={"Quantity": "Qty"}, differ="keep")
+```
+
+On the command line: `ithax-ml add year.xlsx --all-sheets --as-one`, `ithax-ml add sales/ --as-one --match "*.csv"`. Files packed as `.gz` are read directly.
+
+**Paste a table.** "Paste a table…" in "Add data…" takes cells from Excel, a web page or a mail, up to 5 MB. Excel copies only the digits it shows, so choose the file itself when all of them matter.
+
+**A report with a title and a total.** When the column names seem to stand further down, every way of adding a file asks before anything is imported. A last row that says "Total" or "Sum", with a number that is the sum of the rows above, is found on "Clean this table". The fix removes every row with that word, so the total of the next file goes too. When rows are scored, no row is removed, so a total there still gets a prediction.
 
 **Different spellings and typing errors.** On "Clean this table", choose "Replace values…", tick a column and press "Find similar spellings". First come values that differ only in capitals, spaces, accents, punctuation or the order of words, such as `São Paulo` and `Sao Paulo`. Then come values that may be typing errors: one change from 5 letters on, two from 9. Swapped letters count as one change, and the common spelling needs ten times as many rows. Tick the groups that are the same, and change the name that stays if you like. None is ticked for you, because "hyperthyroidism" and "hypothyroidism" are also two changes apart. Values with different numbers, such as `visit 1` and `visit 2`, are never proposed.
 
@@ -187,6 +212,25 @@ On the command line it is `ithax-ml overview customers --understand churned`, wi
 | Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100%; treemap in two levels; answers around a middle; two dots with their distance |
 
 A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together", "Groups compared on many columns" and "Every pair of numbers" (three to five) take a list of columns instead, under Options.
+
+**Names for codes.** A table often holds 1, 2 and 3 where people say "Phase I", "Phase II" and "Phase III". Below a chart whose labels are only numbers, press "Name them" and write a name beside each code, or paste a list. Data has the same under the name of a column, and "Names from a file" names many columns at once: from a table with the columns `column`, `code` and `name`, or from a data dictionary of REDCap. What does not fit is listed before anything is saved. From then on charts, dashboards, the overview, tests and models say the name. No number changes, and filters, formulas and SQL still use the code: `phase == 3`. Say whether the codes are steps on a scale, labels without an order, or amounts that stay numbers. The names go along when tables are joined, copied or replaced by a newer file. If two tables under each other name a code differently, the new table gets no names for that column and says why.
+
+```
+ithax-ml names trial phase 1="Phase I" 2="Phase II" 3="Phase III" --title "Study phase"
+ithax-ml names trial --from codes.csv
+project.names("trial", phase={2: "Phase II", 3: "Phase III"})
+```
+
+**Several measures in one column.** Laboratories often send one row per test: `value` is glucose in one row and sodium in the next. The overview notices this and asks, for example, "Is value something else for each test?". After Yes, every test has its own smallest, median and largest value, results that were entered twice with different numbers are listed by name, and the mixed column is compared with nothing. After No, the question does not come again. A model that uses the mixed column says so in its notes. The app looks for another test of the same person at the same visit or date. Without a visit or date it cannot tell a repeat from a second visit, so it lists none.
+
+Results such as `<12` are below the limit of measurement. On Clean you can leave them as text, make them blank, or use the limit as the number. The last way makes two new columns: the number, and one that marks the rows at the limit.
+
+```
+ithax-ml measures lab value=test    # value=no for one measure
+project.measures("lab", value="test")
+```
+
+A model keeps the names it was trained with. `/v1/schema` lists them, and `/v1/predict` adds a `label` beside the code only when a request asks for it with `"labels": true`, so programs that read the answers today go on as before.
 
 **One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points.
 
@@ -1110,7 +1154,20 @@ On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
 **Rows from later.** When the first table has a date and a summary counts rows dated after it, the page says so. A model that has to answer on that date cannot know them. Then choose "A summary of the time before" and the two dates (`known_by` and `dated`), and only earlier rows count.
 
-**Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added.
+**Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added. Below the picture of what matches, "Rows of sales without a match…" shows them, from either table, and keeps them as a table of their own, so that you can look first and repair then. In Python: `p.unmatched("sales", "customers", on="customer", save="left_over")`, or `side="other"` for the other table.
+
+**Nearly the same names.** `Acme Ltd.` finds no `Acme Ltd`. "Look for nearly the same names…" lists the names without a match, each beside the one of the other table that differs only in capitals, accents, punctuation or the order of words, or by a typing error. Nothing is ticked before, because two names that are one letter apart can be two companies. When two names are as close, both are shown and neither is proposed, and the others can be paired by hand. The pairs belong to the combination, and your tables stay as they are. Ids and codes are refused: SKU-105 and SKU-106 are one change apart and two products. Test rows that are set aside are not read for this. In Python and on the command line:
+
+```python
+p.suggest_names("sales", "customers", on="customer")
+p.combine("sales", "customers", on="customer", same={"Acme Ltd.": "Acme Ltd"}, save="sales_by_city")
+```
+
+`ithax-ml combine sales customers --suggest-names` prints the pairs, `--same "Acme Ltd.=Acme Ltd"` uses one, and `--unmatched first --save left_over` keeps the rows without a match.
+
+**The same match next time.** Saving a combination remembers how its tables were matched: the columns, the settings of time, and which table had one row per match. The next combination of these tables starts with that, and so does "Query with SQL" when you add one of them. When you replace a table that had one row for each value, and the new file has several, the app says so: "lab had one row per sku. Now 3 have more". Look at those rows before you update what is made from the table. Python, the command line and assistants say the same.
+
+**Tables under each other, with other names.** Exports rename their columns. When `jan` has `Qty` and `feb` has `Quantity`, the page asks "Are they the same?", and one click makes them one column. Pairs that it does not see can be chosen under "Columns that are not in every table". When `amount` is a number in one table and text in another, such as `3,5` and `unknown`, choose "Read as numbers" or "Keep as text". A text that is no number becomes a blank, and the page counts them. In Python: `p.stack(["jan", "feb"], rename={"feb": {"Quantity": "Qty"}}, read={"amount": "number"}, save="year")`. On the command line: `ithax-ml combine jan feb --stack --rename feb.Quantity=Qty --read amount=number`.
 
 **Values written differently.** A number and a text are compared as numbers, so 7 and 007 are the same. For names, tick "Ignore capitals and spaces".
 
@@ -1218,7 +1275,37 @@ p.origin("ready", "average_lab")
 
 Lines that are left out are kept beside the import, in `left_out.csv`.
 
-**Read more than CSV.** Excel, JSON, Parquet, partitioned Parquet folders, SQLite and DuckDB files work. For a database with more than one table, give the query. SQLite files use SQLite's SQL. Lengths of time in Excel, such as 26:30, are read as hours: 26.5. Empty lines in a CSV file are passed over, and the notes of the table say how many.
+**Files from SAS, SPSS and Stata.** `.sas7bdat`, `.xpt`, `.sav`, `.zsav`, `.por` and `.dta` are added like any other file. The text of a column, such as "How satisfied are you?", stands under its name, and names for codes ("1 = low") come along: charts show the names, and every calculation keeps the codes. Codes that an SPSS file marks as missing become blanks, and so do the letters that SAS and Stata write in place of a number. The notes count them: "q1: 1 answer marked as missing (99 = refused)". SAS keeps names for codes in a `.sas7bcat` file. Choose it together with the SAS files; one that lies in the same folder as `formats.sas7bcat`, or under the name of the data file, is found without that. An SPSS portable file (`.por`) can also hold names, and an `.xpt` file never does. When next month's file comes, names that you gave yourself stay.
+
+**Update a table from its file.** A table remembers where its file lay. When the file has grown, press "Update" under "File", and the app reads it again with the same settings:
+
+```
+ithax-ml refresh orders            # several names are fine
+```
+```python
+p.refresh("orders")
+```
+
+- *Nothing new?* Then nothing changes, and the table keeps its version.
+- *A folder that became one table* is read again as a whole, and the answer names the files that are new.
+- *Compared as always.* The new rows are held against the old ones. A type that no longer fits stops the update, unless you say `--accept-blanks` or `--own-type`.
+- *Locked test rows stay locked.* The same rows are found again in the new file. If some cannot be found, the update stops and says so.
+- *Tables, runs and queries made from it* are named as out of date. They are not made again by themselves.
+- *A file that was sent through the browser* has no place on the computer. "Update from a newer file…" asks for one. The page only reads files in folders the app was started with; add one with `--root`.
+
+For a job that runs every night, the exit codes are 0 when all went well, also when nothing was new, 3 when the new file does not fit, 8 when the test rows are in the way, and 9 when the file could not be reached or was still being written, so that the job can try again later.
+
+The place of the file is kept in the project's `project.toml` only, never in a report or an exported model.
+
+**Rows from your own Python.** For a source that the app does not read, such as a web service, fetch the rows in your script and hand them over: a Polars, pandas or Arrow table.
+
+```python
+p.add(frame, "orders", origin="orders of June, from the shop database")
+```
+
+The words of `origin` stand wherever the name of a file would, also in the report. The connection and the password stay in your script: words that look like `user:secret@host` are refused. Under the same name the rows replace the ones there and are compared with them, as for a file.
+
+**Read more than CSV.** Excel, JSON, Parquet, partitioned Parquet folders, SQLite and DuckDB files work, and so do files from SAS, SPSS and Stata. For a database with more than one table, give the query. SQLite files use SQLite's SQL. Lengths of time in Excel, such as 26:30, are read as hours: 26.5. Empty lines in a CSV file are passed over, and the notes of the table say how many.
 
 ```
 ithax-ml add shop.db --name orders --sql "SELECT o.id, c.region, o.total FROM orders o JOIN customers c ON c.id = o.customer"
@@ -1302,7 +1389,7 @@ A password goes only to the server that it was typed for. After a change of addr
 
 ### Keep a finished table up to date
 
-A pipeline copies its tables from the database again, repeats your fixes, combines and checks, and replaces all of it at once. If a server is away or a rule is broken, every table stays as it was.
+A pipeline copies its tables from the database again, reads its files and folders again when something in them is new, repeats your fixes, combines and checks, and replaces all of it at once. If a server is away or a rule is broken, every table stays as it was.
 
 1. Prepare the finished table as usual: copy, clean, set rules, combine.
 2. Open it and choose **Keep this table up to date…** in its first step. The dialog lists what each run does. If a table has a column that looks like an id, it offers the rule that ids are not repeated.
@@ -1316,6 +1403,8 @@ ithax-ml refresh "daily orders"
 ithax-ml pipeline status "daily orders"
 ithax-ml pipeline back "daily orders"
 ```
+
+**A folder that fills up.** Add the folder as one table, and make a pipeline for the finished table. Each run looks for new and changed files, by their content, and the list of runs names them. While a program still writes a file, the run changes nothing: a schedule tries again after 1, 5 and 15 minutes, and you can press **Update** later. A single file that is gone, such as a list you added once, keeps its rows, and the run says so. A folder that is gone stops the run.
 
 **Copy only what changed.** For a large table, open **Settings…** and choose the column that says when a row last changed. Each run then asks for the rows of the last day before the newest one, and compares the list of ids. So rows that came late are found, and rows that were deleted go here, too. Everything is copied again once a week, because a value that changed without its time can't be seen in any other way. Without an id the last three days are read again each time. **Copy everything now** does it at once.
 
