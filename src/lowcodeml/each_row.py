@@ -112,7 +112,9 @@ def new_labels(fitted: dict, frame: pl.DataFrame) -> dict[str, np.ndarray]:
     says where they are."""
     out: dict[str, np.ndarray] = {}
     for state in (s for part in core.members_of(fitted) or [fitted] for s in part.get("prep") or []):
-        if "levels" not in state or state.get("other") or state["kind"] in ("empty", "dropped"):
+        if "levels" not in state or state["kind"] in ("empty", "dropped"):
+            continue
+        if state.get("other") and "rare" not in state:  # an older model, which did not keep its rare labels
             continue
         name = state["name"]
         known = [*state["levels"], *([] if state.get("reference") is None else [state["reference"]])]
@@ -120,6 +122,10 @@ def new_labels(fitted: dict, frame: pl.DataFrame) -> dict[str, np.ndarray]:
         if state.get("common") is not None:
             column = column.cast(pl.String).fill_null(state["common"])
         new = core._label_codes(column, known) == 0
+        if state.get("other") and new.any():
+            texts = column.cast(pl.String).to_list()
+            rare = set(state["rare"])
+            new = np.array([bool(n) and core._mark(t) not in rare for n, t in zip(new, texts, strict=True)])
         if new.any():
             out[name] = out.get(name, False) | new
     return out

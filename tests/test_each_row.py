@@ -3,6 +3,7 @@
 import contextlib
 import json
 import time
+from collections import Counter
 
 import numpy as np
 import polars as pl
@@ -262,3 +263,24 @@ def test_rows_that_break_a_rule_are_named_and_the_others_answered(tmp_path):
     }
     assert done.errors[-1]["message"] == "does not fit type integer"  # said once
     assert len(calls) < 5  # not row by row
+
+
+def test_a_rare_label_is_known_and_a_new_one_is_not(tmp_path):
+    """Both are answered as "(other)", but only the new one is refused when nothing may be guessed."""
+    rows = people(600).with_columns(
+        city=pl.when(pl.col("id") <= 3).then(pl.lit("Bergen")).otherwise(pl.col("city"))
+    )
+    rows.write_csv(tmp_path / "rows.csv")
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(tmp_path / "rows.csv")
+    p.roles("rows", left="target", id="id")
+    p.split("rows", test_size=0)
+    run = p.train("logistic", prep={"fewest": 10})
+    scorer = Scorer(p.store.path / "runs" / run["id"])
+    sent = json.loads(rows.drop("left").tail(3).write_json())
+    for row, city in zip(sent, ["Oslo", "Bergen", "Paris"], strict=True):
+        row["city"] = city
+    counted = Counter()
+    scorer.records(sent, unseen_total=counted)
+    done = scorer.each_record(sent, strict=True)
+    assert counted["city"] == 1 and [(e["row"], e["column"]) for e in done.errors] == [(3, "city")]
