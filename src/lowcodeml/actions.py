@@ -134,8 +134,10 @@ def score(
     name: str = "predictions.csv",
     reasons: int = 0,
     live: bool = False,
+    skip_bad: bool = False,
 ) -> dict:
-    """Score a table of the project into its exports folder. `live` counts its rows as use of the model."""
+    """Score a table of the project into its exports folder. `live` counts its rows as use of the model. With `skip_bad`
+    rows with a value that does not fit go to a file beside it, instead of stopping the others."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -149,6 +151,7 @@ def score(
     if run:
         run_id = training.get_run(store, run)["id"]
         scorer = Scorer(store.path / "runs" / run_id, f"run {run_id}")
+        scorer.learned = training.learned(store, training.get_run(store, run_id), scorer)
     elif model:
         folder = registry.resolve(store, model)
         registry.verify(folder)
@@ -168,6 +171,7 @@ def score(
             reasons=reasons,
             recorder=recorder,
             with_ids=True,
+            rejects=out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None,
         )
         export.note_scoring(store, scorer, source, result)
         return result

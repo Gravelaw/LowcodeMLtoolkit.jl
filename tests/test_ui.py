@@ -3804,7 +3804,7 @@ def test_a_row_is_tried_by_hand(page, workbench, tmp_path):
     expect(answer.locator(".lead")).to_contain_text("Chance of")
     page.get_by_role("spinbutton", name="income").fill("99999")
     expect(answer.locator(".lead")).to_contain_text("was ")
-    expect(answer.get_by_text("above all values the model has learned from")).to_be_visible()
+    expect(answer.get_by_text("far outside the training rows")).to_be_visible()
     expect(answer.get_by_text("not what would happen if you changed it")).to_be_visible()
     known, locked = (p.store.path.glob(f"splits/*/{n}.parquet") for n in ("dev", "test"))
     key = run["spec"]["id"]

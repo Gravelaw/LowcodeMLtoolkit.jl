@@ -15,13 +15,13 @@ from typing import Any
 
 import polars as pl
 
-from . import check, insight, patterns
+from . import check, each_row, insight, patterns
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store
 from .scoring import Scorer, blank_notes, reach_notes
-from .training import get_split, raw_inputs
+from .training import get_split, learned, raw_inputs
 from .words import num, pct
 
 CAREFUL = "This shows what the model says, not what would happen if you changed it."
@@ -34,7 +34,16 @@ def _open(store: Store, reference: str | int) -> tuple[dict, Scorer]:
     insight._refuse_forecast(run)
     if core.says_the_same(scorer.fitted):
         raise PipelineError("This model gives every row the same answer, so there is nothing to try.")
+    if scorer.learned is None:  # a run that is not registered, or a version from before this was kept
+        scorer.learned = _ranges(store.path, run["id"])
     return run, scorer
+
+
+@functools.lru_cache(maxsize=32)
+def _ranges(folder: Path, run_id: str) -> dict | None:
+    store = Store(folder)
+    run, scorer = insight._named(store, run_id)
+    return learned(store, run, scorer)
 
 
 def _learned(store: Store, run: dict, inputs: dict[str, str]) -> pl.LazyFrame:
@@ -174,22 +183,6 @@ def _changed(frame: pl.DataFrame, values: dict, inputs: dict[str, str], scorer: 
     return frame
 
 
-def _notes(frame: pl.DataFrame, about: dict, changed: list[str]) -> list[str]:
-    """Values that lie outside of everything the model has learned from."""
-    notes = []
-    for name in changed:
-        value, entry = frame[name][0], about[name]
-        if value is None or "low" not in entry or entry["low"] <= value <= entry["high"]:
-            continue
-        side = "below" if value < entry["low"] else "above"
-        ends = [num(v) if isinstance(v, int | float) else str(v) for v in (entry["low"], entry["high"])]
-        notes.append(
-            f"{name}: {side} all values the model has learned from ({ends[0]} to {ends[1]}). Its answer there is a guess, "
-            "and a network can go far wrong."
-        )
-    return notes
-
-
 def _answer(scorer: Scorer, frame: pl.DataFrame) -> tuple[dict, list[str]]:
     """What a file of predictions would say for this row, and what the model does not know about it."""
     spec, unseen = scorer.spec, Counter()
@@ -201,6 +194,8 @@ def _answer(scorer: Scorer, frame: pl.DataFrame) -> tuple[dict, list[str]]:
     ]
     row = tables.json_rows(result.drop(scorer.spec["id"] or [], strict=False))[0]
     endless, far = core.answers_out_of_reach(scorer.fitted, result)
+    learned = scorer.learned or {}
+    notes += each_row.far_words(frame, learned, each_row.far_rows(frame, learned))
     notes += blank_notes(blanks, 1) + reach_notes(spec["target"], endless, far, scorer.fitted.get("largest"))
     return row, notes
 
@@ -272,7 +267,7 @@ def try_row(
     """
     run, scorer = _open(store, model)
     spec = scorer.spec
-    start, frame, about = _start(store, run, scorer, id, row)
+    start, frame, _ = _start(store, run, scorer, id, row)
     after = _changed(frame, values or {}, spec["inputs"], scorer)
     changed = [c for c in values or {} if not after[c].equals(frame[c], null_equal=True)]
     old, new = (scorer.frame(f.lazy()) for f in (frame, after))
@@ -308,7 +303,7 @@ def try_row(
         "careful": CAREFUL,
         "reasons": reasons or [],
         "scale": scale,
-        "notes": _notes(after, about, changed) + notes,
+        "notes": notes,
     }
 
 

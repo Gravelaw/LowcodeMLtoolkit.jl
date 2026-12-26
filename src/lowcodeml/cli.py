@@ -641,6 +641,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="put columns that name the rows, such as customer_id, in front",
     )
+    text = "score the good rows, and write those with a value that does not fit to this .csv file, with the reason"
+    p.add_argument("--rejects", metavar="FILE", help=f"{text} (default: one bad row refuses the file)")
     p.add_argument("--data-contract", help="TOML contract the input must pass first")
     p.add_argument("--run-key", help="repeat the same key safely: finished work is not redone")
     watch_option(p)
@@ -1364,12 +1366,14 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
 def _scorer(args: argparse.Namespace):
     from .registry import OpenBundle
     from .scoring import Scorer
-    from .training import get_run
+    from .training import get_run, learned
 
     if getattr(args, "run", None):
         store = Store(args.project)
-        run_id = get_run(store, args.run)["id"]
-        return Scorer(store.path / "runs" / run_id, f"run {run_id}"), None
+        run = get_run(store, args.run)
+        scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
+        scorer.learned = learned(store, run, scorer)
+        return scorer, None
     bundle = OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
     bundle.scorer.name = args.model if "@" in args.model else bundle.manifest["name"]
     return bundle.scorer, bundle
@@ -1411,6 +1415,7 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
             recorder=recorder,
             with_ids=args.with_ids,
             known_rows=lambda sha: _rows_known(args.project, scorer, sha),
+            rejects=args.rejects,
         )
     if (Path(args.project) / "project.toml").is_file():  # a model can also be used away from its project
         note_scoring(Store(args.project), scorer, Path(args.source).name, result)

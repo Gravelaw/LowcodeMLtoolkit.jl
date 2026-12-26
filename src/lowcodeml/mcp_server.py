@@ -2112,11 +2112,19 @@ def _operations(app: Server) -> None:
         live: Annotated[
             bool, Field(description="Count these rows as real use of the model, for model_in_use")
         ] = False,
+        skip_bad: Annotated[
+            bool,
+            Field(
+                description="Score the good rows although some have a value that does not fit. Those go to a file "
+                "beside it, with the reason"
+            ),
+        ] = False,
     ) -> dict:
         """Write predictions for every row of a table to a file in the project's exports folder."""
         if (app.store(project).path / "exports" / Path(out).name).exists():
             raise PipelineError(f"{out} already exists in the exports folder. Choose another name.", "exists")
         options = {"run": run, "model": model, "output": output, "reasons": reasons, "live": live}
+        options["skip_bad"] = skip_bad
         return await app.job(ctx, project, "score", source=table, name=out, **options)
 
     @app.tool("Export a run")

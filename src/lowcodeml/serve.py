@@ -10,6 +10,7 @@ import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import polars as pl
 from fastapi import FastAPI, Request
@@ -20,7 +21,7 @@ from pydantic import BaseModel, Field
 from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError
-from .scoring import FAR, NO_ANSWER
+from .scoring import FAR, NO_ANSWER, NOT_KNOWN, OUTSIDE
 from .watch import NO_OUTCOMES, Answered, outcomes_of, write_outcomes
 
 MAX_ROWS = 10_000
@@ -35,7 +36,16 @@ SECONDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
 
 class PredictRequest(BaseModel):
     rows: list[dict] = Field(min_length=1, description="One object per row, with column names as keys.")
-    strict: bool = Field(False, description="Refuse rows with columns the model does not use.")
+    strict: bool = Field(
+        False,
+        description="Refuse rows with columns the model does not use, labels it never met, or numbers far outside the "
+        "training rows.",
+    )
+    on_error: Literal["refuse", "skip"] = Field(
+        "refuse",
+        description="What one bad row does: refuse all of them, or skip it. Then `errors` says what was wrong with each "
+        "skipped row, and `rows` which rows the predictions belong to.",
+    )
     fill_from_rows: bool = Field(
         False,
         description="Fill blanks from the other rows of this request, where the model's table did so. Only for rows "
@@ -141,23 +151,47 @@ def create_app(
         asked: list = []
         strange: Counter = Counter()
         with follower.use() as live:
-            rows, notes = live.scorer.records(
-                body.rows,
-                unseen_total=strange,
-                seen=lambda *found: asked.extend(found),
-                from_rows=body.fill_from_rows,
-            )
-            if body.strict and any(n.startswith("Ignored") for n in notes):
-                raise PipelineError(notes[0], "extra_columns")
-            ids = {}
-            if live.recorder:
+            ids, skipped = {}, 0
+            if body.on_error == "skip" or body.strict:
+                asked = []
+                done = live.scorer.each_record(
+                    body.rows,
+                    unseen_total=strange,
+                    seen=lambda *found: asked.append(found),
+                    from_rows=body.fill_from_rows,
+                    strict=body.strict,
+                )
+                if done.errors and body.on_error == "refuse":
+                    raise PipelineError(
+                        f"{len(done.errors):,} of {len(body.rows):,} rows were refused, so none was scored.",
+                        "refused",
+                        done.errors,
+                    )
+                rows, notes, skipped = done.answers, done.notes, len(done.errors)
+                if body.strict and live.scorer.learned is None and not live.scorer.forecasts:
+                    notes = [*notes, NOT_KNOWN]
+                if body.on_error == "skip":
+                    ids = {"rows": [i + 1 for i in done.places], "errors": done.errors}
+                asked = _together(asked)
+            else:
+                rows, notes = live.scorer.records(
+                    body.rows,
+                    unseen_total=strange,
+                    seen=lambda *found: asked.extend(found),
+                    from_rows=body.fill_from_rows,
+                )
+            if live.recorder and rows:
                 if live.recorder.needs_keys:
                     call = uuid.uuid4().hex
                     ids["prediction_ids"] = [f"{call}-{i}" for i in range(len(rows))]
                 live.recorder.add(*asked, ids.get("prediction_ids"))
         with lock:
             counts["rows_total"] += len(rows)
+            counts["rows_skipped_total"] += skipped
             for key, count in strange.items():
+                if key.endswith(f", {OUTSIDE}"):
+                    counts["values_far_outside_total"] += count
+                    continue
                 answer = key in (f"{live.scorer.spec['target']}, {k}" for k in (NO_ANSWER, FAR))
                 counts["answers_out_of_reach_total" if answer else "unknown_values_total"] += count
                 counts["unknown_value_warnings_total"] += not answer
@@ -243,6 +277,14 @@ def create_app(
         return "\n".join(lines) + "\n"
 
     return app
+
+
+def _together(parts: list[tuple[pl.DataFrame, pl.DataFrame, list[int]]]) -> list[pl.DataFrame]:
+    """Rows that were scored in several parts, in the order in which they came."""
+    if len(parts) < 2:
+        return list(parts[0][:2]) if parts else []
+    order = pl.Series([at for *_, places in parts for at in places]).arg_sort()
+    return [pl.concat([p[i] for p in parts])[order] for i in (0, 1)]
 
 
 def serve(

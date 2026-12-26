@@ -350,16 +350,14 @@ def test_one_bad_row_does_not_slow_the_whole_batch(churn, tmp_path, monkeypatch)
     rows[37]["income"] = "a lot"
     (tmp_path / "in.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     calls, scorer = [], Scorer(folder(churn))
-    answer = scorer.records
-    monkeypatch.setattr(
-        scorer, "records", lambda part, **more: calls.append(len(part)) or answer(part, **more)
-    )
+    read = scorer.read_records
+    monkeypatch.setattr(scorer, "read_records", lambda part: calls.append(len(part)) or read(part))
     source = FileSource(tmp_path / "in.jsonl", tmp_path / "at.json")
     with watch.recorder_for(folder(churn)) as recorder:
         sinks = JsonlSink(tmp_path / "s.jsonl"), JsonlSink(tmp_path / "bad.jsonl")
         totals = run_stream(scorer, source, *sinks, follow=False, recorder=recorder)
     assert (totals["scored"], totals["rejected"]) == (63, 1)
-    assert len(calls) == 13  # halved six times, not 64 rows one by one
+    assert calls == [64]  # the bad row is found and taken out, and the rest is scored at once
     ids = [json.loads(line)["id"] for line in (tmp_path / "s.jsonl").read_text().splitlines()]
     assert ids == [r["id"] for i, r in enumerate(rows) if i != 37]
     assert churn.live_use("churn@1")["rows"] == 63  # nothing counts twice

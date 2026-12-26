@@ -694,13 +694,14 @@ class Project:
         return final_evaluation(self.store, _run_id(run), by)
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key."""
+        """Score a file or an imported table. Options: output, contract, reasons, run_key, rejects."""
         from .export import note_scoring, score_table_file
         from .scoring import Scorer, score_file
-        from .training import get_run
+        from .training import get_run, learned
 
-        run_id = get_run(self.store, _run_id(run))["id"]
-        scorer = Scorer(self.store.path / "runs" / run_id, f"run {run_id}")
+        found = get_run(self.store, _run_id(run))
+        scorer = Scorer(self.store.path / "runs" / found["id"], f"run {found['id']}")
+        scorer.learned = learned(self.store, found, scorer)
         if str(source) in self.store.manifest()["tables"]:
             result = score_table_file(self.store, scorer, str(source), Path(out), **options)
         else:

@@ -28,6 +28,7 @@ from .training import (
     _beats,
     get_run,
     get_split,
+    learned,
     raw_inputs,
     score_words,
     simple_on_test,
@@ -84,6 +85,8 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             some = core.some_rows(dev.height, BASELINE_ROWS, 0)
             much = None if weight is None else weight[some]
             baseline["prediction_final"] = _shape(_answers(scorer, dev[some]), much)
+        if not scorer.forecasts:
+            baseline["learned"] = learned(store, run, scorer)
         if scorer.forecasts:
             until = int(
                 forecasting.pf.period_numbers(dev[scorer.spec["split"]["time"]], scorer.spec["split"]).max()
