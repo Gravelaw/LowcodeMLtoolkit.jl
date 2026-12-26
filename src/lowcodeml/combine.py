@@ -52,6 +52,7 @@ EACH = 5  # with repeated rows, this many of each are shown, so that a sample ha
 ALIKE = 0.7  # tables of one kind share at least this part of their columns
 EXAMPLES = 5
 TOO_MANY = 100_000_000
+MOST_SAME = 1_000  # names of one table that somebody says are names of the other one
 # A number under such a name stands for a word, such as PTMEDNAM for a drug. NAM and TERM are usual in clinical tables.
 _CODE_NAME = re.compile(r"([Nn]ame|[Cc]ode|[Tt]ype|[Cc]ategory|NAME|NAM|CODE|TYPE|CATEGORY|TERM)$")
 _GOES_ON = ("total", "lowest", "highest")  # summaries that stay true one table further: a total of totals
@@ -77,6 +78,7 @@ def check(
     links: list[dict] | None = None,
     fill: list[str] | None = None,
     ending: str | None = None,
+    same: dict | None = None,
     sample: dict | None = None,
     progress: Progress | None = None,
     **time: Any,
@@ -101,13 +103,19 @@ def check(
 
     `ending` stands in the names of new columns in place of the name of the other table.
 
+    `same` pairs names that are spelled differently: {"customer": {"Acme Ltd.": "Acme Ltd"}}, a column to match on, its
+    value in the first table and the one it stands for in the other. No table is changed. `alone.suggest_names` proposes
+    pairs.
+
     `links` says the same for each table on its own, and replaces the settings above: a list of {"tables": [...],
     "to": ..., "on", "keep", "repeats", "measures", "columns", "loose", ...}. `to` is the table that it is linked to,
     which can be one of another link. An empty list for `on` means that it is not linked yet. The answer holds the finished recipe, how many rows match, warnings, the
     SQL and a preview. `sample` chooses the rows of the preview, see `_sample`.
     """
     say = progress or (lambda *_: None)
-    own = _link(store, tables, None, on, keep, repeats, measures, columns, loose, False, fill, ending, **time)
+    own = _link(
+        store, tables, None, on, keep, repeats, measures, columns, loose, False, fill, ending, same, **time
+    )
     recipe = _by_new_names(store, _recipe(store, base, how, own, alike, links))
     sample = _sample(sample)
     say("Reading the tables", None)
@@ -277,11 +285,45 @@ _LINK = (
 )
 
 
+def _settings(link: dict) -> dict:
+    """Pairs of names are only there when somebody chose some, so that older combinations stay the same ones."""
+    return {k: link[k] for k in _LINK} | ({"same": link["same"]} if link.get("same") else {})
+
+
+def _same_names(on: list[list[str]] | None, same: dict | None) -> dict[str, dict[str, str]] | None:
+    """The pairs of names by the column of the first table. With one column to match on it need not be said."""
+    if not same:
+        return None
+    if not on:
+        raise PipelineError("With same, also say what to match on. The names belong to that column.")
+    if all(isinstance(v, str) for v in same.values()):
+        if len(on) > 1:
+            raise PipelineError(
+                f'Say which column the names belong to: same = {{"{on[0][0]}": {{name here: name there}}}}.'
+            )
+        same = {on[0][0]: same}
+    out = {}
+    for column, names in same.items():
+        if column not in [a for a, _ in on]:
+            raise PipelineError(
+                f"same names '{column}', but the rows are not matched on it.", "column_missing"
+            )
+        if not isinstance(names, dict) or not all(isinstance(v, str) for v in (*names, *names.values())):
+            raise PipelineError(f"same for {column} must be pairs of names: {{name here: name there}}.")
+        if len(names) > MOST_SAME:
+            raise PipelineError(
+                f"At most {MOST_SAME:,} pairs of names fit into one combination.", "too_large"
+            )
+        if pairs := {a: b for a, b in names.items() if a != b}:
+            out[column] = pairs
+    return out or None
+
+
 def _recipe(store: Store, base, how, link: dict, alike, links) -> dict:
     if how not in HOW:
         raise PipelineError(f"how must be one of: {', '.join(HOW)}.")
     if links:
-        if how == "rows" or any(link[k] for k in _LINK if k not in ("keep", "loose", "age")):
+        if how == "rows" or any(v for k, v in _settings(link).items() if k not in ("keep", "loose", "age")):
             raise PipelineError(
                 "With links, every link has its own tables and settings. Only base goes beside it."
             )
@@ -311,7 +353,7 @@ def _recipe(store: Store, base, how, link: dict, alike, links) -> dict:
     return {
         "how": how,
         "base": base,
-        **{k: link[k] for k in _LINK},
+        **_settings(link),
         # Empty means matched by time alone, if time is used at all. Left out means that columns are suggested.
         "on": None if link["on"] == [] and not in_time.used(link) else link["on"],
         "alike": alike,
@@ -331,6 +373,7 @@ def _link(
     renew=False,
     fill=None,
     ending=None,
+    same=None,
     **time,
 ) -> dict:
     """One checked link with all its settings. An `on` that is empty stays so: somebody took the lines away.
@@ -353,6 +396,7 @@ def _link(
     if repeats is None and any(v for k, v in time.items() if k != "age"):
         repeats = "period" if time.get("until") else "latest"
     time = in_time.checked(repeats, time)
+    same = _same_names(on, same)
     if repeats == "summary" and fill:
         raise PipelineError("A summary cannot fill blanks. Use repeats='each' or 'latest' with fill.")
     return {
@@ -368,7 +412,7 @@ def _link(
         "fill": [fill] if isinstance(fill, str) else fill,
         "ending": ending,
         **time,
-    }
+    } | ({"same": same} if same else {})
 
 
 def _by_new_names(store: Store, recipe: dict) -> dict:
@@ -382,6 +426,8 @@ def _by_new_names(store: Store, recipe: dict) -> dict:
         out = dict(link)
         if link["on"]:
             out["on"] = [[ours.get(a, a), theirs.get(b, b)] for a, b in link["on"]]
+        if link.get("same"):
+            out["same"] = {ours.get(c, c): names for c, names in link["same"].items()}
         for key, new in (("known_by", ours), ("dated", theirs), ("until", theirs)):
             out[key] = new.get(link[key], link[key])
         for key in ("columns", "fill"):
@@ -457,7 +503,7 @@ def _apart(connection: duckdb.DuckDBPyConnection, recipe: dict) -> dict:
             else None,
             "fill": [c for c in recipe["fill"] if c in there] if recipe["fill"] is not None else None,
         }
-        links.append({"to": None, **{k: recipe[k] for k in _LINK}, "tables": names, **own, "renew": False})
+        links.append({"to": None, **_settings(recipe), "tables": names, **own, "renew": False})
     if asked:
         raise PipelineError(f"None of the added tables has a column named '{asked[0]}'.", "column_missing")
     return {"how": "columns", "base": recipe["base"], "links": links}
@@ -1055,6 +1101,8 @@ class _Link:
             for column, side in ((a, table), (b, other)):
                 if column not in side.kinds:
                     raise PipelineError(f"{side.label} has no column named '{column}'.", "column_missing")
+            if a in recipe.get("same", {}) and not table.kinds[a] == other.kinds[b] == "text":
+                raise PipelineError(f"same pairs names, and {a} = {b} is not text in both tables.")
 
     @property
     def pairs(self) -> list[list[str] | None]:
@@ -1082,7 +1130,11 @@ class _Link:
                 out.append("1")
                 continue
             kinds = (self.left[pair[0]], self.other.kinds[pair[1]])
-            out.append(self._comparable(f"{alias}{quoted(pair[side])}", kinds))
+            value = f"{alias}{quoted(pair[side])}"
+            if side == 0 and (names := self.recipe.get("same", {}).get(pair[0])):
+                which = " ".join(f"WHEN {_words(a)} THEN {_words(b)}" for a, b in names.items())
+                value = f"CASE {value} {which} ELSE {value} END"
+            out.append(self._comparable(value, kinds))
         return out
 
     def _comparable(self, value: str, kinds: tuple[str, str]) -> str:
@@ -1452,9 +1504,13 @@ class _Link:
         for name, column, _ in self.added:
             if column in limits:
                 out[name] += f"; {name} at most {in_time.in_words(limits[column], self.time.dates)}"
-        return out | {
-            c: f"blanks filled with {self.fills[c]}, from {rows}" for c in self.recipe["fill"] or []
-        }
+        out |= {c: f"blanks filled with {self.fills[c]}, from {rows}" for c in self.recipe["fill"] or []}
+        if said := [
+            f"{a} counts as {b}" for names in self.recipe.get("same", {}).values() for a, b in names.items()
+        ]:
+            more = f" and {len(said) - 3} more" if len(said) > 3 else ""
+            out = {c: f"{text}; {', '.join(said[:3])}{more}" for c, text in out.items()}
+        return out
 
     def about(self) -> dict:
         """What the page needs to draw this link and its settings."""
@@ -1764,7 +1820,7 @@ class _Columns:
         self.db, self.asked, self.known = connection, recipe, known
         self.root = _Table(connection, [recipe["base"]])
         # A short recipe describes its only link itself.
-        self.specs = recipe["links"] if "links" in recipe else [{"to": None} | {k: recipe[k] for k in _LINK}]
+        self.specs = recipe["links"] if "links" in recipe else [{"to": None} | _settings(recipe)]
         self.others = [_Table(connection, spec["tables"]) for spec in self.specs]
         for spec, other in zip(self.specs, self.others, strict=True):
             other.ending = _ending(spec)

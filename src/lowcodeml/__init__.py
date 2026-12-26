@@ -118,6 +118,9 @@ class Project:
         both have, whose blanks are filled), and alike=True for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
         sets those one by one, see `combine.check`.
 
+        `same` pairs names that are spelled differently: same={"Acme Ltd.": "Acme Ltd"}, the name in `base` and the one
+        in the other table. `suggest_names` finds such pairs, and `unmatched` shows the rows without a match.
+
         In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
         back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
         summarizes only the time before each row. on=[] matches by time alone.
@@ -143,6 +146,34 @@ class Project:
             )
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
+
+    def unmatched(
+        self,
+        base: str,
+        tables: str | list[str],
+        save: str | None = None,
+        on: Any = None,
+        side: str = "first",
+        **options: Any,
+    ) -> dict:
+        """The rows that `combine` with the same settings finds no match for, of `base` or with side="other" of the
+        added table. Shows them, or keeps them as a table with `save`. With several added tables, `of` names one."""
+        from . import alone, combine
+
+        others = [tables] if isinstance(tables, str) else tables
+        recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
+        return alone.rows(self.store, side, name=save, **recipe)
+
+    def suggest_names(self, base: str, tables: str | list[str], on: Any = None, **options: Any) -> dict:
+        """Names of `base` without a match, each with those of the other table that are nearly the same. Nothing is
+        changed. Give the pairs that are right to `combine` as same={"Acme Ltd.": "Acme Ltd"}. Options: spelling
+        ("normal" or "loose"), column, of, and those of `combine`."""
+        from . import alone, combine
+
+        others = [tables] if isinstance(tables, str) else tables
+        return alone.suggest_names(
+            self.store, **{"base": base, "tables": others, "on": combine.pairs(on), **options}
+        )
 
     def stack(self, tables: list[str], save: str | None = None, **options: Any) -> dict:
         """Put tables with the same columns under each other. Shows the result, or keeps it with `save`.

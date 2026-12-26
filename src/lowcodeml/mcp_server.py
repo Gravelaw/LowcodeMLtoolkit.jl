@@ -273,6 +273,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
     "save_result": lambda r: prune(r, *_IMPORT_CUT),
     "save_combine": lambda r: prune(r, *_IMPORT_CUT),
+    "save_alone": lambda r: prune(r, *_IMPORT_CUT),
+    "suggest_names": lambda r: prune(r, "choices"),
     "combine": lambda r: (
         {
             k: r[k]
@@ -476,6 +478,9 @@ class Link(InTime):
     measures: Annotated[dict[str, list[str]] | None, Field(description="As in the recipe")] = None
     columns: Annotated[list[str] | None, Field(description="As in the recipe")] = None
     loose: Annotated[bool, Field(description="As in the recipe")] = False
+    same: Annotated[
+        dict[str, dict[str, str]] | None, Field(description="As in the recipe, by column of `to`")
+    ] = None
     renew: Annotated[
         bool, Field(description="Suggest again what to do with columns that come from tables behind this one")
     ] = False
@@ -524,6 +529,13 @@ class Recipe(InTime):
         None
     )
     loose: Annotated[bool, Field(description="Ignore capitals and spaces when matching text")] = False
+    same: Annotated[
+        dict[str, dict[str, str]] | None,
+        Field(
+            description="Names spelled differently: {column of base: {name there: name in the other table}}. Only pairs "
+            "that the user agreed to"
+        ),
+    ] = None
     links: Annotated[
         list[Link] | None,
         Field(
@@ -1384,6 +1396,47 @@ def _projects_and_data(app: Server) -> None:
         suggested. With tables of different kinds the recipe comes back with `links`, one for each kind."""
         rows = sample.model_dump() if sample else None
         return await app.job(ctx, project, "combine", **recipe.model_dump(), sample=rows)
+
+    @app.tool("Find names that nearly match", reads=True)
+    async def suggest_names(
+        project: Project,
+        recipe: Recipe,
+        ctx: Context,
+        of: Annotated[
+            str | None, Field(description="With several added tables: the one that is meant")
+        ] = None,
+        column: Annotated[
+            str | None, Field(description="Column of base with the names, if several columns are matched")
+        ] = None,
+        spelling: Annotated[
+            Literal["normal", "loose"], Field(description="loose: more typing errors")
+        ] = "normal",
+        accept_time: Annotated[bool, Field(description="Also compare very many names")] = False,
+    ) -> dict:
+        """For rows without a match: names of the other table that are nearly the same. This only proposes. Ask the user
+        which pairs are the same, then put those into `same` of the recipe. Where `to` is null, two are as close."""
+        options = {"of": of, "column": column, "spelling": spelling, "accept_time": accept_time}
+        return await app.job(ctx, project, "suggest_names", **recipe.model_dump(), **options)
+
+    @app.tool("Keep rows without a match as a table", risky=True)
+    async def save_unmatched(
+        project: Project,
+        recipe: Recipe,
+        table: Annotated[str, Field(description="Name for the new table")],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_save)],
+        side: Annotated[
+            Literal["first", "other"],
+            Field(description="first: rows of base. other: rows of the added table"),
+        ] = "first",
+        of: Annotated[
+            str | None, Field(description="With several added tables: the one that is meant")
+        ] = None,
+        replace: Replace = False,
+    ) -> dict:
+        """Keep the rows that a combination finds no match for, so that the user can look at them and repair them."""
+        approved(answer)
+        return await app.job(ctx, project, "save_alone", name=table, side=side, of=of, **recipe.model_dump())
 
     @app.tool("Save a combination as a table", risky=True)
     async def save_combine(

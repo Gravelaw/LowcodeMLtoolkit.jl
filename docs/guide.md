@@ -1146,7 +1146,16 @@ On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
 **Rows from later.** When the first table has a date and a summary counts rows dated after it, the page says so. A model that has to answer on that date cannot know them. Then choose "A summary of the time before" and the two dates (`known_by` and `dated`), and only earlier rows count.
 
-**Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added.
+**Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added. Below the picture of what matches, "Rows of sales without a match…" shows them, from either table, and keeps them as a table of their own, so that you can look first and repair then. In Python: `p.unmatched("sales", "customers", on="customer", save="left_over")`, or `side="other"` for the other table.
+
+**Nearly the same names.** `Acme Ltd.` finds no `Acme Ltd`. "Look for nearly the same names…" lists the names without a match, each beside the one of the other table that differs only in capitals, accents, punctuation or the order of words, or by a typing error. Nothing is ticked before, because two names that are one letter apart can be two companies. When two names are as close, both are shown and neither is proposed, and the others can be paired by hand. The pairs belong to the combination, and your tables stay as they are. Ids and codes are refused: SKU-105 and SKU-106 are one change apart and two products. Test rows that are set aside are not read for this. In Python and on the command line:
+
+```python
+p.suggest_names("sales", "customers", on="customer")
+p.combine("sales", "customers", on="customer", same={"Acme Ltd.": "Acme Ltd"}, save="sales_by_city")
+```
+
+`ithax-ml combine sales customers --suggest-names` prints the pairs, `--same "Acme Ltd.=Acme Ltd"` uses one, and `--unmatched first --save left_over` keeps the rows without a match.
 
 **Values written differently.** A number and a text are compared as numbers, so 7 and 007 are the same. For names, tick "Ignore capitals and spaces".
 

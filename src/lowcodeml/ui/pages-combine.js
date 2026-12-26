@@ -4,13 +4,14 @@ import { bars, chart, legendOf, shares } from "./charts.js";
 import { SUMMARIES } from "./builder.js";
 import { diagram } from "./diagram.js";
 import { sqlFrom } from "./pages-sql.js";
+import { openAlone, openNearly, pairedNames } from "./pages-alone.js";
 
 /**
  * What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. `idea`: the last suggestion and the
  * share of rows that it matched on both sides. Neither is part of the recipe.
  */
 const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true };
-const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, auto: false, ...TIME };
+const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, same: null, auto: false, ...TIME };
 const LINK = { to: null, keep: "all", ...LATER };
 const WEAK = 0.5; // a chosen match is much weaker when it finds less than half of what the suggested one finds
 const ALIKE = 0.7; // as in combine.py: tables of one kind share this part of their columns
@@ -392,7 +393,8 @@ export function combinePage(app) {
       nears.length > 1 && field("Link it to", select(nears, near, (to) => relink({ ...LATER, loose: now.loose, to }, true))),
       ...(alone ? [] : [hint, pairsBox]),
       (timed || alone) && tick("They only share the time", checkbox(alone, { onchange: (e) => relink({ ...LATER, loose: now.loose, to: near, ...(e.target.checked && { on: [], repeats: "latest" }) }, true) })),
-      text && tick("Ignore capitals and spaces", checkbox(now.loose, { onchange: (e) => relink({ loose: e.target.checked }) }))].filter(Boolean)];
+      text && tick("Ignore capitals and spaces", checkbox(now.loose, { onchange: (e) => relink({ loose: e.target.checked }) })),
+      now.same && pairedNames(now.same, pair)].filter(Boolean)];
     if (info.linked && (info.left.matched || byTime(now))) {
       const keys = joined(pairs.map(([a]) => a)), several = info.right.most > 1, same = alone ? "" : ` with the same ${keys}`;
       const every = several ? ["each", "Keep them all", `Rows of ${near} are repeated.`] : ["each", `The one row${same}`, "On all rows, also on those before it was known."];
@@ -512,9 +514,23 @@ export function combinePage(app) {
       const data = { columns: [{ key: "table" }, { key: "rows", num: true }, ...kinds.map(([label, , k]) => ({ key: k, label: label.toLowerCase(), num: true }))], rows: sides };
       parts.push(section(state.links.length > 1 ? `What matches between ${sides[0].table} and ${sides[1].table}` : "What matches", null,
         chart({ title, keep, legend: legendOf(kinds), svg: shares(title, sides.map((x) => ({ label: x.table, total: x.rows, parts: kinds.map(([label, tone, k]) => ({ label, tone, value: x[k] })) }))), data }),
-        h("div", null, sides.map((x) => x.examples.length > 0 && h("p", null, h("b", null, `Only in ${x.table}: `), `${joined(x.examples)}${x.keys - x.matched_keys > x.examples.length ? `, and ${num(x.keys - x.matched_keys - x.examples.length)} more` : ""}`)))));
+        h("div", null, sides.map((x) => x.examples.length > 0 && h("p", null, h("b", null, `Only in ${x.table}: `), `${joined(x.examples)}${x.keys - x.matched_keys > x.examples.length ? `, and ${num(x.keys - x.matched_keys - x.examples.length)} more` : ""}`))),
+        leftOver(sides)));
     }
     return parts;
+  }
+
+  const pair = (same) => {
+    relink({ same });
+    drawMatch();
+  };
+  /** What to do with the rows that found no match: look at them, or find their partner under another spelling. */
+  function leftOver([mine, theirs]) {
+    const link = chosen(), { on } = link, given = () => ({ ...recipe(), of: link.tables[0] }), { left, right } = facts().options;
+    const named = on?.some(([a, b]) => left[a] === "text" && right[b] === "text");
+    const keepOf = (x, side) => x.alone + (x.off ?? 0) + x.blank > 0 && on?.length > 0 && button(`Rows of ${x.table} without a match…`, () => openAlone(app, { ...given(), side }, x.table), "text");
+    return h("div", { class: "row" }, keepOf(mine, "first"), keepOf(theirs, "other"),
+      mine.alone > 0 && named && button("Look for nearly the same names…", () => openNearly(app, given(), link, pair), "text"));
   }
 
   function preview() {

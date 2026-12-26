@@ -53,6 +53,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
 | `reading.py`, `look.py` | how a file is written and the questions where that is in doubt; a file as it would arrive, before it is added |
 | `statfiles.py` | files from SAS, SPSS and Stata: rows, texts of columns, names for codes, marked blanks |
+| `alone.py` | rows that find no match when tables are combined, and partners under nearly the same name |
 | `parts.py` | sheets, tables of a database, packed files and folders: each part a table, or all of them one |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |

@@ -125,6 +125,79 @@ def similar(
     return out | {"groups": groups[:SHOWN], "more": max(0, len(groups) - SHOWN)}
 
 
+def partners(alone: list[tuple[str, int]], others: list[tuple[str, int]], more: bool = False) -> list[dict]:
+    """For names without an equal in another table: those there that are nearly the same, the closest first.
+
+    `alone` and `others` hold names with their number of rows. Only the closest ones count. When two are as close, both
+    are candidates and `to` is empty, because nobody can say which one it is."""
+    keys = [
+        ["".join(sorted(plain(v).split())) + "\0" + _fixed(plain(v)) for v, _ in side]
+        for side in (alone, others)
+    ]
+    equal: dict[str, list[int]] = {}
+    for i, key in enumerate(keys[1]):
+        equal.setdefault(key, []).append(i)
+    near: dict[int, list[tuple[int, int]]] = {}
+    left = []
+    for i, key in enumerate(keys[0]):
+        if key.strip("\0") and key in equal:
+            near[i] = [(o, 0) for o in equal[key]]
+        else:
+            left.append(i)
+    texts = [plain(alone[i][0]) for i in left]
+    for i, o, distance in _close(texts, [plain(v) for v, _ in others], 1 if more else 0):
+        found = near.setdefault(left[i], [])
+        if not found or found[0][1] == distance:
+            found.append((o, distance))
+    out = []
+    for i, found in sorted(near.items(), key=lambda item: (-alone[item[0]][1], alone[item[0]][0])):
+        found.sort(key=lambda one: (-others[one[0]][1], others[one[0]][0]))
+        candidates = [{"value": others[o][0], "rows": others[o][1], "changes": d} for o, d in found]
+        to = candidates[0]["value"] if len(candidates) == 1 else None
+        out.append({"value": alone[i][0], "rows": alone[i][1], "to": to, "candidates": candidates})
+    return out
+
+
+def _close(texts: list[str], others: list[str], extra: int) -> list[tuple[int, int, int]]:
+    """Pairs of texts that are a typing error apart, the closest first: one change from 5 letters on, two from 9."""
+    ours, theirs = ([i for i, t in enumerate(side) if len(t) >= 5] for side in (texts, others))
+    if not ours or not theirs:
+        return []
+    both = [texts[i] for i in ours] + [others[i] for i in theirs]
+    places = [*ours, *theirs]
+    with duckdb.connect(":memory:") as connection:
+        connection.execute(
+            "CREATE TABLE v AS SELECT unnest(?::INTEGER[]) i, unnest(?::VARCHAR[]) t, unnest(?::VARCHAR[]) f, "
+            "unnest(?::BOOLEAN[]) mine",
+            [
+                list(range(len(both))),
+                both,
+                [_fixed(t) for t in both],
+                [n < len(ours) for n in range(len(both))],
+            ],
+        )
+        pairs = "v one JOIN v two ON one.mine AND NOT two.mine"
+        if parts := _pieces(both, 2 + extra):
+            connection.execute(
+                "CREATE TABLE p AS SELECT unnest(?::INTEGER[]) i, unnest(?::BIGINT[]) piece",
+                [
+                    [i for i, those in enumerate(parts) for _ in those],
+                    [piece for those in parts for piece in those],
+                ],
+            )
+            pairs = (
+                f"(SELECT DISTINCT a.i AS x, b.i AS y FROM p a JOIN p b ON a.piece = b.piece AND a.i < {len(ours)} "
+                f"AND b.i >= {len(ours)}) AS near JOIN v one ON one.i = near.x JOIN v two ON two.i = near.y"
+            )
+        found = connection.execute(
+            f"SELECT one.i, two.i, damerau_levenshtein(one.t, two.t) AS d FROM {pairs} WHERE one.f = two.f "
+            "AND abs(length(one.t) - length(two.t)) <= ? "
+            "AND d <= CASE WHEN least(length(one.t), length(two.t)) >= 9 THEN 2 ELSE 1 END + ? ORDER BY 1, d, 2",
+            [2 + extra, extra],
+        ).fetchall()
+    return [(places[a], places[b], d) for a, b, d in found]
+
+
 def _group(kind: str, to: str, rows: int, others: list[tuple[str, int, int]]) -> dict:
     values = [{"value": v, "rows": n} | ({"changes": c} if c else {}) for v, n, c in others]
     step = {v["value"]: to for v in values}

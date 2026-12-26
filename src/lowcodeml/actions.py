@@ -15,6 +15,7 @@ from typing import Any
 import polars as pl
 
 from . import (
+    alone,
     beside,
     chartmaker,
     charts,
@@ -365,6 +366,9 @@ BACKGROUND: dict[str, Callable] = {
     "combine": combine.check,
     "combine_sample": combine.try_sample,
     "save_combine": combine.save,
+    "alone": alone.rows,
+    "save_alone": alone.save,
+    "suggest_names": alone.suggest_names,
     "reshape": reshape.check,
     "save_reshape": reshape.save,
     "profile": profile,
@@ -564,7 +568,7 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
         return answer[0]
 
 
-_NEW_ROWS = {"import", "import_together", "save_query", "save_combine", "save_copy", "split"}
+_NEW_ROWS = {"import", "import_together", "save_query", "save_combine", "save_alone", "save_copy", "split"}
 
 
 def _quick_look(store: Store, done: Any, progress: Progress) -> None:

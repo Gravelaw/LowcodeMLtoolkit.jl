@@ -318,6 +318,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--ignore-case", action="store_true", help="ignore capitals and spaces when matching")
     p.add_argument(
+        "--same",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=NAME",
+        help="a name of the first table and the one it stands for in the other",
+    )
+    p.add_argument(
+        "--suggest-names",
+        action="store_true",
+        help="names without a match that are nearly the same as others",
+    )
+    p.add_argument("--accept-time", action="store_true", help="with --suggest-names: also compare very many")
+    p.add_argument(
+        "--unmatched",
+        choices=["first", "other"],
+        help="the rows of this table that find no match; --save keeps them as a table",
+    )
+    p.add_argument(
         "--in-time",
         choices=["latest", "nearest", "period", "before"],
         help="which rows count: the last one known by then, the nearest, the period around the row, or a summary "
@@ -1160,7 +1179,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "dashboard":
         return _run_dashboard(store, args), 0
     if name == "combine":
-        from . import combine
+        from . import alone, combine
 
         recipe = {"how": "rows", "tables": args.tables}
         if not args.stack:
@@ -1174,6 +1193,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "loose": args.ignore_case,
                 "alike": args.alike or None,
                 "fill": args.fill,
+                "same": dict(args.same) or None,
             }
             time = {k: _span(getattr(args, k)) for k in ("back", "delay")}
             time |= {k: getattr(args, k) for k in ("known_by", "dated", "until")} | {
@@ -1213,6 +1233,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             or args.same_day
             or args.like
             or args.fill
+            or args.same
+            or args.suggest_names
+            or args.unmatched
         ):
             raise PipelineError("--stack only takes tables, --save and the rows of the preview.", "usage")
         if args.random and args.where:
@@ -1221,11 +1244,21 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.where:
             sample |= {"column": args.where[0], "values": args.where[1].split(",")}
         sample = {k: v for k, v in sample.items() if v is not None}
+        if args.suggest_names and (args.save or args.unmatched or sample):
+            raise PipelineError("--suggest-names only proposes. Give the right pairs with --same.", "usage")
+        if args.suggest_names:
+            return alone.suggest_names(store, accept_time=args.accept_time, **recipe), 0
+        if args.unmatched and not args.save:
+            if sample.keys() - {"rows"}:
+                raise PipelineError("With --unmatched, the first rows are shown.", "usage")
+            return alone.rows(store, args.unmatched, **sample, **recipe), 0
         if args.save:
             if sample:
                 raise PipelineError(
                     "A saved table has all rows. Leave out --rows, --random and --where.", "usage"
                 )
+            if args.unmatched:
+                return alone.save(store, args.save, side=args.unmatched, **_fits(args), **recipe), 0
             return combine.save(store, args.save, **_fits(args), **recipe), 0
         return combine.check(store, **recipe, sample=sample), 0
     if name == "reshape":
@@ -2010,6 +2043,16 @@ def show(result: Any) -> str:
         return show_summary(result)
     if "results" in result and "title" in result:
         return show_report(result)
+    if "pairs" in result and "without" in result:
+        return show_nearly(result)
+    if "side" in result and "preview" in result:
+        shown = {
+            **result["preview"],
+            "more": False,
+            "notes": [],
+            "note": "Add --save NAME to keep them as a table.",
+        }
+        return "\n".join([result["sentence"], show_rows(shown)])
     if "recipe" in result and "sentence" in result:
         return show_combined(result)
     if "periods" in result and "missed" in result:
@@ -2420,6 +2463,27 @@ def show_combined(result: dict) -> str:
             "note": "Add --save NAME to keep the table with all its rows.",
         }
         lines += ["", result["preview"]["about"], show_rows(shown)]
+    return "\n".join(lines)
+
+
+def show_nearly(result: dict) -> str:
+    """Names without a match, and those of the other table that are nearly the same."""
+    mine, other = result["column"][0], result["other"]
+    lines = [f"{result['values']:,} names of {mine} in {result['table']} have no match in {other}."]
+    if "asks" in result:
+        return f"{lines[0]} Comparing them takes about {result['asks']['seconds']} seconds or longer. Add --accept-time."
+    for pair in result["pairs"]:
+        rows = f"{pair['value']} ({pair['rows']:,} row{'s' * (pair['rows'] != 1)})"
+        if pair["to"]:
+            lines.append(f"  {rows} is perhaps {pair['to']}")
+        else:
+            lines.append(f"  {rows} could be {' or '.join(c['value'] for c in pair['candidates'])}")
+    if result["without"]:
+        lines.append(f"Nothing similar: {', '.join(w['value'] for w in result['without'][:10])}")
+    if result["pairs"]:
+        first = result["pairs"][0]
+        there = first["to"] or first["candidates"][0]["value"]
+        lines.append(f'If a pair is right, combine with --same "{first["value"]}={there}".')
     return "\n".join(lines)
 
 
