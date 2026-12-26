@@ -1317,6 +1317,22 @@ ithax-ml pipeline status "daily orders"
 ithax-ml pipeline back "daily orders"
 ```
 
+**Copy only what changed.** For a large table, open **Settings…** and choose the column that says when a row last changed. Each run then asks for the rows of the last day before the newest one, and compares the list of ids. So rows that came late are found, and rows that were deleted go here, too. Everything is copied again once a week, because a value that changed without its time can't be seen in any other way. Without an id the last three days are read again each time. **Copy everything now** does it at once.
+
+```
+ithax-ml pipeline change "daily orders" --changed-only orders=updated_at --id orders=id
+```
+
+**Every night.** **Update by itself…** shows a finished text for the scheduler of your computer: Windows, systemd or cron. Copy it, or let the command line hand it over after your yes. The computer has to be on at that time. The run must find passwords by itself, so keep them in the password store, or in a file that a variable names. A scheduled run asks a server that is away again after 1, 5 and 15 minutes.
+
+```
+ithax-ml pipeline schedule "daily orders" --at 07:00 --create
+```
+
+**Hear of trouble.** With `--on-alert "python tell.py"`, `refresh` and `pipeline schedule` start your own command at the first failure and once more when all is well again. It gets what happened as JSON on its standard input: `pipeline`, `state`, `says` and `last_good`. A computer that is off sends nothing, so a second one can ask with `ithax-ml pipeline status "daily orders" --on-alert …`.
+
+**Answers of a model.** In the settings, choose a registered model. After each run its version in production answers for every row of the finished table, or forecasts from it. The answers go to a file in the folder `exports` of the project, which the page of the pipeline offers. If that fails, the new tables stay and the run counts as failed.
+
 `refresh` ends with exit code 0 when the tables are up to date, 3 when something has to be repaired, such as a broken rule, 7 when memory ran out, 8 when another run is at work, and 9 when a server or password is missing. `pipeline status` ends with 5 when the last good run is too old or the last run failed. In Python it is `project.keep_updated("orders_ready")`, then `project.pipeline("daily orders").refresh()`.
 
 ## AI assistants

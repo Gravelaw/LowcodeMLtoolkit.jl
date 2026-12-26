@@ -62,6 +62,8 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `remote.py` | looking round in a database, and copying a table into the project |
 | `draft.py` | several new tables made ready out of sight, and put in place in one step or not at all |
 | `pipelines.py` | all that leads to a finished table, made again and replaced at once; its runs and earlier versions |
+| `new_rows.py` | copying only what changed: how far to look back, the list of ids, and how old and new rows come together |
+| `schedule.py` | the text that runs a pipeline every day, for Windows, systemd and cron |
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |

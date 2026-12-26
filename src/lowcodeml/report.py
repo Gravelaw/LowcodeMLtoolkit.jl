@@ -142,7 +142,9 @@ def _of_run(store: Store, run_id: str) -> dict:
 
 
 def changed(store: Store, finding: dict) -> str | None:
-    """One line about a result whose table is not the same any more."""
+    """One line about a result whose table is not the same any more, or older than it should be."""
+    from . import pipelines
+
     known, now = store.manifest()["tables"], []
     for name, was in (finding.get("made") or {}).items():
         if name not in known:
@@ -152,6 +154,8 @@ def changed(store: Store, finding: dict) -> str | None:
         elif older := data.outdated(store, name):
             verb = "has" if len(older) == 1 else "have"
             now.append(f"{' and '.join(older)} {verb} changed since the table {name} was made.")
+        if name in known and (late := pipelines.late_words(store, name)):
+            now.append(late)
         if not finding.get("run") and _before_the_lock(store, name, finding):
             now.append(f"It includes rows of {name} that were locked as test rows later.")
     return " ".join(now) or None

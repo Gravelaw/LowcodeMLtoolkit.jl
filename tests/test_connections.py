@@ -228,7 +228,7 @@ def test_faults_are_told_apart(shop, server, monkeypatch):
 def test_a_right_to_change_is_a_warning(server):
     server.grants = "GRANT SELECT, INSERT ON shop.* TO reader"
     found = remote.test(server.connection(), PASSWORD)
-    assert found["tables"] == 3 and "Nothing found" in found["says"], "an account that may only read"
+    assert found["tables"] == 4 and "Nothing found" in found["says"], "an account that may only read"
     server.readonly = "0"
     found = remote.test(server.connection(), PASSWORD)
     assert "could change 1 table: shop.*" in found["warns"][0] and "Nothing found" not in found["says"]
@@ -326,12 +326,12 @@ def test_the_server_has_to_prove_who_it_is(tmp_path):
         with refusal("source") as error:
             remote.test(ours, PASSWORD)
         assert "another address" in str(error.value) and server.asked == []
-        assert remote.test({**ours, "certificate_name": "db.test"}, PASSWORD)["tables"] == 3
-        assert remote.test(server.connection(encryption="unchecked"), PASSWORD)["tables"] == 3
+        assert remote.test({**ours, "certificate_name": "db.test"}, PASSWORD)["tables"] == 4
+        assert remote.test(server.connection(encryption="unchecked"), PASSWORD)["tables"] == 4
         with web_proxy() as (address, seen):
             assert (
                 remote.test({**ours, "certificate_name": "db.test", "proxy": address}, PASSWORD)["tables"]
-                == 3
+                == 4
             )
             assert seen and all(line == f"CONNECT 127.0.0.1:{server.port} HTTP/1.1" for line in seen)
         with refusal("source") as error:
@@ -356,7 +356,7 @@ def test_a_page_names_no_files(server, tmp_path):
 
 def test_looking_round_reads_no_rows(shop):
     tables = remote.list_tables("shop")["tables"]
-    assert {t["name"] for t in tables} == {"orders", "customers", "slow"}
+    assert {t["name"] for t in tables} == {"orders", "customers", "slow", "events"}
     columns = {c["name"]: c for c in remote.list_columns("shop", "shop.orders")["columns"]}
     assert [c for c in columns if columns[c]["personal"]] == ["email"]
     assert "400 rows" in remote.estimate("shop", "shop.orders", ["id"])["says"]
@@ -470,7 +470,7 @@ def test_the_command_line(server, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ITHAX_ML_PASSWORD_SHOP", PASSWORD)
     where = ["--kind", "clickhouse", "--address", "127.0.0.1", "--port", str(server.port), "--user", "reader"]
     assert main(["connect", "add", "shop", *where, "--encryption", "off", "--ask"]) == 0
-    assert "Connected. 3 tables" in capsys.readouterr().out
+    assert "Connected. 4 tables" in capsys.readouterr().out
     assert main(["connect", "tables", "shop", "--find", "buys"]) == 0
     assert capsys.readouterr().out.split() == ["shop:shop.customers", "about", "50", "rows", "Who", "buys"]
     assert main(["connect", "columns", "shop:shop.orders"]) == 0

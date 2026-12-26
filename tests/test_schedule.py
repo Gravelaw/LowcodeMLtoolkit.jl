@@ -16,7 +16,7 @@ import pytest
 from standin import StandIn
 
 import lowcodeml as lc
-from lowcodeml import connections, data, passwords, pipelines, registry, remote, schedule
+from lowcodeml import connections, data, passwords, pipelines, registry, remote, report, schedule
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -218,6 +218,8 @@ def test_a_night_without_a_start_is_told_by_status(project, monkeypatch):
     for _ in range(2):
         assert main(["pipeline", "status", "daily", "--on-alert", "x", *where]) == 5
     assert [m["state"] for m in sent] == ["late"]
+    project.add_to_report("Orders", "summarize", table="orders", by=["state"])
+    assert "older than expected" in report.shown(project.store)[0]["changed"]
 
 
 def test_a_scheduled_run_without_a_password_says_so(project, monkeypatch, capsys):
@@ -238,7 +240,7 @@ def model(project):
     data.save_copy(project.store, "orders", "past")
     data.set_roles(project.store, "past", {"amount": "target", "id": "id"})
     project.split("past")
-    for name in ("ridge", "lightgbm"):
+    for name in ("neural_network", "lightgbm"):
         run = project.train(name)
         registry.register(project.store, run["id"], "prices")
     registry.promote(project.store, "prices", 1, by="t", reason="t", waive=True)

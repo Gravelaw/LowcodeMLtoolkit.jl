@@ -1058,6 +1058,19 @@ def brief(store: Store) -> list[dict]:
     return out
 
 
+def late_words(store: Store, table: str) -> str | None:
+    """One line for a result about a table that a pipeline should have updated by now."""
+    for name in of_table(store, table):
+        found = status(store, name)
+        if found["late"]:
+            last = f"was on {found['last_good'][:10]}" if found["last_good"] else "has yet to come"
+            return (
+                f"The rows of {table} are older than expected: they should be no older than {found['expected']}, and the "
+                f"last good run of {name} {last}."
+            )
+    return None
+
+
 def refreshable(store: Store, table: str) -> bool:
     """Whether something behind a table can be asked for new rows."""
     with contextlib.suppress(PipelineError):
