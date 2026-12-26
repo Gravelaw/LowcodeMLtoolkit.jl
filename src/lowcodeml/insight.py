@@ -639,7 +639,7 @@ def _unseen_notes(unseen: dict, frame: pl.DataFrame) -> list[str]:
 def _estimated(fitted: dict) -> bool:
     """Whether SHAP values are estimated: this kind of model has no quick exact way to work them out."""
     kind = fitted["model"]["kind"]
-    return kind in ("kernel", "network", "stack") or (
+    return kind in ("kernel", "network", "graph", "stack") or (
         kind == "random_forest" and core.is_multiclass(fitted["spec"])
     )
 

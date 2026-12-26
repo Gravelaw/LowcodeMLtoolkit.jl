@@ -308,6 +308,42 @@ class Project:
             )
         return train(self.store, model, grid=grid, **options)
 
+    def networks(self) -> dict:
+        """The networks of this project, ready-made ones to start from, and the blocks there are."""
+        from .networks import options
+
+        return options(self.store)
+
+    def network(self, name: str) -> dict:
+        """The drawing of a saved network, as name or name@version, or of a ready-made one, such as "simple"."""
+        from .networks import TEMPLATES, get_network, list_networks, template
+
+        if name in TEMPLATES and name not in {n["name"] for n in list_networks(self.store)}:
+            return template(name)
+        return get_network(self.store, name)["graph"]
+
+    def save_network(self, name: str, graph: dict, note: str = "") -> dict:
+        """Keep a network: `{"nodes": [{"id": "dense_1", "kind": "dense", "settings": {"units": 64}}, …],
+        "edges": [["input_1", "dense_1"], …]}`. Saving again makes the next version. Train it with
+        `train("custom_network", params={"network": name})`."""
+        from .networks import save_network
+
+        return save_network(self.store, name, graph, note)
+
+    def check_network(self, network: str | dict, **options: Any) -> dict:
+        """The size of every layer and what to change before training. Nothing is trained."""
+        from .networks import check_network
+
+        which = {"network": network} if isinstance(network, str) else {"graph": network}
+        return check_network(self.store, **which, **options)
+
+    def network_code(self, network: str | dict) -> str:
+        """A network as PyTorch code."""
+        from .networks import network_code
+
+        which = {"network": network} if isinstance(network, str) else {"graph": network}
+        return network_code(self.store, **which)
+
     def usual_space(self, model: str) -> dict:
         """The settings that a search tries for a model, and between which values."""
         from .tuning import spaces_shown

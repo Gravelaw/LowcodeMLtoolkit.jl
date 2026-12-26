@@ -373,6 +373,26 @@ def build_parser() -> argparse.ArgumentParser:
     command("code", "Show metrics.py and whether it may run here", actions)
     command("allow", "Let metrics.py run on this computer, after you have read it", actions)
 
+    network = sub.add_parser("network", help="Networks of your own: start from a ready-made one, check, save")
+    actions = network.add_subparsers(dest="action", required=True, metavar="action")
+    command("list", "List the networks of this project, the ready-made ones and the blocks", actions)
+    p = command("start", "Save a ready-made network under a name of your own", actions)
+    p.add_argument("template")
+    p.add_argument("name")
+    p = command("show", "Write a network as JSON, to change it with an editor", actions)
+    p.add_argument("network", help="name, or name@version")
+    p = command("check", "Show the layers, their sizes, and what to change before training", actions)
+    p.add_argument("network")
+    p = command("save", "Save a JSON file as the next version of a network", actions)
+    p.add_argument("name")
+    p.add_argument("file", type=Path)
+    p.add_argument("--note", default="", help="what is new in this version")
+    p = command("code", "Write a network as PyTorch code", actions)
+    p.add_argument("network")
+    p = command("delete", "Delete all versions of a network. Runs keep their copy", actions)
+    p.add_argument("name")
+    p.add_argument("--yes", action="store_true", help="do not ask")
+
     p = command("code", "Show or allow the project's own Python: steps.py and metrics.py")
     p.add_argument("action", choices=["show", "allow"])
     p.add_argument("file", nargs="?", default="steps.py", help="steps.py, metrics.py or the copy of a run")
@@ -523,7 +543,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--allow-code", action="store_true")
     watch_option(p)
-    command("gpu", "Test whether XGBoost can really train on this machine's GPU", project=False)
+    command("gpu", "Test whether XGBoost and PyTorch can really train on this machine's GPU", project=False)
     return parser
 
 
@@ -600,9 +620,10 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return result, 3 if result["status"] == "fail" else 0
     if name == "gpu":
         from .portable import probe_cuda
+        from .portable_network import probe_card
 
-        reason = probe_cuda()
-        return {"usable": reason is None, "reason": reason}, 0
+        reason, networks = probe_cuda(), probe_card()
+        return {"usable": reason is None, "reason": reason, "networks": networks or "usable"}, 0
     if name == "model":
         return _run_model(args)
     if name == "serve":
@@ -756,6 +777,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         )
     if name == "metric":
         return _run_metric(project, args), 0
+    if name == "network":
+        return _run_network(project.store, args), 0
     if name == "runs":
         return project.runs(), 0
     if name == "compare":
@@ -899,6 +922,42 @@ def _run_metric(project: Project, args: argparse.Namespace) -> Any:
         uses="chances" if args.chances else "answers",
         allow_code=args.allow_code,
     )
+
+
+def _run_network(store: Store, args: argparse.Namespace) -> Any:
+    from . import networks
+
+    if args.action == "list":
+        found = networks.options(store)
+        return {
+            "networks": found["networks"],
+            "ready-made": {t["name"]: f"{t['label']}. {t['about']}" for t in found["templates"]},
+            "blocks": {b["name"]: b["about"] for b in found["blocks"]},
+            "pytorch": found["pytorch"] or "installed",
+        }
+    if args.action == "start":
+        made = networks.save_network(store, args.name, networks.template(args.template))
+        return f"Saved {made['name']}@{made['version']}. Train it: train custom_network --param network={made['name']}"
+    if args.action == "show":
+        return networks.get_network(store, args.network)["graph"]
+    if args.action == "check":
+        said = networks.check_network(store, args.network)
+        return {k: said[k] for k in ("ready", "weights", "problems", "layers", "ranges")}
+    if args.action == "save":
+        try:
+            graph = json.loads(args.file.read_text(encoding="utf-8"))
+        except OSError as error:
+            raise PipelineError(f"Cannot read {args.file}: {error.strerror}.", "not_found") from error
+        except ValueError as error:
+            raise PipelineError(f"{args.file} is not JSON: {error}.") from error
+        made = networks.save_network(store, args.name, graph, args.note)
+        same = ". It is the same as before" if made.get("unchanged") else ""
+        return f"Saved {made['name']}@{made['version']}{same}."
+    if args.action == "code":
+        return networks.network_code(store, args.network)
+    if not args.yes:
+        raise PipelineError("This deletes all versions of the network. Add --yes to go on.", "confirm")
+    return networks.delete_network(store, args.name)
 
 
 def _metric_lines(store: Store) -> dict:

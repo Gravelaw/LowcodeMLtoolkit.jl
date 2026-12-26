@@ -1,0 +1,235 @@
+"""The network builder in a real browser: with the mouse, with the keyboard only, and on to a trained model."""
+
+import re
+
+import pytest
+from playwright.sync_api import expect
+from test_ui import page, take, workbench  # noqa: F401  (the fixtures of the other walk)
+
+import lowcodeml as lc
+
+
+@pytest.fixture
+def builder(page, workbench, csv, tmp_path):  # noqa: F811
+    """An open project with a split, and a function that opens the builder."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "demo", task="classification")
+    p.add(csv)
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people", folds=3)
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="Build a neural network").click()
+    yield p
+    assert not problems
+
+
+def block(page, name):  # noqa: F811
+    return page.locator(".net-canvas .net-box").filter(has=page.get_by_text(name, exact=True))
+
+
+def arrows(page):  # noqa: F811
+    """Every block with what it reads, as a screen reader hears it."""
+    said = page.locator(".net-canvas .net-box").evaluate_all(
+        "all => all.map((n) => n.getAttribute('aria-label'))"
+    )
+    return {s.split(",")[0]: (re.findall(r"reads ([^.]+)", s) or [""])[0] for s in said}
+
+
+def middle(box):
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+def drag(page, start, end):  # noqa: F811
+    page.mouse.move(*start)
+    page.mouse.down()
+    page.mouse.move((start[0] + end[0]) / 2, (start[1] + end[1]) / 2, steps=4)
+    page.mouse.move(*end, steps=4)
+    page.mouse.up()
+
+
+def test_a_network_is_drawn_with_the_mouse_and_trained(builder, page, torch):  # noqa: F811
+    page.get_by_role("link", name="Simple", exact=True).click()
+    state = page.locator(".net-state")
+    expect(state).to_contain_text("Ready to train.")
+    parts = page.locator(".net-list")
+
+    # A click puts a block after the chosen one, and it can be dragged onto an arrow.
+    block(page, "Dense 1").click()
+    parts.get_by_role("button", name=re.compile("^Dropout")).click()
+    assert arrows(page)["Dense 2"] == "Dropout 1"
+    low, high = block(page, "Dense 2").bounding_box(), block(page, "Answer").bounding_box()
+    gap = (middle(low)[0], (low["y"] + low["height"] + high["y"]) / 2)
+    drag(page, middle(parts.get_by_role("button", name=re.compile("^Join")).bounding_box()), gap)
+    assert arrows(page)["Answer"] == "Join 1"
+    expect(state).to_contain_text("Not ready yet.")
+
+    # An arrow is drawn from the dot below a block.
+    dot = page.locator('.net-node:has-text("Columns 1") .net-out').bounding_box()
+    drag(page, middle(dot), middle(block(page, "Join 1").bounding_box()))
+    assert arrows(page)["Join 1"] == "Dense 2 and Columns 1"
+    expect(state).to_contain_text("Ready to train.")
+
+    # A circle is refused.
+    dot = page.locator('.net-node:has-text("Dense 2") .net-out').bounding_box()
+    drag(page, middle(dot), middle(block(page, "Dense 1").bounding_box()))
+    expect(page.locator(".toast")).to_contain_text("circle")
+    assert arrows(page)["Dense 1"] == "Columns 1"
+
+    # A block that is moved stays there, until everything is arranged again.
+    def aside():
+        return block(page, "Dropout 1").bounding_box()["x"] - block(page, "Dense 1").bounding_box()["x"]
+
+    x, y = middle(block(page, "Dropout 1").bounding_box())
+    drag(page, (x, y), (x + 160, y))
+    assert aside() > 60
+    page.get_by_role("button", name="Arrange").click()
+    assert aside() < 60
+    page.get_by_role("button", name="Undo").click()
+    assert aside() > 60
+    page.get_by_role("button", name="Undo").click()
+    assert abs(aside()) < 2
+
+    block(page, "Dense 1").click()
+    units = page.locator(".net-side").get_by_label("Units")
+    units.fill("16")
+    units.press("Tab")
+    expect(block(page, "Dense 1")).to_contain_text("16 units")
+
+    # Another page and back: the drawing is still there.
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.go_back()
+    expect(block(page, "Dense 1")).to_contain_text("16 units")
+
+    page.get_by_role("button", name="Train it").click()
+    page.locator("dialog").get_by_label("Name", exact=True).fill("churn")
+    page.locator("dialog").get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text(re.compile("weights learn from"))).to_be_visible()
+    page.get_by_text("Settings of the training", exact=True).click()
+    page.get_by_label(re.compile("^Rounds, at most")).fill("8")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001, Network churn, version 1")).to_be_visible(
+        timeout=90_000
+    )
+    expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
+    expect(page.locator("[data-run] .net-picture")).to_contain_text("Join 1")
+    run = builder.runs()[0]
+    assert run["spec"]["params"]["network"] == "churn@1" and run["spec"]["params"]["max_epochs"] == 8
+    graph = builder.network("churn")
+    assert ["input_1", "join_1"] in graph["edges"] and all("x" not in n for n in graph["nodes"])
+
+
+def test_the_builder_works_with_the_keyboard_only(builder, page):  # noqa: F811
+    page.get_by_role("link", name="With brakes", exact=True).focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".net-state")).to_contain_text("Ready to train.")
+    # One stop for the whole drawing. Inside it the arrow keys follow the arrows.
+    assert page.locator('.net-canvas .net-box[tabindex="0"]').count() == 1
+    page.locator('.net-canvas .net-box[tabindex="0"]').focus()
+    for name in ("Dense 1", "Normalize 1"):
+        page.keyboard.press("ArrowDown")
+        expect(block(page, name)).to_be_focused()
+
+    # C begins an arrow, and Enter ends it at another block.
+    page.keyboard.press("c")
+    expect(page.locator(".net-hint")).to_contain_text("An arrow from Normalize 1")
+    for _ in range(3):
+        page.keyboard.press("ArrowDown")
+    expect(block(page, "Dense 2")).to_be_focused()
+    page.keyboard.press("Enter")
+    assert arrows(page)["Dense 2"] == "Normalize 1"
+    page.keyboard.press("Control+z")
+    assert arrows(page)["Dense 2"] == "Dropout 1"
+    expect(block(page, "Dense 2")).to_be_focused()
+
+    # Enter goes to the settings, and what is typed there does not lose its place.
+    page.keyboard.press("Enter")
+    units = page.locator(".net-side").get_by_label("Units")
+    expect(units).to_be_focused()
+    page.keyboard.press("Control+a")
+    page.keyboard.type("5000")
+    page.keyboard.press("Enter")
+    expect(page.locator(".net-side [role=alert]").first).to_contain_text("whole number from 0 to 4,096")
+    page.keyboard.press("Control+a")
+    page.keyboard.type("48")
+    page.keyboard.press("Enter")
+    expect(block(page, "Dense 2")).to_contain_text("48 units")
+    expect(units).to_be_focused()
+
+    # Delete closes the gap.
+    block(page, "Dense 2").focus()
+    page.keyboard.press("Home")
+    for _ in range(4):
+        page.keyboard.press("ArrowDown")
+    expect(block(page, "Dropout 1")).to_be_focused()
+    page.keyboard.press("Delete")
+    assert arrows(page)["Dense 2"] == "Activation 1"
+
+    page.keyboard.press("Control+s")
+    page.keyboard.type("quiet")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", level=1)).to_have_text("quiet")
+    assert [n["kind"] for n in builder.network("quiet")["nodes"]].count("dropout") == 0
+
+
+def test_a_block_of_ones_own_is_made_used_again_and_opened(builder, page):  # noqa: F811
+    page.get_by_role("link", name="With brakes", exact=True).click()
+    block(page, "Dense 1").click()
+    for name in ("Normalize 1", "Activation 1"):
+        block(page, name).click(modifiers=["Shift"])
+    page.locator(".net-tools").get_by_role("button", name="Make one block…").click()
+    page.locator("dialog").get_by_label("Name", exact=True).fill("Calm layer")
+    page.get_by_role("button", name="Save block").click()
+    expect(block(page, "Calm layer")).to_be_visible()
+    assert arrows(page)["Dropout 1"] == "Calm layer"
+
+    own = page.locator(".net-list").get_by_role("button", name=re.compile("^Calm layer"))
+    own.click()
+    assert list(arrows(page)).count("Calm layer") == 1 and page.locator(".net-node.of-own").count() == 2
+    page.locator(".net-side").get_by_label("Times in a row").fill("3")
+    page.keyboard.press("Tab")
+    expect(page.locator(".net-node.again")).to_contain_text("3 times in a row")
+    expect(page.locator(".net-state")).to_contain_text("Ready to train.")
+
+    page.locator(".net-side").get_by_role("button", name="Open it here").click()
+    expect(page.locator(".net-side h2")).to_have_text("9 blocks chosen")
+    page.get_by_role("button", name="Undo").click()
+    expect(page.locator(".net-node.of-own")).to_have_count(2)
+
+    # It waits in the overview, and in every other project.
+    page.get_by_role("link", name="All networks").click()
+    expect(page.get_by_role("button", name="Delete the block Calm layer")).to_be_visible()
+
+
+def test_advice_is_followed_with_one_click(builder, page):  # noqa: F811
+    page.get_by_role("link", name="Simple", exact=True).click()
+    expect(page.locator(".net-state")).to_contain_text("Ready to train.")
+    block(page, "Answer").click()
+    page.keyboard.press("Delete")
+    page.get_by_role("button", name="Add it").click()
+    expect(page.locator(".net-state")).to_contain_text("Ready to train.")
+    assert arrows(page)["Answer"] == "Dense 2"
+    # The three parts fit beside each other, and nothing is wider than the screen.
+    for width in (1360, 1000, 390):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_the_settings_of_blocks_are_searched_from_the_model_page(builder, page, torch):  # noqa: F811
+    builder.save_network("small", builder.network("simple"))
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", "Network of your own")
+    expect(page.get_by_text(re.compile("weights learn from"))).to_be_visible()
+    page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
+    page.get_by_label("Trials, at most").fill("2")
+    page.get_by_text("Where to look", exact=True).click()
+    page.get_by_label("Dense 1: units: from").fill("4")
+    page.get_by_label("Dense 1: units: to").fill("8")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=120_000)
+    expect(page.get_by_role("heading", name="What the search found in 2 trials")).to_be_visible()
+    run = builder.runs()[0]
+    assert run["tuning"]["space"]["custom_network"]["dense_1.units"] == {"from": 4, "to": 8}

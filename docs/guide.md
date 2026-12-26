@@ -339,6 +339,7 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 | `neural_network` | smooth curves and combinations with many rows | stops by itself when left-out rows stop improving; another machine can give slightly different numbers |
 | `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model, once tuned |
 | `stack` | the last bit of accuracy | slow, and harder to explain |
+| `custom_network` | a neural network that you draw yourself | needs PyTorch to train, see [Draw a neural network](#draw-a-neural-network) |
 
 **Combine models.** A stack trains the models you choose and averages their answers. How much each one counts is learned from training rows that the models had not seen.
 
@@ -394,6 +395,43 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 `accuracy` hides rare classes. `balanced_accuracy`, `f1_macro` and `roc_auc_macro` count every class the same. `brier` adds up the squared errors of all classes, so it goes up to 2. The usual split needs enough rows of each class for every fold; it names the classes that are too rare.
 
 **Regression options.** `log_target=True` trains on the logarithm and reports scores in the original units. Use the metric `rmsle` or `mape` for relative errors.
+
+## Draw a neural network
+
+On tables, boosted trees are often as good as a neural network or better, and quicker. Train one first, so you know what a network has to beat.
+
+**Install PyTorch.** Only training needs it. In the folder in which you installed the app: `uv tool install --torch-backend auto "./LowcodeMLtoolkit.jl[networks]"`. Name your other extras again, such as `[gpu,mcp,networks]`. `--torch-backend auto` chooses the build that fits your graphics card; without it, Windows gets the build for the processor only. `ithax-ml gpu` then says if networks can use your card. A network learns on the processor unless you change "Runs on".
+
+**Draw it.** On the Model page, choose "Build a neural network".
+
+1. Begin with one of the ready-made networks. Each can be trained as it is.
+2. Click a block at the left to add it after the chosen one, or drag it onto the canvas. On an arrow, it goes in between. To draw an arrow, drag from the dot below a block.
+3. The number beside each arrow is the size of what goes along it. When something cannot work, the page says why and mostly has a button that repairs it.
+4. "Save" makes a new version. "Train it" saves too, and opens the Model page with the network chosen.
+
+Everything works without a mouse too: the list "Keys" at the right names the keys.
+
+**Make a block of your own.** Choose several blocks with Shift, then "Make one block…". It takes their place, can be repeated up to 20 times, and stands in the list of blocks in every project on this computer. A network holds a copy, so a later change to the block changes no network until you say so there.
+
+**Prepare the table.** Networks mind extreme values, very different scales and rare labels, and trees do not. The page looks at your table and says what to change, with a button that does it. The steps are learned from the training rows, as always.
+
+**Train it.** The left-out rows of each fold decide when to stop, and the rounds with the best score on them count. The run shows the curves of both, the drawing, and the size of each layer. When the training curve falls and the other one rises, the network learns rows by heart: use fewer units, more Dropout or a larger penalty. Another computer or a graphics card can give slightly different numbers. "Search for good ones" also tries the settings of the blocks, and a grid can compare several networks.
+
+A run keeps the drawing it learned with, also when you change or delete the network later. Versions, scoring, drift and the export work as for other models, and none of them needs PyTorch.
+
+```python
+p.networks()  # yours, the ready-made ones, and the blocks
+p.save_network("churn", p.network("careful"))
+p.check_network("churn")  # sizes, problems and what to change
+run = p.train("custom_network", params={"network": "churn", "dense_1.units": 32})
+p.tune("custom_network", trials=20, params={"network": "churn"})
+p.train("custom_network", grid={"network": ["churn@1", "churn@2"]})  # which drawing is better?
+print(p.network_code("churn"))  # the same network as PyTorch code
+```
+
+A network is plain JSON with `nodes` and `edges`, in the folder `networks` of the project. On the command line, `ithax-ml network start careful churn` begins, `show` and `save` let you change it in an editor, and `check` looks at it. Then: `ithax-ml train custom_network --param network=churn`. An AI assistant can draw, check and train networks as well.
+
+Networks read tables and predict a number or a class. Images, texts and forecasts are not possible yet. A network cannot be part of a stack.
 
 ## Scores: which one to choose, and your own
 

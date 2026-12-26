@@ -42,7 +42,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        for file in ("model.json", "portable.py", "portable_forecast.py", "steps.py"):
+        for file in ("model.json", "portable.py", "portable_forecast.py", "portable_network.py", "steps.py"):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)

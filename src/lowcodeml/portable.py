@@ -1264,7 +1264,7 @@ def fit_prep(
             state.append(
                 {
                     "name": name,
-                    "kind": "codes" if tree else "onehot",
+                    "kind": "codes" if tree or model == "custom_network" else "onehot",
                     **common,
                     "levels": levels[1:] if model == "linear" else levels,
                     "reference": levels[0] if model == "linear" else None,
@@ -1913,6 +1913,32 @@ MODELS: dict[str, dict] = {
         "tasks": ["regression", "classification"],
         "params": {"layers": 2, "units": 64, "alpha": 0.001, "learning_rate": 0.001, "max_epochs": 200},
     },
+    "custom_network": {
+        "label": "Network of your own (PyTorch, can use an NVIDIA GPU)",
+        "tasks": ["regression", "classification"],
+        # `network` names a drawing. A setting of one of its blocks has the block in front: "dense_1.units".
+        "params": {
+            "network": "",
+            "learning_rate": 0.001,
+            "weight_decay": 0.01,
+            "batch_size": 0,  # 0: from the number of rows
+            "max_epochs": 200,
+            "patience": 15,
+            "optimizer": "adamw",
+            "schedule": "careful",
+            "refit": "auto",
+            "device": "cpu",
+        },
+        "also": {"regression": _GOAL, "classification": _FAIR},
+        "choices": {
+            "optimizer": ["adamw", "sgd"],
+            "schedule": ["careful", "steady", "falling"],
+            "refit": ["auto", "yes", "no"],
+            "device": ["cpu", "auto", "cuda"],
+            "objective": ["squared", "absolute", "quantile"],
+            "class_weight": CLASS_WEIGHTS,
+        },
+    },
     "lightgbm": {
         "label": "LightGBM (gradient-boosted trees)",
         "tasks": ["regression", "classification", "survival"],
@@ -1980,7 +2006,7 @@ _TREE_LIMITS = {
 }
 _WHOLE = {  # settings that count something
     *("n_estimators", "max_iter", "num_leaves", "max_depth", "min_child_samples", "layers", "units"),
-    "max_epochs",
+    *("max_epochs", "patience", "batch_size", "heads", "repeat", "size"),
 }
 _LIMITS = {  # lowest and highest value for each setting
     "ridge": {"alpha": (0, 1e12)},
@@ -2010,7 +2036,16 @@ _LIMITS = {  # lowest and highest value for each setting
         "learning_rate": (1e-7, 1),
         "max_epochs": (1, 10_000),
     },
+    "custom_network": {
+        "learning_rate": (1e-7, 10),
+        "weight_decay": (0, 100),
+        "batch_size": (0, 1_000_000),
+        "max_epochs": (1, 10_000),
+        "patience": (1, 10_000),
+        "quantile": (0.001, 0.999),
+    },
 }
+ALONE = ("baseline", "stack", "custom_network")  # these cannot be part of a stack
 SVM_ROWS = 20_000  # the time of a curved SVM grows with the square of the rows, or faster
 CARD_ROWS = 100_000  # with fewer rows to learn from, a graphics card is slower than the processor
 LARGE_CELLS = 50_000_000  # a matrix with more is learned from in 32 bits, if its values allow it
@@ -2035,6 +2070,10 @@ def check_model(name: str, task: str, params: dict) -> dict:
         return _check_stack(task, params)
     standard = model_settings(name, task)
     unknown = set(params) - set(standard)
+    if name == "custom_network":
+        unknown = {k for k in unknown if "." not in k}  # those of a block are checked against the drawing
+        if not isinstance(params.get("network", ""), str):
+            raise PipelineError("network must be the name of a saved network.")
     if unknown:
         allowed = ", ".join(standard) or "none"
         raise PipelineError(
@@ -2069,9 +2108,9 @@ def _check_stack(task: str, params: dict) -> dict:
     standard = MODELS["stack"]["params"]
     names = params.get("models") or [m for m in standard["models"] if task in MODELS[m]["tasks"]]
     names = re.split(r"[+,\s]+", names.strip()) if isinstance(names, str) else list(names)
-    wrong = [str(n) for n in names if n not in MODELS or n in ("baseline", "stack")]
+    wrong = [str(n) for n in names if n not in MODELS or n in ALONE]
     if wrong:
-        fitting = [m for m in MODELS if m not in ("baseline", "stack") and task in MODELS[m]["tasks"]]
+        fitting = [m for m in MODELS if m not in ALONE and task in MODELS[m]["tasks"]]
         raise PipelineError(f"A stack cannot use {', '.join(wrong)}. Choose from: {', '.join(fitting)}.")
     if len(set(names)) < 2 or len(set(names)) < len(names):
         raise PipelineError("Choose at least two different models for a stack.")
@@ -2157,12 +2196,14 @@ def member_params(params: dict, member: str) -> dict:
 
 def reads_like(name: str) -> str:
     """Models with the same word here get the same columns from one preparation."""
-    return "tree" if name in TREES else name if name in ("baseline", "linear", "stack") else "other"
+    if name in TREES:
+        return "tree"
+    return name if name in ("baseline", "linear", "stack", "custom_network") else "other"
 
 
 def checks_itself(name: str) -> bool:
     """Whether a model splits its training rows again while it learns."""
-    return name in ("svm", "neural_network", "stack")
+    return name in ("svm", "neural_network", "custom_network", "stack")
 
 
 def says_the_same(fitted: dict) -> bool:
@@ -2174,7 +2215,9 @@ def says_the_same(fitted: dict) -> bool:
 def packages(spec: dict) -> list[str]:
     """Extra packages that a run needs, besides those that every run needs."""
     names = spec["params"]["models"] if spec["model"] == "stack" else [spec["model"]]
-    needed = {{"random_forest": "lightgbm"}.get(n, n) for n in names}
+    needed = {
+        {"random_forest": "lightgbm"}.get(n, n) for n in names
+    }  # a drawn network answers without PyTorch
     return sorted(needed & {"lightgbm", "xgboost"})
 
 
@@ -3068,6 +3111,15 @@ def asking_threads() -> int:
     return found - 1 if found > 2 else found
 
 
+def network_engine() -> ModuleType:
+    """The file that knows networks of the user's own. Only runs that need it have it."""
+    if __package__:
+        from . import portable_network
+    else:
+        import portable_network
+    return portable_network
+
+
 def matrix_columns(state: list[dict]) -> list[range]:
     """The places in the matrix that belong to each entry of the preparation."""
     ends = np.cumsum([0, *(len(prep_names([s])) for s in state)]).tolist()
@@ -3090,6 +3142,8 @@ def predict_model(model: dict, x: np.ndarray) -> np.ndarray:
         return _predict_kernel(model, x)
     if kind == "network":
         return _predict_network(model, x)
+    if kind == "graph":
+        return network_engine().predict(model, x)
     if kind == "random_forest":
         return _predict_forest(model, x)
     booster = load_booster(model, x.shape[1])
@@ -3580,7 +3634,10 @@ def _fit_part(
         return {"prep": state, "model": model}
     settings = (spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
     weight = sample_weights(spec, y, seen)
-    model = fit_model(*settings, classes, inner, weight)
+    if spec["model"] == "custom_network" and x.shape[1]:
+        model = network_engine().fit(spec, x, y, state, classes, inner, weight)
+    else:
+        model = fit_model(*settings, classes, inner, weight)
     if weight is not None:
         model["notes"].append(
             "Some outcomes counted more while the model learned, so its chances are not real shares. Use them "
@@ -3588,7 +3645,10 @@ def _fit_part(
         )
     if seen is not None:
         model["seen"] = seen.astype(int).tolist()
-    if spec["model"] in ("svm", "neural_network") and not {**DEFAULT_PREP, **spec["prep"]}["scale"]:
+    if (
+        spec["model"] in ("svm", "neural_network", "custom_network")
+        and not {**DEFAULT_PREP, **spec["prep"]}["scale"]
+    ):
         model["notes"].append("The numbers were not scaled. This kind of model usually needs scaling.")
     return {"prep": state, "model": model}
 
