@@ -20,13 +20,18 @@ const METRIC = {
   poisson: ["Poisson error", "for counts: a miss weighs more where little is expected"], tweedie: ["Tweedie error", "for amounts with many zeros and a long tail, such as claims"],
   wape: ["Error share", "all errors as a share of all real values"], mase: ["Error against usual change", "average error divided by how much the series usually changes"],
   smape: ["sMAPE", "average error as a share of forecast and real value together"], bias: ["Bias", "above 0 the forecasts are too high on average, below 0 too low. Best at 0"],
+  concordance: ["Concordance", "of two rows, how often the one where it happens first is named. 1 is perfect, 0.5 is guessing"], concordance_uno: ["Concordance (Uno)", "the same, corrected for rows that were watched for a shorter time"],
+  concordance_within: ["Concordance within groups", "how often the right row is named, comparing only rows of the same group, averaged over the groups"], auc_by_time: ["AUC by that time", "how often a row where it had happened by the chosen time is ranked above one where it had not"],
+  brier_by_time: ["Brier score at that time", "average squared error of the chances by the chosen time"], brier_integrated: ["Brier score over time", "average squared error of the chances over the whole time"],
   silhouette: ["Silhouette", "how much closer rows are to their own group than to the next"], stability: ["Stability", "how alike the answers are when learned from other rows"],
   davies_bouldin: ["Davies-Bouldin", "how wide groups are against the distance between them"], calinski_harabasz: ["Calinski-Harabasz", "how far groups lie apart against how wide they are"], bic: ["BIC", "how well the groups describe the rows, with a price for every extra group"],
 };
-const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "specificity", "f1", "f2", "f05", "mcc", "kappa", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro", "f1_weighted", "f1_micro", "precision_macro", "recall_macro", "top_2_accuracy", "top_3_accuracy", "top_5_accuracy", "silhouette", "stability", "calinski_harabasz"]);
+const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "specificity", "f1", "f2", "f05", "mcc", "kappa", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro", "f1_weighted", "f1_micro", "precision_macro", "recall_macro", "top_2_accuracy", "top_3_accuracy", "top_5_accuracy", "silhouette", "stability", "calinski_harabasz", "concordance", "concordance_uno", "concordance_within", "auc_by_time"]);
 const SHARES = new Set(["mape", "smape", "wape"]);
 export const GOAL = { squared: "The average", absolute: "The middle (absolute errors)", percentage: "Small errors in percent", quantile: "A low or high level", poisson: "Counts", tweedie: "Amounts with many zeros", none: "As they come", balanced: "Every outcome counts the same", costs: "By what mistakes cost" };
 
+/** The simplest answer that every model has to beat. */
+export const simplest = (task) => ({ forecasting: "repeating the last season", survival: "giving every row the same curve" })[task] ?? "always predicting the average";
 export const metricName = (m) => METRIC[m]?.[0] ?? m;
 /** `own` is the definition of a score of the user's own, such as run.spec.metrics[name]. */
 export const higher = (m, own) => (own ? own.better === "higher" : HIGHER.has(m));
@@ -91,7 +96,7 @@ export function chooseBy(app, names, first, { model, changed = () => {} } = {}) 
     refresh();
     toast(`"${name}" is ready and chosen.`, false, app.view.runs.length ? app.address("model", { by: name }) : null);
   }), "text");
-  const node = h("div", { class: "form choose" }, field("Choose by", box), about, h("div", null, make), hint);
+  const node = h("div", { class: "form choose" }, field("Choose by", box), about, app.view.task !== "survival" && h("div", null, make), hint);
   /** List the scores there are now, and choose `name` or keep the present one. */
   node.again = (name) => {
     const before = box.value;
@@ -99,7 +104,7 @@ export function chooseBy(app, names, first, { model, changed = () => {} } = {}) 
     if (![...box.options].some((o) => o.selected && o.value === (name ?? before))) box.value = names.includes(first) ? first : names[0];
     refresh();
   };
-  return { node, refresh, say, get value() { return box.value; }, get own() { return own(); } };
+  return { node, refresh, say, use(name) { box.value = name; refresh(); }, get value() { return box.value; }, get own() { return own(); } };
 }
 
 /** Whether the best threshold can be searched for this score. */

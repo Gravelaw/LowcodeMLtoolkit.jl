@@ -804,6 +804,47 @@ def relate_numbers(
     return _record(store, table, out, {"first": first, "second": second, "where": where}, family)
 
 
+def factor_matrix(
+    df: pl.DataFrame, factors: list[str], references: dict[str, str] | None = None
+) -> tuple[list[str], np.ndarray, dict[str, str]]:
+    """The factors as columns of numbers: one for a number, and one for each label except the one that the others are
+    compared with. Also the names of the columns, and those labels."""
+    given = dict(references or {})
+    if unknown := [f for f in given if f not in factors]:
+        raise PipelineError(
+            f"'{unknown[0]}' is not a factor here, so nothing can be compared with its labels."
+        )
+    terms, matrix, compared = [], [], {}
+    for f in factors:
+        column = df[f]
+        if core._is_numeric(column.dtype):
+            if f in given:
+                raise PipelineError(f"'{f}' is a number, so it has no label to compare with.")
+            terms.append(f)
+            matrix.append(core._as_float(column))
+            continue
+        levels = (
+            column.cast(pl.String)
+            .value_counts(sort=True)
+            .sort(["count", f], descending=[True, False])[f]
+            .to_list()
+        )
+        if len(levels) > 30:
+            raise PipelineError(f"'{f}' has {len(levels)} labels; use at most 30.")
+        if len(levels) < 2:
+            raise PipelineError(
+                f"'{f}' has the same value in all of these rows, so it cannot make a difference."
+            )
+        base = given.get(f) or usual_reference(levels)
+        if base not in levels:
+            raise PipelineError(f"'{f}' has no label '{base}' in these rows.")
+        compared[f] = base
+        for level in [v for v in levels if v != base]:
+            terms.append(f"{f} = {level}")
+            matrix.append((column.cast(pl.String) == level).cast(pl.Float64).to_numpy())
+    return terms, np.column_stack(matrix), compared
+
+
 def regression(
     store: Store,
     table: str,
@@ -827,11 +868,6 @@ def regression(
     names = [outcome, *factors, *([cluster] if cluster else [])]
     df, n, checks, scope = _rows(store, table, names, where, independent=cluster is None)
     checks += _code_checks(df, factors)
-    given = dict(references or {})
-    if unknown := [f for f in given if f not in factors]:
-        raise PipelineError(
-            f"'{unknown[0]}' is not a factor here, so nothing can be compared with its labels."
-        )
     stored = df.schema
     if stored[outcome] == pl.Boolean:
         df = df.with_columns(words(df[outcome]))
@@ -842,31 +878,8 @@ def regression(
         if yes_no
         else _numeric(df, outcome)
     )
-    terms, matrix, compared = ["(intercept)"], [np.ones(df.height)], {}
-    for f in factors:
-        column = df[f]
-        if core._is_numeric(column.dtype):
-            if f in given:
-                raise PipelineError(f"'{f}' is a number, so it has no label to compare with.")
-            terms.append(f)
-            matrix.append(core._as_float(column))
-            continue
-        levels = (
-            column.cast(pl.String)
-            .value_counts(sort=True)
-            .sort(["count", f], descending=[True, False])[f]
-            .to_list()
-        )
-        if len(levels) > 30:
-            raise PipelineError(f"'{f}' has {len(levels)} labels; use at most 30.")
-        base = given.get(f) or _usual_reference(levels)
-        if base not in levels:
-            raise PipelineError(f"'{f}' has no label '{base}' in these rows.")
-        compared[f] = base
-        for level in [v for v in levels if v != base]:
-            terms.append(f"{f} = {level}")
-            matrix.append((column.cast(pl.String) == level).cast(pl.Float64).to_numpy())
-    x = np.column_stack(matrix)
+    terms, x, compared = factor_matrix(df, factors, references)
+    terms, x = ["(intercept)", *terms], np.column_stack([np.ones(df.height), x])
     rank = np.linalg.matrix_rank(x)
     if rank < x.shape[1]:
         raise PipelineError(
@@ -939,7 +952,7 @@ def regression(
 _REFERENCES = ("placebo", "control", "none", "no")
 
 
-def _usual_reference(levels: list[str]) -> str:
+def usual_reference(levels: list[str]) -> str:
     """What the others are compared with, when nobody chose. `levels` has the most common one first."""
     plain = {level.strip().lower(): level for level in reversed(levels)}
     return next((plain[name] for name in _REFERENCES if name in plain), levels[0])
@@ -1115,7 +1128,7 @@ def _record(store: Store, table: str, result: dict, variables: dict, family: str
             "rows": n["used"],
         }
         if "terms" in result:
-            entry["factor_p_values"] = len(result["terms"]) - 1
+            entry["factor_p_values"] = sum(t["term"] != "(intercept)" for t in result["terms"])
         torn = path.exists() and not path.read_bytes().endswith(b"\n")
         with open(path, "a", encoding="utf-8", newline="\n") as handle:
             handle.write(("\n" if torn else "") + json.dumps(entry, ensure_ascii=False) + "\n")
@@ -1158,6 +1171,7 @@ test_log.__test__ = False  # not a pytest test
 
 __all__ = [
     "compare_groups",
+    "factor_matrix",
     "mean_difference",
     "regression",
     "relate_categories",

@@ -219,7 +219,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "query": rows_view,
     "profile": lambda r: prune(r, "columns.*.histogram"),
     "split": lambda r: {
-        k: r[k] for k in ("id", "table", "target", "labels", "settings", "rows", "excluded", "warnings")
+        k: r[k]
+        for k in ("id", "table", "target", "event", "labels", "settings", "rows", "excluded", "warnings")
     },
     "preview_prep": lambda r: {k: r[k] for k in ("model", "rows", "columns", "matrix_columns", "notes")},
     "train": run_view,
@@ -236,6 +237,9 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
     "compare_groups": lambda r: prune(r, "quantile_plot"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
+    "survival_curves": lambda r: prune(
+        r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
+    ),
     "explain_rows": lambda r: prune(
         {**r, "rows": len(r["rows"])},
         *("map", "ids", "predictions", "features.*.values", "features.*.pushes", "features.*.levels"),
@@ -553,9 +557,11 @@ def _projects_and_data(app: Server) -> None:
 
     @app.tool("Create a project")
     def create_project(
-        name: str, task: Literal["analysis", "classification", "regression", "forecasting"] = "analysis"
+        name: str,
+        task: Literal["analysis", "classification", "regression", "survival", "forecasting"] = "analysis",
     ) -> dict:
         """Start a project in the workspace. classification predicts a label, regression a number,
+        survival how long until something happens (for some rows it has not happened yet),
         forecasting the next periods of a number over time, and analysis only explores."""
         name = check_name(name, "project name")
         Store.create(workspace.folder / name, task)
@@ -574,7 +580,7 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Change what a project predicts", risky=True)
     def set_project_task(
         project: Project,
-        task: Literal["analysis", "classification", "regression", "forecasting"],
+        task: Literal["analysis", "classification", "regression", "survival", "forecasting"],
         answer: Annotated[Answered, Resolve(may_change_task)],
     ) -> dict:
         """Change the task of a project. A split has to be made again afterwards, so the user is asked first if
@@ -702,7 +708,7 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
         roles: Annotated[
-            dict[str, Literal["target", "id", "group", "time", "feature", "ignore"] | None] | None,
+            dict[str, Literal["target", "event", "id", "group", "time", "feature", "ignore"] | None] | None,
             Field(description="Column to role; null takes a role away. group: rows that belong together"),
         ] = None,
         accept_blanks: Annotated[
@@ -884,6 +890,8 @@ REPORTED = {
     "compare_groups": "compare_groups",
     "relate_columns": "relate_columns",
     "regression": "regression",
+    "survival_curves": "survival_curves",
+    "survival_factors": "survival_factors",
 }
 
 
@@ -1009,6 +1017,55 @@ def _questions(app: Server) -> None:
         logged. To predict new rows use train_model."""
         options = {"cluster": cluster, "references": references, "where": where, "family": family}
         return app.act(project, "regression", table=table, outcome=outcome, factors=factors, **options)
+
+    @app.tool("Show how long until something happens")
+    def survival_curves(
+        project: Project,
+        table: Table,
+        time: Annotated[str, Field(description="Column with how long each row was watched")],
+        event: Annotated[str, Field(description="Column that says if it had happened by then")],
+        happened: Annotated[
+            str | None, Field(description="Value of the event column that means it happened")
+        ] = None,
+        group: Annotated[str | None, Field(description="Compare the groups of this column")] = None,
+        groups: Annotated[list[str] | None, Field(description="Only these groups")] = None,
+        within: Annotated[
+            str | None, Field(description="Compare only rows that share a value of this column")
+        ] = None,
+        at: Annotated[float | None, Field(description="A moment to read the curves at")] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Kaplan-Meier curves for a table where it has not happened yet for some rows: the time by which half had it,
+        and with groups a log-rank test and hazard ratio. It is logged."""
+        options = {"happened": happened, "group": group, "groups": groups, "within": within, "at": at}
+        options |= {"where": where, "family": family}
+        return app.act(project, "survival_curves", table=table, time=time, event=event, **options)
+
+    @app.tool("Find what makes it happen sooner")
+    def survival_factors(
+        project: Project,
+        table: Table,
+        time: Annotated[str, Field(description="Column with how long each row was watched")],
+        event: Annotated[str, Field(description="Column that says if it had happened by then")],
+        factors: list[str],
+        happened: Annotated[
+            str | None, Field(description="Value of the event column that means it happened")
+        ] = None,
+        within: Annotated[
+            str | None, Field(description="Compare only rows that share a value of this column")
+        ] = None,
+        references: Annotated[
+            dict[str, str] | None, Field(description="{factor: label} the other labels are compared with")
+        ] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """Hazard ratios from a Cox model: how many times as often it happens with each factor, the others held equal.
+        It is logged. To predict new rows use a survival project and train_model."""
+        options = {"happened": happened, "within": within, "references": references}
+        options |= {"factors": factors, "where": where, "family": family}
+        return app.act(project, "survival_factors", table=table, time=time, event=event, **options)
 
     @app.tool("List the tests done", reads=True)
     def test_log(project: Project, family: str | None = None) -> list:
@@ -1193,7 +1250,11 @@ def _models(app: Server) -> None:
             float | None, Field(ge=0, lt=1, description="Share of rows; 0.2 if left out")
         ] = None,
         positive: Annotated[
-            str | None, Field(description="With two classes: the one to predict the chance of")
+            str | None,
+            Field(
+                description="With two classes: the one to predict the chance of. Survival: the value of the event "
+                "column that means it happened"
+            ),
         ] = None,
         seed: int | None = None,
         horizon: Annotated[int | None, Field(description="Forecasting: periods to forecast")] = None,
@@ -1415,6 +1476,15 @@ def _models(app: Server) -> None:
                 "on validation rows, for scores of yes and no such as f1, mcc or costs"
             ),
         ] = None,
+        at: Annotated[
+            float | None, Field(description="Survival: the time that chances are about, such as 365")
+        ] = None,
+        within: Annotated[
+            str | None,
+            Field(
+                description="Survival: compare rows only within the groups of this column (concordance_within)"
+            ),
+        ] = None,
         seed: int | None = None,
         label: str | None = None,
     ) -> dict:
@@ -1422,7 +1492,7 @@ def _models(app: Server) -> None:
         a simple model. Test rows are not touched."""
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
         more = {"log_target": log_target, "threshold": threshold, "seed": seed, "label": label}
-        more |= {"stop_weak": stop_weak, "search": search}
+        more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within}
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
     @app.tool("Show a run", reads=True)

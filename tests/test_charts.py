@@ -25,6 +25,9 @@ KINDS = {
     "curve": "c.curve(t, many.map((i) => ({x: i / 80, y: Math.sqrt(i / 80), tip: `at ${i}`})), {x: 'a', y: 'b'})",
     "lines": "c.lines(t, ['--c1', '--c2'].map((tone, k) => ({name: `s${k}`, tone, points: many.map((i) =>"
     " ({x: i, y: i * (k + 1), tip: `p${i}`}))})), {x: 'round', y: 'error'}, {x: 40, text: 'stopped'})",
+    "steps": "c.steps(t, ['--c1', '--c2'].map((tone, k) => ({name: `g${k}`, tone, until: 90, points: many.map((i) =>"
+    " ({x: i, y: 1 - i / (100 + 50 * k), low: 0.9 - i / 100, high: 1 - i / 200})), said: [{x: 0, y: 1}, {x: 80, y: 0.4}]"
+    "})), {x: 'days', y: 'share'}, {at: {x: 40, text: 'here'}, named: true})",
     "histogram": "c.histogram(t, {edges: many, counts: many.slice(1).map((i) => i + 1)}, 'income')",
     "dated": "c.histogram(t, {edges: many.map((i) => `2024-${i}`), counts: many.slice(1)}, 'day')",
     "intervals": "c.intervals(t, [{label: 'x', estimate: 1, interval: [0.5, 1.5], tip: 'one'},"

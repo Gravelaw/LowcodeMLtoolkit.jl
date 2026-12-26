@@ -402,6 +402,29 @@ async def test_forecasting(home):
         assert len(ahead["forecast"]) == 7
 
 
+async def test_time_until_something_happens(home):
+    from test_survival import patients
+
+    patients(300).write_csv(home / "shared" / "trial.csv")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await call("create_project", name="trial")
+        await call("import_file", project="trial", folder="shared", file="trial.csv", table="trial")
+        at = {"project": "trial", "table": "trial"}
+        columns = {"time": "days", "event": "progressed"}
+        curves = await call("survival_curves", **at, **columns, group="arm")
+        assert "times as often for standard" in curves["sentence"]
+        assert "share" not in curves["curves"][0]  # the points of a curve are for the chart
+        assert (await call("survival_factors", **at, **columns, factors=["age", "grade"]))["terms"]
+        await call("set_project_task", project="trial", task="survival")
+        await call("set_columns", **at, roles={"days": "target", "progressed": "event", "patient": "id"})
+        assert (await call("split_data", **at, positive="yes"))["event"]["column"] == "progressed"
+        assert "cox" in (await call("model_options", project="trial"))["models"]
+        run = await call("train_model", project="trial", model="cox", at=300, within="study")
+        assert run["metric"] == "concordance_within"
+
+
 async def test_slow_work_is_handed_over_and_can_be_stopped(home, split, monkeypatch):
     monkeypatch.setattr(mcp_server, "WAIT", 0)
     app = Server(Workspace(split.store.path.parent))

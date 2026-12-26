@@ -75,8 +75,8 @@ function predictForm(app, model, rows, result, ahead) {
   file.addEventListener("input", () => (typed = file.value !== ""));
   rows.onchange = suggest;
   suggest();
-  const task = taskOf(app, model), found = { clustering: "How well it fits", anomaly: "The score" }[task], choice = found ?? (task === "classification" && "The chance");
-  const output = select([["label", "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), live = !model.startsWith("run:") && checkbox(false), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
+  const task = taskOf(app, model), found = { clustering: "How well it fits", anomaly: "The score" }[task], choice = found ?? ({ classification: "The chance", survival: "The chances over time" })[task];
+  const output = select([["label", task === "survival" ? "The risk" : "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), live = !model.startsWith("run:") && checkbox(false), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
   return form(ahead ? "Forecast" : "Predict", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
@@ -89,7 +89,7 @@ function predictForm(app, model, rows, result, ahead) {
       h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name."), chart,
       !chart && r.first && r.rows > r.first.length && h("p", null, `The first ${r.first.length} of ${num(r.rows)} rows. All of them are in the file.`),
       !chart && r.first && table(r.columns.map((key) => ({ key, num: typeof r.first[0]?.[key] === "number", sort: r.rows === r.first.length, ...(r.first.every((x) => Number.isInteger(x[key])) ? { render: (x) => String(x[key]) } : {}) })), r.first, { label: r.rows > r.first.length ? `The first ${r.first.length} of ${num(r.rows)} rows` : "All rows" })));
-  }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ."), task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
+  }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ." || task === "survival" && "A risk of 2 is twice the usual one. The chances say how likely it has happened by each time."), task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file)));
 }
 
 function driftForm(app, model, rows, result, ahead) {

@@ -70,7 +70,7 @@ export function saveAsDialog(app, name) {
     return next;
   };
   const called = input(free(`${name} cleaned`.slice(0, 60), (n) => n in tables), { maxlength: 64, required: true }), kind = select([["csv", "CSV, opens in Excel"], ["parquet", "Parquet, for other data tools"]], "csv", null);
-  const back = checkbox(false), backLine = tick(`Also undo the ${plural(count, "change")} in ${name}, so that it is as imported again`, back), models = ["classification", "regression"].includes(task);
+  const back = checkbox(false), backLine = tick(`Also undo the ${plural(count, "change")} in ${name}, so that it is as imported again`, back), models = ["classification", "regression", "survival"].includes(task);
   const kindField = field("Kind of file", kind), note = h("div", { class: "form" });
   const show = (what) => {
     kindField.hidden = what === "table";
