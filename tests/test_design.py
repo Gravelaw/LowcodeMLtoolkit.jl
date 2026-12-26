@@ -96,7 +96,7 @@ def test_colours_in_a_script_are_those_of_the_light_theme():
     """A report and a saved picture stand alone and can't look up a token, so they repeat its value."""
     known = {token["light"].lower() for token in TOKENS.values()} | {"#fff", "#ffffff", "#000", "#000000"}
     strange = []
-    for path in UI.glob("*.js"):
+    for path in [*UI.glob("*.js"), UI.parent / "report_page.py"]:
         for colour in re.findall(r"[\"' :,(](#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3}))\b", path.read_text("utf-8")):
             if colour.lower() not in known:
                 strange.append(f"{path.name}: {colour}")

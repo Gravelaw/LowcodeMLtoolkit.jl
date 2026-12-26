@@ -44,9 +44,9 @@ export function limitPart(app, run, keep, use) {
     const data = { columns: [{ key: "handled", label: "Share handled", num: true }, { key: "found", label: "Share found", num: true }, { key: "right", label: "Right among them", num: true }], rows: points };
     const gain = "Share found against share handled", pure = "How pure the top of the list is", about = `At the mark: ${said.textContent}`;
     const first = chart({ title: gain, keep: keep(gain, about), data, note: "Rows with the highest chances come first. The steeper the start, the more is found with little work.",
-      svg: lines(gain, [{ name: "Found", tone: "--c1", points: [{ handled: 0, found: 0 }, ...points].map((p) => ({ x: p.handled, y: p.found, tip: `handled ${pct(p.handled)}\nfound ${pct(p.found)}` })) }], { x: "Share of the rows you handle", y: `Share of "${yes}" found` }, { x: share, text: `you: ${pct(share)}` }) });
+      svg: lines(gain, [{ name: "Found", tone: "--c1", points: [{ handled: 0, found: 0 }, ...points].map((p) => ({ x: p.handled, y: p.found, said: pct(p.found) })) }], { x: "Share of the rows you handle", y: `Share of "${yes}" found`, head: (v) => `${pct(v)} of the rows handled` }, { x: share, text: `you: ${pct(share)}` }) });
     const second = chart({ title: pure, keep: keep(pure, about), data, note: `Precision against recall: of the rows that get "${yes}", the share that is right, by how much of "${yes}" is found. Without a model it would be ${pct(usual)} everywhere.`,
-      svg: lines(pure, [{ name: "Right among them", tone: "--c1", points: points.map((p) => ({ x: p.found, y: p.right, tip: `found ${pct(p.found)}\nright ${pct(p.right)}` })) }], { x: `Share of "${yes}" found`, y: "Share that is right" }, { x: found, text: `you: ${pct(found)}` }) });
+      svg: lines(pure, [{ name: "Right among them", tone: "--c1", points: points.map((p) => ({ x: p.found, y: p.right, said: pct(p.right) })) }], { x: `Share of "${yes}" found`, y: "Share that is right", head: (v) => `${pct(v)} of "${yes}" found` }, { x: found, text: `you: ${pct(found)}` }) });
     const parts = [[gain, first], [pure, second]].map(([title, one]) => h("div", { class: "form" }, h("h4", null, title), one));
     pictures.replaceChildren(...(rare ? parts.toReversed() : parts));
   };

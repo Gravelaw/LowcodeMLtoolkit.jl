@@ -380,8 +380,13 @@ def test_a_zoom_into_a_large_table_loads_its_rows(page, workbench, tmp_path):  #
     page.get_by_role("link", name="big").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
     choice = 'label.field:has(> span:text-is("{}")) > select'
-    page.locator(choice.format("Show")).select_option("scatter")
+    page.locator(choice.format("Across")).select_option("a")
     page.locator(choice.format("Up")).select_option("b")
+    expect(page.locator(".says .lead")).to_contain_text(
+        "Half of the rows lie in"
+    )  # so many rows become a grid
+    page.locator(choice.format("Kind of chart")).select_option("scatter")
+    expect(page.locator(".says .lead")).to_contain_text("rank correlation")
     figure = page.get_by_role("figure", name="b against a")
     expect(figure).to_be_visible()
     box = page.locator(".chart-box")
@@ -432,3 +437,84 @@ def test_a_kept_picture_cannot_bring_scripts(page, workbench):  # noqa: F811
     for bad in ("script", "alert", "href", "x.test", "foreignObject", "onclick", "<b>"):
         assert bad not in made
     assert "&lt;b&gt;fine" in made
+
+
+def test_several_lines_are_read_with_one_label(page, strict, show):  # noqa: F811
+    box = show(KINDS["lines"])
+    tip = box.locator(".tip")
+    box.get_by_role("application").focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    assert tip.inner_text().split("\n") == ["round: 1", "s0: 1", "s1: 2"]
+    assert tip.locator(".of-series i").count() == 2
+    assert page.locator(".over circle").count() == 2  # a dot on each line
+
+    # A step holds until the next one, so every line has a value at every place, and none after its end.
+    ends = (
+        "c.steps(t, [{name: 'a', tone: '--c1', until: 9, points: [{x: 0, y: 1}, {x: 4, y: 0.5}]},"
+        " {name: 'b', tone: '--c2', until: 5, points: [{x: 0, y: 1}, {x: 3, y: 0.8}, {x: 5, y: 0.7}]},"
+        " {name: 'c', tone: '--c3', until: 9, points: [{x: 0, y: 1}, {x: 8, y: 0.1}]}], {x: 'days', y: 'share'})"
+    )
+    show(ends)
+    words = page.evaluate("svg.plot.made.targets.map((t) => t.tip.split('\\n'))")
+    assert [w[0] for w in words] == [f"days {n}" for n in (0, 3, 4, 5, 8)]
+    assert words[2][1:] == ["a: 50.0%", "b: 80.0%", "c: 100.0%"]
+    assert words[4][1:] == ["a: 50.0%", "b: no value", "c: 10.0%"]
+
+    # A gap in one line is said, its dashes are in the label.
+    show(
+        "c.timeline(t, {times: ['1', '2', '3'], lines: [{name: 'a', tone: '--c1', dashed: true,"
+        " points: [[0, 5], [1, null], [2, 7]]}, {name: 'b', tone: '--c2', points: [[0, 1], [1, 2], [2, 3]]}]}, {x: 'x', y: 'y'})"
+    )
+    assert "a no value" in page.evaluate("svg.plot.made.targets[1].tip")
+    assert page.evaluate("svg.plot.made.targets[0].keys[1].dashed") is True
+
+
+def test_single_rows_beside_a_box_are_read_and_kept_labels_do_not_cover_each_other(page, strict, show):  # noqa: F811
+    box = show(KINDS["boxPlot"])
+    at = page.evaluate(
+        "(() => { const t = svg.plot.made.targets.find((t) => t.near), b = svg.getBoundingClientRect(),"
+        " k = b.width / svg.viewBox.baseVal.width; return [b.left + t.x * k, b.top + t.y * k]; })()"
+    )
+    page.mouse.move(*at)
+    expect(box.locator(".tip")).to_contain_text("one row")
+    page.mouse.move(at[0] + 40, at[1])
+    expect(box.locator(".tip")).to_contain_text("rows)")
+
+    box.get_by_role("application").focus()
+    page.keyboard.press("Home")
+    for _ in range(3):
+        page.keyboard.press("Enter")
+        page.keyboard.press("ArrowDown")
+    pins = "[...document.querySelectorAll('.plot .pin rect')].map((r) => ['x', 'y', 'width', 'height'].map((k) => +r.getAttribute(k)))"
+    kept = page.evaluate(pins)
+    assert len(kept) == 3
+    for i, (x, y, w, h) in enumerate(kept):
+        for x2, y2, w2, h2 in kept[i + 1 :]:
+            assert x + w <= x2 or x2 + w2 <= x or y + h <= y2 or y2 + h2 <= y
+
+
+def test_months_that_begin_on_a_monday_are_not_the_only_ones_named(page, strict, show):  # noqa: F811
+    # January, April and July 2024 do. The axis stopped after them.
+    show(
+        "c.timeline(t, {times: many.slice(0, 13).map((i) => new Date(Date.UTC(2024, i, 1)).toISOString().slice(0, 10)),"
+        " lines: [{name: 'a', tone: '--c1', points: many.slice(0, 13).map((i) => [i, i])}]}, {x: 'x', y: 'y'})"
+    )
+    page.evaluate("svg.plot.draw({wide: 324})")
+    words = page.evaluate("[...svg.querySelectorAll('text')].map((t) => t.textContent)")
+    assert [w for w in words if w[:1] in "JAO"] == ["Jan", "Apr", "Jul", "Oct", "Jan"]
+    assert "2025" in words
+
+
+def test_a_second_tap_keeps_the_value(workbench, page, strict, show):  # noqa: F811
+    box = show(KINDS["bars"])
+    x, y = spot(page)
+    tap = (
+        "([x, y]) => { for (const type of ['pointerdown', 'pointerup'])"
+        " svg.dispatchEvent(new PointerEvent(type, {pointerType: 'touch', pointerId: 5, clientX: x, clientY: y, bubbles: true})); }"
+    )
+    page.evaluate(tap, [x, y])
+    expect(box.locator(".tip")).to_be_visible()
+    assert page.locator(".plot .pin").count() == 0
+    page.evaluate(tap, [x, y])
+    assert page.locator(".plot .pin").count() == 1

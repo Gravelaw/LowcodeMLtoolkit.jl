@@ -26,6 +26,7 @@ from . import (
     forecasting,
     kept,
     networks,
+    notes,
     outcomes,
     own_code,
     portable_network,
@@ -70,12 +71,15 @@ def make_split(
     combine: str | None = None,
     gaps: str = "missing",
     season: int | None = None,
+    move_fills: bool = False,
 ) -> dict:
     """Set test rows aside and assign the others to folds. The two parts are written to separate files.
 
-    The last five options are for forecasting projects. There the test is the last `horizon` periods, unless
+    Horizon, every, combine, gaps and season are for forecasting projects. There the test is the last `horizon` periods, unless
     `test_size` is 0, and each fold is a window of the same length before it. `every` is the length of a
     period and is found from the dates. `combine` (sum, mean or last) joins several rows of one period.
+    A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
+    steps and gives the same way of filling to the preparation, which learns from training rows only.
     """
     manifest = store.manifest()
     task = manifest["task"]
@@ -121,10 +125,28 @@ def make_split(
     if strategy == "stratified" and default != "stratified":
         raise PipelineError("A stratified split needs a classification target.")
 
+    if fills := tables.fills_ahead(store.table_entry(table)["steps"], task):
+        if not move_fills:
+            columns = ", ".join(dict.fromkeys(c for s in fills for c in s["columns"]))
+            raise PipelineError(
+                f"Blanks in {columns} are filled from rows that a model may not know, such as the test rows, which "
+                "makes it look better than it is. Move this to the preparation, which learns from training rows only. "
+                f'In Python: p.split("{table}", move_fills=True). On the command line: --move-fills.',
+                "fills",
+            )
+        tables.move_fills(store, table)
+    unused = {c for c, r in roles.items() if r == "ignore"}
+    if made_up := [c for c in tables.guessed(store, table) if c not in unused]:
+        warnings.append(
+            f"Blanks in {_few(made_up)} were filled from all rows before '{table}' was made, so also from its test "
+            "rows. Scores can look too good. Better use the table without that fill and let the preparation do it."
+        )
     warnings += tables.outdated_note(store, table)
     warnings += [n for n in tables.table_meta(store, table)["notes"] if tables.NOT_KNOWN_YET in n]
     if strategy != "horizon":
-        warnings += _repeated_ids(store, table, by_role, strategy)
+        warnings += _repeated_ids(store, table, by_role, strategy) + _copied_values(
+            store, table, by_role, strategy
+        )
     weight, once = by_role.get("weight"), tables.counts_once(store, table)
     if (weight or once) and (event or strategy == "horizon"):
         kind = "Models of the time until something happens" if event else "Forecasts"
@@ -272,6 +294,11 @@ def make_split(
     return get_split(store, split_id)
 
 
+def _few(columns: list[str]) -> str:
+    more = len(columns) - 5
+    return ", ".join(columns[:5]) + (f" and {more} more" if more > 0 else "")
+
+
 def _check_weights(column: pl.Series) -> list[str]:
     """Refuse weights that say nothing, and warn when a few rows decide everything."""
     name = column.name
@@ -320,6 +347,45 @@ def _repeated_ids(store: Store, table: str, by_role: dict[str, str], strategy: s
             text = f"'{column}' has {different:,} values in {rows:,} rows. Rows with the same {column} can"
             advice = "Give it the use Group to keep them together."
         said.append(f"{text} end up on both sides of the split, so scores can look too good. {advice}")
+    return said
+
+
+def _copied_values(store: Store, table: str, by_role: dict[str, str], strategy: str) -> list[str]:
+    """One lab result that "Combine tables" wrote to every second of its product is still one result."""
+    links = tables.table_meta(store, table)["options"].get("copied", [])
+    said, view = [], pl.scan_parquet(tables.view_path(store, table), glob=False)
+    there, target = view.collect_schema().names(), by_role["target"]
+    for link in links:
+        by, other = [c for c in link["by"] if c in there], link["table"]
+        if link.get("later"):
+            said.append(
+                f"{link['later']} Scores look too good if a model learns what it cannot know in time."
+            )
+        if by:
+            rows, different = (
+                view.select(pl.len(), pl.struct(by).n_unique().alias("n")).collect(engine="streaming").row(0)
+            )
+            if different >= 0.95 * rows:  # hardly anything was copied
+                continue
+        if target in link["columns"]:
+            said.append(
+                f"'{target}' was copied from {other} to many rows, so one answer counts once for every row that got it, and "
+                f'scores look surer than they are. To predict it, start from {other} in "Combine tables" and summarize the '
+                "other table up to each of its rows."
+            )
+        if not by and link["moment"] and strategy not in ("time", "group"):
+            said.append(
+                f"Rows close in time have the same values of {other}, and can end up on both sides of the split, so scores can "
+                f"look too good. Give '{link['moment']}' the use Time to test on later rows."
+            )
+        known = {c for c in by if tables.names_rows(c)} | {by_role.get("id")}
+        if by and strategy not in ("time", "group") and not set(by) & known:  # said for those already
+            names = " and ".join(f"'{c}'" for c in by)
+            said.append(
+                f"{names} {'has' if len(by) == 1 else 'have'} {different:,} values in {rows:,} rows, and rows with the same one "
+                f"share their values of {other}. They can end up on both sides of the split, so scores can look too good. Give "
+                f"'{by[0]}' the use Group to keep them together."
+            )
     return said
 
 
@@ -1041,7 +1107,9 @@ def train(
         if seeds > 1 and "seeds" not in spec:
             if judge.best["spec"]["model"] in core.AVERAGED:
                 judge.average(seeds, rows, k, cores, progress)
-                notes.append(f"The trials learned with one seed each. The best one is an average of {seeds} models.")
+                notes.append(
+                    f"The trials learned with one seed each. The best one is an average of {seeds} models."
+                )
             else:
                 name = core.MODELS[judge.best["spec"]["model"]]["label"]
                 notes.append(
@@ -1562,7 +1630,9 @@ class _Judge:
                 number - 1,
                 spec,
                 results,
-                lambda done, of: progress(f"Averaging {seeds} models, fold {min(done + 1, of)} of {of}", None),
+                lambda done, of: progress(
+                    f"Averaging {seeds} models, fold {min(done + 1, of)} of {of}", None
+                ),
             )
 
     def first(self, spec: dict, found: dict) -> float | None:
@@ -2488,12 +2558,19 @@ def _scaled(spec: dict) -> str | None:
 # ---- reading runs
 
 
+GROUP_NAMES = "names.json"  # beside a run or in a version: names that people gave to its groups
+
+
 def get_run(store: Store, run_id: str | int) -> dict:
     run_id = f"{int(run_id):04d}" if str(run_id).isdigit() else str(run_id)
     path = store.path / "runs" / run_id / "run.json"
     if not run_id.isdigit() or not path.is_file():
         raise PipelineError(f"Run {run_id} not found.", "not_found")
-    return scores.with_later(store, {"id": run_id, **read_json(path)})
+    run = scores.with_later(store, {"id": run_id, **read_json(path)})
+    if (names := path.with_name(GROUP_NAMES)).is_file():
+        for number, given in read_json(names).items():
+            run["result"]["groups"][int(number) - 1] |= given
+    return notes.with_note(store, run)
 
 
 def get_model_run(store: Store, run_id: str | int) -> dict:

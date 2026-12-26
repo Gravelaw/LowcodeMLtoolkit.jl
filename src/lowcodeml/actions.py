@@ -14,18 +14,22 @@ from typing import Any
 
 from . import (
     beside,
+    chartmaker,
     charts,
     check,
     clean,
     cluster,
     combine,
+    dashboards,
     data,
+    describe,
     explore,
     export,
     features,
     forecasting,
     insight,
     networks,
+    notes,
     outcomes,
     own_code,
     patterns,
@@ -36,9 +40,11 @@ from . import (
     space,
     sql,
     stats,
+    summary,
     survival,
     target,
     training,
+    tryrow,
     watch,
 )
 from .portable import PipelineError
@@ -68,7 +74,7 @@ def set_task(store: Store, task: str) -> dict:
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
             for entry in manifest["tables"].values():
-                data.check_steps(entry["steps"], entry["roles"], task)
+                data.check_steps(entry["steps"], entry["roles"], task, kept=entry["steps"])
             manifest["task"] = task
             active = manifest.pop("active_split", None)
             if active:  # another question, but the rows stay locked
@@ -202,6 +208,13 @@ def delete_block(store: Store, name: str) -> dict:
     return networks.delete_block(name)
 
 
+def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
+    """A row that was tried by hand, for the report."""
+    from .report import finding_of
+
+    return finding_of(store, "try_row", {"run": model, **asked})
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> dict:
     return {"code": networks.network_code(store, network, graph)}
 
@@ -257,6 +270,8 @@ IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
+    "name_groups": patterns.name_groups,
+    "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
     "count_once": data.set_counts_once,
     "rows_per_id": data.rows_per_id,
@@ -285,11 +300,27 @@ IMMEDIATE: dict[str, Callable] = {
     "histogram": charts.histogram,
     "boxes": charts.boxes,
     "averages": charts.averages,
+    "chart": chartmaker.chart,
+    "dashboards": dashboards.dashboards,
+    "dashboard": dashboards.dashboard,
+    "saved_dashboard": dashboards.saved_dashboard,
+    "save_dashboard": dashboards.save_dashboard,
+    "add_to_dashboard": dashboards.add_to_dashboard,
+    "rename_dashboard": dashboards.rename_dashboard,
+    "copy_dashboard": dashboards.copy_dashboard,
+    "filter_values": dashboards.filter_values,
+    "delete_dashboard": dashboards.delete_dashboard,
+    "find_kind": lambda store, text: chartmaker.find_kind(text),
+    "saved_charts": chartmaker.saved_charts,
+    "save_chart": chartmaker.save_chart,
+    "open_chart": chartmaker.open_chart,
+    "delete_chart": chartmaker.delete_chart,
     "grouped_bars": charts.grouped_bars,
     "density": charts.density,
     "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
     "explain_change": explore.explain_change,
+    "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
@@ -297,6 +328,8 @@ IMMEDIATE: dict[str, Callable] = {
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
     "test_log": stats.test_log,
+    "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
+    "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
     "missing_columns": missing_columns,
     "metrics": scores.list_metrics,
     "try_metric": scores.try_metric,
@@ -323,6 +356,9 @@ IMMEDIATE: dict[str, Callable] = {
     "limit": rare.limit,
     "explain_row": insight.explain_row,
     "explain_rows": insight.explain_rows,
+    "row_form": tryrow.row_form,
+    "try_row": tryrow.try_row,
+    "tried_row": lambda store, model, **asked: tried_row(store, model, **asked),
     "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,
@@ -341,6 +377,7 @@ IMMEDIATE: dict[str, Callable] = {
 # other, so two threads that load it for the first time together can lock each other out.
 _FIRST_USE = threading.Lock()
 _STATISTICS = {
+    "describe_groups",
     "compare_groups",
     "relate_categories",
     "relate_numbers",

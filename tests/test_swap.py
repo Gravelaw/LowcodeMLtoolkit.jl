@@ -6,6 +6,7 @@ A new setting of the preparation, the target or the training belongs in SETUPS, 
 
 import datetime as dt
 import importlib.util
+import json
 
 import numpy as np
 import polars as pl
@@ -64,7 +65,11 @@ SETUPS = {
         {"smote": {"neighbours": 3, "share": 0.8}, "calibrate": "yes"},
         "random",
     ),
-    "names in pieces of letters": ("numbers", {"prep": {"text": "pieces"}}, "names"),
+    "names in pieces of letters": (
+        "numbers",
+        {"prep": {"columns": {"city": {"text": "pieces"}}}},
+        "names",
+    ),
     "columns that say the same": ("two", {"prep": {"copies": "drop"}}, "copies"),
     "each client counts once": ("numbers", {}, "once"),
     "weights of the rows": ("two", {"params": {"class_weight": "balanced"}}, "weight"),
@@ -124,7 +129,8 @@ def project(folder, kind, strategy):
         known = known.with_columns(place="p" + pl.col("city"), cents=pl.col("income") * 100)
     if strategy == "names":
         known, fresh = (
-            f.with_columns(city="town " + pl.col("city") + pl.col("client")) for f in (known, fresh)
+            f.with_columns(city="town " + pl.col("city") + (pl.col("client").cast(int) % 12).cast(str))
+            for f in (known, fresh)
         )
     known.drop(others).write_csv(folder / "orders.csv")
     fresh = fresh.drop(others)
@@ -160,19 +166,31 @@ def walk(shop, run, folder, model, options):
     about = {"outcome": "high"} if core.is_multiclass(run["spec"]) else {}
     seen = {}
     assert shop.preview_prep(model, options.get("prep"))
+    shop.note(run, "Tried in place of the tree.", tags=["swap"], favourite=True)
     simple = shop.train("ridge" if run["task"] == "regression" else "logistic")
     shop.compare(run, simple)
+    seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
     seen["slices"] = [s["rows"] for s in shop.slices(run, "plan")["groups"]]
     shop.largest_errors(run)
     row = shop.explain_row(run, id=5, **about)
     seen["explained"] = {c["feature"] for c in row["contributions"]}
+    number = (
+        "income" if "income" in run["spec"]["features"] else "a"
+    )  # where the income is the weight of a row
+    tried = shop.try_row(run, {number: 1e3, "city": None}, id=5, **about)
+    assert tried["now"]["number"] is not None and any(f"{number}: above" in n for n in tried["notes"])
+    seen["tried"] = sorted(tried["values"]), sorted(tried["was"]["answer"])
     shop.explain_rows(run, **about)
     shop.shap_values(run, **about)
     shop.importance(run)
     for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)
+    if "columns" in options.get("prep", {}) and not options["prep"].get("text"):
+        fitted = json.loads((shop.store.path / "runs" / run["id"] / "model.json").read_text())
+        assert {s["name"] for s in fitted["prep"] if s["kind"] == "pieces"} == {"city"}
     seen["out of fold"] = shop.out_of_fold(run).columns
     seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]
+    assert shop.report(folder / "report.html")["results"] and "Not yet" not in shop.summary(run)["text"]
     shop.predict(run, folder / "new.csv", folder / "said.csv", reasons=2)
     seen["answers"] = pl.read_csv(folder / "said.csv").columns
     # One version in use: scored by its name, one row at a time, and watched.

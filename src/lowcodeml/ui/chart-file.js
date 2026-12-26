@@ -43,7 +43,7 @@ export function picture(svg, legend, { wide, tips = false } = {}) {
   for (const node of copy.querySelectorAll("*")) for (const extra of ["class", "style"]) node.removeAttribute(extra);
   if (tips) {
     // Unseen shapes on top, each with its words. Any browser shows them on hover, also where scripts are off.
-    copy.append(s("g", { fill: "#000", "fill-opacity": 0 }, made.targets.slice(0, 3000).map((t) => s(t.box ? "rect" : "circle", t.box
+    copy.append(s("g", { fill: "#000", "fill-opacity": 0 }, made.targets.filter((t, _, all) => !t.near || all.length < 400).slice(0, 3000).map((t) => s(t.box ? "rect" : "circle", t.box
       ? { x: t.box[0], y: t.box[1], width: Math.max(0, t.box[2]), height: Math.max(0, t.box[3]) } : { cx: t.x, cy: t.y, r: 9 }, s("title", null, t.tip)))));
     if (made.pick === "x") upright(copy.lastChild, made);
   }

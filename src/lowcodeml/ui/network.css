@@ -1,8 +1,9 @@
 /* The network builder: a list of blocks, the drawing, and the settings of what is chosen. */
 .net-builder {
-  --tall: max(440px, calc(100vh - 250px));
+  --usual: max(440px, calc(100vh - 250px));
+  position: relative;
   display: grid;
-  grid-template-columns: 196px minmax(0, 1fr) 286px;
+  grid-template-columns: var(--blocks-width, 196px) minmax(0, 1fr) var(--block-width, 286px);
   gap: var(--space-16);
   align-items: start;
 }
@@ -12,7 +13,7 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-10);
   align-content: start;
-  max-height: calc(var(--tall) + 54px);
+  max-height: calc(var(--tall, var(--usual)) + 66px);
   padding: var(--space-16);
   overflow: auto;
   background: var(--bg);
@@ -21,6 +22,28 @@
 }
 .net-side {
   gap: var(--space-14);
+}
+/* The edges stand in the gaps beside the drawing. */
+.blocks-edge,
+.block-edge {
+  position: absolute;
+  inset: 0 auto 0 var(--blocks-width, 196px);
+  width: 16px;
+}
+.block-edge {
+  inset: 0 var(--block-width, 286px) 0 auto;
+}
+.net-builder:fullscreen {
+  --tall: calc(100vh - 150px);
+  padding: var(--space-16);
+  overflow: auto;
+  background: var(--page);
+}
+.net-builder:fullscreen > .edge {
+  display: none;
+}
+.net-middle > .lower-edge {
+  margin: -10px 0;
 }
 .net-list h3 {
   margin-top: var(--space-4);
@@ -90,7 +113,7 @@
 }
 .net-canvas {
   position: relative;
-  height: var(--tall);
+  height: var(--tall, var(--usual));
   overflow: auto;
   background: radial-gradient(var(--line) 1px, transparent 1.2px) 0 0 / 16px 16px var(--bg);
   border: 1px solid var(--line);
@@ -391,7 +414,13 @@
 }
 @media (width < 1240px) {
   .net-builder {
-    grid-template-columns: 180px minmax(0, 1fr);
+    grid-template-columns: min(var(--blocks-width, 180px), 40%) minmax(0, 1fr);
+  }
+  .blocks-edge {
+    left: min(var(--blocks-width, 180px), 40%);
+  }
+  .block-edge {
+    display: none;
   }
   .net-side {
     grid-column: 1 / -1;
@@ -400,7 +429,7 @@
 }
 @media (width < 700px) {
   .net-builder {
-    --tall: 420px;
+    --usual: 420px;
     grid-template-columns: minmax(0, 1fr);
   }
   .net-list {

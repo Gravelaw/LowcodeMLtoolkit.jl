@@ -25,6 +25,7 @@ from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
 from .project import Progress, Store, digest, read_json, silent, write_json
+from .words import num, pct
 
 METRICS = {
     "classification": [
@@ -48,6 +49,99 @@ METRICS = {
 }
 DEFAULT_METRIC = {"classification": "log_loss", "regression": "rmse"}
 DEFAULT_METRIC |= {"survival": "concordance", "forecasting": "mae"}
+# The name of each score, and what it measures. The browser gets them from here.
+NAMES: dict[str, tuple[str, str]] = {
+    "log_loss": ("Log loss", "how far the predicted chances are from what happened"),
+    "roc_auc": ("ROC AUC", "how often a yes is ranked above a no"),
+    "pr_auc": ("PR AUC", "precision over all thresholds, useful when yes is rare"),
+    "brier": ("Brier score", "average squared error of the chances"),
+    "accuracy": ("Accuracy", "share of right answers"),
+    "precision": ("Precision", "share of predicted yes that is right"),
+    "recall": ("Recall", "share of real yes that is found"),
+    "specificity": ("Specificity", "share of real no that is recognized"),
+    "balanced_accuracy": ("Balanced accuracy", "share of right answers, every outcome counts the same"),
+    "f1": ("F1", "balance of precision and recall"),
+    "f2": ("F2", "like F1, but finding yes counts more"),
+    "f05": ("F0.5", "like F1, but being right about yes counts more"),
+    "mcc": (
+        "MCC",
+        "how well answers and reality go together: 1 is perfect, 0 is guessing. Fair when an outcome is rare",
+    ),
+    "kappa": ("Cohen's kappa", "right answers beyond what luck would give: 1 is perfect, 0 is luck"),
+    "f1_macro": ("F1, average of classes", "balance of precision and recall, every class counts the same"),
+    "f1_weighted": ("F1, weighted by rows", "balance of precision and recall, large classes count more"),
+    "f1_micro": ("F1, all rows together", "every row counts the same, which is the share of right answers"),
+    "precision_macro": (
+        "Precision, average of classes",
+        "share of right answers among those given, every class counts the same",
+    ),
+    "recall_macro": (
+        "Recall, average of classes",
+        "share of each class that is found, every class counts the same",
+    ),
+    "roc_auc_macro": ("ROC AUC, average of classes", "how often a row of a class is ranked above the others"),
+    "top_2_accuracy": ("Right within 2 guesses", "share of rows whose class is among the 2 most likely ones"),
+    "top_3_accuracy": ("Right within 3 guesses", "share of rows whose class is among the 3 most likely ones"),
+    "top_5_accuracy": ("Right within 5 guesses", "share of rows whose class is among the 5 most likely ones"),
+    "rmse": ("RMSE", "typical error, large errors count more"),
+    "mae": ("MAE", "average error"),
+    "median_ae": ("Median error", "half of the errors are smaller, so a few large ones do not matter"),
+    "max_error": ("Largest error", "the worst single row"),
+    "mape": ("MAPE", "average error as a share of the real value"),
+    "r2": ("R²", "share of variation explained"),
+    "rmsle": ("RMSLE", "typical relative error"),
+    "quantile_10": ("10% level error", "how good a low estimate is that 1 in 10 values should stay below"),
+    "quantile_90": ("90% level error", "how good a high estimate is that 9 in 10 values should stay below"),
+    "poisson": ("Poisson error", "for counts: a miss weighs more where little is expected"),
+    "tweedie": ("Tweedie error", "for amounts with many zeros and a long tail, such as claims"),
+    "wape": ("Error share", "all errors as a share of all real values"),
+    "mase": ("Error against usual change", "average error divided by how much the series usually changes"),
+    "smape": ("sMAPE", "average error as a share of forecast and real value together"),
+    "bias": ("Bias", "above 0 the forecasts are too high on average, below 0 too low. Best at 0"),
+    "concordance": (
+        "Concordance",
+        "of two rows, how often the one where it happens first is named. 1 is perfect, 0.5 is guessing",
+    ),
+    "concordance_uno": (
+        "Concordance (Uno)",
+        "the same, corrected for rows that were watched for a shorter time",
+    ),
+    "concordance_within": (
+        "Concordance within groups",
+        "how often the right row is named, comparing only rows of the same group, averaged over the groups",
+    ),
+    "auc_by_time": (
+        "AUC by that time",
+        "how often a row where it had happened by the chosen time is ranked above one where it had not",
+    ),
+    "brier_by_time": ("Brier score at that time", "average squared error of the chances by the chosen time"),
+    "brier_integrated": ("Brier score over time", "average squared error of the chances over the whole time"),
+    "silhouette": ("Silhouette", "how much closer rows are to their own group than to the next"),
+    "stability": ("Stability", "how alike the answers are when learned from other rows"),
+    "davies_bouldin": ("Davies-Bouldin", "how wide groups are against the distance between them"),
+    "calinski_harabasz": ("Calinski-Harabasz", "how far groups lie apart against how wide they are"),
+    "bic": ("BIC", "how well the groups describe the rows, with a price for every extra group"),
+}
+_NAMED_AFTER = re.compile(r"(Brier|Poisson|Tweedie|Cohen|Davies|Calinski)|.?[A-Z][A-Z\d²]")
+_SHARES = ("mape", "smape", "wape")
+
+
+def name_of(metric: str) -> str:
+    return NAMES.get(metric, (metric,))[0]
+
+
+def in_words(metric: str) -> str:
+    """The name of a score inside a sentence: "log loss", but "RMSE"."""
+    name = name_of(metric)
+    if metric not in NAMES or len(name) < 3 or _NAMED_AFTER.match(name):
+        return name
+    return name[0].lower() + name[1:]
+
+
+def said(metric: str, value: float | None) -> str:
+    return pct(value) if metric in _SHARES else num(value)
+
+
 # A model can learn for the same goal that it is judged by. `weights` and `threshold` are for yes or no and classes.
 SUITS: dict[str, dict] = {
     "mae": {"objective": "absolute"},
