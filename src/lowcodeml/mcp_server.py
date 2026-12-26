@@ -269,6 +269,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
     "save_result": lambda r: prune(r, *_IMPORT_CUT),
+    "read_list": lambda r: prune(r, "judge"),
+    "lists": lambda r: [prune(one, "checked.*.judge") for one in r],
     "save_combine": lambda r: prune(r, *_IMPORT_CUT),
     "combine": lambda r: (
         {
@@ -1768,10 +1770,17 @@ def _questions(app: Server) -> None:
             Literal["silhouette", "davies_bouldin", "calinski_harabasz", "bic"] | None,
             Field(description="Which score chooses how many groups; bic is for gaussian_mixture"),
         ] = None,
+        learn_weight: Annotated[
+            bool,
+            Field(
+                description="False: count every row the same, though a column has the role weight. gaussian_mixture needs it"
+            ),
+        ] = True,
     ) -> dict:
         """Put similar rows together. Groups come out of noise too: compare the silhouette with
         shuffled_silhouette and read the stability and the notes. The result is a run."""
         options = {"groups": groups, "method": method, "features": features, "prep": prep, "metric": metric}
+        options["learn_weight"] = learn_weight
         return await app.job(ctx, project, "find_groups", table=table, **options)
 
     @app.tool("Name the groups of a run")
@@ -1827,10 +1836,22 @@ def _questions(app: Server) -> None:
         ] = None,
         features: list[str] | None = None,
         prep: Prep = None,
+        learn_weight: Annotated[
+            bool,
+            Field(
+                description="False: count every row the same, though a column has the role weight, which no method here can use"
+            ),
+        ] = True,
     ) -> dict:
         """Flag the most unusual rows, with the columns that make each one stand out. The result is a run."""
         options = {"share": share, "method": method, "features": features, "prep": prep}
-        options |= {"handle": handle, "known": known, "rest_checked": rest_checked, "params": settings}
+        options |= {
+            "handle": handle,
+            "known": known,
+            "rest_checked": rest_checked,
+            "learn_weight": learn_weight,
+            "params": settings,
+        }
         return await app.job(ctx, project, "find_unusual", table=table, **options)
 
     def may_save(project: str, table: str, replace: bool, ctx: Context) -> Approval | Elicit[Approval]:
@@ -1856,6 +1877,44 @@ def _questions(app: Server) -> None:
         """Keep the rows with their group or unusualness score as a table."""
         approved(answer)
         return await app.job(ctx, project, "save_result", run_id=run, name=table)
+
+    @app.tool("Make a list to check")
+    async def make_check_list(
+        project: Project,
+        run: Annotated[str, Field(description="Run of find_unusual")],
+        ctx: Context,
+        rows: Annotated[
+            int | None,
+            Field(ge=1, description="Flagged rows, the most unusual first; all, at most 500, if left out"),
+        ] = None,
+        others: Annotated[
+            float, Field(gt=0, le=1, description="Random rows among them, as a share of the flagged ones")
+        ] = 0.2,
+    ) -> dict:
+        """Write flagged rows and random others to a CSV file in the exports folder, for a person to write yes or no in the
+        column verdict. Never fill in verdicts yourself. Do not tell the user which rows were flagged before they are
+        done: that would sway them. Read the file back with read_check_list."""
+        return await app.job(ctx, project, "make_list", run_id=run, rows=rows, others=others)
+
+    @app.tool("Lists to check", reads=True)
+    def check_lists(project: Project, run: RunId | None = None) -> list[dict]:
+        """The lists that were made to be checked, the newest first, and what was found on each."""
+        return app.act(project, "lists", run_id=run)
+
+    @app.tool("Read a checked list")
+    async def read_check_list(
+        project: Project,
+        number: Annotated[str, Field(description="Number of the list, such as 0001")],
+        folder: Annotated[str, Field(description="Name of a folder from list_projects")],
+        file: Annotated[str, Field(description="Path of the checked file, relative to that folder")],
+        ctx: Context,
+        table: Annotated[str | None, Field(description="Name for the new table")] = None,
+    ) -> dict:
+        """Take a list back that a person checked. `words` says how many flagged and random rows were real. Makes a new
+        table with the verdict as target and a weight. Scores count by the weight and models learn without it; both can be
+        compared with learn_weight in train."""
+        path = str(app.file(project, folder, file))
+        return await app.job(ctx, project, "read_list", list_id=number, path=path, name=table)
 
     @app.tool("Add a result to the report")
     def add_to_report(
@@ -2247,7 +2306,7 @@ def _models(app: Server) -> None:
             bool | None,
             Field(
                 description="False: learn as if every row counted the same, to compare. The scores still use the "
-                "column with the role weight"
+                "column with the role weight. True: also learn with the weights of a checked list"
             ),
         ] = None,
         at: Annotated[

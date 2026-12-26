@@ -7773,10 +7773,15 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
             f"These inputs become {x.shape[1]:,} columns after encoding; this method takes at most {WIDE}. "
             "Leave out columns with many labels, or use k-means or an isolation forest."
         )
+    weight = row_weights(df, spec, mask)
+    if weight is not None and spec["model"] != "kmeans":
+        raise PipelineError(
+            f"{PATTERNS[spec['model']]['label']} cannot use weights. Groups with k-means can."
+        )
     if spec["model"] == "autoencoder":
         model = _fit_rebuilder({**spec, "params": params}, x, state)
     else:
-        model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"])
+        model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"], weight)
     if spec["task"] == "clustering":
         return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
     if spec["share"] is None:  # only the order of the rows is asked for
@@ -7791,7 +7796,10 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
     return {"format": FORMAT, "spec": spec, "prep": state, "model": model}
 
 
-def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int) -> dict:
+def _fit_pattern(
+    name: str, params: dict, x: np.ndarray, seed: int, threads: int, weight: np.ndarray | None = None
+) -> dict:
+    """`weight` says how many cases each row stands for. Only k-means can use it."""
     import sklearn.cluster  # noqa: F401  a library loaded later would not follow the limit on threads
     from threadpoolctl import threadpool_limits
 
@@ -7799,7 +7807,8 @@ def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int
         warnings.simplefilter("always")
         if name == "isolation_forest":
             return _fit_forest(params, x, seed)
-        rows = x[some_rows(len(x), FIT_ROWS, seed)].astype(np.float64)
+        some = some_rows(len(x), FIT_ROWS, seed)
+        rows, weight = x[some].astype(np.float64), None if weight is None else weight[some]
         if name == "distance":
             from sklearn.covariance import LedoitWolf
 
@@ -7822,9 +7831,9 @@ def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int
         if name == "kmeans":
             from sklearn.cluster import KMeans
 
-            found = KMeans(k, n_init=10, random_state=seed).fit(rows)
+            found = KMeans(k, n_init=10, random_state=seed).fit(rows, sample_weight=weight)
             order = np.argsort(
-                -np.bincount(found.labels_, minlength=k), kind="stable"
+                -np.bincount(found.labels_, weight, minlength=k), kind="stable"
             )  # group 1 is the largest
             return {"kind": "centers", "centers": found.cluster_centers_[order].tolist(), "notes": []}
         from sklearn.mixture import GaussianMixture

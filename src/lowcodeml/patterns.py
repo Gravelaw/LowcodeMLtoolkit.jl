@@ -30,6 +30,7 @@ from .training import (
     PeakMemory,
     Progress,
     _check_scoring,
+    _check_weights,
     _code_sha,
     environment,
     get_run,
@@ -73,6 +74,7 @@ def find_groups(
     metric: str | None = None,
     features: list[str] | None = None,
     prep: dict | None = None,
+    learn_weight: bool = True,
     seed: int = 42,
     threads: int | None = None,
     label: str = "",
@@ -83,7 +85,10 @@ def find_groups(
     Long tails are pulled in and far values limited first, unless `prep` says otherwise:
     `{"transform": "none", "outliers": "keep"}` compares the plain numbers.
 
-    `metric` says what clear means: silhouette, davies_bouldin, calinski_harabasz, or for a mixture bic."""
+    `metric` says what clear means: silhouette, davies_bouldin, calinski_harabasz, or for a mixture bic.
+
+    When a column has the role weight, k-means counts each row by it, and shares and averages are those of the
+    population. The other methods refuse it; `learn_weight` false goes on as if every row counted the same."""
     allowed = [*CLEAR, *(["bic"] if method == "gaussian_mixture" else [])]
     if metric is not None and metric not in allowed:
         raise PipelineError(f"Unknown metric '{metric}' for {method}. Use one of: {', '.join(allowed)}.")
@@ -91,6 +96,7 @@ def find_groups(
         raise PipelineError("A metric chooses the number of groups. Leave one of the two out.", "usage")
     params = {} if groups is None else {"groups": groups}
     settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
+    settings["learn_weight"] = learn_weight
     return _find(store, table, "clustering", method, params, metric=metric, progress=progress, **settings)
 
 
@@ -106,6 +112,7 @@ def find_unusual(
     params: dict | None = None,
     features: list[str] | None = None,
     prep: dict | None = None,
+    learn_weight: bool = True,
     seed: int = 42,
     threads: int | None = None,
     label: str = "",
@@ -116,7 +123,9 @@ def find_unusual(
     `handle` says how many rows you can check, such as "20/1000": 20 out of every 1,000. Without it, 10 are. `share`
     says the same as a share. `known` names cases that are known to be wrong, such as "fraud=1". They never change
     the answer: after the ranking is done, they show how many of them it found. `rest_checked` says that all other
-    rows were checked too and are fine; only then can the flags be called right or wrong."""
+    rows were checked too and are fine; only then can the flags be called right or wrong.
+
+    No method here can count rows by a weight. With a column of that role, `learn_weight` false goes on without."""
     if share is not None and handle is not None:
         raise PipelineError("Give either the rows you can check or a share, not both.", "usage")
     if share is None:
@@ -128,6 +137,7 @@ def find_unusual(
         raise PipelineError("Name the column with the known cases, such as fraud=1.", "usage")
     asked = {"handle": handle, "known": _known_named(known) if known else None, "rest_checked": rest_checked}
     settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
+    settings["learn_weight"] = learn_weight
     return _find(
         store, table, "anomaly", method, params or {}, share=share, asked=asked, progress=progress, **settings
     )
@@ -160,6 +170,30 @@ def _known_named(known: Any) -> dict:
 
 
 # ---- what the search works on
+
+
+def _weighed(source: dict, method: str, chosen: list[str], learn: bool, notes: list[str]) -> str | None:
+    """The column that says how many cases a row stands for, if the search counts by it."""
+    if (weight := source["weight"]) is None:
+        return None
+    named = f"The weights in '{weight}'"
+    if source["once"]:
+        named = f"The weights that let each '{source['once']}' count once"
+    if weight in chosen:
+        raise PipelineError(
+            f"'{weight}' says how many cases a row stands for, so it cannot also be an input."
+        )
+    if not learn:
+        notes.append(f"Every row counted the same. {named} were not used.")
+        return None
+    if method != "kmeans":
+        label = core.PATTERNS[method]["label"]
+        raise PipelineError(
+            f"{label} cannot use {named[0].lower()}{named[1:]}. Groups with k-means can. To go on as if every row "
+            "counted the same, turn off counting by weights (learn_weight=False, or --no-weight).",
+            "no_weights",
+        )
+    return weight
 
 
 def _columns(
@@ -231,8 +265,15 @@ def _source(store: Store, table: str) -> dict:
                 "stale_split",
             )
         keys = ("snapshot", "source_sha256", "types", "steps", "code_sha256", "settings", "target")
-        return {**{k: split[k] for k in keys}, "split": split["id"], "split_checksum": split["checksum"]}
-    entry = store.table_entry(table)
+        return {
+            **{k: split[k] for k in keys},
+            "weight": split.get("weight"),
+            "once": split.get("once"),
+            "split": split["id"],
+            "split_checksum": split["checksum"],
+        }
+    entry, once = store.table_entry(table), tables.counts_once(store, table)
+    weight = next((c for c, r in entry["roles"].items() if r == "weight"), None)
     return {
         "snapshot": entry["snapshot"],
         "source_sha256": tables.table_meta(store, table)["source"]["sha256"],
@@ -241,6 +282,8 @@ def _source(store: Store, table: str) -> dict:
         "code_sha256": _code_sha(store, entry["steps"]),
         "settings": None,
         "target": next((c for c, r in entry["roles"].items() if r == "target"), None),
+        "weight": f"1 / rows of {once}" if once else weight,
+        "once": once,
         "split": None,
         "split_checksum": None,
     }
@@ -261,6 +304,7 @@ def _find(
     metric: str | None = None,
     features: list[str] | None,
     prep: dict | None,
+    learn_weight: bool,
     seed: int,
     threads: int | None,
     label: str,
@@ -284,18 +328,36 @@ def _find(
     source = _source(store, table)
     lf, scope = tables.scoped_scan(store, table)
     made_from = {table: tables.fingerprint(store, table)}
+    if source["once"]:  # rows that were set aside with a split have this weight as a column
+        lf = lf.drop(source["weight"], strict=False)
     schema, asked = lf.collect_schema(), asked or {}
     chosen, notes = _columns(store, table, schema, features)
     if case := asked.get("known"):
         chosen = _without_known(store, table, schema, source, case["column"], chosen, features, notes)
     notes += tables.outdated_note(store, table)
+    weight = _weighed(source, method, chosen, learn_weight, notes)
+    once = source["once"] if weight else None
     core.check_prep(prep, chosen)
     id_column = next((c for c, r in store.table_entry(table)["roles"].items() if r == "id"), None)
     inputs, steps = scoring_plan(
         source["steps"], {*chosen, *filter(None, [id_column])}, source["types"], source["target"] or ""
     )
     progress("Loading rows", None)
-    df = lf.select(list(dict.fromkeys([ROW, *filter(None, [id_column]), *chosen]))).collect()
+    read = list(dict.fromkeys([ROW, *filter(None, [id_column, once or weight]), *chosen]))
+    df = lf.select(read).collect()
+    if once:
+        df = df.with_columns(core.once_each(once).alias(weight))
+        notes.append(
+            f"Each '{once}' counts once, however many rows it has, also in shares and averages. "
+            f"{df.height:,} rows of {df[once].n_unique():,}."
+        )
+    elif weight:
+        notes += _check_weights(df[weight])
+        much = core.effective_rows(df[weight].cast(pl.Float64).to_numpy())
+        notes.append(
+            f"Each row counts by '{weight}', so shares and averages are those of the population. "
+            f"{df.height:,} rows tell about as much as {much:,.0f} equal ones."
+        )
     if df.height < FEWEST_ROWS:
         raise PipelineError(f"{df.height} rows are too few. At least {FEWEST_ROWS} are needed.")
     if (params.get("groups") or 2) * 5 > df.height:
@@ -326,6 +388,8 @@ def _find(
         **({"networks": {params["network"]: drawn["graph"]}} if drawn else {}),
         **table_rules.for_model(store, table, source["steps"], inputs, steps),
         **table_rules.learned_signs(store, table, inputs, steps),
+        **({"weight": weight} if weight else {}),
+        **({"once": once} if once else {}),
     }
     code = own_code.require(store.path / "steps.py").read_bytes() if source["code_sha256"] else None
     with PeakMemory() as memory:
@@ -394,7 +458,8 @@ def _find(
         write_json(work / "model.json", fitted)
         if usual:
             write_json(work / insight.CENTER, {"usual": usual})
-        pl.DataFrame({ROW: df[ROW], "answer": answers}).write_parquet(work / "rows.parquet")
+        kept = {ROW: df[ROW], "answer": answers, **({"weight": df[weight]} if weight else {})}
+        pl.DataFrame(kept).write_parquet(work / "rows.parquet")
         run = {
             "created": started,
             "label": label or core.PATTERNS[method]["label"],
@@ -481,14 +546,15 @@ def _one_cloud(df: pl.DataFrame, fitted: dict) -> float:
     from sklearn.metrics import silhouette_score
 
     spec = fitted["spec"]
-    x, _ = core.apply_prep(df[core.some_rows(df.height, core.CHECK_ROWS, spec["seed"])], fitted["prep"])
+    sample = df[core.some_rows(df.height, core.CHECK_ROWS, spec["seed"])]
+    x, weight = core.apply_prep(sample, fitted["prep"])[0], core.row_weights(sample, spec)
     x, scores = x.astype(np.float64), []
     _, sizes, ways = np.linalg.svd(x - x.mean(axis=0), full_matrices=False)
     shape = sizes[:, None] * ways / math.sqrt(max(len(x) - 1, 1))
     for number in range(SHUFFLES):
         rng = np.random.default_rng([spec["seed"], 2000 + number])
         cloud = x.mean(axis=0) + rng.standard_normal((len(x), len(shape))) @ shape
-        model = core._fit_pattern(spec["model"], spec["params"], cloud, spec["seed"], spec["threads"])
+        model = core._fit_pattern(spec["model"], spec["params"], cloud, spec["seed"], spec["threads"], weight)
         found = core.group_numbers(core.predict_patterns(model, cloud))
         several = 1 < len(np.unique(found)) < len(found)
         scores.append(float(silhouette_score(cloud, found)) if several else 0.0)
@@ -534,8 +600,11 @@ def _plain(value: Any, dtype: pl.DataType) -> Any:
 def _describe_groups(
     df: pl.DataFrame, features: list[str], answers: np.ndarray, values: np.ndarray, fitted: dict
 ) -> dict:
-    """Size of each group and how each column differs in it from all rows, in standard deviations."""
+    """Size of each group and how each column differs in it from all rows, in standard deviations. With weights,
+    shares and averages count each row by them."""
     k, columns = values.shape[1], []
+    weight = core.row_weights(df, fitted["spec"])
+    much = None if weight is None else pl.Series(weight)
     sizes = np.bincount(answers, minlength=k + 1)[1:]
     inside = [pl.Series(answers == g + 1) for g in range(k)]
     for name in features:
@@ -544,22 +613,22 @@ def _describe_groups(
             continue
         if core._is_numeric(column.dtype):
             numbers = pl.Series(core._as_float(column)).fill_nan(None)
-            spread, overall = numbers.std(ddof=0) or 0.0, numbers.mean()
+            spread, overall = _spread(numbers, much), _mean(numbers, much)
             entry = {"column": name, "kind": "yes" if column.dtype == pl.Boolean else "number"}
-            entry["overall"] = _average(column)
+            entry["overall"] = _average(column, much)
             entry["groups"] = []
             for rows in inside:
-                mean = numbers.filter(rows).mean()
+                mean = _mean(numbers, much, rows)
                 shift = (mean - overall) / spread if spread and mean is not None else 0.0
-                entry["groups"].append({"value": _average(column.filter(rows)), "difference": shift})
+                entry["groups"].append({"value": _average(column, much, rows), "difference": shift})
         else:
             text = column.cast(pl.String).fill_null(core.MISSING)
-            shares = dict(text.value_counts(normalize=True).iter_rows())
+            shares = _label_shares(text, much)
             top = max(shares, key=lambda v: (shares[v], v))
             entry = {"column": name, "kind": "label", "overall": {"label": top, "share": shares[top]}}
             entry["groups"] = []
             for rows in inside:
-                mine = dict(text.filter(rows).value_counts(normalize=True).iter_rows()) or {top: 0.0}
+                mine = _label_shares(text, much, rows) or {top: 0.0}
                 common = max(mine, key=lambda v: (mine[v], v))
                 usual = shares[common]
                 shift = (mine[common] - usual) / max((usual * (1 - usual)) ** 0.5, 1e-9)
@@ -568,7 +637,7 @@ def _describe_groups(
             # Every group has its own most common label. To compare groups, they must be asked about the same one.
             telling = max(entry["groups"], key=lambda g: abs(g["difference"]))["value"]["label"]
             usual = shares[telling]
-            mine = [float((text.filter(rows) == telling).mean() or 0.0) for rows in inside]
+            mine = [float(_mean(text == telling, much, rows) or 0.0) for rows in inside]
             spread = max((usual * (1 - usual)) ** 0.5, 1e-9)
             entry["compared"] = {
                 "label": telling,
@@ -577,7 +646,7 @@ def _describe_groups(
                 "differences": [(share - usual) / spread for share in mine],
             }
         columns.append(entry)
-    groups = []
+    groups, sums = [], sizes if weight is None else np.bincount(answers, weight, minlength=k + 1)[1:]
     for g in range(k):
         ranked = sorted(columns, key=lambda c: -abs(c["groups"][g]["difference"]))
         close = np.abs(values[answers == g + 1, g])
@@ -585,7 +654,7 @@ def _describe_groups(
             {
                 "group": g + 1,
                 "rows": int(sizes[g]),
-                "share": float(sizes[g] / df.height),
+                "share": float(sums[g] / (df.height if weight is None else sums.sum())),
                 "sure": float(close.mean()) if len(close) and fitted["model"]["kind"] == "mixture" else None,
                 "traits": [_trait(c, g) for c in ranked[:3] if abs(c["groups"][g]["difference"]) >= 0.2],
             }
@@ -593,12 +662,44 @@ def _describe_groups(
     return {"groups": groups, "columns": columns}
 
 
-def _average(column: pl.Series) -> Any:
+def _mean(column: pl.Series, weight: pl.Series | None, rows: pl.Series | None = None) -> float | None:
+    """The average of the values that are not blank, each counted by its weight."""
+    if rows is not None:
+        column, weight = column.filter(rows), None if weight is None else weight.filter(rows)
+    if weight is None:
+        return column.mean()
+    known = weight.filter(column.is_not_null()).sum()
+    return float((column.cast(pl.Float64) * weight).sum() / known) if known else None
+
+
+def _spread(numbers: pl.Series, weight: pl.Series | None) -> float:
+    if weight is None:
+        return numbers.std(ddof=0) or 0.0
+    return math.sqrt(_mean((numbers - _mean(numbers, weight)) ** 2, weight) or 0.0)
+
+
+def _label_shares(
+    text: pl.Series, weight: pl.Series | None, rows: pl.Series | None = None
+) -> dict[str, float]:
+    if rows is not None:
+        text, weight = text.filter(rows), None if weight is None else weight.filter(rows)
+    if weight is None:
+        return dict(text.value_counts(normalize=True).iter_rows())
+    sums = pl.DataFrame({"v": text, "w": weight}).group_by("v").agg(pl.col("w").sum() / weight.sum())
+    return dict(sums.iter_rows())
+
+
+def _average(column: pl.Series, weight: pl.Series | None = None, rows: pl.Series | None = None) -> Any:
+    if rows is not None:
+        column, weight = column.filter(rows), None if weight is None else weight.filter(rows)
     if column.null_count() == column.len():
         return None
     if column.dtype.is_temporal():
-        return str(column.cast(pl.Datetime("us")).mean())[:10]
-    return float(column.cast(pl.Float64).mean())
+        moments = column.cast(pl.Datetime("us"))
+        if weight is None:
+            return str(moments.mean())[:10]
+        return str(pl.Series([round(_mean(moments.cast(pl.Int64), weight))]).cast(pl.Datetime("us"))[0])[:10]
+    return float(_mean(column.cast(pl.Float64), weight))
 
 
 def _trait(entry: dict, g: int) -> str:
@@ -1337,7 +1438,31 @@ def save_result(store: Store, run_id: str | int, name: str) -> dict:
             fresh += "_found"
         taken.add(fresh)
         added.append(column.alias(fresh))
-    kept = df.drop(ROW).with_columns(added)
+    found = {c.name: run["spec"]["features"] for c in added}
+    # A group number is a name, not an amount.
+    names = [c.name for c in added if run["task"] == "clustering" and c.dtype != pl.Float64]
+    made = keep_rows(
+        store,
+        run,
+        name,
+        df.drop(ROW).with_columns(added),
+        {"found": found},
+        types=dict.fromkeys(names, "category"),
+    )
+    return {"table": name, "rows": made["rows"], "added": [c.name for c in added]}
+
+
+def keep_rows(
+    store: Store,
+    run: dict,
+    name: str,
+    kept: pl.DataFrame,
+    source: dict,
+    roles: dict[str, str] | None = None,
+    types: dict[str, str] | None = None,
+) -> dict:
+    """Store rows of the table a run searched, with new columns, as a table that knows where it comes from. Columns
+    keep their types and roles, unless `types` or `roles` say otherwise."""
 
     def fetch(work: Path) -> tuple[Path, dict]:
         file = work / "source.parquet"
@@ -1345,24 +1470,28 @@ def save_result(store: Store, run_id: str | int, name: str) -> dict:
         title = f"run {run['id']} on {run['table']}"
         meta = tables.new_meta(title, core.sha256_file(file), file.stat().st_size, {}, [])
         meta["source"]["origins"] = run["origins"]
-        meta["source"]["found"] = {c.name: run["spec"]["features"] for c in added}
+        filled = tables.fills_ahead(run["steps"], "regression", now=True)
+        known = run["table"] in store.manifest()["tables"]
+        meta["source"]["guessed"] = {
+            **(tables.guessed(store, run["table"]) if known else {}),
+            **{c: s["how"] for s in filled for c in s["columns"]},
+        }
+        meta["source"] |= source
         meta["source"]["of_run"] = {"run": run["id"], "table": run["table"], "steps": run["steps"]}
         if "made_from" in run:
             meta["source"]["made_from"] = run["made_from"]
         return file, meta
 
-    roles = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
+    before = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
     made = tables.add_table(store, name, fetch, options={})
-    # Labels stay labels, also when they are written as numbers. A group number is a name, not an amount.
+    # Labels stay labels, also when they are written as numbers.
     types = {
         c: t
         for c, t in tables.types_after(run["steps"], run["types"]).items()
         if t in ("category", "text", "boolean") and c in made["columns"]
-    }
-    if run["task"] == "clustering":
-        types |= {c.name: "category" for c in added if c.dtype != pl.Float64}
+    } | (types or {})
     if types:
         tables.set_types(store, name, types)
-    if present := {c: r for c, r in roles.items() if c in made["columns"]}:
+    if present := {c: r for c, r in (before | (roles or {})).items() if c in made["columns"]}:
         tables.set_roles(store, name, present)
-    return {"table": name, "rows": made["rows"], "added": [c.name for c in added]}
+    return made

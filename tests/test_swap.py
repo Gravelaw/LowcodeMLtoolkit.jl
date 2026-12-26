@@ -12,11 +12,15 @@ import json
 import numpy as np
 import polars as pl
 import pytest
+from fastapi.testclient import TestClient
+from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import networks, registry, training, watch
+from lowcodeml import actions, networks, registry, training, watch
 from lowcodeml import portable as core
 from lowcodeml.scoring import Scorer, score_file
+from lowcodeml.serve import create_app
+from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
 TREE = "xgboost" if importlib.util.find_spec("xgboost") else "lightgbm"
 SWAPS = ["custom_network", "neural_network"]
@@ -417,3 +421,194 @@ def test_what_a_drawn_network_cannot_do_is_said_in_words(torch, tmp_path):
             shop.train(model, params=params_of(model), seeds=5)
     with pytest.raises(core.PipelineError, match="custom_network"):
         shop.train("stack", params={"models": ["ridge", "custom_network"]})
+
+
+# ---- without a target: another method for groups or unusual rows
+
+
+def visitors(seed=0, rows=2400):
+    """Three clear kinds of visitors, a few of them far too expensive, and what somebody found out about those."""
+    rng = np.random.default_rng(seed)
+    kind = rng.choice(3, rows, p=[0.5, 0.3, 0.2])
+    spend = np.array([20, 60, 120])[kind] + rng.normal(0, 6, rows)
+    spend[:12] = rng.uniform(700, 900, 12)
+    return pl.DataFrame(
+        {
+            "id": np.arange(rows) + 10_000 * seed,
+            "spend": spend,
+            "visits": np.array([2, 12, 5])[kind] + rng.normal(0, 1, rows),
+            "city": np.where(rng.random(rows) < 0.8, np.array(["Oslo", "Rome", "Lima"])[kind], "Paris"),
+            "fraud": np.where(np.arange(rows) < 12, "yes", "no"),
+        }
+    )
+
+
+@pytest.fixture
+def visits(tmp_path):
+    visitors().write_csv(tmp_path / "visitors.csv")
+    visitors(1, 300).drop("fraud").write_csv(tmp_path / "new.csv")
+    p = lc.create(tmp_path / "visits")
+    p.add(tmp_path / "visitors.csv")
+    p.roles("visitors", id="id")
+    return p
+
+
+def everywhere(p, run, folder, version):
+    """The answers in a file, after checking that HTTP, a stream and an export say the same."""
+    folder.mkdir()
+    p.predict(run, folder.parent / "new.csv", folder / "said.csv", output="both")
+    said = pl.read_csv(folder / "said.csv")
+    rows = pl.read_csv(folder.parent / "new.csv").head(20).to_dicts()
+    place = registry.resolve(p.store, version)
+    client = TestClient(create_app(place))
+    first = said.drop("id").head(20).to_dicts()
+    over_http = [client.post("/v1/predict", json={"rows": [r]}).json()["predictions"][0] for r in rows]
+    (folder / "in.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    run_stream(
+        registry.OpenBundle(place).scorer, FileSource(folder / "in.jsonl", folder / "at.json"),
+        JsonlSink(folder / "out.jsonl"), JsonlSink(folder / "bad.jsonl"), follow=False,
+    )  # fmt: skip
+    streamed = [json.loads(line) for line in (folder / "out.jsonl").read_text().splitlines()]
+    for given in (over_http, streamed):
+        assert [{k: row[k] for k in first[0]} for row in given] == first
+    p.export(run, folder / "exported", score_table="visitors", output="both")
+    done = execute(folder / "exported")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert pl.read_csv(folder / "exported" / "predictions.csv").columns == said.columns
+    return said
+
+
+def test_another_method_for_groups(visits, tmp_path):
+    kept = {"features": ["spend", "visits", "city"], "prep": {"numeric_missing": "mean"}}
+    old = visits.find_groups("visitors", 3, **kept)
+    visits.name_groups(old, {1: "one", 2: "two", 3: "three"})
+    new = visits.find_groups("visitors", 3, method="gaussian_mixture", **kept)
+    for setting in ("features", "prep"):
+        assert new["spec"][setting] == old["spec"][setting]
+    assert len(new["result"]["groups"]) == 3
+    # Numbers get a new meaning, so names are offered and never taken by themselves.
+    assert {g["offered"]["name"] for g in new["result"]["groups"]} == {"one", "two", "three"}
+    assert not any(g.get("name") for g in new["result"]["groups"])
+    visits.name_groups(new, offered=True)
+
+    visits.register(old, "kinds")
+    visits.promote("kinds", 1, by="Ada", reason="first")
+    visits.register(new, "kinds")
+    before = everywhere(visits, old, tmp_path / "old", "kinds@1")
+    after = everywhere(visits, new, tmp_path / "new", "kinds@2")
+    assert before.columns == ["id", "group", "group_name", "group_distance"]
+    assert after.columns == ["id", "group", "group_name", "group_probability"]
+    assert (before["group_name"] == after["group_name"]).mean() > 0.95
+    # Nothing given: the clearest number, by the measure that fits the method.
+    assert visits.find_groups("visitors", method="gaussian_mixture")["trials"][0]["bic"] is not None
+
+
+@pytest.mark.parametrize("method", ["isolation_forest", "neighbours", "autoencoder"])
+def test_another_method_for_unusual_rows(visits, tmp_path, method, request):
+    if method == "autoencoder":
+        request.getfixturevalue("torch")
+    kept = {"handle": "12/2400", "known": "fraud=yes", "features": ["spend", "visits", "city"]}
+    old = visits.find_unusual("visitors", **kept)
+    new = visits.find_unusual("visitors", method=method, **kept)
+    for setting in ("features", "prep"):
+        assert new["spec"][setting] == old["spec"][setting]
+    assert new["handle"] == old["handle"] and new["known"]["known"] == old["known"]["known"] == 12
+    # Another scale of the score, so the limit is learned again. The number of rows to check stays.
+    assert new["result"]["threshold"] != old["result"]["threshold"]
+    assert new["result"]["flagged"] == old["result"]["flagged"] == 12
+    assert visits.compare_unusual(old, new)["flagged_by_any"] >= 12
+
+    visits.register(old, "odd")
+    visits.promote("odd", 1, by="Ada", reason="first", waive=True)
+    visits.register(new, "odd")
+    before = everywhere(visits, old, tmp_path / "old", "odd@1")
+    assert before.columns == everywhere(visits, new, tmp_path / "new", "odd@2").columns
+
+
+def test_a_new_version_without_a_target(visits, tmp_path):
+    """Called in the same way, but nobody finds out by accident that the answers mean something else."""
+    old, new = (visits.find_groups("visitors", 3, seed=seed, features=["spend", "visits"]) for seed in (1, 2))
+    for run in (old, new):
+        visits.register(run, "kinds")
+    asked = [
+        TestClient(create_app(registry.resolve(visits.store, f"kinds@{v}"))).get("/v1/schema") for v in (1, 2)
+    ]
+    assert asked[0].json()["inputs"] == asked[1].json()["inputs"]
+    visits.promote("kinds", 1, by="Ada", reason="first")
+    with pytest.raises(core.PipelineError, match="same meaning as production"):
+        visits.promote("kinds", 2, by="Ada", reason="newer")
+    assert visits.promote("kinds", 2, by="Ada", reason="told everybody", waive=True)["waived"] == [
+        "same meaning as production"
+    ]
+    # The rows it learned from are its own beginning.
+    assert visits.drift("kinds@2", "visitors", min_rows=100)["prediction"]["psi"] == pytest.approx(0)
+
+
+def test_from_patterns_to_a_target(visits, tmp_path):
+    """Groups and unusualness become inputs that are learned in every fold, and the known cases the target."""
+    visits.find_groups("visitors", 3)
+    visits.find_unusual("visitors", known="fraud=yes", rest_checked=True)
+    actions.set_task(visits.store, "classification")
+    visits.roles("visitors", fraud="target")
+    visits.split("visitors", folds=3)
+    run = visits.train("logistic", prep={"groups": 3, "unusual": True})
+    assert "fraud" not in run["spec"]["features"] and run["summary"]
+    # From now on, the locked test rows stay out of a search for patterns too.
+    assert visits.find_unusual("visitors")["rows"] < 2400
+    visits.register(run, "fraud")
+    scorer = Scorer(registry.resolve(visits.store, "fraud@1"), "fraud@1")
+    score_file(scorer, tmp_path / "new.csv", tmp_path / "said.csv")
+    assert pl.read_csv(tmp_path / "said.csv").height == 300
+
+
+def test_weights_stop_a_method_that_cannot_count_by_them(visits):
+    visits.steps(
+        "visitors", [{"op": "derive", "name": "people", "formula": "visits * 0 + 1 + (spend > 100)"}]
+    )
+    visits.roles("visitors", people="weight")
+    assert visits.find_groups("visitors", 3)["spec"]["weight"] == "people"
+    with pytest.raises(core.PipelineError, match="Groups with k-means can"):
+        visits.find_groups("visitors", 3, method="gaussian_mixture")
+    for method in ("distance", "isolation_forest", "neighbours", "autoencoder"):
+        with pytest.raises(core.PipelineError, match="Groups with k-means can"):
+            visits.find_unusual("visitors", method=method)
+    assert "weight" not in visits.find_unusual("visitors", learn_weight=False)["spec"]
+
+
+def test_a_checked_list_trains_every_model(tmp_path):
+    """From flagged rows to a target: every model takes the same table, learns without the weights and is scored
+    with them, and its answers come out at every door."""
+    rng = np.random.default_rng(5)
+    real = rng.random(3000) < 0.06
+    table = pl.DataFrame(
+        {
+            "id": np.arange(3000),
+            "amount": rng.normal(0, 1, 3000) + 3 * real,
+            "speed": rng.normal(0, 1, 3000) - 2 * real,
+            "city": rng.choice(["Oslo", "Rome"], 3000),
+        }
+    )
+    table.write_csv(tmp_path / "visitors.csv")
+    table.head(200).write_csv(tmp_path / "new.csv")
+    p = lc.create(tmp_path / "project")
+    p.add(tmp_path / "visitors.csv")
+    p.roles("visitors", id="id")
+    made = p.make_list(p.find_unusual("visitors", handle="60/1000"))
+    sheet = pl.read_csv(made["path"])
+    sheet.with_columns(verdict=pl.Series(["yes" if real[i] else "no" for i in sheet["id"]])).write_csv(
+        tmp_path / "back.csv"
+    )
+    checked = p.read_list(1, tmp_path / "back.csv", "checked")
+    actions.set_task(p.store, "classification")
+    p.save_network("own", networks.template("simple"))
+    p.split(checked["table"], folds=3)
+    swaps = SWAPS if importlib.util.find_spec("torch") else SWAPS[1:]
+    for number, model in enumerate(["logistic", "lightgbm", *swaps], 1):
+        run = p.train(model, params=params_of(model))
+        assert run["spec"]["weight"] == "stands_for" and run["spec"]["learn_weight"] is False, model
+        assert run["spec"]["features"] == ["amount", "speed", "city"], model
+        p.register(run, f"real{number}")
+        scorer = Scorer(registry.resolve(p.store, f"real{number}@1"), f"real{number}@1")
+        score_file(scorer, tmp_path / "new.csv", tmp_path / f"said{number}.csv")
+        assert pl.read_csv(tmp_path / f"said{number}.csv").height == 200, model
+        assert p.drift(f"real{number}@1", tmp_path / "new.csv", min_rows=100)["columns"], model
