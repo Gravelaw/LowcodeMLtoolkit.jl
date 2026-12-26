@@ -206,6 +206,10 @@ class InTime:
         """Whether a new column made from this one holds only what came before the moment of the row."""
         if self.how == "summary" and not self.recipe["same_day"]:
             return True
+        return self._all_earlier() or (self.how == "latest" and column in self.apart())
+
+    def _all_earlier(self) -> bool:
+        """Whether no row can find one of its own moment."""
         if self.how not in ("latest", "summary"):
             return False
         return self.delay >= 86400 or (not self.recipe["same_day"] if self.by_day else self.delay > 0)
@@ -302,17 +306,11 @@ class InTime:
         """Columns that hold the answer of the first table. A value of the same moment would tell a model what it has to
         find out, so theirs come from a row of another moment."""
         link = self.link
-        if self.how not in ONE or self.only_before():
+        if self.how not in ONE or self._all_earlier():
             return set()
         # Blanks of the answer itself may be filled from the same moment: that is the answer, and no hint at it.
         fills = {link.fills[c] for c in self.recipe["fill"] or [] if c not in link.targets}
         return link.answers & (fills | {c for _, c, _ in link.added})
-
-    def only_before(self) -> bool:
-        """Whether every row found is of an earlier moment. Without a time of day, a day is one moment."""
-        if self.how != "latest":
-            return False
-        return not self.recipe["same_day"] if self.by_day else self.delay > 0
 
     @staticmethod
     def _other_moment(joined: str) -> str:
@@ -758,10 +756,10 @@ class InTime:
                 "how much later. Otherwise rows get a value that nobody knew yet."
             )
         if apart := [c for c in self.link.taken() if c in self.apart()]:
+            one = len(apart) == 1
             out.append(
-                f"{few(apart)} {'holds' if len(apart) == 1 else 'hold'} what a model on {self.link.base} has to find out, so "
-                f"a value of the same {'day' if self.by_day else 'moment'} is not used. "
-                f"{'It comes' if len(apart) == 1 else 'They come'} from "
+                f"{few(apart)} {'is' if one else 'are'} what the project wants to find out, or made from it. So a value of "
+                f"the same {'day' if self.by_day else 'moment'} is not used. {'It comes' if one else 'They come'} from "
                 f"{'an earlier row' if self.how == 'latest' else 'a row of another moment'} instead."
             )
         if self.how == "period":

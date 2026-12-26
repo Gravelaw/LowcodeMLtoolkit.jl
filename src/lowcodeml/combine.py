@@ -1043,8 +1043,6 @@ class _Link:
         self.fills: dict[str, str] = {}  # columns that both tables have, by their name in the first one
         self.hollow: set[str] = set()  # those without a single value in the first table
         self.time: in_time.InTime | None = None
-        self.targets: set[str] = set()  # columns of the first table that a model has to find out
-        self.answers: set[str] = set()  # columns of the other table that are these, or were made from them
         self.facts: dict = {}
         for a, b in recipe["on"] or []:
             for column, side in ((a, table), (b, other)):
