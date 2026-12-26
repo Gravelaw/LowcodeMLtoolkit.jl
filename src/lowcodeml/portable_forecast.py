@@ -196,7 +196,9 @@ def build_panel(df: pl.DataFrame, settings: dict, target: str) -> dict:
     time, group = settings["time"], settings.get("group")
     wanted = [pl.col(time).alias(TIME), pl.col(target).cast(pl.Float64).alias("value")]
     wanted.append(pl.col(group).cast(pl.String).alias(SERIES) if group else pl.lit(target).alias(SERIES))
-    rows = df.select(wanted).filter(pl.col("value").is_not_null())
+    rows = df.select(wanted)
+    blank = rows.filter(pl.col("value").is_null()).drop_nulls([TIME, SERIES])
+    rows = rows.filter(pl.col("value").is_not_null())
     for name, column in ((TIME, time), (SERIES, group)):
         if rows[name].null_count():
             raise PipelineError(f"'{column}' has missing values.", "missing_time")
@@ -218,6 +220,16 @@ def build_panel(df: pl.DataFrame, settings: dict, target: str) -> dict:
                 + ("." if group else ", or give the column that names the series the use 'group'."),
                 "repeated_periods",
             )
+    unknown = pl.DataFrame(schema={SERIES: pl.String, "at": pl.Int64})
+    if blank.height and (settings["combine"] == "sum" or settings["gaps"] == "zero"):
+        blank = blank.with_columns(pl.Series("at", period_numbers(blank[TIME], settings)))
+        unknown = blank.select(SERIES, "at").unique()
+        if settings["combine"] == "sum":  # a sum with an unknown part is not known
+            rows = rows.join(unknown, on=[SERIES, "at"], how="anti")
+        else:
+            unknown = unknown.join(rows, on=[SERIES, "at"], how="anti")
+        if not rows.height:
+            raise PipelineError("Every period has a blank value, so there is nothing to learn from.", "empty")
     names = sorted(rows[SERIES].unique().to_list())
     first, last = int(rows["at"].min()), int(rows["at"].max())
     if len(names) * (last - first + 1) > MAX_CELLS:
@@ -227,16 +239,22 @@ def build_panel(df: pl.DataFrame, settings: dict, target: str) -> dict:
     y = np.full((len(names), last - first + 1), np.nan)
     codes = rows[SERIES].replace_strict(names, list(range(len(names))), return_dtype=pl.Int64)
     y[codes.to_numpy(), rows["at"].to_numpy() - first] = rows["value"].to_numpy()
-    return fill_gaps({"names": names, "first": first, "y": y}, settings)
+    return fill_gaps({"names": names, "first": first, "y": y, "blank": unknown}, settings)
 
 
 def fill_gaps(panel: dict, settings: dict) -> dict:
-    """With `gaps` set to zero, a period without rows after the start of a series counts as 0."""
+    """With `gaps` set to zero, a period without rows after the start of a series counts as 0. A period that has a row
+    without a value (`blank`) stays unknown."""
     if settings["gaps"] != "zero":
         return panel
     y = panel["y"]
     started = np.logical_or.accumulate(~np.isnan(y), axis=1)
-    return {**panel, "y": np.where(np.isnan(y) & started, 0.0, y)}
+    y = np.where(np.isnan(y) & started, 0.0, y)
+    place = {name: i for i, name in enumerate(panel["names"])}
+    for name, at in panel["blank"].iter_rows():
+        if name in place and 0 <= at - panel["first"] < y.shape[1]:
+            y[place[name], at - panel["first"]] = np.nan
+    return {**panel, "y": y}
 
 
 def cut(panel: dict, last: int) -> dict:
@@ -448,12 +466,18 @@ def _rolling(y: np.ndarray, width: int):
     return mean + middle, spread, count
 
 
-def past_features(panel: dict, settings: dict, lags: int, series: np.ndarray, origins: np.ndarray):
+def past_features(
+    panel: dict, settings: dict, lags: int, series: np.ndarray, origins: np.ndarray, calm: bool = True
+):
     """One row per (series, origin, step): what was known at the end of the origin, plus the calendar.
 
     Values are measured from the recent level of their series, in units of its recent spread. So one model
     serves series of any size, and a rising series does not leave the range the model has seen. Returns the
     matrix, its column names, and the level and spread that turn answers back into real units.
+
+    With `calm` the unit is at least half of the spread of the whole history given. After some quiet
+    periods the recent spread is almost 0, and one sale would then count as a million units. Models from before
+    this rule have no `calm` and must be asked without it.
     """
     y, season, horizon = panel["y"], settings["season"], int(settings["horizon"])
     width = max(season, 4)
@@ -462,14 +486,20 @@ def past_features(panel: dict, settings: dict, lags: int, series: np.ndarray, or
     short, _, _ = _rolling(y, min(3, width))
     at = level[series, origins]
     unit = spread[series, origins]
+    if calm:
+        known = ~np.isnan(y)
+        count = np.maximum(known.sum(axis=1), 1)
+        middle = np.where(known, y, 0.0).sum(axis=1) / count
+        whole = np.sqrt((np.where(known, y - middle[:, None], 0.0) ** 2).sum(axis=1) / count)
+        unit = np.fmax(unit, 0.5 * whole[series])
     unit = np.where(unit > 1e-6 * (np.abs(at) + 1e-6), unit, np.maximum(np.abs(at), 1.0))
     pad = max(lags, 2 * width, 2 * season + horizon)
     padded = np.pad(y, ((0, 0), (pad, 0)), constant_values=np.nan)
 
-    def known(back: np.ndarray | int) -> np.ndarray:
+    def value(back: np.ndarray | int) -> np.ndarray:
         return (padded[series, origins + pad - back] - at) / unit
 
-    fixed = {f"value {j + 1} back": known(j) for j in range(lags)}
+    fixed = {f"value {j + 1} back": value(j) for j in range(lags)}
     fixed["average of the last 3"] = (short[series, origins] - at) / unit
     earlier = np.pad(level, ((0, 0), (width, 0)), constant_values=np.nan)[series, origins]
     fixed["change of the average"] = (at - earlier) / unit
@@ -478,8 +508,8 @@ def past_features(panel: dict, settings: dict, lags: int, series: np.ndarray, or
         columns = {**fixed, "steps ahead": np.full(len(series), float(step))}
         if season > 1:
             back = season * int(np.ceil(step / season)) - step
-            columns["same season, last time"] = known(back)
-            columns["same season, time before"] = known(back + season)
+            columns["same season, last time"] = value(back)
+            columns["same season, time before"] = value(back + season)
         columns |= _calendar(panel["first"] + origins + step, settings)
         names = list(columns)
         blocks.append(np.column_stack(list(columns.values())))
@@ -522,7 +552,7 @@ def _learn(panel: dict, spec: dict) -> dict:
     if spec["model"] == "ridge":
         x = np.nan_to_num(x)
     model = core.fit_model(spec["model"], "regression", params, x, answer, [], spec["seed"], spec["threads"])
-    return {**model, "lags": lags, "columns": names, "rows": len(answer)}
+    return {**model, "lags": lags, "columns": names, "rows": len(answer), "calm": True}
 
 
 def _answer(fitted: dict, x: np.ndarray) -> np.ndarray:
@@ -574,7 +604,9 @@ def forecast(fitted: dict, panel: dict) -> tuple[np.ndarray, list[dict] | None]:
         else:
             here = {**panel, "y": part}
             where = np.arange(len(part)), np.full(len(part), part.shape[1] - 1)
-            x, _, at, unit = past_features(here, settings, fitted["model"]["lags"], *where)
+            x, _, at, unit = past_features(
+                here, settings, fitted["model"]["lags"], *where, fitted["model"].get("calm", False)
+            )
             found = _answer(fitted, x).reshape(len(part), horizon) * unit[:, None] + at[:, None]
             found = np.where(np.isfinite(found), found, simple)
         out[alive] = found
@@ -718,6 +750,7 @@ def forecast_rows(fitted: dict, df: pl.DataFrame) -> tuple[pl.DataFrame, dict, l
         panel = {**panel, "names": [n for n in panel["names"] if n not in set(names)], "y": y[~ended]}
     notes += _history_notes(panel, settings)
     values, _ = forecast(fitted, panel)
+    notes += far_values(panel, values)
     low, high = with_range(fitted, panel, values)
     count = len(panel["names"])
     when = period_dates(np.tile(np.arange(1, horizon + 1) + last_period(panel), count), settings)
@@ -730,6 +763,36 @@ def forecast_rows(fitted: dict, df: pl.DataFrame) -> tuple[pl.DataFrame, dict, l
     if fitted.get("range") is not None:
         columns += [pl.Series(f"{target}_low", low.ravel()), pl.Series(f"{target}_high", high.ravel())]
     return pl.DataFrame(columns), panel, notes
+
+
+def blank_values(panel: dict, settings: dict) -> list[str]:
+    """What happened to periods that have a row without a value."""
+    inside = panel["blank"].filter(
+        pl.col(SERIES).is_in(panel["names"]) & pl.col("at").is_between(panel["first"], last_period(panel))
+    )
+    if not (count := inside.height):
+        return []
+    why = "a sum with an unknown part is not known" if settings["combine"] == "sum" else "blank is not zero"
+    some = (
+        "1 period has a row without a value. It counts"
+        if count == 1
+        else f"{count:,} periods have rows without a value. They count"
+    )
+    return [f"{some} as unknown, because {why}."]
+
+
+def far_values(panel: dict, values: np.ndarray) -> list[str]:
+    """A note about forecasts far above everything that was ever seen."""
+    known = np.nan_to_num(np.abs(panel["y"])).max(axis=1, initial=0.0)
+    far = (np.nan_to_num(np.abs(values)).max(axis=1, initial=0.0) > 10 * known) & (known > 0)
+    if not far.any():
+        return []
+    names = [n for n, f in zip(panel["names"], far, strict=True) if f]
+    return [
+        f"The forecast is more than 10 times the largest known value: {', '.join(names[:5])}"
+        + (f" and {len(names) - 5:,} others" if len(names) > 5 else "")
+        + ". Do not rely on it. Compare with another model."
+    ]
 
 
 def _history_notes(panel: dict, settings: dict) -> list[str]:
@@ -760,14 +823,29 @@ def _history_notes(panel: dict, settings: dict) -> list[str]:
 
 
 def partial_period(df: pl.DataFrame, settings: dict) -> list[str]:
-    """A note when rows are added up and the last period looks unfinished, which makes it look too low."""
+    """Notes about sums: periods with a blank value, and a last period that looks unfinished and so too low."""
     if settings["combine"] != "sum" or settings["every"] in ("number", "15 minutes", "30 minutes", "hour"):
         return []
-    days = df[settings["time"]].drop_nulls().cast(pl.Date).unique().sort()
+    moments = df[settings["time"]].drop_nulls()
+    days = moments.cast(pl.Date).unique().sort()
     if days.len() < 3:
         return []
     if settings["every"] in ("day", "weekday"):
-        return []
+        if not isinstance(moments.dtype, pl.Datetime):
+            return []
+        ends = (
+            moments.to_frame(TIME)
+            .group_by(pl.col(TIME).dt.date().alias("day"))
+            .agg(pl.col(TIME).max().dt.time())
+        )
+        ends = ends.sort("day")
+        last, day = ends[TIME][-1], ends["day"][-1]
+        if (ends[TIME][:-1] > last).mean() < 0.9:
+            return []
+        return [
+            f"The last day, {day}, ends at {last:%H:%M}, earlier than nearly all days before it, so its total may be too "
+            f'low. To leave out the last day, add a filter step: {settings["time"]} < date("{day}").'
+        ]
     usual, last = int(np.median(np.diff(_days(days)))), days[-1]
     if usual == 1 and last.weekday() == 4 and not (days.dt.weekday() > 5).any():
         usual = 3  # after a Friday comes a Monday

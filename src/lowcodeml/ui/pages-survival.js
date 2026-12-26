@@ -12,9 +12,10 @@ const legend = (list) => legendOf([...list.slice(0, 3).map((g) => [g.name, g.ton
 
 /** Which value of a column means that it happened. The likely one comes first. Resolves with the values. */
 export async function eventValues(app, name, column, box, chosen = null) {
-  const { values } = column ? await app.act("event_values", { table: name, column }) : { values: [] };
+  const { values, likely } = column ? await app.act("event_values", { table: name, column }) : { values: [] };
   if (column && values.length < 2) throw new Error(`${column} has the same value in every row, so it cannot say when something happened.`);
-    box.replaceChildren(...values.toReversed().map((v) => h("option", { value: v, selected: v === chosen }, WORDS[v] ?? v)));
+  const ask = column && likely == null && chosen == null ? [h("option", { value: "" }, "Choose which one")] : [];
+  box.replaceChildren(...ask, ...values.toReversed().map((v) => h("option", { value: v, selected: v === chosen }, WORDS[v] ?? v)));
   return values;
 }
 

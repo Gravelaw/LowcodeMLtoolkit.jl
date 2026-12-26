@@ -8,12 +8,14 @@ import csv
 import glob
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
 import sqlite3
 import tempfile
 import uuid
+import zipfile
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -58,26 +60,36 @@ def import_table(
     *,
     like: str | None = None,
     sheet: str | None = None,
-    header_row: int = 1,
+    header_row: int | None = None,
     separator: str | None = None,
     encoding: str | None = None,
     sql: str | None = None,
+    short_lines: str | None = None,
+    long_lines: str | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Copy a file into the project, read every row and record its checksum.
 
     `like` reuses the types, roles and steps of another table, for next month's file or a scoring file.
+    `header_row` is the row with the column names, and 0 when the file has none. When it is not given and the first row
+    looks like data, this stops and asks. It also asks about lines with too few values (`short_lines`: "keep" or
+    "leave_out") and too many (`long_lines`: "leave_out").
     """
     path = Path(path)
     name = name or table_name(path)
-    if header_row < 1:
-        raise PipelineError("header_row counts from 1.")
+    if header_row is not None and header_row < 0:
+        raise PipelineError("header_row counts from 1. Use 0 for a file without column names.")
+    for given, allowed in ((short_lines, ("keep", "leave_out")), (long_lines, ("leave_out",))):
+        if given is not None and given not in allowed:
+            raise PipelineError(f"Unknown choice '{given}' for uneven lines. Use: {' or '.join(allowed)}.")
     options = {
         "sheet": sheet,
-        "header_row": header_row,
+        "header_row": 1 if header_row is None else header_row,
         "separator": separator,
         "encoding": encoding,
         "sql": sql,
+        "short_lines": short_lines,
+        "long_lines": long_lines,
     }
     return add_table(
         store,
@@ -86,6 +98,7 @@ def import_table(
         like=like,
         options=options,
         progress=progress,
+        ask=header_row is None,
     )
 
 
@@ -103,10 +116,12 @@ def add_table(
     options: dict,
     defaults: dict | None = None,
     progress: Progress = silent,
+    ask: bool = False,
 ) -> dict:
     """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project.
 
-    `defaults` are types and roles to start with when the name is new and `like` is not used.
+    `defaults` are types and roles to start with when the name is new and `like` is not used. With `ask`, names that
+    look like the first row of data are a question.
     """
     name = check_name(name, "table name")
     if like:
@@ -138,6 +153,9 @@ def add_table(
             meta["types"], notes = infer_types(
                 lf, meta["rows"], prefer_comma=comma, view=view if fits else None
             )
+            header = meta.pop("header", None)
+            if ask and header and _header_is_data(header, meta["types"]):
+                raise _ask_names(header)
             meta["row_numbers"] = _row_numbers(lf, meta["types"])
             meta["few_values"] = _few_values(lf, meta["types"], meta["rows"])
             notes += _lost_values(store, lf, like or name, meta["types"])
@@ -151,7 +169,7 @@ def add_table(
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"]
         meta["notes"] += notes + _layout_notes(store, like or name, set(columns))
-        made_from = [meta["source"][k] for k in ("inputs", "origins") if k in meta["source"]]
+        made_from = [meta["source"][k] for k in ("inputs", "origins", "rows_sha256") if k in meta["source"]]
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
         meta["id"], meta["file"] = snapshot, source.name
         write_json(work / "meta.json", meta)
@@ -290,6 +308,41 @@ def _title_rows(message: str, meta: dict) -> PipelineError | None:
     return PipelineError(f"{message} {hint}", "title_rows", [{"header_row": row}])
 
 
+_LOOKS_LIKE_DATA = re.compile(r"[+-]?[\d.,]*\d[\d.,]*%?|\d{1,4}([-/.])\d{1,2}\1\d{1,4}([ T]\d{1,2}:\d{2}.*)?")
+
+
+def _header_is_data(header: list, types: dict[str, str]) -> bool:
+    """Whether every column of numbers or dates has a number or a date as its name. Years that rise, and numbers that
+    count the columns, are names."""
+    measured = [
+        str(raw or "").strip()
+        for raw, kind in zip(header, types.values(), strict=True)
+        if kind not in ("text", "category", "boolean")
+    ]
+    if not measured or not all(_LOOKS_LIKE_DATA.fullmatch(name) for name in measured):
+        return False
+    if all(name.isdecimal() for name in measured):
+        numbers = [int(name) for name in measured]
+        rising = all(b > a for a, b in itertools.pairwise(numbers))
+        if rising and all(1900 <= n <= 2100 for n in numbers):
+            return False
+        if len(header) > 1 and [str(raw) for raw in header] in (
+            [str(i) for i in range(start, start + len(header))] for start in (0, 1)
+        ):
+            return False
+    return True
+
+
+def _ask_names(header: list) -> PipelineError:
+    shown = ", ".join(str(raw or "") for raw in header[:6]) + (", …" if len(header) > 6 else "")
+    return PipelineError(
+        f"Are these the names of the columns: {shown}? They look like the first row of data. If the file has no names, "
+        "set 'Row with the column names' (header_row) to 0. If they are names, set it to 1.",
+        "names_or_data",
+        [{"first_row": [str(raw or "") for raw in header]}],
+    )
+
+
 def _title_note(header: list, likely: int | None) -> list[str]:
     """For a title row that was read as the header without any error."""
     if likely is None or (len(header) > 1 and sum(map(bool, header)) > len(header) / 2):
@@ -395,8 +448,8 @@ def _copy_text(
     _fix_line_ends(target)
     with open(target, encoding="utf-8", newline="") as handle:
         head = handle.read(256 << 10)
-    separator = options["separator"] or _detect_separator(head, options["header_row"])
     header_row = options["header_row"]
+    separator = options["separator"] or _detect_separator(head, max(header_row, 1))
     lines = head.splitlines()[:50]
     # Line by line, so that a lone quote in a title cannot swallow the table.
     by_separator = [
@@ -404,19 +457,170 @@ def _copy_text(
         for s in (",", ";", "\t", "|")
     ]
     best = max(by_separator, key=lambda widths: sorted(widths)[len(widths) // 2] if widths else 0)
-    likely = _likely_header(best, header_row)
-    meta = new_meta(original.name, sha, size, _csv_dialect(head, separator, header_row, likely, notes), notes)
-    return target, {**meta, "likely_header": likely}
+    likely = _likely_header(best, header_row) if header_row else None
+    dialect, header = _csv_dialect(head, separator, header_row, likely, notes)
+    meta = new_meta(original.name, sha, size, dialect, notes)
+    uneven = _even_lines(target, dialect, header, options, notes) if likely is None else {}
+    return target, {**meta, "likely_header": likely, "header": header, **uneven}
 
 
-def _csv_dialect(head: str, separator: str, header_row: int, likely: int | None, notes: list[str]) -> dict:
+def _csv_dialect(
+    head: str, separator: str, header_row: int, likely: int | None, notes: list[str]
+) -> tuple[dict, list]:
     # Skip physical lines first: title rows above the header may contain unbalanced quotes.
-    body = "".join(head.splitlines(keepends=True)[header_row - 1 :])
+    body = "".join(head.splitlines(keepends=True)[max(header_row - 1, 0) :])
     header = next(csv.reader(io.StringIO(body), delimiter=separator), None)
     if not header:
         raise PipelineError(f"Row {header_row} is empty, so there are no column names.", "empty")
+    if header_row == 0:
+        widths = Counter(
+            len(row) for row in itertools.islice(csv.reader(io.StringIO(body), delimiter=separator), 50)
+        )
+        columns = column_names([""] * widths.most_common(1)[0][0], [])
+        return {"separator": separator, "skip_rows": 0, "columns": columns, "header": False}, []
     notes += _title_note(header, likely)
-    return {"separator": separator, "skip_rows": header_row - 1, "columns": column_names(header, notes)}
+    columns = column_names(header, notes)
+    return {"separator": separator, "skip_rows": header_row - 1, "columns": columns}, header
+
+
+def _even_lines(path: Path, dialect: dict, header: list, options: dict, notes: list[str]) -> dict:
+    """Lines with fewer or more values than there are names. A missing value in the middle moves the ones behind it
+    into the wrong columns, so many short lines are a question. Lines that are left out go into a file of their own."""
+    width = len(dialect["columns"])
+    named = max(
+        (i for i, raw in enumerate(header, 1) if raw), default=width
+    )  # a last separator makes an empty name
+    lines, short, long = _uneven(path, dialect, named, width)
+    if not short and not long:
+        return {}
+    out: list[tuple[int, int]] = []
+    if long:
+        many = "1 line has" if len(long) == 1 else f"{len(long):,} of {lines:,} lines have"
+        text = f"{many} more values than there are names, {'in' if len(long) == 1 else 'first in'} line {long[0][0]:,}."
+        if len(long) > lines / 2:
+            raise PipelineError(
+                f"{text} Check the row with the column names: a name may be missing there.", "uneven_header"
+            )
+        if options.get("long_lines") != "leave_out":
+            shown = _show_lines(path, long[:5])
+            raise PipelineError(
+                f"{text} Leave {'it' if len(long) == 1 else 'them'} out (long_lines = leave_out), or correct the file. "
+                f"{shown}",
+                "long_lines",
+                [{"lines": len(long), "of": lines}],
+            )
+        out += long
+        notes.append(f"{text} {'It was' if len(long) == 1 else 'They were'} left out.")
+    if short:
+        many = "1 line has" if len(short) == 1 else f"{len(short):,} of {lines:,} lines have"
+        text = (
+            f"{many} fewer values than names, {'in' if len(short) == 1 else 'first in'} line {short[0][0]:,}."
+        )
+        choice = options.get("short_lines")
+        if choice is None and len(short) > 0.01 * lines:
+            raise PipelineError(
+                f"{text} When a value in the middle is missing, the ones behind it stand under the wrong names. Say "
+                "what to do: read them, with blanks at the end (short_lines = keep), or leave them out (short_lines = "
+                f"leave_out). {_show_lines(path, short[:5])}",
+                "short_lines",
+                [{"lines": len(short), "of": lines}],
+            )
+        if choice == "leave_out":
+            out += short
+            notes.append(f"{text} {'It was' if len(short) == 1 else 'They were'} left out.")
+        else:
+            notes.append(
+                f"{text} The last columns are blank there. Check that no value stands under a wrong name."
+            )
+    if out:
+        _take_out(path, sorted(out))
+    return {"left_out_lines": len(out)} if out else {}
+
+
+def _uneven(path: Path, dialect: dict, named: int, width: int) -> tuple[int, list, list]:
+    """The number of lines with values, and first and last line of those with fewer values than `named` or more than
+    `width`. Counting separators is fast; only files with a quoted line break are read value by value."""
+    separator, first = dialect["separator"], dialect["skip_rows"] + (1 if dialect.get("header", True) else 0)
+    text = pl.col("line")
+    bare = (
+        pl.when(text.str.contains('"', literal=True))
+        .then(text.str.replace_all(r'"[^"]*"', ""))
+        .otherwise(text)
+    )
+    lines = (
+        pl.scan_csv(
+            path,
+            separator="\x1f",
+            quote_char=None,
+            has_header=False,
+            new_columns=["line"],
+            glob=False,
+            schema_overrides={"line": pl.String},
+            infer_schema=False,
+            truncate_ragged_lines=True,
+            row_index_name="at",
+        )
+        .slice(first)
+        .filter(text.str.strip_chars() != "")
+        .select(
+            (pl.col("at").cast(pl.Int64) + 1).alias("at"),
+            (bare.str.count_matches(separator, literal=True) + 1).alias("n"),
+            bare.str.contains('"', literal=True).alias("open"),
+        )
+    )
+    wrong = ~pl.col("n").is_between(named, width)
+    total, open_ = lines.select(pl.len(), pl.col("open").any()).collect(engine="streaming").row(0)
+    if open_:
+        return _uneven_records(path, dialect, first, named, width)
+    found = lines.filter(wrong).select("at", "n").collect(engine="streaming")
+    return total, *([(at, at) for at, n in found.iter_rows() if (n < named) == low] for low in (True, False))
+
+
+def _uneven_records(path: Path, dialect: dict, first: int, named: int, width: int) -> tuple[int, list, list]:
+    total, short, long = 0, [], []
+    with open(path, encoding="utf-8", newline="") as handle:
+        for _ in range(dialect["skip_rows"]):
+            handle.readline()
+        skipped, before = dialect["skip_rows"], dialect["skip_rows"]
+        reader = csv.reader(handle, delimiter=dialect["separator"])
+        header = first > skipped
+        for row in reader:
+            start, before = before + 1, skipped + reader.line_num
+            if header:
+                header = False
+                continue
+            if not row or (len(row) == 1 and not row[0].strip()):
+                continue
+            total += 1
+            if len(row) < named:
+                short.append((start, before))
+            elif len(row) > width:
+                long.append((start, before))
+    return total, short, long
+
+
+def _show_lines(path: Path, places: list[tuple[int, int]]) -> str:
+    wanted, out = {first for first, _ in places}, []
+    with open(path, "rb") as handle:
+        for number, line in enumerate(handle, 1):
+            if number in wanted:
+                text = line.decode("utf-8", "replace").strip()
+                out.append(f"Line {number:,}: {text[:80]}{'…' if len(text) > 80 else ''}")
+            if len(out) == len(wanted):
+                break
+    return " ".join(out)
+
+
+LEFT_OUT = "left_out.csv"  # lines of the file that were not read, beside the rows that were
+
+
+def _take_out(path: Path, places: list[tuple[int, int]]) -> None:
+    wanted = {n for first, last in places for n in range(first, last + 1)}
+    kept = path.with_suffix(".even")
+    with open(path, "rb") as reader, open(kept, "wb") as rows, open(path.with_name(LEFT_OUT), "wb") as rest:
+        for number, line in enumerate(reader, 1):
+            (rest if number in wanted else rows).write(line)
+    replace(kept, path)
 
 
 def column_names(header: list, notes: list[str]) -> list[str]:
@@ -636,7 +840,7 @@ def _copy_excel(
         cells = book.load_sheet(
             sheet,
             header_row=None,
-            skip_rows=options["header_row"] - 1,
+            skip_rows=max(options["header_row"] - 1, 0),
             dtypes="string",
             skip_whitespace_tail_rows=True,
         ).to_polars()
@@ -651,13 +855,90 @@ def _copy_excel(
     notes = [f"Read sheet '{sheet}'. Other sheets: {', '.join(s for s in book.sheet_names if s != sheet)}."]
     if len(book.sheet_names) == 1:
         notes = []
-    header, frame = list(cells.row(0)), cells[1:]
+    named = options["header_row"] > 0
+    header, frame = (list(cells.row(0)), cells[1:]) if named else ([], cells)
     filled = [sum(bool(v) for v in row) for row in cells.head(50).iter_rows()]
-    likely = _likely_header([0] * (options["header_row"] - 1) + filled, options["header_row"])
-    notes += _title_note(header, likely)
-    dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(header, notes)}
+    if named:
+        likely = _likely_header([0] * (options["header_row"] - 1) + filled, options["header_row"])
+        notes += _title_note(header, likely)
+        columns = column_names(header, notes)
+    else:
+        columns = column_names([""] * cells.width, [])
+    dialect = {"separator": ",", "skip_rows": 0, "columns": columns}
+    notes += _excel_faults(data, sheet, max(options["header_row"], 0), columns)
+    # Excel keeps a time of day as a part of its day 0.
+    clocks = [
+        c for c in frame.columns if frame[c].str.contains(r"^1899-12-3[01] ").all() and frame[c].count()
+    ]
+    frame = frame.with_columns(pl.col(clocks).str.slice(11)) if clocks else frame
     frame.write_csv(work / "source.csv")
-    return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
+    return work / "source.csv", {**new_meta(original.name, sha, size, dialect, notes), "header": header}
+
+
+_CELL = re.compile(rb"<(?:\w+:)?c\s([^>]*?)(?:/>|>(.*?)</(?:\w+:)?c>)", re.DOTALL)
+
+
+def _excel_faults(data: bytes, sheet: str, header_row: int, columns: list[str]) -> list[str]:
+    """Notes about cells that arrive as blanks: errors such as #DIV/0!, and formulas whose result was never stored.
+    Only .xlsx and .xlsm files can be asked."""
+    from xml.etree import ElementTree
+
+    try:
+        book = zipfile.ZipFile(io.BytesIO(data))
+        links = {
+            r.get("Id"): r.get("Target", "")
+            for r in ElementTree.fromstring(book.read("xl/_rels/workbook.xml.rels"))
+        }
+        parts = [
+            e for e in ElementTree.fromstring(book.read("xl/workbook.xml")).iter() if e.tag.endswith("}sheet")
+        ]
+        target = next(
+            links[v]
+            for e in parts
+            if e.get("name") == sheet
+            for k, v in e.attrib.items()
+            if k.endswith("}id")
+        )
+        place = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
+        errors, unsolved = Counter(), Counter()
+        with book.open(place) as handle:
+            rest = b""
+            while chunk := handle.read(CHUNK):
+                text = rest + chunk
+                cut = text.rfind(b"</row>") + 6 if b"</row>" in text else 0
+                for head, inside in _CELL.findall(text[:cut]):
+                    _count_fault(head, inside, header_row, errors, unsolved)
+                rest = text[cut:]
+    except (zipfile.BadZipFile, KeyError, StopIteration, ElementTree.ParseError):
+        return []  # an older kind of Excel file
+    said = []
+    for found, one, many, why in (
+        (errors, "cell holds an Excel error", "cells hold an Excel error", ", such as #DIV/0!, and"),
+        (unsolved, "cell holds a formula", "cells hold a formula", " without a stored result, and"),
+    ):
+        for column, count in sorted(found.items()):
+            if column < len(columns):
+                text = f"{columns[column]}: {count:,} {one if count == 1 else many}{why} "
+                text += "is blank here." if count == 1 else "are blank here."
+                said.append(
+                    text + (" Save the file in Excel to store the results." if found is unsolved else "")
+                )
+    return said
+
+
+def _count_fault(head: bytes, inside: bytes, header_row: int, errors: Counter, unsolved: Counter) -> None:
+    kind = re.search(rb'\bt="(\w+)"', head)
+    kind = kind[1] if kind else b""
+    broken = kind == b"e"
+    empty = not broken and kind != b"str" and b"<f" in inside and not re.search(rb"<v>[^<]", inside)
+    if not (broken or empty):
+        return
+    place = re.search(rb'\br="([A-Z]+)(\d+)"', head)
+    if place and int(place[2]) > header_row:
+        column = 0
+        for letter in place[1]:
+            column = 26 * column + letter - 64
+        (errors if broken else unsolved)[column - 1] += 1
 
 
 _SQLITE_READS = {
@@ -701,7 +982,23 @@ def _copy_sqlite(source: Path, work: Path, options: dict, original: Path) -> tup
     finally:
         connection.close()
     dialect = {"separator": ",", "skip_rows": 0, "columns": column_names(header, notes)}
-    return work / "source.csv", new_meta(original.name, sha, size, dialect, notes)
+    meta = new_meta(original.name, sha, size, dialect, notes)
+    newest = source.with_name(source.name + "-wal")
+    if (
+        newest.is_file() and newest.stat().st_size
+    ):  # part of the database: the checksum of the main file misses it
+        meta["source"]["rows_sha256"] = core.sha256_file(work / "source.csv")
+    elif source.parent.name.startswith("upload-") and _kept_in_two(source):
+        notes.append(
+            "The program that writes this database keeps its newest rows in a second file, whose name ends in -wal. They "
+            "may be missing here. Close that program first, or choose the file from its folder."
+        )
+    return work / "source.csv", meta
+
+
+def _kept_in_two(source: Path) -> bool:
+    with open(source, "rb") as handle:
+        return handle.read(20)[18:] == b"\x02\x02"
 
 
 def _copy_duckdb(source: Path, work: Path, options: dict, original: Path) -> tuple[Path, dict]:
@@ -757,9 +1054,11 @@ def infer_types(
                 notes.append(f"'{column}' is an exact decimal in the file; calculations use floating point.")
         elif dtype == pl.Boolean:
             types[column] = "boolean"
-        elif dtype.is_temporal() and dtype not in (pl.Time, pl.Duration):
+        elif dtype == pl.Time:  # as it is in other files: with_time() puts it together with a day
+            types[column] = "text"
+        elif dtype.is_temporal() and dtype != pl.Duration:
             types[column] = "date" if dtype == pl.Date else "datetime"
-        elif dtype.is_nested() or dtype in (pl.Time, pl.Duration, pl.Binary, pl.Object):
+        elif dtype.is_nested() or dtype in (pl.Duration, pl.Binary, pl.Object):
             raise PipelineError(f"Column '{column}' has type {dtype}, which is not supported.", "unsupported")
         else:
             types[column] = "text"
@@ -1128,7 +1427,12 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     return {c: why for c, why in out.items() if c != target and c not in roles}
 
 
-_NOT_YET = re.compile(r"(no|not|none|false|0|cens|alive|lost|ongoing)([^a-z]|$|ored)", re.IGNORECASE)
+_NOT_YET = re.compile(
+    r"(n|no|not|none|never|false|0|cens|alive|living|lost|ongoing|working|works|active|stays?|stayed|staying|still"
+    r"|running|open|in use|in progress|current|currently|pending|remains|remaining|retained|event[- ]?free)"
+    r"([^a-z]|$|ored)",
+    re.IGNORECASE,
+)
 
 
 MOST_EVENTS = 20  # values of a column that says if something happened
@@ -1138,6 +1442,14 @@ def event_values(column: pl.Series) -> list[str]:
     """The values of a column that says if something happened. The last one is the likely "it happened", by its name."""
     values = sorted(column.drop_nulls().unique().cast(pl.String).to_list())
     return sorted(values, key=lambda v: not _NOT_YET.match(v))
+
+
+def likely_event(values: list[str]) -> str | None:
+    """Which of these values means that it happened. None: their names do not say, so somebody has to."""
+    if len(values) < 2:
+        return values[-1] if values else None
+    known = [v for v in values if not _NOT_YET.match(v)]
+    return known[0] if len(values) == 2 and len(known) == 1 else None
 
 
 def event_choices(store: Store, table: str, column: str) -> list[str]:
@@ -1164,7 +1476,12 @@ def known_before(store: Store, table: str, target: str) -> list[str]:
 
 
 def set_known_before(
-    store: Store, table: str, columns: list[str], revision: int | None = None, known: bool = True
+    store: Store,
+    table: str,
+    columns: list[str],
+    revision: int | None = None,
+    known: bool = True,
+    by: str | None = None,
 ) -> dict:
     """Remember that these columns are known before the outcome, so that nobody is asked again. With `known` false
     that answer is taken back, and the question comes again."""
@@ -1179,7 +1496,8 @@ def set_known_before(
             lambda m: m["tables"][table].update(known_before={"target": target, "columns": now_}), revision
         )
         changed = [c for c in columns if (c in before) != known]
-        store.audit("known before the outcome" if known else NOT_KNOWN, table=table, columns=changed)
+        who = {"by": by} if by else {}
+        store.audit("known before the outcome" if known else NOT_KNOWN, table=table, columns=changed, **who)
     return {"known_before": now_}
 
 

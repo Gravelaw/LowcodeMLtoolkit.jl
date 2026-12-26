@@ -80,6 +80,35 @@ async def load(call: Assistant) -> None:
     await call("set_columns", project="demo", table="people", roles=roles)
 
 
+async def test_an_assistant_cannot_vouch_for_a_column(home):
+    """Whether a column is known before the outcome, and whether values may be given up, is for the user to say."""
+    at = {"project": "demo", "table": "people"}
+    vouch, give_up = {"known_before": ["age"]}, {"types": {"city": "number"}, "accept_blanks": True}
+    app = server(home)
+    client, asked = connect(app.mcp, NO)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        assert "said no" in await call.refused("set_columns", **at, **vouch)
+        assert "Is 'age' always known before 'left' is?" in asked[-1]
+        before = (await call("set_columns", **at))["types"]["city"]
+        assert "said no" in await call.refused("set_columns", **at, **give_up)
+        assert "values of 'city' into blanks" in asked[-1]
+        assert (await call("set_columns", **at))["types"]["city"] == before
+    store = app.store("demo")
+    assert "known_before" not in store.table_entry("people")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        said = await Assistant(client, asked).refused("set_columns", **at, **vouch)
+        assert "ithax-ml roles people --known-before age" in said
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        await Assistant(client, asked)("set_columns", **at, **vouch)
+    assert store.table_entry("people")["known_before"]["columns"] == ["age"]
+    log = [json.loads(line) for line in (store.path / "audit.jsonl").read_text().splitlines()]
+    assert log[-1]["by"] == "Ada (asked by an assistant)"
+
+
 async def test_from_a_file_to_a_live_model_over_stdio(home):
     """The real program, started the way an app starts it."""
     args = ["-P", "-m", "lowcodeml.cli", "mcp", str(home / "work"), "--root", str(home / "shared")]

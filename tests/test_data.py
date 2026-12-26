@@ -297,7 +297,7 @@ def test_a_title_row_read_as_the_header_gets_a_note(add, title):
 def test_a_too_long_row_is_not_blamed_on_titles(add):
     with pytest.raises(PipelineError) as refused:
         add("a,b\n1,2\n1,2,3\n4,5\n")
-    assert refused.value.code == "unreadable"
+    assert refused.value.code == "long_lines"
 
 
 def test_excel_titles_and_repeated_names(tmp_path):

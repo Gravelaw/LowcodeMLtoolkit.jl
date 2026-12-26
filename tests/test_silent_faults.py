@@ -1,0 +1,421 @@
+"""Faults that gave a wrong answer without a word: each test is the example with which the fault was found."""
+
+import datetime as dt
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+
+import numpy as np
+import openpyxl
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import PipelineError, combine, data, forecasting, registry, stream, survival
+from lowcodeml import portable as core
+from lowcodeml import portable_forecast as pf
+
+
+def write(folder, name, text):
+    (folder / name).write_text(text, encoding="utf-8")
+    return folder / name
+
+
+def table(folder, name, columns):
+    pl.DataFrame(columns).write_csv(folder / f"{name}.csv")
+    return folder / f"{name}.csv"
+
+
+# ---- 1. survival: who is still there counts
+
+
+@pytest.fixture(scope="module")
+def customers(tmp_path_factory):
+    folder, rng = tmp_path_factory.mktemp("customers"), np.random.default_rng(0)
+    start = [dt.date(2022, 1, 1) + dt.timedelta(int(d)) for d in rng.integers(0, 1000, 800)]
+    end = [s + dt.timedelta(int(d) + 1) for s, d in zip(start, rng.exponential(480, 800), strict=True)]
+    end = [e if e < dt.date(2025, 1, 1) else None for e in end]
+    p = lc.create(folder / "p", task="survival")
+    p.add(table(folder, "c", {"start": start, "end": end, "left": ["yes" if e else "no" for e in end]}))
+    return p
+
+
+def with_days(p, formula, name):
+    p.steps("c", [{"op": "derive", "name": "days", "formula": formula}])
+    p.save_copy("c", name)
+    p.roles(name, days="target", left="event")
+    return name
+
+
+def test_rows_without_a_time_that_are_still_there_stop_every_door(customers):
+    name = with_days(customers, "days_between(start, end)", "open")
+    for door in (lambda: customers.survival_curves(name, "days", "left"), lambda: customers.split(name)):
+        with pytest.raises(PipelineError, match="in all of them it has not happened yet") as found:
+            door()
+        assert "if_missing(end" in str(found.value)
+
+
+def test_the_formula_of_the_message_gives_the_true_curve(customers):
+    formula = 'days_between(start, if_missing(end, date("2025-01-01")))'
+    name = with_days(customers, formula, "closed")
+    left = 1 - customers.survival_curves(name, "days", "left", at=365)["curves"][0]["at"]["share"]
+    assert abs(left - (1 - np.exp(-365 / 480))) < 0.05
+    assert customers.split(name)["rows"]["test"]
+
+
+def test_times_that_are_missing_by_chance_do_not_stop(tmp_path):
+    rng = np.random.default_rng(0)
+    p = lc.create(tmp_path / "p", task="survival")
+    days = [
+        None if r < 0.1 else float(v) for r, v in zip(rng.random(600), rng.exponential(50, 600), strict=True)
+    ]
+    p.add(table(tmp_path, "t", {"days": days, "died": np.where(rng.random(600) < 0.2, "yes", "no")}))
+    assert p.survival_curves("t", "days", "died")["n"]["used"] < 600
+
+
+@pytest.mark.parametrize(
+    "pair", [("failed", "working"), ("churned", "stayed"), ("left", "still here"), ("Y", "N"), ("1", "0")]
+)
+def test_the_event_is_never_the_word_for_not_yet(pair):
+    assert data.likely_event(sorted(pair)) == pair[0]
+
+
+def test_two_unknown_words_are_a_question(tmp_path):
+    rng = np.random.default_rng(0)
+    p = lc.create(tmp_path / "p", task="survival")
+    state = np.where(rng.random(200) < 0.5, "red", "blue")
+    p.add(table(tmp_path, "t", {"days": rng.exponential(50, 200), "state": state}))
+    p.roles("t", days="target", state="event")
+    for door in (lambda: p.survival_curves("t", "days", "state"), lambda: p.split("t")):
+        with pytest.raises(PipelineError, match="Say which one means that it happened"):
+            door()
+    assert p.survival_curves("t", "days", "state", happened="red")["happened"] == "red"
+
+
+def test_ten_steady_factors_seldom_raise_an_alarm():
+    alarms = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        when, x = rng.exponential(1, 300), rng.normal(size=(300, 10))
+        found = survival._cox(when, np.ones(300), x, None, [f"x{i}" for i in range(10)])
+        alarms += not found["checks"][0]["ok"]
+    assert alarms <= 4  # 18 of 40 before
+
+
+# ---- 2. forecasts
+
+
+def rare_sales(folder, items=12, days=300):
+    rng, rows = np.random.default_rng(0), []
+    for item in range(items):
+        share = rng.uniform(0.05, 0.4)
+        for day in range(days):
+            sold = float(rng.poisson(3) + 1) if rng.random() < share else 0.0
+            rows.append((dt.date(2024, 1, 1) + dt.timedelta(day), f"s{item}", sold))
+    return table(folder, "sales", dict(zip(("day", "item", "sold"), zip(*rows, strict=True), strict=True)))
+
+
+@pytest.mark.parametrize("model", ["ridge", "lightgbm"])
+def test_forecasts_of_rare_sales_do_not_explode(tmp_path, model):
+    p = lc.create(tmp_path / "p", task="forecasting")
+    p.add(rare_sales(tmp_path))
+    p.roles("sales", day="time", item="group", sold="target")
+    p.split("sales", horizon=14, folds=3)
+    assert p.train(model)["summary"]["mae"]["mean"] < 3  # hundreds of thousands before
+
+
+def test_a_model_from_before_keeps_its_own_units():
+    panel = {"names": ["a"], "first": 0, "y": np.array([[0.0, 9.0, 0, 9, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0.1, 0]])}
+    settings, at = {"season": 1, "horizon": 1, "every": "number"}, (np.array([0]), np.array([14]))
+    new, old = (pf.past_features(panel, settings, 3, *at, calm)[3][0] for calm in (True, False))
+    assert old < 0.1 < 1 < new
+
+
+def test_a_forecast_far_above_everything_is_named():
+    panel = {"names": ["a", "b"], "y": np.array([[1.0, 2.0], [1.0, 2.0]])}
+    notes = pf.far_values(panel, np.array([[3.0], [30.0]]))
+    assert len(notes) == 1 and "largest known value: b" in notes[0]
+
+
+@pytest.mark.parametrize(("hours", "said"), [(60 * 24 + 9, True), (60 * 24, False)])
+def test_an_unfinished_last_day_is_named(tmp_path, hours, said):
+    p = lc.create(tmp_path / "p", task="forecasting")
+    when = [dt.datetime(2024, 1, 1) + dt.timedelta(hours=i) for i in range(hours)]
+    p.add(table(tmp_path, "t", {"when": when, "n": [10.0] * hours}))
+    p.roles("t", when="time", n="target")
+    notes = [w for w in p.split("t", every="day", combine="sum", horizon=5)["warnings"] if "last day" in w]
+    assert bool(notes) == said
+    if said:  # the step of the note does what it says
+        p.steps("t", [{"op": "filter", "formula": 'when < date("2024-03-01")'}])
+        assert not any(
+            "last day" in w for w in p.split("t", every="day", combine="sum", horizon=5)["warnings"]
+        )
+
+
+def blanks(folder, **options):
+    p = lc.create(folder / "p", task="forecasting")
+    days = [dt.date(2024, 1, 1) + dt.timedelta(i) for i in range(100) if i not in (30, 31)]
+    values = [None if d == dt.date(2024, 2, 20) else 5.0 for d in days]
+    if "combine" in options:
+        days, values = [*days, dt.date(2024, 1, 10)], [*values, None]
+    p.add(table(folder, "t", {"day": days, "n": values}))
+    p.roles("t", day="time", n="target")
+    split = p.split("t", horizon=5, **options)
+    return p, split, forecasting._panel(p.store, split)["y"][0]
+
+
+def test_a_blank_is_not_zero(tmp_path):
+    p, split, y = blanks(tmp_path, gaps="zero")
+    assert np.flatnonzero(np.isnan(y)).tolist() == [50] and np.flatnonzero(y == 0).tolist() == [30, 31]
+    assert any("1 period has a row without a value" in w for w in split["warnings"])
+    assert split["rows"]["test"] == 5 and p.train("ridge")["summary"]
+
+
+def test_a_sum_with_a_blank_in_it_is_unknown(tmp_path):
+    _, split, y = blanks(tmp_path, combine="sum")
+    assert np.flatnonzero(np.isnan(y)).tolist() == [9, 30, 31, 50]
+    assert any("2 periods have rows without a value" in w for w in split["warnings"])
+
+
+def test_blanks_after_the_last_value_are_not_the_test(tmp_path):
+    p = lc.create(tmp_path / "p", task="forecasting")
+    days = [dt.date(2024, 1, 1) + dt.timedelta(i) for i in range(70)]
+    p.add(table(tmp_path, "t", {"day": days, "n": [5.0 + i % 7 for i in range(60)] + [None] * 10}))
+    p.roles("t", day="time", n="target")
+    split = p.split("t", horizon=5, gaps="zero")
+    assert split["rows"]["test"] == 5 and split["excluded"] == 10
+    test = pl.read_parquet(data.split_file(p.store, split["id"], "test"))
+    assert test["n"].null_count() == 0
+
+
+# ---- 3. import
+
+
+def test_many_short_lines_are_a_question(tmp_path):
+    lines = [f"{i},s{i % 4},{i / 7:.2f}" if i % 10 else f"{i},{i / 7:.2f}" for i in range(1000)]
+    csv, p = write(tmp_path, "t.csv", "id,site,w\n" + "\n".join(lines) + "\n"), lc.create(tmp_path / "p")
+    said = "100 of 1,000 lines have fewer values than names, first in line 2"
+    with pytest.raises(PipelineError, match=said) as found:
+        p.add(csv)
+    assert found.value.code == "short_lines" and "t" not in p.store.manifest()["tables"]
+    assert any(said in n for n in p.add(csv, short_lines="keep")["notes"])
+    meta = p.add(csv, "even", short_lines="leave_out")
+    assert meta["rows"] == 900 and meta["left_out_lines"] == 100 and any(said in n for n in meta["notes"])
+    left = (p.store.path / "data" / meta["id"] / data.LEFT_OUT).read_text().splitlines()
+    assert len(left) == 100 and left[1] == "10,1.43"
+
+
+def test_a_line_with_too_many_values_is_shown_and_can_be_left_out(tmp_path):
+    lines = [f"{i},s,{i}" for i in range(1000)]
+    lines[5] += ",9"
+    lines[100] = "1,2"  # one in a thousand is a note
+    lines[7] = '7,"two\nlines, and a comma",7,8'
+    csv, p = write(tmp_path, "t.csv", "id,site,w\n" + "\n".join(lines) + "\n"), lc.create(tmp_path / "p")
+    with pytest.raises(PipelineError, match="2 of 1,000 lines have more values") as found:
+        p.add(csv)
+    assert "Line 7: 5,s,5,9" in str(found.value) and "Line 9: 7," in str(found.value)
+    meta = p.add(csv, long_lines="leave_out")
+    assert meta["rows"] == 998 and any(
+        "1 line has fewer values than names, in line 103" in n for n in meta["notes"]
+    )
+
+
+def test_a_last_separator_is_no_missing_value(tmp_path):
+    p = lc.create(tmp_path / "p")
+    rows = "\n".join(f"{i},{i + 1}" for i in range(50))
+    meta = p.add(write(tmp_path, "t.csv", f"a,b,\n{rows}\n"))
+    assert meta["rows"] == 50 and not any("fewer values" in n for n in meta["notes"])
+
+
+def test_a_file_without_names_keeps_its_first_row(tmp_path):
+    p = lc.create(tmp_path / "p")
+    csv = write(tmp_path, "t.csv", "\n".join(f"{i},P{i:03d},{70 + i / 10}" for i in range(300)) + "\n")
+    with pytest.raises(PipelineError, match="Are these the names of the columns: 0, P000, 70") as found:
+        p.add(csv)
+    assert found.value.code == "names_or_data"
+    meta = p.add(csv, header_row=0)
+    assert meta["rows"] == 300 and meta["columns"] == ["column 1", "column 2", "column 3"]
+    assert p.frame("t")["column 2"][0] == "P000"
+    assert p.add(csv, "named", header_row=1)["columns"] == ["0", "P000", "70.0"]
+
+
+@pytest.mark.parametrize("names", ["country,2021,2022", "0,1,2", "id,x1,2024-01-01"])
+def test_years_and_numbers_of_columns_are_names(tmp_path, names):
+    rows = "\n".join(f"{i},{i},{i + 1}" for i in range(50))
+    assert lc.create(tmp_path / "p").add(write(tmp_path, "t.csv", f"{names}\n{rows}\n"))["rows"] == 50
+
+
+def test_a_sqlite_file_in_use_gives_its_newest_rows(tmp_path):
+    file, p = tmp_path / "d.sqlite", lc.create(tmp_path / "p")
+    base = sqlite3.connect(file)
+    base.execute("PRAGMA journal_mode=wal")
+    base.execute("CREATE TABLE t (a, b)")
+    base.execute("INSERT INTO t VALUES (1, 2)")
+    base.commit()
+    base.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    assert p.add(file)["rows"] == 1
+    base.executemany("INSERT INTO t VALUES (?, ?)", [(i, i) for i in range(48)])
+    base.commit()
+    assert p.add(file)["rows"] == 49 and p.frame("d").height == 49
+    base.close()
+
+
+def test_excel_times_errors_and_formulas(tmp_path):
+    book = openpyxl.Workbook()
+    book.active.append(["at", "ratio", "sum", "day"])
+    for i in range(20):
+        day = dt.datetime(2024, 1, 1 + i)
+        book.active.append([dt.time(8, i), "#DIV/0!" if i % 2 else 0.5, "=A1" if i < 8 else 3, day])
+    book.save(tmp_path / "b.xlsx")
+    p = lc.create(tmp_path / "p")
+    notes = " ".join(p.add(tmp_path / "b.xlsx")["notes"])
+    assert "ratio: 10 cells hold an Excel error" in notes and "sum: 8 cells hold a formula" in notes
+    assert p.frame("b")["at"][:2].to_list() == ["08:00:00", "08:01:00"]
+    p.steps("b", [{"op": "derive", "name": "when", "formula": "with_time(day, at)"}])
+    assert p.frame("b")["when"][1] == dt.datetime(2024, 1, 2, 8, 1)
+
+
+def test_times_in_parquet_are_read_as_text(tmp_path):
+    pl.DataFrame({"at": [dt.time(8, 1), dt.time(9)], "x": [1, 2]}).write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "p")
+    assert p.add(tmp_path / "t.parquet")["types"]["at"] == "text"
+    assert p.frame("t")["at"].to_list() == ["08:01:00", "09:00:00"]
+
+
+# ---- 4. combining: rows that disagree
+
+
+def warned(folder, left, right, on):
+    p = lc.create(folder / "p")
+    p.add(write(folder, "log.csv", left))
+    p.add(write(folder, "lab.csv", right))
+    return " ".join(combine.check(p.store, ["lab"], "log", on=[[on, on]])["warnings"])
+
+
+def test_the_one_product_with_two_results_is_named(tmp_path):
+    log = "sku,t\n" + "".join(f"A{i % 3},{i}\n" for i in range(30))
+    said = warned(tmp_path, log, "sku,ph,operator\nA0,7.1,Ann\nA0,9.9,Bo\nA1,7.0,Ann\nA2,6.9,Ann\n", "sku")
+    assert "1 of 3 values of sku has two rows in lab, with different ph and operator: A0." in said
+    (tmp_path / "one").mkdir()
+    assert not warned(tmp_path / "one", log, "sku,ph\nA0,7.1\nA1,7.0\nA2,6.9\n", "sku")
+
+
+def test_a_column_that_differs_in_one_row_is_named(tmp_path):
+    said = warned(tmp_path, "id,sex\n1,f\n2,m\n3,f\n", "id,sex\n1,f\n2,x\n3,f\n", "id")
+    assert "sex differs in 1 of 3 matched rows" in said
+
+
+def test_several_rows_on_both_sides_are_named(tmp_path):
+    many = "id,{}\n" + "".join(f"{i % 5},{i}\n" for i in range(20))
+    assert "5 of 5 matches have several rows in log and in lab" in warned(
+        tmp_path, many.format("a"), many.format("b"), "id"
+    )
+
+
+# ---- 5. streams and deployment
+
+
+@pytest.fixture(scope="module")
+def model(tmp_path_factory):
+    folder, rng = tmp_path_factory.mktemp("model"), np.random.default_rng(0)
+    p = lc.create(folder / "p", task="regression")
+    x = rng.normal(size=200)
+    p.add(table(folder, "t", {"x": x, "y": 2 * x}))
+    p.roles("t", y="target")
+    p.split("t")
+    p.train("ridge")
+    p.register(1, "m")
+    return p
+
+
+def lines(values):
+    return "".join(json.dumps({"x": float(v)}) + "\n" for v in values)
+
+
+def test_a_file_that_is_replaced_stops_the_stream_before_its_first_row(tmp_path):
+    file = write(tmp_path, "in.jsonl", lines([1]))
+    source = stream.FileSource(file, tmp_path / "at.json")
+    source.commit(source.poll(10, 0)[-1].next)
+    before = (tmp_path / "at.json").read_text()
+    file.rename(tmp_path / "old.jsonl")
+    write(tmp_path, "in.jsonl", lines(range(5)))
+    with pytest.raises(PipelineError, match="was replaced while it was read"):
+        source.poll(10, 0)
+    assert (tmp_path / "at.json").read_text() == before
+
+
+def test_a_file_that_grows_is_not_replaced(tmp_path):
+    file = write(tmp_path, "in.jsonl", "")
+    source = stream.FileSource(file, tmp_path / "at.json")
+    assert source.poll(10, 0) == []
+    for n in (1, 2):
+        with open(file, "a") as handle:
+            handle.write(lines([n]))
+        assert len(source.poll(10, 0)) == 1
+
+
+def started(model, folder, *more):
+    order = [
+        sys.executable,
+        "-m",
+        "lowcodeml.cli",
+        "stream",
+        "--project",
+        str(model.store.path),
+        "--model",
+        "m@1",
+    ]
+    order += ["--in", str(folder / "in.jsonl"), "--out", str(folder / "out.jsonl"), *more]
+    return subprocess.Popen(order, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no stop signal that a program can answer")
+def test_the_stop_signal_keeps_the_record_and_a_second_stream_is_refused(model, tmp_path):
+    write(tmp_path, "in.jsonl", lines(np.linspace(-1, 1, 700)))
+    first, out = started(model, tmp_path, "--watch", str(tmp_path / "use")), tmp_path / "out.jsonl"
+    try:
+        deadline = time.monotonic() + 60
+        while not out.exists() or len(out.read_text().splitlines()) < 700:
+            assert time.monotonic() < deadline and first.poll() is None, first.stderr.read()
+            time.sleep(0.1)
+        second = started(model, tmp_path)
+        assert second.wait(60) == 8 and "Another stream writes to" in second.stderr.read()
+        first.send_signal(signal.SIGTERM)
+        assert first.wait(60) == 0
+    finally:
+        first.kill()
+    days = [json.loads(p.read_text()) for p in (tmp_path / "use").rglob("*.json") if p.name != "live.json"]
+    assert sum(d.get("rows", 0) for d in days) == 700
+    assert len(out.read_text().splitlines()) == 700 and not (tmp_path / "out.jsonl.lock").exists()
+
+
+def test_only_one_program_holds_a_lock(tmp_path):
+    from lowcodeml.project import held
+
+    first, second = held(tmp_path / "a.lock", "busy"), held(tmp_path / "a.lock", "busy")
+    with first, pytest.raises(PipelineError, match="busy"), second:
+        pass
+    with held(tmp_path / "a.lock", "busy"):
+        pass
+    assert not (tmp_path / "a.lock").exists()
+
+
+def test_a_model_without_its_package_says_what_to_install(monkeypatch):
+    monkeypatch.setitem(sys.modules, "xgboost", None)
+    with pytest.raises(PipelineError, match="Install the app with its extra gpu") as found:
+        core.xgboost()
+    assert found.value.code == "usage"
+
+
+def test_the_dockerfile_installs_what_the_model_needs(model, tmp_path, capsys):
+    from lowcodeml.cli import main
+
+    (tmp_path / "model.json").write_text(json.dumps({"model": {"members": [{"model": {"kind": "xgboost"}}]}}))
+    assert registry.extra_of(tmp_path) == "gpu"
+    place = ["--project", str(model.store.path)]
+    assert main(["model", "dockerfile", *place, "--model", "m@1"]) == 0
+    assert "[gpu]" not in capsys.readouterr().out

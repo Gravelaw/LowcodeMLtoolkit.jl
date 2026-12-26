@@ -12,7 +12,7 @@ const columnsOf = (result) => result.columns.map((c) => c.toLowerCase()).sort().
 export function addData(app) {
   const project = app.id, here = location.hash, names = Object.keys(app.view.tables);
   const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "");
-  const sheet = input(""), header = input(1, { type: "number", min: 1 }), sql = h("textarea", { rows: 2, class: "mono" });
+  const sheet = input(""), header = input("", { type: "number", min: 0, placeholder: "1" }), sql = h("textarea", { rows: 2, class: "mono" });
   let files = [], running = false, leaving = false;
 
   // ---- choosing
@@ -92,6 +92,8 @@ export function addData(app) {
 
   // ---- importing
 
+  /** The row with the names as somebody set it. Null: nobody did, so the import asks when the first row looks like data. */
+  const rowOf = (file) => ((said) => (said === "" ? null : Number(said)))(file.header?.value ?? header.value);
   /** Upload if needed, then import. Resolves with undefined when it was cancelled. */
   async function bring(file, params, say, place) {
     if (file.source.upload instanceof Blob) {
@@ -99,14 +101,20 @@ export function addData(app) {
       if (!sent) return undefined;
       file.source = { upload: sent.upload };
     }
-    const told = { ...params, name: file.name.value, header_row: Number(file.header?.value ?? header.value) || 1, ...file.source };
+    const told = { ...params, name: file.name.value, header_row: rowOf(file), short_lines: file.short?.value ?? null, long_lines: file.long?.value ?? null, ...file.source };
     const { result } = await start(project, "import", told, `Import ${file.name.value}`, (text, ...more) => say(place ? `${place}, ${file.label}: ${text}` : text, ...more));
     return result;
   }
   function failed(file, error) {
+    const [asked] = error.details ?? [], them = asked?.lines === 1 ? "this line" : `these ${num(asked?.lines ?? 0)} lines`;
+    if (error.code === "names_or_data") file.header = select([["0", "No, they are the first row of data"], ["1", "Yes, these are the names"]]);
+    if (error.code === "short_lines") file.short = select([["leave_out", `Leave out ${them}`], ["keep", `Read ${them}, with blanks at the end`]]);
+    if (error.code === "long_lines") file.long = select([["leave_out", `Leave out ${them}`]]);
     if (error.code === "title_rows" && !file.header) file.header = input(1, { type: "number", min: 1 });
     if (file.header) file.header.value = error.details?.[0]?.header_row ?? file.header.value;
-    file.said.replaceChildren(...[problem(error), file.header && field(`Row with the column names in ${file.label}`, file.header)].filter(Boolean));
+    error.message = error.message.replace(/ \((?:short|long)_lines = \w+\)/g, ""); // the choice is a field below
+    const named = file.header?.tagName === "SELECT" ? "Are these the names of the columns?" : `Row with the column names in ${file.label}`;
+    file.said.replaceChildren(...[problem(error), file.header && field(named, file.header), file.short && field("Lines with fewer values than names", file.short), file.long && field("Lines with too many values", file.long), (file.short || file.long || named.startsWith("Are")) && h("small", null, "Then import again.")].filter(Boolean));
   }
   async function importAll(say) {
     const open = files.filter((f) => !f.done);
@@ -200,7 +208,7 @@ export function addData(app) {
     title.focus();
   }
 
-  const options = fold("File options", h("small", null, "These hold for every file you import here."), field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table."), field("SQL query (SQLite and DuckDB files only)", sql, "Needed when the file holds more than one table. For other files, import them first and then use Query with SQL."));
+  const options = fold("File options", h("small", null, "These hold for every file you import here."), field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table. 0 means that the file has no names."), field("SQL query (SQLite and DuckDB files only)", sql, "Needed when the file holds more than one table. For other files, import them first and then use Query with SQL."));
   const what = h("fieldset", { class: "form" }, folder.node, note, rows, names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."), options);
   let box = null;
   box = dialog("Add data", form("Import", importAll, what), [closer()]).box;

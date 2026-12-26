@@ -262,7 +262,10 @@ IMMEDIATE: dict[str, Callable] = {
     "try_query": queries.try_query,
     "suggest_link": queries.suggest_link,
     "column_values": queries.column_values,
-    "event_values": lambda store, table, column: {"values": data.event_choices(store, table, column)},
+    "event_values": lambda store, table, column: {
+        "values": (values := data.event_choices(store, table, column)),
+        "likely": data.likely_event(values),
+    },
     "queries": queries.queries,
     "keep_query": queries.keep_query,
     "drop_query": queries.drop_query,

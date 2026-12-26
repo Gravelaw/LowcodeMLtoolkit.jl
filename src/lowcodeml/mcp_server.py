@@ -540,6 +540,15 @@ class Server:
         return path
 
 
+def _against(store: Store, table: str) -> dict[str, str]:
+    """What the latest run of a table found against its inputs: why they may give the answer away."""
+    for entry in reversed(training.list_runs(store)):
+        if entry["table"] == table:
+            found = training.get_run(store, entry["id"]).get("suspects") or []
+            return {s["column"]: one_line(s["evidence"]) for s in found}
+    return {}
+
+
 def _words(error: PipelineError) -> str:
     details = [", ".join(f"{k} {v}" for k, v in d.items()) for d in error.details[:10]]
     return "\n".join([str(error), *(f"- {one_line(d)}" for d in details)])
@@ -666,12 +675,20 @@ def _projects_and_data(app: Server) -> None:
         ] = None,
         sheet: Annotated[str | None, Field(description="Excel sheet; the first if left out")] = None,
         header_row: Annotated[
-            int | None, Field(description="Row with the column names, if not the first")
+            int | None, Field(description="Row with the column names; 0 when the file has none")
         ] = None,
         separator: str | None = None,
         encoding: str | None = None,
         sql: Annotated[
             str | None, Field(description="For a SQLite or DuckDB file: the query to read")
+        ] = None,
+        short_lines: Annotated[
+            Literal["keep", "leave_out"] | None,
+            Field(description="CSV lines with fewer values than names. Ask the user when the import asks"),
+        ] = None,
+        long_lines: Annotated[
+            Literal["leave_out"] | None,
+            Field(description="CSV lines with too many values. Ask the user when the import asks"),
         ] = None,
         replace: Replace = False,
     ) -> dict:
@@ -679,6 +696,7 @@ def _projects_and_data(app: Server) -> None:
         approved(answer)
         path = str(app.file(project, folder, file))
         options = {"like": like, "sheet": sheet, "header_row": header_row, "separator": separator}
+        options |= {"short_lines": short_lines, "long_lines": long_lines}
         return await app.job(
             ctx, project, "import", path=path, name=table, **options, encoding=encoding, sql=sql
         )
@@ -701,10 +719,52 @@ def _projects_and_data(app: Server) -> None:
             ctx, project, "profile", table=table, columns=columns, scoring_table=scoring_table
         )
 
+    def may_say(
+        project: str,
+        table: str,
+        types: dict[str, str] | None,
+        accept_blanks: bool,
+        known_before: list[str] | None,
+        ctx: Context,
+    ) -> Approval | Elicit[Approval]:
+        """Both answers belong to the user: one lets a model through a check, the other gives values up."""
+        try:
+            store, asked, ways = app.store(project), [], []
+            if known_before:
+                entry = store.table_entry(table)
+                goal = next((c for c, r in {**entry["roles"]}.items() if r == "target"), "the target")
+                new = [c for c in known_before if c not in data.known_before(store, table, goal)]
+                against = _against(store, table)
+                for column in new:
+                    why = f" Against it: {against[column]}" if column in against else ""
+                    asked.append(f"Is '{column}' always known before '{goal}' is?{why}")
+                if new:
+                    ways.append(f"ithax-ml roles {table} " + " ".join(f"--known-before {c}" for c in new))
+            if types and accept_blanks:
+                lost = data.core.cast_failures(data.source_scan(store, table), types)
+                for column, found in lost.items():
+                    shown = ", ".join(f'"{one_line(str(e["value"]), 40)}"' for e in found["examples"][:3])
+                    asked.append(
+                        f"Turn {found['count']:,} values of '{column}' into blanks, because they are not "
+                        f"{data.core.TYPES[types[column]]}: {shown}?"
+                    )
+                if lost:
+                    ways.append(
+                        f"ithax-ml types {table} "
+                        + " ".join(f"{c}={types[c]}" for c in lost)
+                        + " --accept-blanks"
+                    )
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        if not asked:
+            return ALREADY
+        return ask(ctx, " ".join(asked), f"answer in the workbench (ithax-ml ui), or run: {'; '.join(ways)}")
+
     @app.tool("Set types and roles")
     def set_columns(
         project: Project,
         table: Table,
+        answer: Annotated[Answered, Resolve(may_say)],
         types: Annotated[
             dict[str, str] | None,
             Field(
@@ -730,15 +790,21 @@ def _projects_and_data(app: Server) -> None:
             list[str] | None, Field(description="Take that answer back, so that it is asked again")
         ] = None,
     ) -> dict:
-        """Say what columns hold and what they are for. The result lists all types and roles."""
+        """Say what columns hold and what they are for. The result lists all types and roles. The user is asked first
+        when `known_before` or `accept_blanks` is used."""
+        by = approved(answer)
         store = app.store(project)
         out: dict = {}
         if types:
-            out |= app.act(project, "types", table=table, types=types, accept_blanks=accept_blanks)
+            lost = app.act(project, "types", table=table, types=types, accept_blanks=accept_blanks)
+            if lost:
+                counts = {c: f["count"] for c, f in lost.items()}
+                store.audit("values turned into blanks", table=table, columns=counts, by=by)
+            out |= lost
         if roles:
             run_action(store, "roles", {"table": table, "roles": roles})
         if known_before:
-            out |= app.act(project, "known_before", table=table, columns=known_before)
+            out |= app.act(project, "known_before", table=table, columns=known_before, by=by)
         if not_known_before:
             out |= app.act(project, "known_before", table=table, columns=not_known_before, known=False)
         return out | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}

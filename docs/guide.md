@@ -592,6 +592,8 @@ On the command line: `ithax-ml pattern sales units day --group shop`, `ithax-ml 
 
 Use this when the question is "how long until?": until a customer leaves, a machine fails or a disease gets worse. For some rows it has not happened yet. They still count, until the end of the time they were watched. Two columns say this: the **time** each row was watched, and the **event**, whether it had happened by then.
 
+**Two dates instead of a time.** Make the column as a cleaning step: `days_between(start, if_missing(end, date("2025-01-01")))`, with the day on which the data was taken, and save the result as a new table. Without `if_missing`, everybody who is still there has no time, and the curve would only show those who left. The app stops and says so.
+
 ```python
 import lowcodeml as lc
 
@@ -668,7 +670,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 
 `/v1/explain` takes the same rows and returns the push of every column, up to 1,000 rows at a time. Add `"outcome": "gold"` to choose a class. A model for unusual rows returns its reasons here; groups have none, because their profile is the explanation. A linear model registered before explanations existed must be registered again.
 
-There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `ITHAX_ML_API_KEY`. `ithax-ml model dockerfile` prints a Dockerfile.
+There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `ITHAX_ML_API_KEY`. `ithax-ml model dockerfile --model churn.lcml` prints a Dockerfile that installs what this model needs, such as XGBoost.
 
 **Check drift.** `ithax-ml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
 
@@ -764,6 +766,14 @@ The query behind it is under "For experts: the SQL behind this". Use it as a sta
 
 ## Data engineer
 
+**When the import asks.** Three things in a CSV file are questions, because a wrong guess gives wrong numbers later:
+
+- *A first row that looks like data.* `--header-row 0` means that the file has no names; the columns are then `column 1`, `column 2`. `--header-row 1` means that these are the names.
+- *Many lines with too few values.* If a value in the middle is missing, the ones behind it stand under the wrong names. `--short-lines leave_out` leaves these lines out, `--short-lines keep` reads them with blanks at the end.
+- *Lines with too many values.* `--long-lines leave_out` leaves them out.
+
+Lines that are left out are kept beside the import, in `left_out.csv`.
+
 **Read more than CSV.** Excel, JSON, Parquet, partitioned Parquet folders, SQLite and DuckDB files work. For a database with more than one table, give the query. SQLite files use SQLite's SQL.
 
 ```
@@ -806,6 +816,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 - From standard input there is no replay, so delivery is best effort.
 - Each record is answered on its own. If the table fills blanks from the row before or after, this is left out here, and the blanks are counted, because the answer would depend on where a batch ends. For records that are a history in order, add `--fill-from-batch`. Over HTTP it is `"fill_from_rows": true`. A file is always filled.
 - Records that cannot be scored go to `scored.jsonl.rejects.jsonl` with the reason and the original bytes.
+- Stop it with Ctrl+C or the usual stop signal of systemd and Docker: the batch at hand is finished, and the position and the record of use are saved. If the file is replaced by another one while the stream runs, it stops with exit code 3 before the first new row. Two streams cannot write to the same output.
 - To read from Kafka or another broker, write a class with `poll` and `commit` like `FileSource` in `stream.py`. None is included.
 
 ## AI assistants

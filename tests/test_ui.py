@@ -697,6 +697,33 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     assert not problems
 
 
+def test_the_import_asks_about_names_and_lines(page, workbench, tmp_path):
+    """A first row of data, lines with too few values and lines with too many are questions below the file."""
+    p = lc.create(tmp_path / "projects" / "lab")
+    lines = [f"{i},s{i % 4},{i / 7:.2f}" if i % 10 else f"{i},{i / 7:.2f}" for i in range(200)]
+    lines[5] += ",9"
+    (tmp_path / "lab.csv").write_text("\n".join(lines[1:]) + "\n")
+    page.goto(workbench)
+    page.get_by_role("link", name="lab").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    page.set_input_files("input[type=file]", tmp_path / "lab.csv")
+    again = dialog.get_by_role("button", name="Import", exact=True)
+    again.click()
+    expect(dialog.get_by_label("Lines with too many values")).to_have_value("leave_out", timeout=30_000)
+    expect(dialog).to_contain_text("Line 5: 5,s1,0.71,9")
+    again.click()
+    few = dialog.get_by_label("Lines with fewer values than names")
+    few.select_option("Read these 19 lines, with blanks at the end")
+    again.click()
+    names = dialog.get_by_label("Are these the names of the columns?")
+    names.select_option("No, they are the first row of data")
+    expect(few).to_have_value("keep")
+    again.click()
+    expect(dialog).to_be_hidden(timeout=30_000)
+    assert p.frame("lab").height == 198 and p.frame("lab").columns[1:] == ["column 1", "column 2", "column 3"]
+
+
 def test_folders_show_what_they_hold(page, workbench, tmp_path):
     """Folders say what is in them, empty ones are put away, the keys move, and the next visit begins at the same place."""
     problems = []

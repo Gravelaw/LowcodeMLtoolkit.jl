@@ -90,6 +90,7 @@ def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
         separator=dialect.get("separator", ","),
         quote_char=dialect.get("quote", '"'),
         skip_lines=dialect.get("skip_rows", 0),  # plain lines: a title row may hold a lone quote
+        has_header=dialect.get("header", True),
         infer_schema=False,
         row_index_name=ROW,
         new_columns=dialect.get("columns"),
@@ -2941,7 +2942,7 @@ def probe_cuda() -> str | None:
     back from the fitted booster instead of trusting the request.
     """
     try:
-        import xgboost as xgb
+        xgb = xgboost()
     except ImportError:
         return "XGBoost is not installed. Install Ithax-ML with its gpu extra."
     if not xgb.build_info().get("USE_CUDA"):
@@ -2962,7 +2963,7 @@ def _xgb_device(booster: Any) -> str:
 
 def _fit_xgboost(params, objective, x, y, categorical, seed, threads, weight=None, goal=None):
     try:
-        import xgboost as xgb
+        xgb = xgboost()
     except ImportError as error:
         raise PipelineError(
             "XGBoost is not installed. Install Ithax-ML with its gpu extra, or use lightgbm."
@@ -3137,6 +3138,18 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1, forest: bool
         raise PipelineError(f"The LightGBM model is damaged or was changed: {error}.", "integrity") from error
 
 
+def xgboost() -> Any:
+    """The XGBoost package. The app installs it only when asked to."""
+    try:
+        import xgboost
+    except ModuleNotFoundError as error:
+        if error.name != "xgboost":
+            raise
+        text = "This model needs XGBoost. Install the app with its extra gpu, or run: pip install xgboost"
+        raise PipelineError(text, "usage") from error
+    return xgboost
+
+
 def load_boosters(model: dict, features: int) -> list[Any]:
     """The LightGBM or XGBoost models inside a model, read once and then kept. Only a forest has several."""
     classes, forest = len(model.get("seen", [0])), model["kind"] == "random_forest"
@@ -3147,7 +3160,7 @@ def load_boosters(model: dict, features: int) -> list[Any]:
     loaded = _BOOSTERS.get(key)
     if loaded is None:
         if model["kind"] == "xgboost":
-            import xgboost as xgb
+            xgb = xgboost()
 
             try:
                 loaded = [xgb.Booster(model_file=bytearray(model["text"].encode()))]
@@ -3184,7 +3197,7 @@ def load_booster(model: dict, features: int) -> Any:
 
 
 def xgb_matrix(model: dict, x: np.ndarray) -> Any:
-    import xgboost as xgb
+    xgb = xgboost()
 
     names = [f"f{i}" for i in range(x.shape[1])]
     return xgb.DMatrix(x, feature_names=names, feature_types=model["feature_types"], enable_categorical=True)
