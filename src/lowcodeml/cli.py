@@ -308,6 +308,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--positive",
         help="with two classes: the one to predict the probability of; survival: the value that means it happened",
     )
+    p.add_argument(
+        "--move-fills",
+        action="store_true",
+        help="undo blanks filled from all rows and let the preparation fill them from training rows",
+    )
     group = p.add_argument_group("forecasting projects")
     group.add_argument("--horizon", type=int, help="how many periods to forecast")
     group.add_argument("--every", choices=EVERY, help="length of a period (default: found from the dates)")
@@ -877,6 +882,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.profile(args.table, scoring_table=args.scoring_table), 0
     if name == "split":
         names = ("folds", "test_size", "seed", "positive", "horizon", "every", "combine", "gaps", "season")
+        names += ("move_fills",)
         options = {k: getattr(args, k) for k in names}
         return project.split(args.table, args.strategy, **options), 0
     if name == "prepare":
