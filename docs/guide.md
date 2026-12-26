@@ -169,7 +169,7 @@ p.steps(
 | --- | --- |
 | `filter`, `derive` | keeps rows, or makes a column, by a formula. A result such as 1 / 0 is a blank. |
 | `replace`, `tidy` | swaps values in a `column` or in several `columns`; removes extra spaces and, with `case`, makes letters `lower`, `upper` or `title` |
-| `fill` | puts a fixed `value` where `columns` are blank |
+| `fill` | puts a fixed `value` where `columns` are blank, or with `how` a value from other rows, see below |
 | `blank` | turns `values`, or everything `below` or `above` a limit, into blanks |
 | `drop_missing`, `dedupe` | removes rows with a blank in `columns`; removes repeated rows |
 
@@ -177,7 +177,25 @@ Write a column name with spaces as `[Total due]`.
 
 **Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search can miss. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
 
-**Without a formula.** In the browser, open the Data page and press "Clean this table…". It lists what was found, and has a form for every common fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save. Every fix is a step under "2 Clean", where you can undo it. The file itself never changes.
+**Without a formula.** In the browser, open the Data page and press "Clean this table". On the right you see every column with its quality: a small picture of its values, its range, the share of blanks, how many different values it has, and what was found in it. Tick the columns to fix there. On the left you choose the fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns, take a part of a date, put numbers into groups. You see the rows and values that change before you save, and you can undo each fix. The file itself never changes.
+
+"Found" lists what stands out in the whole table, "Blanks" shows where values are missing, and "Changes" has everything that was saved.
+
+**A code for "not known", such as 99.** Choose "Turn wrong values into blanks…" and type the value. The page says which columns hold it, and where it stands far from all other values. There it is probably a code. Where it lies among the others, such as an age of 99, it can be real. In Python: `p.find_values("passengers", [99])`.
+
+**Fill blanks from other rows.** `fill` with `how` takes the last known value (`forward`), the next one (`backward`), or a straight line between the two (`between`). `within` keeps the rows of different patients, shops or players apart, and `order` says which row comes first:
+
+```python
+p.steps(
+    "visits", [{"op": "fill", "columns": ["weight"], "how": "forward", "within": ["patient"], "order": "day"}]
+)
+```
+
+- Do this in the table that has a row per visit, before you combine it with others. In a table with one row per patient, the row before is somebody else.
+- A row without a patient or a day has no place among the others, so its blank stays. So does a blank before the first known value.
+- A model repeats the fill when it predicts, from the rows that come with it. A single new row has no neighbours, so the preparation fills its blank.
+- A forecast only offers `forward`, because it cannot know later rows.
+- `mean`, `median` and `common` (the most common value) put a statistic into the table, for all rows or `within` each group. Only a project that explores and trains no models has them. Everywhere else they belong to the preparation, because an average of all rows also knows the test rows.
 
 **Where it is saved.** A fix is saved in the table at once, as a line in `project.toml`. The rows as imported stay in the `data` folder of the project. The step Clean, above the table, shows it before and after, "See it as imported" shows the first rows, and "Where?" names the folders. To keep a cleaned version apart, press "Save as a new table or file…":
 
@@ -188,15 +206,15 @@ p.save_file("passengers", "cleaned.csv")  # into the exports folder; .parquet wo
 
 On the command line: `ithax-ml save passengers --as "passengers cleaned"` or `--file cleaned.csv`. To predict new files, train on the first table: its models repeat the steps on every new file, and models of a copy do not.
 
-**Blanks.** The same dialog draws which rows are blank in which columns, and sorts the columns into mostly, partly and hardly blank. Columns that are blank in the same rows are one line, and so are numbered columns such as `visit_1` to `visit_40`. "What to do…" offers, per line, to leave the blanks, to choose how models fill them, to add one yes/no column that marks them, not to use the columns, to remove the rows, or as a last resort to type a value. It says how many rows would go before you choose.
+**Blanks.** The part "Blanks" of the same page draws which rows are blank in which columns, and sorts the columns into mostly, partly and hardly blank. Columns that are blank in the same rows are one line, and so are numbered columns such as `visit_1` to `visit_40`. "What to do…" offers, per line, to leave the blanks, to choose how models fill them, to add one yes/no column that marks them, not to use the columns, to remove the rows, or as a last resort to type a value. It says how many rows would go before you choose.
 
 **Fill blanks by statistics.** `p.suggest_fills("passengers")`, or `ithax-ml fills passengers`, says for each column how a model should fill it, and why. It hides one known value in five, guesses it with the average, the middle value and an estimate from the other columns, and compares the errors. The estimate is taken when it misses by at least 10% less than the average. Otherwise a long tail gets the middle value and an even spread the average. Columns with two values get the most common one, and labels keep "missing" as an answer of their own. A column that is mostly blank is not estimated. Ids and the target are never filled.
 
-The table keeps its blanks. `p.prep("passengers", {"numeric_missing": "auto"})` applies the suggestions to new models: each run learns the values again from its own training rows. Tree models get the blanks as they are. In the browser: "Clean this table…", "Fill blanks by statistics…", which also draws the values before and after. The `fill` step, which puts one typed value in the table, is for blanks whose meaning you know.
+The table keeps its blanks. `p.prep("passengers", {"numeric_missing": "auto"})` applies the suggestions to new models: each run learns the values again from its own training rows. Tree models get the blanks as they are. In the browser: "Clean this table", "Fill blanks by statistics…", which also draws the values before and after. The `fill` step with a typed `value` is for blanks whose meaning you know.
 
 **Choosing among many columns.** Wherever you choose several columns, there is a search, numbered columns can be ticked as a whole, and what you chose stays in view above the list.
 
-Filling with an average, scaling (standardizing) and encoding are not steps, because they learn from many rows. They are under "4 Prepare for models" on the same page, and learn from the training rows only.
+Where models learn, filling with an average, scaling (standardizing) and encoding are not steps, because they learn from many rows. They are under "4 Prepare for models" on the same page, and learn from the training rows only.
 
 **Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. To remove a table, point at it in the menu and press the bin beside its name, or use "Details…" on the Data page. You see what used it before you confirm. Removing a table keeps its files, because runs may need them. *Disk space* in the menu lists what no table uses any more.
 

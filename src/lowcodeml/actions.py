@@ -259,6 +259,7 @@ IMMEDIATE: dict[str, Callable] = {
     "remember_query": queries.remember_query,
     "kinds": clean.kinds,
     "count_blanks": clean.count_blanks,
+    "find_values": clean.find_values,
     "remove_table": remove_table,
     "disk_space": space.disk_space,
     "summarize": explore.summarize,

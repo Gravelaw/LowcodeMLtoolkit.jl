@@ -2185,6 +2185,93 @@ dialog.large {
 .blanks section {
   margin-top: 10px;
 }
+/* The page for cleaning. Left: ticked columns, a fix and its button. Right: all columns with their quality. */
+.clean-state p {
+  overflow-wrap: anywhere;
+}
+.ticked {
+  display: grid;
+  gap: 6px;
+}
+.ticked .icon {
+  vertical-align: -3px;
+}
+.panel .fixes {
+  grid-template-columns: minmax(0, 1fr);
+}
+.panel .condition,
+.panel .two {
+  grid-template-columns: minmax(0, 1fr);
+}
+.panel .condition + .condition {
+  margin-top: 6px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.go > .outcome {
+  display: grid;
+  flex-basis: 100%;
+  gap: 10px;
+}
+.go > .outcome:empty {
+  display: none;
+}
+.outcome > .lead {
+  font-size: 16px;
+}
+.outcome .main {
+  flex: 1;
+  min-height: 42px;
+}
+.evidence:empty {
+  display: none;
+}
+.quality small {
+  display: block;
+}
+.quality .warn {
+  max-width: 240px;
+  white-space: normal;
+}
+.quality tr.on small {
+  color: var(--ink);
+}
+.values {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.values > .plot,
+.values > .shares {
+  flex: none;
+  width: 72px !important;
+}
+.shares {
+  display: flex;
+  gap: 1px;
+  height: 10px;
+  overflow: hidden;
+  background: var(--panel);
+  border-radius: 3px;
+}
+.shares > i {
+  flex: none;
+  background: var(--c1);
+}
+.column.deep {
+  padding-left: 22px;
+}
+.tag {
+  padding: 1px 8px;
+  background: var(--panel);
+  border-radius: 999px;
+  color: var(--soft);
+  font-size: 12.5px;
+}
+.tag.gold {
+  background: var(--gold-bg);
+  color: var(--gold-ink);
+}
 .condition {
   display: grid;
   grid-template-columns: 2fr 1.4fr 2fr auto;

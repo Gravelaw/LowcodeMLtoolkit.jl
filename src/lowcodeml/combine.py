@@ -18,6 +18,7 @@ import duckdb
 import polars as pl
 
 from . import data, sql
+from .explore import doubts
 from .portable import PipelineError
 from .project import Store
 from .sql import quoted
@@ -48,6 +49,8 @@ EACH = 5  # with repeated rows, this many of each are shown, so that a sample ha
 ALIKE = 0.7  # tables of one kind share at least this part of their columns
 EXAMPLES = 5
 TOO_MANY = 100_000_000
+# A number under such a name stands for a word, such as PTMEDNAM for a drug. NAM and TERM are usual in clinical tables.
+_CODE_NAME = re.compile(r"([Nn]ame|[Cc]ode|[Tt]ype|[Cc]ategory|NAME|NAM|CODE|TYPE|CATEGORY|TERM)$")
 _GOES_ON = ("total", "lowest", "highest")  # summaries that stay true one table further: a total of totals
 _NR = '"__nr"'  # no column of a table can start with two underscores
 Progress = Callable[[str, float | None], None]
@@ -95,6 +98,8 @@ def check(
             plan = (_Rows if how == "rows" else _Columns)(connection, recipe, set(store.manifest()["tables"]))
             found = plan.look(say)
             found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
+            if how == "columns":
+                found["warnings"] += _there_already(store, plan.recipe) + _doubtful(store, plan.recipe)
             if found["ready"]:
                 say("Making a preview", None)
                 found["sql"] = plan.sql()
@@ -416,6 +421,35 @@ def _twice(store: Store, names: list[str]) -> list[str]:
         f"{_and(n)} are the same data, so its rows would be counted twice." for n in files.values() if n[1:]
     ]
     return notes + same
+
+
+def _there_already(store: Store, recipe: dict) -> list[str]:
+    """Tables whose columns the first table already has, because it was made from them."""
+    inside = data.table_meta(store, recipe["base"])["source"].get("inputs", {})
+    again = [n for names in _added_tables(recipe) for n in names if n in inside]
+    if not again:
+        return []
+    return [
+        f"{recipe['base']} was already made from {_and(again)}, so the same columns would come in a second time. Start "
+        "from the table it was made from, or leave out what is there."
+    ]
+
+
+def _doubtful(store: Store, recipe: dict) -> list[str]:
+    """A code such as -9 or 999 counts as an amount in every average, and nobody can take it out afterwards."""
+    out = []
+    for link in recipe.get("links", [recipe]):
+        columns = [
+            c for c, m in (link.get("measures") or {}).items() if set(m) - {"different", "most_common"}
+        ]
+        if link.get("repeats") != "summary" or not columns:
+            continue
+        for name in link["tables"]:
+            lf, _ = data.scoped_scan(store, name)
+            schema = lf.collect_schema()
+            if text := doubts(lf, [c for c in columns if c in schema and schema[c].is_numeric()]):
+                out.append(f"In {name}, {text} Clean {name} first, or it counts in the averages.")
+    return out
 
 
 def _split_notes(store: Store, plan: _Columns, found: dict) -> list[str]:
@@ -912,7 +946,8 @@ class _Link:
         out = []
         for i, column in enumerate(columns):
             different, filled, low, high = facts[4 * i : 4 * i + 4]
-            if filled and 3 <= different <= min(20, filled / 20) and low >= 1 and high <= 99:
+            few = 3 <= different <= min(20, filled / 20) and low >= 1 and high <= 99
+            if filled and (few or (different > 2 and _CODE_NAME.search(column))):
                 out.append(column)
         return out
 
