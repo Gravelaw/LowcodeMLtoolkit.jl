@@ -1457,11 +1457,19 @@ def _models(app: Server) -> None:
         season: Annotated[
             int | None, Field(description="Forecasting: periods in a season; 1 for none")
         ] = None,
+        move_fills: Annotated[
+            bool | None,
+            Field(
+                description="Undo blanks that were filled from all rows, and let the preparation fill them the same way "
+                "from training rows"
+            ),
+        ] = None,
     ) -> dict:
         """Lock test rows away and make validation folds. Set the target role first. Training needs this.
         The user is asked first if there is a split already."""
         approved(answer)
         options = {"strategy": strategy, "folds": folds, "test_size": test_size, "positive": positive}
+        options["move_fills"] = move_fills
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
         return await app.job(
             ctx, project, "split", table=table, seed=seed, season=season, **options, **time_options

@@ -15,6 +15,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.look.outputs.code }}
+      # A pull request runs both systems and both versions once, and main all four combinations after the merge.
+      machines: >-
+        ${{ github.event_name == 'push'
+        && '[{"os": "ubuntu-latest", "python": "3.11"}, {"os": "ubuntu-latest", "python": "3.13"}, {"os": "windows-latest", "python": "3.11"}, {"os": "windows-latest", "python": "3.13"}]'
+        || '[{"os": "ubuntu-latest", "python": "3.13"}, {"os": "windows-latest", "python": "3.11"}]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,30 +57,29 @@ jobs:
       - run: uv sync --locked
       - run: uv run --no-sync pytest tests/test_design.py
 
-  test:
+  # All tests, shared out over three machines for each system: .github/ci_parts.py.
+  part:
+    name: part ${{ matrix.part }} (${{ matrix.machine.os }}, ${{ matrix.machine.python }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     # A new push to a pull request stops the tests of the push before. On main every merge is tested to the end.
     concurrency:
-      group: test-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ matrix.os }}-${{ matrix.python }}
+      group: test-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ matrix.machine.os }}-${{ matrix.machine.python }}-${{ matrix.part }}
       cancel-in-progress: true
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    runs-on: ${{ matrix.machine.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
-      # A pull request runs both systems and both versions once, and main all four combinations after the merge.
       matrix:
-        include: >-
-          ${{ fromJSON(github.event_name == 'push'
-          && '[{"os": "ubuntu-latest", "python": "3.11"}, {"os": "ubuntu-latest", "python": "3.13"}, {"os": "windows-latest", "python": "3.11"}, {"os": "windows-latest", "python": "3.13"}]'
-          || '[{"os": "ubuntu-latest", "python": "3.13"}, {"os": "windows-latest", "python": "3.11"}]') }}
+        machine: ${{ fromJSON(needs.changes.outputs.machines) }}
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: ${{ matrix.python }}
+          python-version: ${{ matrix.machine.python }}
           enable-cache: true
       # --locked fails when uv.lock does not match pyproject.toml. The gpu extra is not installed.
       - run: uv sync --locked
@@ -83,7 +87,27 @@ jobs:
       - run: uv pip install "torch>=2.6" --index-url https://download.pytorch.org/whl/cpu
       - run: uv run --no-sync ruff check
       - run: uv run --no-sync playwright install chromium --only-shell
-      - run: uv run --no-sync pytest
+      - run: uv run --no-sync pytest -p ci_parts --part ${{ matrix.part }}/3
         env:
+          PYTHONPATH: .github
           LOWCODEML_NEED_BROWSER: "1"
           LOWCODEML_NEED_TORCH: "1"
+
+  # The result under one name for each system. It is green only if every part on every system is.
+  test:
+    needs: [changes, part]
+    if: always() && needs.changes.outputs.code != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        # Without a list of machines the job before failed, and then this one fails too.
+        include: >-
+          ${{ fromJSON(needs.changes.outputs.machines || '[{"os": "unknown", "python": "unknown"}]') }}
+    steps:
+      - run: |
+          echo "All parts together: $RESULT. If it is not success, open the part that failed."
+          test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.part.result }}
