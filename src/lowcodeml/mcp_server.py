@@ -108,6 +108,35 @@ def prune(value: Any, *paths: str) -> Any:
     return value
 
 
+def lineage(tables: dict, split: dict | None, runs: list[dict], models: list[dict]) -> dict[str, dict]:
+    """For each table what it was made from and what uses it, as the menu of the workbench says it."""
+    sources = {name: table["source"] for name, table in tables.items()}
+    made_from = {
+        name: [source["copied"]["table"]]
+        if source.get("copied")
+        else list({**source.get("inputs", {}), **source.get("made_from", {})})
+        for name, source in sources.items()
+    }
+    out = {}
+    for name in tables:
+        mine = {r["id"] for r in runs if r["table"] == name}
+        live = [m["name"] for m in models if any(v["production"] and v["run"] in mine for v in m["versions"])]
+        rows = split and split["table"] == name and ("old test rows" if split["stale"] else "test rows")
+        used = {
+            "split": rows and f"new models learn from it, and {rows} are set aside",
+            "runs": len(mine),
+            "live_models": live,
+            "tables": [other for other, names in made_from.items() if name in names],
+        }
+        out[name] = {
+            "made_from": made_from[name],
+            "removed_sources": [n for n in made_from[name] if n not in tables],
+            "used_by": {k: v for k, v in used.items() if v},
+        }
+        out[name] = {k: v for k, v in out[name].items() if v}
+    return out
+
+
 def brief(value: Any, items: int) -> Any:
     """Five digits are enough to read, and what is cut from a long list is counted."""
     if isinstance(value, bool) or value is None:
@@ -634,7 +663,8 @@ def _projects_and_data(app: Server) -> None:
 
     @app.tool("Describe a project", reads=True)
     def describe_project(project: Project) -> dict:
-        """Tables with types and roles, the active split, the latest runs and the registered models."""
+        """Tables with types and roles, what each was made from and what uses it, the active split, the latest runs
+        and the registered models."""
         store = app.store(project)
         manifest = store.manifest()
         cut = ("id", "options", "imported", "source.sha256", "source.inputs", "source.origins")
@@ -643,19 +673,22 @@ def _projects_and_data(app: Server) -> None:
             {k: r[k] for k in ("id", "label", "table", "metric")} | {"score": r["summary"].get(r["metric"])}
             for r in training.list_runs(store)
         ]
+        registered = registry.list_models(store)
         models = [
             {
                 "name": m["name"],
                 "production": m["production"],
                 "versions": [{k: v[k] for k in ("version", "run", "label")} for v in m["versions"]],
             }
-            for m in registry.list_models(store)
+            for m in registered
         ]
+        tables = {name: _table(store, name) for name in manifest["tables"]}
+        ties = lineage(tables, split, runs, registered)
         return {
             "project": project,
             "task": manifest["task"],
             "folder": str(store.path),
-            "tables": {name: prune(_table(store, name), *cut) for name in manifest["tables"]},
+            "tables": {name: prune(table, *cut) | ties[name] for name, table in tables.items()},
             "split": split and view("split", split) | {"stale": split["stale"]},
             "runs": sorted(runs, key=lambda r: r["id"], reverse=True),
             "models": models,

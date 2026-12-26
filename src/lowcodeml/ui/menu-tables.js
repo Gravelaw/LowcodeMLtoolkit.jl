@@ -1,5 +1,5 @@
 // The tables in the side menu: which one is open, which are being worked on, what uses each one and what it was made from.
-import { beneath, button, h, jobs, num, pct, plural } from "./core.js";
+import { beneath, button, h, input, jobs, num, pct, plural } from "./core.js";
 import { icon } from "./icons.js";
 
 const short = (n) => (n < 1e5 ? num(n) : n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 }));
@@ -124,6 +124,26 @@ export function showWork(app) {
 
 // ---- drawing
 
+const MANY = 15; // from here on the list has a search field
+let sought = { id: null, text: "" }; // it stays while the menu is drawn again
+/** `list`, with a field above it that leaves only the tables whose name has the text. */
+function searched(app, list) {
+  const lines = [...list.children];
+  if (lines.length < MANY) return [list];
+  if (sought.id !== app.id) sought = { id: app.id, text: "" };
+  const said = h("small", { role: "status" }), look = () => {
+    const text = sought.text.trim().toLowerCase();
+    for (const line of lines) line.hidden = !line.dataset.table.toLowerCase().includes(text);
+    said.textContent = text ? `${num(lines.filter((l) => !l.hidden).length)} of ${plural(lines.length, "table")}` : "";
+  };
+  const field = input(sought.text, { type: "search", "aria-label": "Search tables", placeholder: "Search tables", autocomplete: "off", oninput: (e) => {
+    sought.text = e.target.value;
+    look();
+  } });
+  look();
+  return [h("div", { class: "table-search" }, field, said), list];
+}
+
 /** The lines of the list. `remove` asks whether a table may go. */
 export function tableList(app, remove) {
   const { tables } = app.view, open = openTable(app), here = app.page === "data" ? "page" : "true";
@@ -152,14 +172,14 @@ export function tableList(app, remove) {
       button(icon("bin", 16), () => remove(name), "bin", { "aria-label": `Remove the table ${name}`, title: "Remove…" }),
       words && h("button", { type: "button", class: "uses", "aria-label": `${words}. What uses ${name}`, "aria-expanded": "false", onclick: tellUses(name) }, words));
   };
-  return [h("ul", { "data-tables": "true" }, ordered(tables).map(line)), about];
+  return [...searched(app, h("ul", { "data-tables": "true" }, ordered(tables).map(line))), about];
 }
 /** The same tables for the folded menu, whose links stand in a menu of their own. */
 export function tableLinks(app) {
   const { tables } = app.view, open = openTable(app);
-  return h("div", { "data-tables": "true" }, ordered(tables).map(([name, inside]) => {
+  return searched(app, h("div", { "data-tables": "true" }, ordered(tables).map(([name, inside]) => {
     const count = plural(tables[name].rows, "row"), words = inShort(app, name);
     return h("a", { href: app.address("data", { table: name }), "data-table": name, class: inside ? "inside" : null, "aria-current": name === open ? (app.page === "data" ? "page" : "true") : null },
       name, " ", h("small", { "data-rows": count, "data-title": "" }, count), words && h("span", { class: "of-use" }, words));
-  }));
+  })));
 }

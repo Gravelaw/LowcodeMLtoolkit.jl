@@ -150,6 +150,16 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 3
+        used = seen["tables"]["people"]["used_by"]
+        assert used["live_models"] == ["churn"] and used["runs"] == 3
+        assert "test rows are set aside" in used["split"]
+        assert "made_from" not in seen["tables"]["people"]
+        project = lc.open(home / "work" / "demo")
+        project.save_copy("people", "copy")
+        project.save_query("SELECT * FROM copy", "picked")
+        run_action(project.store, "remove_table", {"table": "copy"})
+        tables = (await call("describe_project", project="demo"))["tables"]
+        assert tables["picked"]["made_from"] == tables["picked"]["removed_sources"] == ["copy"]
     log = lc.open(home / "work" / "demo").store.audit_log()
     assert [e["by"] for e in log if "by" in e] == ["Ada (asked by an assistant)"] * 2
 

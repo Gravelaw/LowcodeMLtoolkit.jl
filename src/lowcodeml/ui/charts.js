@@ -283,12 +283,12 @@ export function histogram(title, given, name, small = false, from = Infinity) {
 
 /** Estimates with their 95% ranges, and a dashed line at "no difference". rows: [{label, estimate, interval, tip}] */
 export const intervals = (title, rows, { zero = 0, label = "" } = {}) => plot(title, (view) => {
-  const t = view.text ?? 1, wide = view.wide ?? 640, step = 30 * t, size = view.size ?? 1;
+  const t = view.text ?? 1, wide = view.wide ?? 640, line = 30 * t, step = Math.max(line, view.tall ? (view.tall - 44 * t) / Math.max(rows.length, 1) : 0), size = view.size ?? 1;
   const list = ORDERS[view.order] ? rows.map((r) => ({ ...r, value: r.estimate })).sort(ORDERS[view.order]) : rows, height = rows.length * step + 44 * t, left = (16 + longest(rows.map((r) => r.label), 30) * LETTER) * t;
   const whole = padded([zero, ...rows.flatMap((r) => r.interval ?? [r.estimate])], 0.06), bottom = height - 42 * t, box = [left, 0, wide - 20, bottom];
   const x = Object.assign(axis(...(view.x ?? whole), left, wide - 20), { whole, kind: "number", words: view.xLabel ?? label });
   return {
-    height, box, axes: { x }, tones: [["Estimates", "--c1"]], can: { order: rows.length > 1, size: true },
+    height, box, axes: { x }, tones: [["Estimates", "--c1"]], can: { order: rows.length > 1, size: true, tall: true, least: Math.round(rows.length * line + 44 * t) },
     targets: list.map((r, i) => ({ box: [0, i * step, wide, step], at: [Math.max(left, Math.min(wide - 20, x(r.estimate))), i * step + step / 2], tip: `${r.label}\n${r.tip}`, tone: "--c1", row: i, col: 0 })),
     marks: [ticks(x, 5).map((v) => [view.grid !== false && s("path", { class: "grid", d: `M${x(v)},0V${bottom}` }), s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, short(v))]),
       list.map((r, i) => s("text", { x: left - 10, y: i * step + step / 2 + 4, "text-anchor": "end" }, clip(r.label, 30))),
