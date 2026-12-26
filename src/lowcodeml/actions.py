@@ -22,6 +22,7 @@ from . import (
     chartmaker,
     charts,
     check,
+    checklist,
     clean,
     cluster,
     codes,
@@ -163,10 +164,12 @@ def score(
     name: str = "predictions.csv",
     reasons: int = 0,
     live: bool = False,
+    skip_bad: bool = False,
     rename: dict[str, str] | None = None,
 ) -> dict:
-    """Score a table of the project into its exports folder. `live` counts its rows as use of the model. `rename` says
-    which columns the model knows under another name: {column of the table: input of the model}."""
+    """Score a table of the project into its exports folder. `live` counts its rows as use of the model. With `skip_bad`
+    rows with a value that does not fit go to a file beside it, instead of stopping the others. `rename` says which
+    columns the model knows under another name: {column of the table: input of the model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -180,6 +183,7 @@ def score(
     if run:
         run_id = training.get_run(store, run)["id"]
         scorer = Scorer(store.path / "runs" / run_id, f"run {run_id}")
+        scorer.learned = training.learned(store, training.get_run(store, run_id), scorer)
     elif model:
         folder = registry.resolve(store, model)
         registry.verify(folder)
@@ -200,6 +204,7 @@ def score(
             reasons=reasons,
             recorder=recorder,
             with_ids=True,
+            rejects=out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None,
             rename=rename or (None if run else renames.remembered(store, renames.key_of(folder), columns)),
         )
         if rename and not run:  # files with the same columns are read the same way from now on
@@ -209,6 +214,13 @@ def score(
     finally:
         if recorder:
             recorder.close()
+
+
+def describe_model(store: Store, model: str) -> dict:
+    """The description for programmers (OpenAPI) that a service with this version shows."""
+    from .serve import create_app
+
+    return create_app(registry.resolve(store, model)).openapi()
 
 
 def missing_columns(store: Store, table: str, model: str | None = None, run: str | None = None) -> dict:
@@ -330,6 +342,8 @@ BACKGROUND: dict[str, Callable] = {
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
+    "make_list": checklist.make_list,
+    "read_list": checklist.read_list,
     "save_copy": data.save_copy,
     "save_file": data.save_file,
     "final_evaluation": training.final_evaluation,
@@ -345,6 +359,7 @@ IMMEDIATE: dict[str, Callable] = {
     "types": set_types,
     "roles": set_roles,
     "name_groups": patterns.name_groups,
+    "lists": checklist.lists,
     "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
     "codes": codes.to_name,
@@ -461,6 +476,8 @@ IMMEDIATE: dict[str, Callable] = {
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,
     "live_use": watch.live_use,
+    "outcomes_arrive": watch.set_arrival,
+    "describe_model": describe_model,
     "gates": registry.gates,
     "promote": registry.promote,
     "rollback": registry.rollback,

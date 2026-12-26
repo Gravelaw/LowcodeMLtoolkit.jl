@@ -22,6 +22,14 @@ export function dress(node, { colors = {}, palette, text = 1 }) {
   node.style.setProperty("--chart-text", text);
 }
 
+/** The words that stand around a chart on its page, up to the next heading or chart, for the full screen. */
+function around(box) {
+  const ends = (n) => !n || n.matches("header, h2, h3, h4, .chart-box"), above = [], below = [];
+  for (let n = box.previousElementSibling; !ends(n); n = n.previousElementSibling) if (n.matches("p, .notice")) above.unshift(n);
+  for (let n = box.nextElementSibling; !ends(n) && n.matches("p"); n = n.nextElementSibling) below.push(n);
+  return [...above, ...below].filter((n) => !n.hidden).map((n) => h("p", { class: n.matches(".lead") ? "lead" : null }, (n.matches(".notice") ? n.querySelector("p, div, span") ?? n : n).textContent));
+}
+
 /** How well a colour stands out from another one: 1 not at all, 21 the most. */
 function contrast(a, b) {
   const light = (hex) => {
@@ -449,10 +457,13 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     button("Copy", () => (viewBox.hidden ? copyTable(data.columns, data.rows) : copyPicture(image(), data)), "text", { title: "Copy the picture, or the numbers when the table is shown" }),
     saving, menu, larger, keep && button("Add to report", () => keep(finding()), "text"), board && button("Add to dashboard", board, "text"),
     zooms && h("small", { class: "hint" }, "Drag to zoom, click to keep a value, Ctrl and wheel to zoom."));
-  const box = h("div", { class: "form chart-box" }, figure, choose && only, state, note && h("p", null, h("small", null, note)), tools, panel, said);
+  const words = h("div", { class: "form", hidden: true });
+  const box = h("div", { class: "form chart-box" }, words, figure, choose && only, state, note && h("p", null, h("small", null, note)), tools, panel, said);
   box.addEventListener("fullscreenchange", () => {
     const full = document.fullscreenElement === box;
     larger.textContent = full ? "Leave full screen" : "Full screen";
+    words.replaceChildren(...(full ? around(box) : []));
+    words.hidden = !words.firstChild;
     view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (tools.getBoundingClientRect().bottom - box.getBoundingClientRect().top - svg.clientHeight) - 24) : kept();
     draw();
   });

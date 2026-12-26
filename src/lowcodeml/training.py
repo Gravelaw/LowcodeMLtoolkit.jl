@@ -23,6 +23,7 @@ import polars as pl
 from . import (
     cluster,
     codes,
+    each_row,
     folds,
     forecasting,
     kept,
@@ -652,7 +653,8 @@ def feature_choice(
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]
-            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
+            more = "" if why == "empty" else " Give it the role 'feature' to use it."
+            notes.append(f"'{column}' was left out: {words}.{more}")
             continue
         if role is None and column in few and types.get(column) != "category":
             notes.append(
@@ -738,6 +740,23 @@ def _group_column(split: dict) -> list[str]:
 
 def _weight_column(spec: dict) -> list[str]:
     return [spec["weight"]] if spec.get("weight") else []
+
+
+def learned(store: Store, run: dict, scorer: Any) -> dict | None:
+    """Between which numbers each column lay in the rows that a run learned from. None when they were deleted."""
+    if scorer.forecasts:
+        return None
+    try:
+        if run["task"] in core.PATTERN_TASKS:
+            rows = pl.read_parquet(
+                store.path / "runs" / run["id"] / "rows.parquet", columns=[ROW], glob=False
+            )
+            frame = scorer.frame(raw_inputs(store, run, scorer.spec["inputs"], rows[ROW]).lazy())
+        else:
+            frame = pl.read_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
+    except (PipelineError, OSError):
+        return None
+    return each_row.learned_from(frame, scorer.spec)
 
 
 def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
@@ -828,7 +847,7 @@ def train(
     threshold: float | str | None = None,
     handle: float | str | None = None,
     calibrate: str = "auto",
-    learn_weight: bool = True,
+    learn_weight: bool | None = None,
     smote: dict | bool | None = None,
     directions: dict[str, str] | None = None,
     seeds: int = 1,
@@ -880,7 +899,8 @@ def train(
     takes the logarithm of 1 + the value and answers with the middle.
 
     When the split has a column with weights, scores count each row by its weight. `learn_weight` false makes the model
-    learn as if all rows counted the same; the scores stay weighted, so both can be compared.
+    learn as if all rows counted the same; the scores stay weighted, so both can be compared. Left out, models learn
+    with the weights, except from a list that was checked: there one random row can stand for a thousand.
 
     The next two are for survival projects. `at` is the time that chances are about: 365 for "has it happened within
     365 days?". Left out, it is the time by which half of the events had happened. `within` names a column, or several: the
@@ -904,6 +924,8 @@ def train(
     unsaid = threshold is None  # 50%, or where the weights of the outcomes put it
     threshold = 0.5 if unsaid else threshold
     split = get_split(store, split_id)
+    if learn_weight is None:
+        learn_weight = not tables.was_checked(store, split["table"])
     if split["stale"]:
         raise PipelineError(
             "The table changed after this split was made (data, types or steps). Create a new split.",
@@ -1282,7 +1304,7 @@ def train(
     if said := target_words(spec, fitted["model"].get("target")):
         notes.append(said)
     notes += _about_copies(spec, fitted)
-    notes += _about_pieces(fitted)
+    notes += _about_pieces(fitted) + _about_many_labels(fitted)
     made_up = _made_up(df, spec) if smote and model != "baseline" else None
     if made_up:
         notes.append(_made_up_words(made_up))
@@ -1300,7 +1322,7 @@ def train(
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
         (work / "portable.py").write_bytes(engine)
-        if graphs:
+        if core.needs_torch(fitted["spec"]):
             shutil.copyfile(portable_network.__file__, work / "portable_network.py")
         if code is not None:
             (work / "steps.py").write_bytes(code)
@@ -1485,6 +1507,18 @@ def _about_pieces(fitted: dict) -> list[str]:
     ]
 
 
+def _about_many_labels(fitted: dict) -> list[str]:
+    """Columns with so many rare labels that the model file does not list them, so a new one goes unnoticed."""
+    entries = [s for part in core.members_of(fitted) or [fitted] for s in part.get("prep") or []]
+    names = dict.fromkeys(s["name"] for s in entries if s.get("other") and "rare" not in s)
+    if not names:
+        return []
+    return [
+        f"More than {core.MOST_RARE:,} labels are rare in {', '.join(names)}, too many to keep with the model. A label "
+        "that is new there is answered like a rare one, and is not counted or named when the model is used."
+    ]
+
+
 def _about_copies(spec: dict, fitted: dict) -> list[str]:
     """Which columns were left out because another one says the same."""
     if spec["prep"].get("copies") != "drop":
@@ -1620,6 +1654,8 @@ class _Rounds:
             words = (
                 f"round {done} of {of}, now from all rows"
                 if what == "again"
+                else f"round {done} of {of}, giving the rows back"
+                if what == "rebuilding"
                 else f"round {done} of at most {of}"
             )
             self.progress(f"{stage}: {words}", share)
@@ -2594,6 +2630,7 @@ def _curves(
     }
 
 
+READINGS_ASKED = 120_000_000  # one to four minutes on a small processor
 EXPLAIN_SHARE = 0.1  # of a time limit, kept for what the best model relies on
 EXPLAIN_LEAST = 1000  # rows
 
@@ -2627,6 +2664,9 @@ def explain(
         # Linked columns are shuffled once more together, at most half as many times as there are columns.
         needs = 1.5 * len(features) * took
         rows = min(rows, max(EXPLAIN_LEAST, int(EXPLAIN_LEAST * seconds / max(needs, 1e-6))))
+    if model["kind"] == "graph" and (lines := portable_network.lines_read(model["steps"])):
+        # Each column is one more pass over all readings of each row, so many columns are measured on fewer rows.
+        rows = min(rows, max(500, READINGS_ASKED // (lines * len(spec["features"]) * repeats)))
     if len(chosen) > rows:
         chosen = np.sort(rng.choice(chosen, rows, replace=False))
     sample, truth = df[chosen], actual[chosen]

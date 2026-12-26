@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     import polars as pl
 
 __version__ = version("lowcodeml")
-__all__ = ["PipelineError", "Project", "create", "open"]
+__all__ = ["PipelineError", "Project", "create", "open", "practice"]
 
 
 class Project:
@@ -79,7 +79,8 @@ class Project:
 
         In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
         back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
-        summarizes only the time before each row. on=[] matches by time alone.
+        summarizes only the time before each row, and last=20 puts the last 20 rows before it side by side. on=[] matches
+        by time alone.
 
         `like` takes all settings from a saved combination, for new tables of the same kind: base and tables stand
         for those that it was made from, in the same order. Without `save`, sample chooses the rows of the preview:
@@ -589,6 +590,24 @@ class Project:
 
         return save_result(self.store, _run_id(run), name)
 
+    def make_list(self, run: dict | str | int, rows: int | None = None, **options: Any) -> dict:
+        """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file."""
+        from .checklist import make_list
+
+        return make_list(self.store, _run_id(run), rows, **options)
+
+    def lists(self, run: dict | str | int | None = None) -> list[dict]:
+        """The lists that were made to be checked, and what was found on them."""
+        from .checklist import lists
+
+        return lists(self.store, None if run is None else _run_id(run))
+
+    def read_list(self, number: str | int, path: str | Path, name: str | None = None, **options: Any) -> dict:
+        """Take a checked list back: what was found, and a new table with the verdict as target. Options: judge, options."""
+        from .checklist import read_list
+
+        return read_list(self.store, number, str(path), name, **options)
+
     def test_log(self, family: str | None = None) -> list[dict]:
         """Every test so far, with p-values that allow for how many there were. `family` names one question."""
         from .testlog import test_log
@@ -906,14 +925,15 @@ class Project:
         return final_evaluation(self.store, _run_id(run), by)
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key, and rename for columns that
-        the model knows under another name: {"Income": "income"}."""
+        """Score a file or an imported table. Options: output, contract, reasons, run_key, rejects, and rename for columns
+        that the model knows under another name: {"Income": "income"}."""
         from .export import note_scoring, score_table_file
         from .scoring import Scorer, score_file
-        from .training import get_run
+        from .training import get_run, learned
 
-        run_id = get_run(self.store, _run_id(run))["id"]
-        scorer = Scorer(self.store.path / "runs" / run_id, f"run {run_id}")
+        found = get_run(self.store, _run_id(run))
+        scorer = Scorer(self.store.path / "runs" / found["id"], f"run {found['id']}")
+        scorer.learned = learned(self.store, found, scorer)
         if str(source) in self.store.manifest()["tables"]:
             result = score_table_file(self.store, scorer, str(source), Path(out), **options)
         else:
@@ -1021,6 +1041,14 @@ class Project:
 
         return add_outcomes(self.store, model, str(source), **options)
 
+    def outcomes_arrive(self, model: str, **options: Any) -> dict:
+        """Say how outcomes of a model arrive, which decides when its accuracy gets a verdict. `arrive` is "all" (for
+        every row, sooner or later), "random" (rows picked at random) or "some". `silence` is what it means when nothing
+        was heard `after` so many days: "ask", "no" (it did not happen) or "unknown"."""
+        from .watch import set_arrival
+
+        return set_arrival(self.store, model, **options)
+
     def collect_live_use(self, model: str, folder: str | Path) -> dict:
         """Bring the record of a model that was used on another computer into the project."""
         from .watch import collect
@@ -1036,6 +1064,13 @@ def create(path: str | Path, task: str = "analysis", name: str | None = None) ->
     """Start a project in a new folder. Task: analysis, classification, regression or forecasting."""
     Store.create(path, task, name)
     return Project(path)
+
+
+def practice(path: str | Path = "practice") -> Project:
+    """A project with made-up customers and orders, to try things with. If it is there already, it is opened."""
+    from .made_up import start
+
+    return Project(start(path)[0].path)
 
 
 def open(path: str | Path = ".") -> Project:

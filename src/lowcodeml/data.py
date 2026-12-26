@@ -1618,7 +1618,7 @@ def table_meta(store: Store, table: str) -> dict:
 
 
 def snapshot_meta(store: Store, snapshot: str) -> dict:
-    """The record of an import. It is never changed."""
+    """The record of an import. It is never changed; only `keep_named` adds what an older version did not note."""
     return json.loads(read_kept(store.path / "data" / snapshot / "meta.json"))
 
 
@@ -1778,6 +1778,16 @@ def few_values(store: Store, table: str) -> dict[str, int]:
 def row_numbers(store: Store, table: str) -> list[str]:
     now = names_now(store, table)
     return [now.get(c, c) for c in table_meta(store, table).get("row_numbers", [])]
+
+
+def keep_named(store: Store, table: str, kind: str, named: dict) -> None:
+    """Note which columns the settings of a table meant, where that is missing. The same rows keep the version, and so
+    the settings, that they were first stored with."""
+    path = store.path / "data" / store.table_entry(table)["snapshot"] / "meta.json"
+    meta = read_json(path)
+    if "named" not in meta["options"].get(kind, {"named": 0}):
+        meta["options"][kind]["named"] = named
+        write_json(path, meta)
 
 
 def empty_columns(store: Store, table: str) -> list[str]:
@@ -2115,6 +2125,18 @@ def set_counts_once(store: Store, table: str, on: bool = True, revision: int | N
         store.update(change, revision)
         store.audit("each ID counts once" if on else "each row counts the same", table=table)
     return {"once": counts_once(store, table)}
+
+
+def was_checked(store: Store, table: str) -> bool:
+    """Is this the table of a checked list, or a copy of one? Then models learn without its weights unless asked."""
+    known, seen = store.manifest()["tables"], set()
+    while table in known and table not in seen:
+        seen.add(table)
+        source = table_meta(store, table)["source"]
+        if "judged" in source:
+            return True
+        table = (source.get("copied") or {}).get("table")
+    return False
 
 
 def rows_per_id(store: Store, table: str) -> dict | None:

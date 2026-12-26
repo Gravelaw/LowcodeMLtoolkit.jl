@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, kept, notes, outcomes, summary, training
+from . import Project, __version__, alerts, kept, notes, outcomes, summary, training
 from . import portable as core
 from .data import table_name
 from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
@@ -185,6 +185,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--task", choices=TASKS, default="analysis")
 
+    p = command("practice", "Start or open a project with made-up customers and orders", project=False)
+    p.add_argument("path", nargs="?", default="practice")
+
     p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
     p.add_argument("files", nargs="+", metavar="file")
     p.add_argument("--name", help="name of the table, for one file (default: the name of the file)")
@@ -281,6 +284,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="how old the values of this column may be",
     )
     p.add_argument("--delay", metavar="LENGTH", help="how long after its moment a value was known")
+    p.add_argument(
+        "--rows-back",
+        type=int,
+        metavar="N",
+        help="put the last N rows before each row side by side, as speed_back_1",
+    )
     p.add_argument(
         "--same-day",
         action="store_true",
@@ -743,10 +752,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--neighbours", type=int, default=5, help="with --smote: how many neighbours a row looks at"
     )
-    p.add_argument(
+    weights = p.add_mutually_exclusive_group()
+    weights.add_argument(
         "--no-weight",
         action="store_true",
         help="learn as if every row counted the same; the scores still use the column with the role weight",
+    )
+    weights.add_argument(
+        "--with-weight",
+        action="store_true",
+        help="learn with the weights, also from a list that was checked, where that is not the usual way",
     )
     p.add_argument(
         "--seeds",
@@ -799,6 +814,11 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
         p.add_argument("--prep", action="append", default=[], type=_pair, metavar="name=value")
         p.add_argument("--feature", action="append", default=None, dest="features")
+        p.add_argument(
+            "--no-weight",
+            action="store_true",
+            help="count every row the same, also with a column of the role weight",
+        )
         p.add_argument("--seed", type=int, default=42)
         p.add_argument("--threads", type=int)
         p.add_argument("--label", default="")
@@ -806,6 +826,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("unusual-side-by-side", "What two or three searches for unusual rows agree on")
     p.add_argument("runs", nargs="+")
+    p = command("make-list", "Write flagged rows and random others to a file, for a person to check")
+    p.add_argument("run")
+    p.add_argument(
+        "--rows", type=int, help="flagged rows, the most unusual first; all, at most 500, if left out"
+    )
+    p.add_argument("--others", type=float, default=0.2, help="random rows, as a share of the flagged ones")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--file", help="name of a new .csv file in the exports folder")
+    p = command("lists", "Lists that were made to be checked, and what was found on them")
+    p.add_argument("run", nargs="?")
+    p = command("read-list", "Take a checked list back, as a table with the verdict as target")
+    p.add_argument("number")
+    p.add_argument("path", metavar="FILE", help="the checked file, or a table that holds it")
+    p.add_argument("--name", help="name of the new table")
+    p.add_argument("--judge", default="", help="who checked the rows")
     p = command("name-groups", "Give groups a name. It goes along into answers, versions and exports")
     p.add_argument("run")
     p.add_argument("names", nargs="*", type=_pair, metavar="NUMBER=NAME", help='such as 2="big spenders"')
@@ -952,6 +987,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="put columns that name the rows, such as customer_id, in front",
     )
+    text = "score the good rows, and write those with a value that does not fit to this .csv file, with the reason"
+    p.add_argument("--rejects", metavar="FILE", help=f"{text} (default: one bad row refuses the file)")
     p.add_argument("--data-contract", help="TOML contract the input must pass first")
     _rename_option(p)
     p.add_argument("--run-key", help="repeat the same key safely: finished work is not redone")
@@ -998,6 +1035,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--outcomes", help="first add what really happened, from this table or file")
     p.add_argument("--key", help="column with the ids in the outcomes (default: the id column of the model)")
     p.add_argument("--actual", help="column with the real outcome (default: the target)")
+    p.add_argument(
+        "--arrive",
+        choices=["all", "random", "some"],
+        help="say how outcomes arrive: for all rows sooner or later (usual), for rows picked at random, or for some rows",
+    )
+    p.add_argument(
+        "--silence",
+        choices=["ask", "no", "unknown"],
+        help="what it means when nothing is heard: ask (usual), no (it did not happen) or unknown",
+    )
+    p.add_argument("--after", type=int, metavar="DAYS", help="how long to wait before that (usual: 30)")
+    p.add_argument(
+        "--on-alert",
+        metavar="COMMAND",
+        help='start this once per alert, with the verdict as JSON on its standard input, such as "python tell.py"',
+    )
+    p.add_argument(
+        "--quiet-days", type=int, metavar="DAYS", help="also an alert when nobody asked the model for so long"
+    )
     p.add_argument("--collect", metavar="FOLDER", help="first bring in a record kept on another computer")
     file_options(p)
     p = command("summary", "The whole result of a run in words, for you or for the report")
@@ -1030,6 +1086,10 @@ def build_parser() -> argparse.ArgumentParser:
     command("list", "List registered models", actions)
     p = command("verify", "Check that a model or bundle is intact and predicts as it should", actions)
     p.add_argument("model")
+    p.add_argument("--allow-code", action="store_true")
+    text = "Print the description for programmers (OpenAPI): columns, types, answers and a row to try"
+    p = command("describe", text, actions)
+    p.add_argument("model", help="name@version, name@production, or a bundle file or folder")
     p.add_argument("--allow-code", action="store_true")
     p = command("check", "Show the promotion gates for a version", actions)
     p.add_argument("model", help="name@version")
@@ -1141,6 +1201,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "create":
         store = Store.create(args.path, args.task)
         return {"project": str(store.path), "task": args.task}, 0
+    if name == "practice":
+        from .made_up import start
+
+        store, made = start(args.path)
+        return {"project": str(store.path), "made": made, "tables": list(store.manifest()["tables"])}, 0
     if name == "check":
         from .check import check_file
 
@@ -1207,7 +1272,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "fill": args.fill,
             }
             time = {k: _span(getattr(args, k)) for k in ("back", "delay")}
-            time |= {k: getattr(args, k) for k in ("known_by", "dated", "until")} | {
+            time |= {k: getattr(args, k) for k in ("known_by", "dated", "until", "rows_back")} | {
                 "same_day": args.same_day
             }
             time["back_of"] = {c: _span(v) for c, v in args.back_of} or None
@@ -1216,7 +1281,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             if args.time_only:
                 recipe["on"] = []
                 recipe["repeats"] = recipe["repeats"] or "latest"
-            asked = {k: v for k, v in time.items() if v}
+            asked = {k: v for k, v in time.items() if v or (k == "rows_back" and v is not None)}
             if args.like:
                 others = [v for k, v in recipe.items() if k not in ("base", "tables", "keep")]
                 if any(others) or asked or args.matching or args.time_only:
@@ -1242,6 +1307,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             or args.back_of
             or args.delay
             or args.same_day
+            or args.rows_back is not None
             or args.like
             or args.fill
         ):
@@ -1403,7 +1469,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             threshold=args.threshold,
             handle=args.handle,
             calibrate=args.calibrate,
-            learn_weight=not args.no_weight,
+            learn_weight=False if args.no_weight else True if args.with_weight else None,
             smote=_smote(args),
             directions=_directions(args.direction),
             seeds=args.seeds,
@@ -1423,6 +1489,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name in ("groups", "unusual"):
         options = {k: getattr(args, k) for k in ("method", "features", "seed", "threads", "label")}
         options["prep"] = {k: _value(v) for k, v in args.prep}
+        options["learn_weight"] = not args.no_weight
         options["progress"] = lambda stage, share=None: print(stage, file=sys.stderr)
         if name == "groups":
             result = project.find_groups(args.table, args.groups, metric=args.metric, **options)
@@ -1435,6 +1502,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return result, 0
     if name == "unusual-side-by-side":
         return project.compare_unusual(*args.runs), 0
+    if name == "make-list":
+        return project.make_list(args.run, args.rows, others=args.others, seed=args.seed, file=args.file), 0
+    if name == "lists":
+        return project.lists(args.run), 0
+    if name == "read-list":
+        return project.read_list(args.number, args.path, args.name, judge=args.judge), 0
     if name == "name-groups":
         return project.name_groups(args.run, dict(args.names), dict(args.note), offered=args.offered), 0
     if name == "code":
@@ -1551,12 +1624,28 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.outcomes:
             told = {"key": args.key, "actual": args.actual, "options": _file_options(args)}
             added = project.add_outcomes(args.model, args.outcomes, **told)
-            print(f"{added['added']:,} outcomes added.", file=sys.stderr)
+            print(
+                f"{added['added']:,} outcomes matched, {added['not_answered']:,} belong to no answer.",
+                file=sys.stderr,
+            )
             if "note" in added:
                 print(f"warning: {added['note']}", file=sys.stderr)
+        told = {k: getattr(args, k) for k in ("arrive", "silence", "after") if getattr(args, k) is not None}
+        if told:
+            project.outcomes_arrive(args.model, **told)
+        if args.quiet_days is not None and args.quiet_days < 1:
+            raise PipelineError("--quiet-days must be at least 1.", "usage")
         result = project.live_use(args.model, every=args.every, **_drift_limits(args))
-        found = [result[k]["status"] for k in ("drift", "accuracy") if result[k]]
-        return result, 5 if "alert" in found else 0
+        found = alerts.found_in(result, args.quiet_days)
+        for one in found:
+            if one["kind"] == "quiet":  # the others are in the result
+                print(one["text"], file=sys.stderr)
+        if args.on_alert is not None:
+            done = alerts.tell(store, result, args.on_alert, args.quiet_days)
+            if done["problem"]:
+                text = f"The command of --on-alert did not work: {done['problem']}. It is started again next time."
+                print(text, file=sys.stderr)
+        return result, 5 if found else 0
     if name == "summary":
         if args.comment and not args.add:
             raise PipelineError("--comment only works together with --add.", "usage")
@@ -1714,6 +1803,10 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         extra = registry.extra_of(_model_path(args.project, args.model))
         text = DOCKERFILE.replace('*.whl)"', f'*.whl)[{extra}]"') if extra else DOCKERFILE
         return text, 0
+    if action == "describe":
+        from .serve import create_app
+
+        return create_app(_model_path(args.project, args.model), allow_code=args.allow_code).openapi(), 0
     if action == "verify":
         bundle = registry.OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
         return registry.verify(bundle.folder, allow_code=args.allow_code), 0
@@ -1745,12 +1838,14 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
 def _scorer(args: argparse.Namespace):
     from .registry import OpenBundle
     from .scoring import Scorer
-    from .training import get_run
+    from .training import get_run, learned
 
     if getattr(args, "run", None):
         store = Store(args.project)
-        run_id = get_run(store, args.run)["id"]
-        return Scorer(store.path / "runs" / run_id, f"run {run_id}"), None
+        run = get_run(store, args.run)
+        scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
+        scorer.learned = learned(store, run, scorer)
+        return scorer, None
     bundle = OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
     bundle.scorer.name = args.model if "@" in args.model else bundle.manifest["name"]
     return bundle.scorer, bundle
@@ -1800,6 +1895,7 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
             recorder=recorder,
             with_ids=args.with_ids,
             known_rows=lambda sha: _rows_known(args.project, scorer, sha),
+            rejects=args.rejects,
             rename=names,
         )
     if model and args.rename:  # files with the same columns are read the same way from now on
@@ -1855,7 +1951,7 @@ def _run_stream(args: argparse.Namespace) -> dict:
 def _stop_signals() -> Iterator[threading.Event]:
     """An event that is set by Ctrl+C, by the signal with which systemd, Docker and others stop a program, and by a
     terminal that is closed. So the batch at hand is finished and the record of use is written. A second signal stops
-    at once."""
+    at once. A signal that was ignored from the start stays ignored: that is what nohup is for."""
     stop, before = threading.Event(), {}
     kinds = [
         s for n in ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP") if (s := getattr(signal, n, None)) is not None
@@ -1867,8 +1963,9 @@ def _stop_signals() -> Iterator[threading.Event]:
 
     if threading.current_thread() is threading.main_thread():
         for kind in kinds:
-            before[kind] = signal.getsignal(kind)
-            signal.signal(kind, asked)
+            if signal.getsignal(kind) is not signal.SIG_IGN:
+                before[kind] = signal.getsignal(kind)
+                signal.signal(kind, asked)
     try:
         yield stop
     finally:
@@ -1995,6 +2092,25 @@ def show_chart(drawn: dict) -> str:
     return "\n".join(lines)
 
 
+def show_list(result: dict) -> str:
+    """A list to check, or what came back on it."""
+    notes = [f"  note: {n}" for n in result["notes"]]
+    if "words" in result:
+        made = f"Made table '{result['table']}' to train on." if result["table"] else ""
+        return "\n".join([f"List {result['list']}: {result['words']}", *notes, *filter(None, [made])])
+    head = f"List {result['list']}: {result['rows']:,} flagged rows and {result['others']:,} random ones"
+    if "path" not in result:  # one of several
+        return "\n".join(
+            [
+                f"{head}, run {result['run']}, {result['file']}",
+                *(f"  {c['words']}" for c in result["checked"]),
+            ]
+        )
+    ask = f"Write yes or no in the column '{result['verdict']}', and leave it blank when nobody knows."
+    back = f"Then: ithax-ml read-list {int(result['list'])} FILE"
+    return "\n".join([head, f"  {result['path']}", *notes, ask, back])
+
+
 def show(result: Any) -> str:
     """Short text for people. `--json` prints everything."""
     if isinstance(result, str):
@@ -2003,6 +2119,8 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "imported" in result and "types" in result:
         return show_line(result)
+    if "list" in result and "flagged" in result:
+        return show_list(result)
     if "by_hand" in result and "names" in result:
         return show_names(result)
     if "made_from" in result and "suggested" in result:
@@ -2764,10 +2882,11 @@ def show_live(result: dict) -> str:
             f"({accuracy['low']:.4g} to {accuracy['high']:.4g}) from {accuracy['known']:,} outcomes"
             + (f"; {result['expected']:.4g} in validation" if result["expected"] is not None else "")
         )
-    elif metric:
-        lines.append(
-            f"No verdict on accuracy yet: no {result['every']} has {limits['known']} known outcomes."
-        )
+    lines += [result[k]["words"] for k in ("waiting", "question") if result[k]]
+    if result["question"]:
+        lines.append("Say what that means: --silence no (it did not happen) or --silence unknown.")
+    if result["silent"]:
+        lines.append(f"{result['silent']:,} rows without news count as '{result['arrival']['no']}'.")
     if handled := result.get("handled"):
         lines.append(handled["words"])
     lines.append(

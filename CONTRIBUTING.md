@@ -50,6 +50,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `portable_network.py` | drawn networks: the blocks, their sizes, training with PyTorch, answers without it |
 | `networks.py` | saved networks and their versions, ready-made ones, blocks of one's own, checks against a table, PyTorch code |
 | `project.py` | the project folder, its manifest and the audit log |
+| `store_files.py` | the stored rows of a project, in Parquet or DuckDB files: reading, writing, what makes two tables the same |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
@@ -97,6 +98,9 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `insight.py` | why a model gives its answers: SHAP values, importance, partial dependence |
 | `features.py` | what the preparation did, as numbers for charts, and its preview |
 | `scoring.py`, `stream.py`, `serve.py` | batch, stream and HTTP scoring, one code path |
+| `each_row.py` | what is wrong with single new rows: values that do not fit, or lie far from the training rows |
+| `described.py` | the description of a service for programmers (OpenAPI), with made-up rows to try |
+| `watch.py`, `alerts.py` | the record of a model in use: drift, late outcomes, and telling about alerts once |
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
 | `ui/tokens.css` | the design tokens: every colour, text size, distance, corner and shadow, with what it is for |

@@ -192,7 +192,17 @@ def test_the_service_takes_outcomes_and_gives_ids_when_the_model_has_none(projec
         ids = client.post("/v1/predict", json={"rows": asked}).json()["prediction_ids"]
         assert len(set(ids)) == 40
         real = [{"id": i, "actual": a} for i, a in zip(ids, rows["left"], strict=True)]
-        assert client.post("/v1/outcomes", json={"outcomes": real}).json() == {"received": 40}
+        assert client.post("/v1/outcomes", json={"outcomes": real}).json() == {
+            "received": 40,
+            "matched": 40,
+            "unknown": 0,
+        }
+        some = [real[0], {"id": "never asked", "actual": "no"}]
+        assert client.post("/v1/outcomes", json={"outcomes": some}).json() == {
+            "received": 2,
+            "matched": 1,
+            "unknown": 1,
+        }
         assert client.post("/v1/outcomes", json={"outcomes": [{"id": "x", "actual": 7}]}).status_code == 422
         assert "lowcodeml_watch_errors_total 0" in client.get("/metrics").text
     live = project.live_use("churn@1")
@@ -307,7 +317,7 @@ def test_command_line_and_app_actions(churn, tmp_path, capsys):
     shown = capsys.readouterr()
     assert "Drift ALERT" in shown.out
     assert "income" in shown.out
-    assert "1,300 outcomes added" in shown.err
+    assert "1,300 outcomes matched" in shown.err
     with pytest.raises(PipelineError, match="registered model"):
         run_action(p.store, "score", {"source": "people", "run": "0001", "live": True})
     p.add(tmp_path / "new.csv")
@@ -340,16 +350,14 @@ def test_one_bad_row_does_not_slow_the_whole_batch(churn, tmp_path, monkeypatch)
     rows[37]["income"] = "a lot"
     (tmp_path / "in.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     calls, scorer = [], Scorer(folder(churn))
-    answer = scorer.records
-    monkeypatch.setattr(
-        scorer, "records", lambda part, **more: calls.append(len(part)) or answer(part, **more)
-    )
+    read = scorer.read_records
+    monkeypatch.setattr(scorer, "read_records", lambda part: calls.append(len(part)) or read(part))
     source = FileSource(tmp_path / "in.jsonl", tmp_path / "at.json")
     with watch.recorder_for(folder(churn)) as recorder:
         sinks = JsonlSink(tmp_path / "s.jsonl"), JsonlSink(tmp_path / "bad.jsonl")
         totals = run_stream(scorer, source, *sinks, follow=False, recorder=recorder)
     assert (totals["scored"], totals["rejected"]) == (63, 1)
-    assert len(calls) == 13  # halved six times, not 64 rows one by one
+    assert calls == [64]  # the bad row is found and taken out, and the rest is scored at once
     ids = [json.loads(line)["id"] for line in (tmp_path / "s.jsonl").read_text().splitlines()]
     assert ids == [r["id"] for i, r in enumerate(rows) if i != 37]
     assert churn.live_use("churn@1")["rows"] == 63  # nothing counts twice
