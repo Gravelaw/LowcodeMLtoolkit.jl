@@ -968,6 +968,13 @@ class Project:
 
         return set_arrival(self.store, model, **options)
 
+    def keep_live_use(self, model: str, days: int | None) -> dict:
+        """How many days the record of a model is kept, for all its versions; None is always. Older days are deleted
+        now and with every new day, and cannot be brought back."""
+        from .watch import set_keep
+
+        return set_keep(self.store, model, days)
+
     def collect_live_use(self, model: str, folder: str | Path) -> dict:
         """Bring the record of a model that was used on another computer into the project."""
         from .watch import collect

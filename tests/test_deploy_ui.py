@@ -75,6 +75,38 @@ def test_silence_is_asked_for_once_and_then_there_is_a_verdict(page, workbench, 
     assert not problems, problems
 
 
+def test_the_record_ends_when_you_say_so_and_not_before_you_agree(page, workbench, shop):  # noqa: F811
+    record = shop.store.path / "live" / "churn" / "0001"
+
+    def days():
+        return {p.name for p in record.iterdir() if p.name != "verdict.json"}
+
+    before = days()
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/shop/deploy?tab=watch")
+    main, window = page.locator("#main"), page.get_by_role("dialog")
+    main.get_by_text("How long is it kept? Always").click(timeout=60_000)
+    kept = main.locator("details", has_text="How long is it kept?")
+    expect(kept.get_by_label("Days", exact=True)).to_be_hidden()
+    kept.get_by_label("Keep the record").select_option(label="For some days")
+    kept.get_by_label("Days", exact=True).fill("45")
+    picture(page, "keep-form")
+    kept.get_by_role("button", name="Save").click()
+    expect(window.get_by_text("It cannot be brought back.")).to_be_visible()
+    picture(page, "keep-sure")
+    window.get_by_role("button", name="Cancel").click()
+    assert days() == before
+    assert "keep" not in shop.store.manifest().get("live", {}).get("churn", {})
+
+    kept.get_by_role("button", name="Save").click()
+    window.get_by_role("button", name="Delete older days").click()
+    expect(main.get_by_text("How long is it kept? For 45 days")).to_be_visible(timeout=60_000)
+    assert shop.store.manifest()["live"]["churn"]["keep"] == 45
+    first = (TODAY - timedelta(days=46)).date().isoformat()
+    left = [p.name for p in record.iterdir() if p.name.startswith("answers")]
+    assert left and all(re.search(r"\d{4}-\d\d-\d\d", n)[0] >= first for n in left)
+
+
 def test_an_alert_is_seen_without_opening_the_page(page, workbench, shop, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(watch, "clock", lambda: (TODAY - timedelta(days=1)).timestamp())
     use(shop, tmp_path, newcomers(1200, 77, 900_000).with_columns(pl.col("income") * 4))

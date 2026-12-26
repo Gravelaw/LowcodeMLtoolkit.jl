@@ -81,8 +81,10 @@ def test_every_way_to_answer_keeps_the_same_record(churn, tmp_path):
     assert total["columns"]["age"]["missing"] == frame["age"].null_count()
     assert "id" not in total["columns"]
     answers = [watch._lines(tmp_path / way, "answers").select("k", "a") for way in ("http", "file", "stream")]
-    assert answers[0].equals(answers[1])
-    assert answers[0].equals(answers[2])
+    for other in answers[1:]:
+        assert answers[0]["a"].equals(other["a"])
+        # Each folder has a secret of its own, so the same id is another key in each.
+        assert other["k"].n_unique() == 60 and not set(answers[0]["k"]) & set(other["k"])
     expected = bundle.scorer.records(rows)[0]
     assert [float(a) for a in answers[0]["a"]] == [r["left_probability"] for r in expected]
 

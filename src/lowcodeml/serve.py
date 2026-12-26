@@ -19,6 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from . import record_keys
 from .described import with_columns
 from .follow import Follower
 from .insight import explain_records
@@ -226,17 +227,19 @@ def create_app(
             to_answer=False
         ) as live:  # what really happened is worth knowing for a model that was stopped
             lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {})
+            lines = record_keys.under_each(live.recorder.folder, lines)
             write_outcomes(live.recorder.folder, lines)
             live.recorder.flush()  # an outcome can follow its answer at once
-            keys = set(lines["k"])
+            keys = set(lines["row"])
             with reading:
-                found = answered.among(live.recorder.folder, keys)
+                found = answered.rows(live.recorder.folder, lines)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
                 earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {})
+                earlier = record_keys.under_each(folder, earlier)
                 write_outcomes(folder, earlier)
                 with reading:
-                    found |= answered.among(folder, earlier["k"])
+                    found |= answered.rows(folder, earlier)
         return {
             "received": len(keys),
             "matched": len(found),

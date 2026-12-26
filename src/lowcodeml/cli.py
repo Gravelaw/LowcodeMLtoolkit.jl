@@ -915,6 +915,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--quiet-days", type=int, metavar="DAYS", help="also an alert when nobody asked the model for so long"
     )
+    text = "delete what was recorded more than so many days ago, for all versions; it cannot be brought back"
+    p.add_argument("--forget", type=int, metavar="DAYS", help=text)
     p.add_argument("--collect", metavar="FOLDER", help="first bring in a record kept on another computer")
     file_options(p)
     p = command("summary", "The whole result of a run in words, for you or for the report")
@@ -1459,6 +1461,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         result = project.drift(args.model, args.source, **_drift_limits(args), **more)
         return result, 5 if result["status"] == "alert" else 0
     if name == "live":
+        if args.forget is not None:
+            from .watch import forget
+
+            gone = forget(store, args.model, args.forget)
+            words = f"{gone['deleted_days']:,} older days were deleted ({size_words(gone['bytes'])})."
+            print(words if gone["bytes"] else "Nothing is that old.", file=sys.stderr)
         if args.collect:
             project.collect_live_use(args.model, args.collect)
         if args.outcomes:

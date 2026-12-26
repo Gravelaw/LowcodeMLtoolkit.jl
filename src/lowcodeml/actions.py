@@ -454,6 +454,7 @@ IMMEDIATE: dict[str, Callable] = {
     "forecast_view": forecasting.forecast_view,
     "live_use": watch.live_use,
     "outcomes_arrive": watch.set_arrival,
+    "keep_record": lambda store, model, days=None: watch.set_keep(store, model, days),
     "describe_model": describe_model,
     "keep_running": keep_running.text_for,
     "gates": registry.gates,
