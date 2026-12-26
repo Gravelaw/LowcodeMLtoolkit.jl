@@ -72,6 +72,7 @@ def test_a_network_is_drawn_with_the_mouse_and_trained(builder, page, torch):  #
     block(page, "Dense 1").click()
     parts.get_by_role("button", name=re.compile("^Dropout")).click()
     assert arrows(page)["Dense 2"] == "Dropout 1"
+    parts.get_by_role("button", name=re.compile("^Join")).scroll_into_view_if_needed()
     low, high = block(page, "Dense 2").bounding_box(), block(page, "Answer").bounding_box()
     gap = (middle(low)[0], (low["y"] + low["height"] + high["y"]) / 2)
     drag(page, middle(parts.get_by_role("button", name=re.compile("^Join")).bounding_box()), gap)
@@ -383,6 +384,58 @@ def test_the_run_shows_where_numbers_were_cut(builder, page):  # noqa: F811
     found = page.get_by_role("region", name="Ranges of the numbers")
     expect(found.get_by_role("row", name=re.compile("^age"))).to_contain_text("5")
     assert found.locator(".net-cuts").first.locator("line").count() == 6
+
+
+def test_the_run_shows_what_attention_looks_at_and_what_stands_still(builder, page):  # noqa: F811
+    builder.save_network("looks", builder.network("attention"))
+    run = builder.train("custom_network", params={"network": "looks", "max_epochs": 2})
+    # A run whose units have died, which training alone does not make for sure.
+    place = builder.store.path / "runs" / run["id"] / "run.json"
+    told = json.loads(place.read_text(encoding="utf-8"))
+    told["network"]["inside"]["idle"] = [
+        {"step": "custom_1#2.dense_1", "node": "custom_1", "kind": "dense", "idle": 30, "units": 32}
+    ]
+    place.write_text(json.dumps(told), encoding="utf-8")
+    page.reload()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_text("round 2: 30 of 32 units always give 0")).to_be_visible()
+    expect(page.locator(".net-picture .net-mark")).to_have_count(1)
+    page.get_by_text("What Attention looks at", exact=True).click()
+    chart = page.locator(".chart-box", has=page.get_by_role("figure", name="Which lines look at which"))
+    expect(chart).to_contain_text("Average of all heads")
+    expect(chart).to_contain_text("no proof that a column causes the outcome")
+    page.get_by_label(re.compile("^Head")).select_option("2")
+    expect(chart).to_contain_text("Head 3")
+
+
+def test_the_network_as_a_list(builder, page):  # noqa: F811
+    """Everything that the drawing says and does, without the drawing: at 400% zoom or with a screen reader."""
+    page.get_by_role("link", name="Short and long way", exact=True).click()
+    page.get_by_role("button", name="As a list").click()
+    expect(page.locator(".net-canvas")).to_be_hidden()
+    lines = page.get_by_role("list", name="The blocks in order")
+    names = [n.get_by_role("button").inner_text() for n in lines.get_by_role("listitem").all()]
+    assert names[0].startswith("Columns") and names[-1] == "Answer"
+    join = lines.get_by_role("listitem").filter(has=page.get_by_role("button", name="Join 1"))
+    expect(join).to_contain_text("Reads Dense 2 and")
+    expect(join).to_contain_text("Gives on")
+
+    lines.get_by_role("button", name="Dropout 1").press("Enter")
+    expect(page.locator(".net-side").get_by_role("heading", name="Dropout 1")).to_be_visible()
+    lines.get_by_role("button", name="Dropout 1").press("Delete")
+    expect(lines.get_by_role("button", name="Dropout 1")).to_have_count(0)
+    page.locator(".net-list").get_by_role("button", name=re.compile("^Factor")).click()
+    expect(lines.get_by_role("button", name="Factor per column 1")).to_be_focused()
+
+    page.get_by_role("button", name="As a drawing").click()
+    expect(block(page, "Factor per column 1")).to_be_visible()
+
+    # In a window as narrow as one at 400% zoom, it begins as a list, and nothing has to be moved sideways.
+    page.set_viewport_size({"width": 340, "height": 700})
+    page.reload()
+    expect(page.get_by_role("button", name="As a drawing")).to_be_visible()
+    wide = page.locator(".net-builder").evaluate("e => [e.scrollWidth, e.clientWidth]")
+    assert wide[0] <= wide[1] + 1
 
 
 def test_the_loss_is_chosen_in_the_answer_and_seen_on_the_drawing_and_the_run(builder, page, torch):  # noqa: F811
