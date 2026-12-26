@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import difflib
 import hashlib
+import inspect
 import itertools
 import json
 import math
@@ -1240,28 +1241,36 @@ def _is_prose(column: pl.Series, max_categories: int) -> bool:
     return text.n_unique() > max_categories and (text.str.count_matches(r"\S+").mean() or 0) >= 3
 
 
-def _averages(codes: np.ndarray, y: np.ndarray, levels: int, classes: int) -> np.ndarray:
+def _averages(
+    codes: np.ndarray, y: np.ndarray, levels: int, classes: int, weight: np.ndarray | None = None
+) -> np.ndarray:
     """Average target per label, one column per class. Labels with few rows are drawn to the overall average."""
     size = levels + 2
-    rows = np.bincount(codes, minlength=size)[:, None]
+    rows = np.bincount(codes, weight, minlength=size)[:, None]
     if classes > 1:
         flat = codes.astype(np.int64) * classes + y.astype(np.int64)
-        total = np.bincount(flat, minlength=size * classes).reshape(size, classes).astype(float)
+        total = np.bincount(flat, weight, minlength=size * classes).reshape(size, classes).astype(float)
     else:
-        total = np.bincount(codes, weights=y, minlength=size)[:, None]
-    overall = total.sum(axis=0) / max(len(codes), 1)
+        total = np.bincount(codes, weights=y if weight is None else y * weight, minlength=size)[:, None]
+    overall = total.sum(axis=0) / max(len(codes) if weight is None else weight.sum(), 1)
     return (total + SMOOTHING * overall) / (rows + SMOOTHING)
 
 
 def _honest_averages(
-    codes: np.ndarray, y: np.ndarray, part: np.ndarray, levels: int, classes: int
+    codes: np.ndarray,
+    y: np.ndarray,
+    part: np.ndarray,
+    levels: int,
+    classes: int,
+    weight: np.ndarray | None = None,
 ) -> np.ndarray:
     """Average target per label for each row, taken over the rows of the other parts only."""
     out = np.empty((len(codes), classes))
     for p in np.unique(part):
         here = part == p
         rest = ~here if not here.all() else here
-        out[here] = _averages(codes[rest], y[rest], levels, classes)[codes[here]]
+        much = None if weight is None else weight[rest]
+        out[here] = _averages(codes[rest], y[rest], levels, classes, much)[codes[here]]
     return out
 
 
@@ -1278,12 +1287,14 @@ def fit_prep(
     seed: int = 0,
     threads: int = 1,
     needed: dict | None = None,
+    weight: np.ndarray | None = None,
 ) -> list[dict]:
     """Learn the preparation: one entry per column, then entries for products and components.
 
     `mask` selects the training rows. `y` is the target of those rows as numbers; it is only needed for
     target averages, products and choosing columns. With `classes` above 1 it holds class numbers.
     `needed` says what a drawn network reads (see `portable_network.reads`), so that choosing columns leaves it that.
+    `weight` says how much each training row counts in averages of the target and in choosing columns.
     """
     prep = check_prep(prep)
     tree = model in TREES
@@ -1353,7 +1364,7 @@ def fit_prep(
             if own["categories"] == "target" or (own["categories"] == "auto" and counts.height > MANY_LABELS):
                 target = need_target("Replacing labels by the average target")
                 levels = counts.filter(pl.col("__rows") > 1)[name].head(10_000).to_list()
-                average = _averages(_label_codes(column, levels), target, len(levels), classes)
+                average = _averages(_label_codes(column, levels), target, len(levels), classes, weight)
                 scale = bool(own["scale"]) and not tree
                 seen = average[_label_codes(column, levels)]
                 spread = seen.std(axis=0) if scale else np.ones(classes)
@@ -1405,12 +1416,15 @@ def fit_prep(
     if len(rows) > LEARN_ROWS:
         chosen = np.sort(rng.choice(len(rows), LEARN_ROWS, replace=False))
         rows, y = rows[chosen], None if y is None else y[chosen]
+        weight = None if weight is None else weight[chosen]
     sample = df[rows]
     choose, extra = prep["select"], []
     before = [dict(s) for s in state]
 
     def compete(protected: set[str]) -> None:
-        _select(sample, state, need_target("Choosing columns"), classes, choose, seed, threads, protected)
+        _select(
+            sample, state, need_target("Choosing columns"), classes, choose, seed, threads, protected, weight
+        )
         _give_back(state, before, needed or {})
 
     with threadpool_limits(1):
@@ -1622,6 +1636,7 @@ def _select(
     seed: int,
     threads: int,
     protected: set[str],
+    weight: np.ndarray | None = None,
 ) -> None:
     """Mark columns that do not help as dropped.
 
@@ -1648,7 +1663,7 @@ def _select(
             levels = s["levels"] if s.get("reference") is None else [*s["levels"], s["reference"]]
             code = _label_codes(column, levels)
             if len(levels) > 10:  # with many labels a tree fits noise, and the shuffled copy looks as good
-                values = _honest_averages(code, y, part, len(levels), classes)
+                values = _honest_averages(code, y, part, len(levels), classes, weight)
             else:
                 values = code.astype(np.float64)[:, None]
                 labels.append(len(owner))
@@ -1682,6 +1697,7 @@ def _select(
         data = lgb.Dataset(
             np.hstack([x[part], shuffled]),
             y[part],
+            weight=None if weight is None else weight[part],
             categorical_feature=[*labels, *(i + count for i in labels)] or "auto",
             params={"verbosity": -1},
         )
@@ -1982,6 +1998,7 @@ def training_matrix(
     classes: int = 1,
     groups: pl.Series | None = None,
     seed: int = 0,
+    weight: np.ndarray | None = None,
 ) -> np.ndarray:
     """The model matrix for the rows the preparation was learned from.
 
@@ -2006,7 +2023,7 @@ def training_matrix(
             if s.get("common") is not None:
                 column = column.cast(pl.String).fill_null(s["common"])
             code = _label_codes(column, s["levels"])
-            values = _honest_averages(code, y, part, len(s["levels"]), classes)
+            values = _honest_averages(code, y, part, len(s["levels"]), classes, weight)
             x[:, j : j + width] = (values - np.array(s["center"])) / np.array(s["spread"])
         j += width
     return x
@@ -2370,17 +2387,70 @@ def _check_goal(goal: str, y: np.ndarray) -> None:
         )
 
 
-def sample_weights(spec: dict, y: np.ndarray, seen: np.ndarray | None = None) -> np.ndarray | None:
-    """How much each training row counts, 1 on average, or None when all count the same.
+def row_weights(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> np.ndarray | None:
+    """How many cases each row stands for, as a survey weight says, 1 on average. None: all count the same.
+
+    Only proportions matter, so weights of 1 and 20 are the same as 0.1 and 2, down to the last digit."""
+    if not (name := spec.get("weight")):
+        return None
+    if name not in df.columns:
+        raise PipelineError(f"The column with the weights, '{name}', is missing.", "column_missing")
+    weight = df[name].cast(pl.Float64).to_numpy()
+    weight = weight if mask is None else weight[mask]
+    if not len(weight) or weight.min() == weight.max():
+        return None
+    weight = weight / weight.max()
+    return weight / weight.mean()
+
+
+def weights_of(lf: pl.LazyFrame, spec: dict) -> pl.Series | None:
+    """The weights in a table to be scored, 1 on average, when it has that column. A weight that says nothing counts
+    as an average one: here the rows are only counted, for drift and accuracy."""
+    name = spec.get("weight")
+    schema = lf.collect_schema()
+    if not name or name not in schema:
+        return None
+    found = lf.select(cast_expr(name, "number", schema[name])).collect().to_series().cast(pl.Float64)
+    found = found.set(~(found.is_finite() & (found > 0)).fill_null(False), None)
+    if found.null_count() == found.len():
+        return None
+    return (found / found.mean()).fill_null(1.0).alias(WEIGHT)
+
+
+def effective_rows(weight: np.ndarray) -> float:
+    """How many rows of equal weight would tell about as much (Kish)."""
+    return float(weight.sum() ** 2 / (weight**2).sum())
+
+
+def _mean(values: np.ndarray, weight: np.ndarray | None) -> float:
+    return float(np.mean(values)) if weight is None else float(weight @ values / weight.sum())
+
+
+def weighted_level(values: np.ndarray, weight: np.ndarray, level: float) -> float:
+    """The value with a share `level` of the weight below it. Between two values it is their middle."""
+    order = np.argsort(values, kind="stable")
+    values, share = values[order], np.cumsum(weight[order])
+    share = share / share[-1]
+    at = min(int(np.searchsorted(share, level - 1e-12)), len(values) - 1)
+    if abs(share[at] - level) < 1e-12 and at + 1 < len(values):
+        return float((values[at] + values[at + 1]) / 2)
+    return float(values[at])
+
+
+def sample_weights(
+    spec: dict, y: np.ndarray, seen: np.ndarray | None = None, rows: np.ndarray | None = None
+) -> np.ndarray | None:
+    """How much each training row counts for its outcome, 1 on average, or None when all count the same.
 
     `balanced`: every class counts the same in total. `costs`: a row counts as much as it costs to get it wrong,
-    by the costs that the model is chosen by. `seen` holds the place of each class number in `classes`."""
+    by the costs that the model is chosen by. `seen` holds the place of each class number in `classes`.
+    `rows` holds the weight of each row by itself, see `row_weights`; it is not part of the result."""
     how = spec["params"].get("class_weight", "none")
     if how == "none" or spec["task"] != "classification":
         return None
     codes = y.astype(int)
     if how == "balanced":
-        counts = np.bincount(codes)
+        counts = np.bincount(codes, rows)
         worth = np.divide(1.0, counts, out=np.zeros(len(counts)), where=counts > 0)
     else:
         own = spec.get("metrics", {}).get(spec.get("metric")) or {}
@@ -2410,14 +2480,14 @@ def undoes_weights(spec: dict) -> bool:
     )
 
 
-def weighted_limit(spec: dict, y: np.ndarray) -> float:
+def weighted_limit(spec: dict, y: np.ndarray, rows: np.ndarray | None = None) -> float:
     """The chance from which the answer is yes when the outcomes count as much as the user said.
 
     With weights a and b for no and yes, both answers are equally good at a chance of a / (a + b). For the uncorrected
     chances of the weighted model that was 50%, so correcting them leaves the answers about as they were."""
     if not undoes_weights(spec) or len(np.unique(y)) < 2:
         return 0.5
-    weight = sample_weights(spec, y)
+    weight = sample_weights(spec, y, None, rows)
     no, yes = weight[np.argmax(y == 0)], weight[np.argmax(y == 1)]
     return float(np.clip(no / (no + yes), 1e-6, 1 - 1e-6))
 
@@ -2469,11 +2539,13 @@ def fit_model(
     inner: Any = None,
     weight: np.ndarray | None = None,
     fair: bool = False,
+    rows: np.ndarray | None = None,
 ):
     """Fit one model and return it as plain JSON data. Nothing is pickled.
 
     `classes` above 1 means: `y` holds class numbers from 0, and the model gives a probability for each.
-    `weight` says how much each row counts, see `sample_weights`.
+    `weight` says how much each row counts, for its outcome and by itself (`rows`), see `sample_weights`. With `fair`,
+    chances are learned with `rows` alone.
     `inner(k)` splits these training rows again, for models that must check themselves while they learn.
     """
     from threadpoolctl import threadpool_limits
@@ -2481,12 +2553,13 @@ def fit_model(
     params = check_model(name, task, params)
     classify = task == "classification"
     if classes > 1 and (name == "baseline" or x.shape[1] == 0):
-        shares = (np.bincount(y.astype(int), minlength=classes) / len(y)).tolist()
+        total = len(y) if rows is None else rows.sum()
+        shares = (np.bincount(y.astype(int), rows, minlength=classes) / total).tolist()
         coef = [[0.0] * x.shape[1] for _ in shares]
         return {"kind": "linear", "link": "identity", "coef": coef, "intercept": shares, "notes": []}
     survival = task == "survival"  # then `y` is the table that `real_values` gives
     if name == "baseline" or x.shape[1] == 0:
-        mean = 0.0 if survival else float(np.mean(y))
+        mean = 0.0 if survival else _mean(y, rows)
         return {
             "kind": "linear",
             "link": "identity",
@@ -2502,7 +2575,7 @@ def fit_model(
 
         estimator = LinearRegression() if name == "linear" else Ridge(alpha=float(params["alpha"]))
         with threadpool_limits(1):  # their number would change the last digits
-            estimator.fit(x, y)
+            estimator.fit(x, y, weight)
         coef, start = (
             np.ravel(estimator.coef_).astype(float).tolist(),
             float(np.ravel(estimator.intercept_)[0]),
@@ -2510,7 +2583,9 @@ def fit_model(
         return {"kind": "linear", "link": "identity", "coef": coef, "intercept": start, "notes": []}
     if name in ("glm", "quantile"):
         with threadpool_limits(1):
-            return (_fit_glm if name == "glm" else _fit_quantile)(params, x.astype(np.float64, copy=False), y)
+            return (_fit_glm if name == "glm" else _fit_quantile)(
+                params, x.astype(np.float64, copy=False), y, weight
+            )
     if name == "logistic":
         weights, starts, settled = _fit_logistic(
             x, y, max(1, classes), float(params["C"]), int(params["max_iter"]), threads, weight
@@ -2525,19 +2600,20 @@ def fit_model(
         }
 
     if name in ("svm", "neural_network"):
-        fit = partial(_fit_svm, weight=weight, fair=fair) if name == "svm" else _fit_network
+        fit = partial(_fit_svm, fair=fair, rows=rows) if name == "svm" else _fit_network
         with threadpool_limits(1):
-            return fit(params, classify, x.astype(np.float64, copy=False), y, seed, classes, inner)
+            return fit(params, classify, x.astype(np.float64, copy=False), y, seed, classes, inner, weight)
     names = prep_names(state)
     categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes"]
     several = {"num_class": classes} if classes > 1 else {}
     if name == "random_forest":
-        return _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes, weight)
+        uneven = rows is not None
+        return _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes, weight, uneven)
     goal = "squared" if classify or survival else params["objective"]
     if not classify and not survival:
         _check_goal(goal, y)
     if goal == "percentage":  # absolute errors, each divided by the real value
-        weight = 1 / np.abs(y)
+        weight = 1 / np.abs(y) if weight is None else weight / np.abs(y)
         weight /= weight.mean()
     if name == "lightgbm":
         import lightgbm as lgb
@@ -2685,7 +2761,7 @@ _XGB_GOALS = {
 }
 
 
-def _fit_glm(params: dict, x: np.ndarray, y: np.ndarray) -> dict:
+def _fit_glm(params: dict, x: np.ndarray, y: np.ndarray, weight: np.ndarray | None = None) -> dict:
     """Effects that multiply: the model adds up to the logarithm of the expected count or amount."""
     from sklearn.linear_model import PoissonRegressor, TweedieRegressor
 
@@ -2697,7 +2773,7 @@ def _fit_glm(params: dict, x: np.ndarray, y: np.ndarray) -> dict:
         estimator = TweedieRegressor(power=TWEEDIE_POWER, link="log", **options)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        estimator.fit(x, y)
+        estimator.fit(x, y, weight)
     slow = any("converge" in str(w.message) for w in caught)
     return {
         "kind": "linear",
@@ -2708,7 +2784,7 @@ def _fit_glm(params: dict, x: np.ndarray, y: np.ndarray) -> dict:
     }
 
 
-def _fit_quantile(params: dict, x: np.ndarray, y: np.ndarray) -> dict:
+def _fit_quantile(params: dict, x: np.ndarray, y: np.ndarray, weight: np.ndarray | None = None) -> dict:
     """A straight line with a chosen share of the real values below it.
 
     The error of a quantile has a corner at 0, which this search cannot take. So the corner is rounded off, less
@@ -2721,7 +2797,8 @@ def _fit_quantile(params: dict, x: np.ndarray, y: np.ndarray) -> dict:
     middle, wide = x.mean(axis=0), x.std(axis=0)
     wide[wide == 0] = 1.0
     z, target = (x - middle) / wide, (y - center) / spread
-    flat = np.append(np.zeros(x.shape[1]), np.quantile(target, level))
+    begin = np.quantile(target, level) if weight is None else weighted_level(target, weight, level)
+    flat = np.append(np.zeros(x.shape[1]), begin)
     ridge = (
         penalty / wide**2
     )  # on the weights for the columns as they come in, whatever the unit of the target
@@ -2732,6 +2809,8 @@ def _fit_quantile(params: dict, x: np.ndarray, y: np.ndarray) -> dict:
         size = np.where(near, gap * gap / (2 * corner) + corner / 2, np.abs(gap))
         loss = 0.5 * size + (level - 0.5) * gap
         slope = 0.5 * np.where(near, gap / corner, np.sign(gap)) + (level - 0.5)
+        if weight is not None:
+            loss, slope = loss * weight, slope * weight
         down = np.append(-(slope @ z), -slope.sum()) / len(gap)
         down[:-1] += ridge * flat[:-1]
         return float(loss.mean() + 0.5 * np.sum(ridge * flat[:-1] ** 2)), down
@@ -2843,7 +2922,9 @@ def _class_weights(estimator: Any) -> tuple[np.ndarray, np.ndarray]:
 FOREST_PARTS = 8  # groups of trees that can grow side by side. Another number gives other forests.
 
 
-def _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes, weight=None):
+def _fit_random_forest(
+    params, classify, x, y, categorical, seed, threads, classes, weight=None, uneven=False
+):
     """A random forest grown by LightGBM. Each tree sees its own rows, each split its own columns.
 
     One tree on many threads mostly waits. So the trees grow in a fixed number of groups with one thread each,
@@ -2864,6 +2945,9 @@ def _fit_random_forest(params, classify, x, y, categorical, seed, threads, class
         "max_depth": int(params["max_depth"]),
         "num_leaves": max(2, min(1023, len(y) // leaf)),
         "min_child_samples": leaf,
+        # Where a survey asked few people, a leaf of five rows can be five people out of a hundred thousand. So a leaf
+        # must also stand for as many cases as five average rows.
+        **({"min_sum_hessian_in_leaf": float(leaf)} if uneven else {}),
         "cat_l2": 0.0,
         "num_threads": 1,
         "deterministic": True,
@@ -2934,12 +3018,13 @@ def _middle(y: np.ndarray) -> tuple[float, float]:
     return float(np.mean(y)), float(np.std(y)) or 1.0
 
 
-def _fit_svm(params, classify, x, y, seed, classes, inner, weight=None, fair=False):
+def _fit_svm(params, classify, x, y, seed, classes, inner, weight=None, fair=False, rows=None):
     """A support vector machine: one score per class, or one for two classes and for numbers.
 
     An SVM gives no chances, so scores become chances with a logistic curve (Platt). The curve is learned
     from rows that the SVM had not seen, because its scores are too sure on its own training rows. With `fair`,
-    each of them counts the same there, so the chances are real shares although the outcomes were weighted.
+    each of them counts by its own weight there (`rows`), so the chances are real shares although the outcomes were
+    weighted.
     """
     from sklearn.linear_model import LogisticRegression
     from sklearn.svm import SVC, SVR, LinearSVC, LinearSVR
@@ -2987,19 +3072,19 @@ def _fit_svm(params, classify, x, y, seed, classes, inner, weight=None, fair=Fal
     if not classify:
         weights, start = weights * spread, start * spread + center
     else:
-        scores, truth, much = [], [], []
+        scores, truth, much, counted = [], [], [], rows if fair else weight
         for learn, check in inner(3):
             if all(len(np.unique(t[learn])) == 2 for t in targets):
                 scores.append(np.column_stack([fit(learn, t).decision_function(x[check]) for t in targets]))
                 truth.append(y[check])
-                much.append(None if weight is None or fair else weight[check])
+                much.append(None if counted is None else counted[check])
         if not truth or len(np.unique(np.concatenate(truth))) < 2:
             raise PipelineError(
                 "There are too few rows of some class to turn the scores of the SVM into chances. "
                 "Use another model, or fewer folds.",
                 "too_few_rows",
             )
-        much = None if weight is None or fair else np.concatenate(much)
+        much = None if counted is None else np.concatenate(much)
         curve = LogisticRegression(max_iter=1000).fit(np.vstack(scores), np.concatenate(truth), much)
         if classes == 1:
             slope, shift, link = curve.coef_, curve.intercept_, "logit"
@@ -3018,7 +3103,7 @@ def _fit_svm(params, classify, x, y, seed, classes, inner, weight=None, fair=Fal
     return {**model, "coef": weights.tolist(), "intercept": start.tolist()}
 
 
-def _fit_network(params, classify, x, y, seed, classes, inner):
+def _fit_network(params, classify, x, y, seed, classes, inner, weight=None):
     """A neural network for tables (a multilayer perceptron).
 
     It first learns with some training rows left out, and watches the error on those. The number of rounds
@@ -3042,13 +3127,17 @@ def _fit_network(params, classify, x, y, seed, classes, inner):
         )
 
     def step(net: Any, rows: Any) -> None:
-        net.partial_fit(x[rows], target[rows], **({"classes": labels} if classify else {}))
+        more = {"classes": labels} if classify else {}
+        if weight is not None:
+            more["sample_weight"] = weight[rows]
+        net.partial_fit(x[rows], target[rows], **more)
 
     def error(net: Any, rows: np.ndarray) -> float:
+        much = None if weight is None else weight[rows]
         if not classify:
-            return float(np.mean((net.predict(x[rows]) - target[rows]) ** 2))
+            return _mean((net.predict(x[rows]) - target[rows]) ** 2, much)
         chance = net.predict_proba(x[rows])[np.arange(int(rows.sum())), target[rows]]
-        return float(-np.mean(np.log(np.clip(chance, 1e-15, 1.0))))
+        return -_mean(np.log(np.clip(chance, 1e-15, 1.0)), much)
 
     learn, check = inner(5)[-1]
     net, curve = start(int(learn.sum())), {"training": [], "validation": []}
@@ -3948,11 +4037,13 @@ def _fit_part(
         # A group or time split can keep a class out of the training rows. The model learns the others.
         seen, y = np.unique(y, return_inverse=True)
         classes, outcomes = len(seen), [spec["classes"][int(c)] for c in seen]
+    rows = row_weights(df, spec, mask) if spec.get("learn_weight", True) else None
     alike = reads_like(spec["model"])
     state, x = (made or {}).get(alike, (state, None))
     if state is None:
         prep = {} if spec["model"] == "baseline" else spec["prep"]
         options = {"classes": classes, "outcomes": outcomes, "seed": spec["seed"], "threads": spec["threads"]}
+        options["weight"] = rows
         if spec["model"] == "custom_network":
             options["needed"] = network_engine().reads(spec)
         state = fit_prep(df, spec["features"], prep, spec["model"], mask, y, **options)
@@ -3961,7 +4052,9 @@ def _fit_part(
     if groups is not None and mask is not None:
         groups = groups.filter(pl.Series(mask))
     if x is None:
-        x = training_matrix(df, state, mask, y, classes=classes, groups=groups, seed=spec["seed"])
+        x = training_matrix(
+            df, state, mask, y, classes=classes, groups=groups, seed=spec["seed"], weight=rows
+        )
     if made is not None and x.size <= KEPT_CELLS:
         made[alike] = state, x
 
@@ -3996,13 +4089,14 @@ def _fit_part(
         _settle(model, x, real, checked if isinstance(checked, np.ndarray) else None)
         return {"prep": state, "model": model}
     settings = (spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
-    weight = sample_weights(spec, y, seen)
+    outcome = sample_weights(spec, y, seen, rows)
+    weight = _both(outcome, rows)
     if spec["model"] == "custom_network" and x.shape[1]:
         model = network_engine().fit(spec, x, y, state, classes, inner, weight)
     else:
-        model = fit_model(*settings, classes, inner, weight, corrects(spec, classes))
+        model = fit_model(*settings, classes, inner, weight, corrects(spec, classes), rows)
     if spec["task"] == "classification":
-        _correct_chances(df, spec, mask, model, settings, classes, inner, weight)
+        _correct_chances(df, spec, mask, model, settings, classes, inner, outcome, rows)
     if seen is not None:
         model["seen"] = seen.astype(int).tolist()
     if (
@@ -4013,6 +4107,14 @@ def _fit_part(
     return {"prep": state, "model": model}
 
 
+def _both(outcome: np.ndarray | None, rows: np.ndarray | None) -> np.ndarray | None:
+    """The weight of a row for its outcome times the one it has by itself, 1 on average."""
+    if outcome is None or rows is None:
+        return rows if outcome is None else outcome
+    return outcome * rows / (outcome * rows).mean()
+
+
+WEIGHT = "__weight"  # what each row counts, beside rows that were scored
 CALIBRATE = ["auto", "yes", "no"]
 CURVE_ROWS = 20  # of each outcome, at least, to learn how chances are corrected
 ONE_CHECK_ROWS = 100_000  # from here on, a fifth of the rows is enough for that
@@ -4036,12 +4138,13 @@ def _correct_chances(
     classes: int,
     inner: Callable[[int], list],
     weight: np.ndarray | None,
+    rows: np.ndarray | None = None,
 ) -> None:
     """Make chances real shares again, after outcomes counted more or less while the model learned.
 
     A weighted logistic regression only has the wrong start value, so the weights are divided out. For the others a
     curve on the log-odds is learned, from rows of the training part that the model had not seen, each counting the
-    same. The rows a run is scored on never take part."""
+    same or by its own weight (`rows`), which stays in the chances: they are shares of what the rows stand for. The rows a run is scored on never take part."""
     name, _, params, x, y, state, seed, threads = settings
     if name == "baseline" or not x.shape[1]:
         return
@@ -4079,7 +4182,8 @@ def _correct_chances(
                 continue
             some = np.zeros(df.height, dtype=bool)
             some[places[learn]] = True
-            much = None if weight is None else weight[learn] / weight[learn].mean()
+            much = _both(weight, rows)
+            much = None if much is None else much[learn] / much[learn].mean()
             again = partial(inner_folds, df, spec, some)
             if name == "custom_network":
                 part = network_engine().fit(spec, x[learn], y[learn], state, classes, again, much)
@@ -4096,6 +4200,7 @@ def _correct_chances(
                     classes,
                     again,
                     much,
+                    rows=None if rows is None else rows[learn] / rows[learn].mean(),
                 )
             if classes > 1:  # how many outcomes the answers have
                 part["seen"] = list(range(classes))
@@ -4125,7 +4230,7 @@ def _correct_chances(
             f"{_CORRECTED} This was done with the weights alone and is rougher, because {few}."
         )
         return
-    curve |= _fit_curve(_log_chances(curve, found[seen]), codes[seen])
+    curve |= _fit_curve(_log_chances(curve, found[seen]), codes[seen], None if rows is None else rows[seen])
     if not curve["slope"]:
         model["notes"].append(
             "On rows it had not seen, higher chances did not go with more of that outcome. So every row now gets the "
@@ -4152,22 +4257,25 @@ def _log_chances(curve: dict, values: np.ndarray) -> np.ndarray:
     return np.log(np.maximum(values, 1e-16))
 
 
-def _fit_curve(logs: np.ndarray, codes: np.ndarray) -> dict:
+def _fit_curve(logs: np.ndarray, codes: np.ndarray, weight: np.ndarray | None = None) -> dict:
     """One slope for all outcomes and a shift for each, with the lowest log loss on these rows."""
     from scipy.optimize import minimize
 
     count, rows = logs.shape[1], np.arange(len(codes))
     logs = logs - logs.mean(axis=1, keepdims=True)
-    shares = np.bincount(codes, minlength=count) / len(codes)
+    much = None if weight is None else weight / weight.mean()
+    shares = np.bincount(codes, much, minlength=count) / len(codes)
 
     def error(flat: np.ndarray) -> tuple[float, np.ndarray]:
         raw = flat[0] * logs + np.append(0.0, flat[1:])
         top = raw.max(axis=1, keepdims=True)
         chance = np.exp(raw - top)
         total = chance.sum(axis=1, keepdims=True)
-        loss = float(np.mean(top[:, 0] + np.log(total[:, 0]) - raw[rows, codes]))
+        loss = _mean(top[:, 0] + np.log(total[:, 0]) - raw[rows, codes], much)
         off = chance / total
         off[rows, codes] -= 1
+        if much is not None:
+            off *= much[:, None]
         return loss, np.append(np.sum(off * logs), off[:, 1:].sum(axis=0)) / len(codes)
 
     plain = np.append(1.0, np.zeros(count - 1))
@@ -4200,7 +4308,8 @@ def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndar
     risks = np.full((len(y), len(subs)), np.nan) if is_survival(spec) else None
     if params["combine"] == "weighted" or risks is not None:
         places = np.arange(df.height) if mask is None else np.flatnonzero(mask)
-        answers, used = [], []
+        answers, used, much = [], [], []
+        rows = row_weights(df, spec, mask) if spec.get("learn_weight", True) else None
         for learn, check in inner_folds(df, spec, mask, 5):
             if spec["task"] == "classification" and len(np.unique(y[learn])) < 2:
                 continue
@@ -4222,13 +4331,19 @@ def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndar
                 continue
             answers.append(np.stack(parts, axis=1))  # rows by members, and by classes when there are many
             used.append(y[check])
+            much.append(None if rows is None else rows[check])
         if risks is not None:
             seen = np.isfinite(risks).all(axis=1)
             if seen.any() and params["combine"] == "weighted" and y[seen, 1].any():
                 risks *= [_slope(risk, y[seen]) for risk in risks[seen].T]
                 shares = _shares_of_risk(risks[seen], y[seen])
         elif used:
-            shares = _shares(np.concatenate(answers), np.concatenate(used), spec)
+            shares = _shares(
+                np.concatenate(answers),
+                np.concatenate(used),
+                spec,
+                None if rows is None else np.concatenate(much),
+            )
         else:
             notes.append("There were too few rows to learn the shares, so every model counts the same.")
     members, made = [], {}
@@ -4246,18 +4361,21 @@ def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndar
     return {"prep": [], "model": model}
 
 
-def _shares(answers: np.ndarray, y: np.ndarray, spec: dict) -> np.ndarray:
+def _shares(answers: np.ndarray, y: np.ndarray, spec: dict, weight: np.ndarray | None = None) -> np.ndarray:
     """Shares of at least 0 that add up to 1 and give the lowest log loss, or the lowest squared error."""
     if len(y) > WEIGHT_ROWS:
         rows = np.random.default_rng(spec["seed"]).choice(len(y), WEIGHT_ROWS, replace=False)
         answers, y = answers[rows], y[rows]
+        weight = None if weight is None else weight[rows]
     count = answers.shape[1]
     if spec["task"] == "regression":
         from sklearn.linear_model import LinearRegression
 
         # Least squares without negative weights. One heavy extra row makes them add up to 1.
         heavy = 1e3 * max(1.0, float(np.abs(answers - y[:, None]).max())) * np.sqrt(len(y))
-        rows = np.vstack([answers - y[:, None], np.full(count, heavy)])
+        gaps = answers - y[:, None]
+        gaps = gaps if weight is None else gaps * np.sqrt(weight)[:, None]
+        rows = np.vstack([gaps, np.full(count, heavy)])
         fitted = LinearRegression(positive=True, fit_intercept=False).fit(rows, np.r_[0 * y, heavy])
         found = np.maximum(fitted.coef_, 0)
         return found / found.sum() if found.sum() > 0 else np.full(count, 1 / count)
@@ -4270,7 +4388,8 @@ def _shares(answers: np.ndarray, y: np.ndarray, spec: dict) -> np.ndarray:
     for _ in range(
         2000
     ):  # expectation-maximization; the log loss falls in every round and has one lowest point
-        better = shares * (chance / (chance @ shares)[:, None]).mean(axis=0)
+        part = chance / (chance @ shares)[:, None]
+        better = shares * (part.mean(axis=0) if weight is None else weight @ part / weight.sum())
         done = np.abs(better - shares).max() < 1e-7
         shares = better
         if done:
@@ -4374,10 +4493,12 @@ def members_of(fitted: dict) -> list[dict]:
     return [{**fitted, "prep": m["prep"], "model": m["model"]} for m in fitted["model"].get("members", [])]
 
 
-def confusion_matrix(actual: np.ndarray, predicted: np.ndarray, classes: int) -> np.ndarray:
-    """Rows are the real classes, columns the predicted ones."""
+def confusion_matrix(
+    actual: np.ndarray, predicted: np.ndarray, classes: int, weight: np.ndarray | None = None
+) -> np.ndarray:
+    """Rows are the real classes, columns the predicted ones. With `weight`, the cases that the rows stand for."""
     pairs = actual.astype(np.int64) * classes + predicted
-    return np.bincount(pairs, minlength=classes**2).reshape(classes, classes)
+    return np.bincount(pairs, weight, minlength=classes**2).reshape(classes, classes)
 
 
 def label_scores(tp: Any, fp: Any, fn: Any, tn: Any) -> dict[str, Any]:
@@ -4407,32 +4528,35 @@ def label_scores(tp: Any, fp: Any, fn: Any, tn: Any) -> dict[str, Any]:
     }
 
 
-def _score_classes(actual: np.ndarray, predicted: np.ndarray, only: str | None = None) -> dict[str, float]:
+def _score_classes(
+    actual: np.ndarray, predicted: np.ndarray, only: str | None = None, weight: np.ndarray | None = None
+) -> dict[str, float]:
     """Scores for three or more classes. Macro: every class counts the same, however rare it is. Weighted: every
     class counts by its real rows. Micro: every row counts the same."""
     from sklearn.metrics import roc_auc_score
 
     rows, k = predicted.shape
-    matrix = confusion_matrix(actual, predicted.argmax(axis=1), k)
+    matrix = confusion_matrix(actual, predicted.argmax(axis=1), k, weight)
     right, real, said = (
         v.astype(np.float64) for v in (np.diag(matrix), matrix.sum(axis=1), matrix.sum(axis=0))
     )
     own = predicted[np.arange(rows), actual.astype(int)]  # probability given to what really happened
     here, used = real > 0, real + said > 0
+    rows = rows if weight is None else float(weight.sum())
     accuracy = float(right.sum() / rows)
-    f1 = 2 * right / np.maximum(real + said, 1)
+    f1 = 2 * right / np.where(used, real + said, 1)
     by_chance = float(real @ said) / rows**2
     sides = (rows**2 - said @ said) * (rows**2 - real @ real)
     out = {
-        "log_loss": float(-np.mean(np.log(np.clip(own, 1e-15, 1.0)))),
-        "brier": float(np.mean((predicted**2).sum(axis=1) - 2 * own + 1)),
+        "log_loss": -_mean(np.log(np.clip(own, 1e-15, 1.0)), weight),
+        "brier": _mean((predicted**2).sum(axis=1) - 2 * own + 1, weight),
         "accuracy": accuracy,
         "balanced_accuracy": float(np.mean(right[here] / real[here])),
         "f1_macro": float(np.mean(f1[used])),
         "f1_weighted": float(f1 @ real / rows),
         "f1_micro": accuracy,  # the same thing when every row has one class
-        "precision_macro": float(np.mean((right / np.maximum(said, 1))[used])),
-        "recall_macro": float(np.mean((right / np.maximum(real, 1))[used])),
+        "precision_macro": float(np.mean((right / np.where(said > 0, said, 1))[used])),
+        "recall_macro": float(np.mean((right / np.where(real > 0, real, 1))[used])),
         "mcc": float((right.sum() * rows - real @ said) / np.sqrt(sides)) if sides > 0 else 0.0,
         "kappa": (accuracy - by_chance) / (1 - by_chance) if by_chance < 1 else 0.0,
     }
@@ -4442,20 +4566,25 @@ def _score_classes(actual: np.ndarray, predicted: np.ndarray, only: str | None =
     # Of classes with the same chance, the first ones count as higher, as when the answer is chosen.
     level = predicted == own[:, None]
     above += (level & (np.arange(k) < actual.astype(int)[:, None])).sum(axis=1)
-    out |= {f"top_{n}_accuracy": float(np.mean(above < n)) for n in (2, 3, 5) if n < k}
+    out |= {f"top_{n}_accuracy": _mean(above < n, weight) for n in (2, 3, 5) if n < k}
     mixed = np.flatnonzero(here & (real < rows))
     if len(mixed) and only in (None, "roc_auc_macro"):
-        out["roc_auc_macro"] = float(np.mean([roc_auc_score(actual == c, predicted[:, c]) for c in mixed]))
+        each = [roc_auc_score(actual == c, predicted[:, c], sample_weight=weight) for c in mixed]
+        out["roc_auc_macro"] = float(np.mean(each))
     return out
 
 
-def quantile_error(actual: np.ndarray, predicted: np.ndarray, level: float) -> float:
+def quantile_error(
+    actual: np.ndarray, predicted: np.ndarray, level: float, weight: np.ndarray | None = None
+) -> float:
     """The error of a level that a share `level` of the real values should stay below (pinball loss)."""
     gap = actual - predicted
-    return float(np.mean(np.maximum(level * gap, (level - 1) * gap)))
+    return _mean(np.maximum(level * gap, (level - 1) * gap), weight)
 
 
-def _count_errors(actual: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
+def _count_errors(
+    actual: np.ndarray, predicted: np.ndarray, weight: np.ndarray | None = None
+) -> dict[str, float]:
     """Scores for counts and amounts. They exist only when nothing real is below 0 and every answer is above it."""
     if actual.min() < 0 or predicted.min() <= 0:
         return {}
@@ -4467,26 +4596,32 @@ def _count_errors(actual: np.ndarray, predicted: np.ndarray) -> dict[str, float]
         + predicted ** (2 - p) / (2 - p)
     )
     return {
-        "poisson": float(2 * np.mean(actual * logs - actual + predicted)),
-        "tweedie": float(2 * np.mean(tweedie)),
+        "poisson": 2 * _mean(actual * logs - actual + predicted, weight),
+        "tweedie": 2 * _mean(tweedie, weight),
     }
 
 
-def _score_numbers(actual: np.ndarray, predicted: np.ndarray, only: str | None = None) -> dict[str, float]:
+def _score_numbers(
+    actual: np.ndarray, predicted: np.ndarray, only: str | None = None, weight: np.ndarray | None = None
+) -> dict[str, float]:
     gap = actual - predicted
     size = np.abs(gap)
-    out = {"rmse": float(np.sqrt(np.mean(gap**2))), "mae": float(np.mean(size))}
+    out = {"rmse": float(np.sqrt(_mean(gap**2, weight))), "mae": _mean(size, weight)}
     if only in out:
         return out
-    out |= {"median_ae": float(np.median(size)), "max_error": float(size.max())}
-    out |= {f"quantile_{q}": quantile_error(actual, predicted, q / 100) for q in (10, 90)}
+    middle = float(np.median(size)) if weight is None else weighted_level(size, weight, 0.5)
+    out |= {"median_ae": middle, "max_error": float(size.max())}
+    out |= {f"quantile_{q}": quantile_error(actual, predicted, q / 100, weight) for q in (10, 90)}
     if len(actual) > 1 and np.ptp(actual) > 0:
-        out["r2"] = float(1 - np.sum(gap**2) / np.sum((actual - actual.mean()) ** 2))
+        much = 1.0 if weight is None else weight
+        spread = (actual - _mean(actual, weight)) ** 2
+        out["r2"] = float(1 - np.sum(gap**2 * much) / np.sum(spread * much))
     if (actual != 0).all():
-        out["mape"] = float(np.mean(size / np.abs(actual)))
+        out["mape"] = _mean(size / np.abs(actual), weight)
     if actual.min() > -1:
-        out["rmsle"] = float(np.sqrt(np.mean((np.log1p(actual) - np.log1p(np.maximum(predicted, 0))) ** 2)))
-    return out | _count_errors(actual, predicted)
+        gap = np.log1p(actual) - np.log1p(np.maximum(predicted, 0))
+        out["rmsle"] = float(np.sqrt(_mean(gap**2, weight)))
+    return out | _count_errors(actual, predicted, weight)
 
 
 def score_metrics(
@@ -4497,51 +4632,64 @@ def score_metrics(
     only: str | None = None,
     own: dict[str, Callable] | None = None,
     times: list[float] | None = None,
+    weight: np.ndarray | None = None,
 ) -> dict[str, float]:
     """`actual` is 0/1 for two classes, a class number for more, and the original value for regression. For survival
     it is the table that `real_values` gives, and `times` are those of the answers.
 
     With `only`, scores that take long are left out when they are not the one asked for. A score that these rows
-    do not allow is left out too. `own` holds the user's own scores, see `own_scores`."""
+    do not allow is left out too. `own` holds the user's own scores, see `own_scores`.
+    With `weight`, each row counts as many cases as it stands for, see `row_weights`."""
     own = own or {}
     if only in own:
-        value = own[only](actual, predicted, threshold)
+        value = own[only](actual, predicted, threshold, weight)
         return {} if value is None else {only: value}
     if task == "survival":
         out = _score_times(actual, predicted, times, only)
     elif predicted.ndim == 2:
-        out = _score_classes(actual, predicted, only)
+        out = _score_classes(actual, predicted, only, weight)
     elif task == "regression":
-        out = _score_numbers(actual, predicted, only)
+        out = _score_numbers(actual, predicted, only, weight)
     else:
-        out = _score_yes_no(actual, predicted, threshold, only)
+        out = _score_yes_no(actual, predicted, threshold, only, weight)
     if only is None:
-        found = {name: score(actual, predicted, threshold) for name, score in own.items()}
+        found = {name: score(actual, predicted, threshold, weight) for name, score in own.items()}
         out |= {name: value for name, value in found.items() if value is not None}
     return out
 
 
-def _score_yes_no(actual: np.ndarray, predicted: np.ndarray, threshold: float, only: str | None) -> dict:
+def _score_yes_no(
+    actual: np.ndarray,
+    predicted: np.ndarray,
+    threshold: float,
+    only: str | None,
+    weight: np.ndarray | None = None,
+) -> dict:
     from sklearn import metrics as m
 
     if only in ("roc_auc", "pr_auc"):
         rank = m.roc_auc_score if only == "roc_auc" else m.average_precision_score
-        return {only: float(rank(actual, predicted))}
+        return {only: float(rank(actual, predicted, sample_weight=weight))}
     out = {}
     if only is None or only in LABEL_SCORES:
         said, real = predicted >= threshold, actual == 1
         yes, found = int(real.sum()), int((said & real).sum())
         counts = (found, int(said.sum()) - found, yes - found)
-        scores = label_scores(*(np.int64(c) for c in (*counts, len(actual) - sum(counts))))
+        counts = [np.int64(c) for c in (*counts, len(actual) - sum(counts))]
+        if weight is not None:
+            counts = [
+                weight[b & a].sum() for a, b in ((said, real), (said, ~real), (~said, real), (~said, ~real))
+            ]
+        scores = label_scores(*counts)
         out = {k: float(v) for k, v in scores.items()}
         if only:
             return out
     chance = np.clip(predicted, 1e-15, 1 - 1e-15)
-    out["log_loss"] = float(m.log_loss(actual, chance, labels=[0, 1]))
-    out["brier"] = float(np.mean((actual - predicted) ** 2))
+    out["log_loss"] = float(m.log_loss(actual, chance, labels=[0, 1], sample_weight=weight))
+    out["brier"] = _mean((actual - predicted) ** 2, weight)
     if only is None and 0 < actual.mean() < 1:
-        out["roc_auc"] = float(m.roc_auc_score(actual, predicted))
-        out["pr_auc"] = float(m.average_precision_score(actual, predicted))
+        out["roc_auc"] = float(m.roc_auc_score(actual, predicted, sample_weight=weight))
+        out["pr_auc"] = float(m.average_precision_score(actual, predicted, sample_weight=weight))
     return out
 
 
@@ -4569,7 +4717,9 @@ def leave_out(score: Callable[[np.ndarray], list[float | None]], block: np.ndarr
     return out
 
 
-def test_blocks(df: pl.DataFrame, split: dict) -> tuple[str, np.ndarray | None]:
+def test_blocks(
+    df: pl.DataFrame, split: dict, weight: np.ndarray | None = None
+) -> tuple[str, np.ndarray | None]:
     """The blocks of rows to leave out for a range, by how the rows were split: whole groups, neighbouring moments or
     random rows. Rows that belong together must leave together, or the range is far too narrow. None: too few."""
     rng = np.random.default_rng(0)
@@ -4578,7 +4728,7 @@ def test_blocks(df: pl.DataFrame, split: dict) -> tuple[str, np.ndarray | None]:
         codes = df.select(pl.struct(columns).rank("dense")).to_series().to_numpy() - 1
         count = int(codes.max()) + 1 if len(codes) else 0
         return "groups", rng.permutation(count)[codes] % BLOCKS if count >= BLOCKS else None
-    if df.height < LEAST_ROWS:
+    if (df.height if weight is None else effective_rows(weight)) < LEAST_ROWS:
         return "moments" if split["strategy"] == "time" else "rows", None
     if split["strategy"] == "time":
         place = np.empty(df.height, dtype=np.int64)
@@ -4671,9 +4821,34 @@ def score_frame(
     return pl.DataFrame({"actual": actual.astype(np.float64), "predicted": predicted})
 
 
-def formula_score(formula: str, frame: pl.DataFrame) -> float | None:
+def _weighted_functions() -> dict[str, Callable]:
+    """The functions over all rows, with each row counting as many cases as it stands for."""
+    much = pl.col("__weight")
+
+    def level(a: Any, at: Any = 0.5) -> pl.Expr:
+        def find(parts: list[pl.Series]) -> pl.Series:
+            value, weight, share = (p.cast(pl.Float64).to_numpy() for p in parts)
+            kept = np.isfinite(value)
+            found = weighted_level(value[kept], weight[kept], float(share[0])) if kept.any() else None
+            return pl.Series([found], dtype=pl.Float64)
+
+        at = at if isinstance(at, pl.Expr) else pl.lit(at)
+        return pl.map_batches([a, much, at], find, return_dtype=pl.Float64, returns_scalar=True)
+
+    return {
+        "mean": lambda a: (a * much).sum() / (a.is_not_null() * much).sum(),
+        "sum": lambda a: (a * much).sum(),
+        "median": level,
+        "quantile": level,
+        "count": lambda a: (a.is_not_null() * much).sum(),
+    }
+
+
+def formula_score(formula: str, frame: pl.DataFrame, weight: np.ndarray | None = None) -> float | None:
     """The value of a formula over all rows. A formula about single rows is averaged. None: it has no value here."""
-    test = compile_formula(formula, frame.schema, SCORE_FUNCTIONS)
+    functions = SCORE_FUNCTIONS if weight is None else {**SCORE_FUNCTIONS, **_weighted_functions()}
+    test = compile_formula(formula, frame.schema, functions)
+    frame = frame if weight is None else frame.with_columns(__weight=weight)
     try:
         found = frame.select(test.cast(pl.Float64, strict=True).alias("score"))["score"]
     except pl.exceptions.PolarsError as error:
@@ -4682,7 +4857,7 @@ def formula_score(formula: str, frame: pl.DataFrame) -> float | None:
         ) from error
     if found.null_count():
         return None
-    value = found.mean()
+    value = found.mean() if weight is None or len(found) == 1 else _mean(found.to_numpy(), weight)
     return float(value) if value is not None and math.isfinite(value) else None
 
 
@@ -4702,16 +4877,22 @@ def cost_matrix(costs: dict, classes: list[str]) -> np.ndarray:
 
 
 def _cost_score(
-    costs: dict, spec: dict, actual: np.ndarray, predicted: np.ndarray, threshold: float
+    costs: dict,
+    spec: dict,
+    actual: np.ndarray,
+    predicted: np.ndarray,
+    threshold: float,
+    weight: np.ndarray | None = None,
 ) -> float:
     """The average cost of a row."""
     if spec["task"] != "classification":
         gap = actual - predicted
         too_low, too_high = float(costs["too_low"]), float(costs["too_high"])
-        return float(np.mean(np.where(gap > 0, too_low * gap, -too_high * gap)))
+        return _mean(np.where(gap > 0, too_low * gap, -too_high * gap), weight)
     said = predicted.argmax(axis=1) if predicted.ndim == 2 else (predicted >= threshold).astype(int)
     prices = cost_matrix(costs, spec["classes"])
-    return float((confusion_matrix(actual, said, len(prices)) * prices).sum() / len(actual))
+    total = len(actual) if weight is None else weight.sum()
+    return float((confusion_matrix(actual, said, len(prices), weight) * prices).sum() / total)
 
 
 def _load_scores(code: Path | None, sha256: str) -> Any:
@@ -4725,10 +4906,13 @@ def _load_scores(code: Path | None, sha256: str) -> Any:
 
 
 def _python_score(own: dict, spec: dict, code: Any, name: str) -> Callable:
-    """A function in metrics.py, called with the real values and the answers of the model."""
+    """A function in metrics.py, called with the real values and the answers of the model. When rows stand for
+    different numbers of cases, it also gets `weight`, and it must have an argument of that name."""
     function: Callable | None = None
 
-    def score(actual: np.ndarray, predicted: np.ndarray, threshold: float) -> float | None:
+    def score(
+        actual: np.ndarray, predicted: np.ndarray, threshold: float, weight: np.ndarray | None = None
+    ) -> float | None:
         nonlocal function
         try:
             if function is None:
@@ -4740,7 +4924,16 @@ def _python_score(own: dict, spec: dict, code: Any, name: str) -> Callable:
                     actual, predicted = names[actual.astype(int)], names[predicted.argmax(axis=1)]
                 else:
                     actual, predicted = actual.astype(int), (predicted >= threshold).astype(int)
-            value = float(function(actual.copy(), predicted.copy()))
+            more = {}
+            if weight is not None:
+                if "weight" not in inspect.signature(function).parameters:
+                    raise PipelineError(
+                        f"The rows have weights, and {own['function']} in metrics.py does not take them. Give it an "
+                        "argument `weight`, or choose by another score.",
+                        "own_score",
+                    )
+                more = {"weight": weight.copy()}
+            value = float(function(actual.copy(), predicted.copy(), **more))
         except (PipelineError, MemoryError):
             raise
         except Exception as error:  # any mistake in the user's own code
@@ -4753,15 +4946,17 @@ def _python_score(own: dict, spec: dict, code: Any, name: str) -> Callable:
 
 
 def own_scores(spec: dict, code: Callable[[str], Path | None] | None = None) -> dict[str, Callable]:
-    """The user's own scores in these settings, each as a function of (actual, predicted, threshold).
+    """The user's own scores in these settings, each as a function of (actual, predicted, threshold, weight).
 
     `code` finds the metrics.py with a given checksum. Without it, the file beside this one is used, as in an
     export. A score that fails is left out, unless the model is chosen by it."""
 
     def guarded(name: str, score: Callable) -> Callable:
-        def careful(actual: np.ndarray, predicted: np.ndarray, threshold: float) -> float | None:
+        def careful(
+            actual: np.ndarray, predicted: np.ndarray, threshold: float, weight: np.ndarray | None = None
+        ) -> float | None:
             try:
-                return score(actual, predicted, threshold)
+                return score(actual, predicted, threshold, weight)
             except PipelineError:
                 if name == spec.get("metric"):
                     raise
@@ -4775,8 +4970,8 @@ def own_scores(spec: dict, code: Callable[[str], Path | None] | None = None) -> 
             score = partial(_cost_score, own["costs"], spec)
         elif own["kind"] == "formula":
 
-            def score(actual, predicted, threshold, formula=own["formula"]):
-                return formula_score(formula, score_frame(actual, predicted, spec, threshold))
+            def score(actual, predicted, threshold, weight=None, formula=own["formula"]):
+                return formula_score(formula, score_frame(actual, predicted, spec, threshold), weight)
 
         else:
             score = _python_score(own, spec, code, name)
@@ -4803,6 +4998,7 @@ def scores_by_threshold(
     spec: dict,
     own: dict,
     at: np.ndarray | None = None,
+    weight: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """A score for many thresholds: those in `at`, or every one that could make a difference."""
     mine = (spec.get("metrics") or {}).get(metric)
@@ -4814,7 +5010,8 @@ def scores_by_threshold(
         if at is None:
             at = np.unique(np.quantile(said, np.linspace(0, 1, 100)))
             at = np.append(at, (at[-1] + 1) / 2)
-        found = [own[metric](real, said, t) for t in at]
+        much = None if weight is None else weight[rows]
+        found = [own[metric](real, said, t, much) for t in at]
         return at, np.array([np.nan if v is None else v for v in found])
     order = np.argsort(-predicted, kind="stable")
     chance, real = predicted[order], actual[order]
@@ -4823,8 +5020,13 @@ def scores_by_threshold(
         at, said = np.append((chance[0] + 1) / 2, chance[last]), np.append(0, last + 1)
     else:
         said = np.searchsorted(-chance, -np.asarray(at), side="right")
-    found = np.append(0, np.cumsum(real))[said]
-    yes, rows = float(real.sum()), len(real)
+    if weight is None:
+        found = np.append(0, np.cumsum(real))[said]
+        yes, rows = float(real.sum()), len(real)
+    else:
+        much = weight[order]
+        found, said = (np.append(0.0, np.cumsum(v))[said] for v in (real * much, much))
+        yes, rows = float(real @ much), float(much.sum())
     tp, fp, fn, tn = found, said - found, yes - found, rows - said - yes + found
     if mine:
         prices = cost_matrix(mine["costs"], spec["classes"])
@@ -4833,12 +5035,19 @@ def scores_by_threshold(
     return at, label_scores(tp, fp, fn, tn)[metric]
 
 
-def best_threshold(actual: np.ndarray, predicted: np.ndarray, metric: str, spec: dict, own: dict) -> float:
+def best_threshold(
+    actual: np.ndarray,
+    predicted: np.ndarray,
+    metric: str,
+    spec: dict,
+    own: dict,
+    weight: np.ndarray | None = None,
+) -> float:
     """The chance from which the answer should be yes, to get the best score on these rows."""
-    at, scores = scores_by_threshold(actual, predicted, metric, spec, own)
+    at, scores = scores_by_threshold(actual, predicted, metric, spec, own, None, weight)
     usable = np.clip(at, 1e-6, 1 - 1e-6)
     if (usable != at).any():  # with a chance of exactly 1, "never yes" is out of reach: judge what is left
-        at, scores = scores_by_threshold(actual, predicted, metric, spec, own, np.unique(usable))
+        at, scores = scores_by_threshold(actual, predicted, metric, spec, own, np.unique(usable), weight)
     losses = np.array([loss(metric, v, spec) for v in scores])
     if np.isnan(losses).all():
         raise PipelineError(f"{metric} has no value at any threshold.")
@@ -4882,12 +5091,14 @@ def cross_validate(
     masks = fold_masks(df[FOLD].to_numpy(), spec["split"])
     actual = real_values(df, {**spec, "log_target": False})
     oof = np.full((df.height, *answer_width(spec)), np.nan)
+    weight = row_weights(df, spec)
     scores, found = [], {}
     for number, (_, valid) in enumerate(masks):
         found = next(results) if results else fit_fold(df, spec, number, learned.get(number))
         learned[number] = found["prep"]
         oof[valid] = found["answers"]
-        asked = {"own": own, "times": spec.get("times")}
+        much = None if weight is None else weight[valid]
+        asked = {"own": own, "times": spec.get("times"), "weight": much}
         scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"], **asked))
         if on_member:
             for i, (share, predicted) in enumerate(found["members"]):

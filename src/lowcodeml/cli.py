@@ -331,6 +331,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="make chances real shares again; auto: when outcomes were weighted",
     )
+    p.add_argument(
+        "--no-weight",
+        action="store_true",
+        help="learn as if every row counted the same; the scores still use the column with the role weight",
+    )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
     p.add_argument("--label", default="")
@@ -774,6 +779,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             threshold=args.threshold,
             handle=args.handle,
             calibrate=args.calibrate,
+            learn_weight=not args.no_weight,
             seed=args.seed,
             threads=args.threads,
             label=args.label,

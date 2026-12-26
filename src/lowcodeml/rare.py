@@ -36,9 +36,15 @@ def share_of(handle: float | str) -> float:
     return share
 
 
-def limit_for(predicted: np.ndarray, share: float) -> float:
+def limit_for(predicted: np.ndarray, share: float, weight: np.ndarray | None = None) -> float:
     """The chance from which the answer is yes, so that at most this share of the rows gets it. Rows with the same
-    chance are handled together or not at all."""
+    chance are handled together or not at all. With `weight`, it is a share of what the rows stand for."""
+    if weight is not None:
+        order = np.argsort(-predicted, kind="stable")
+        down, much = predicted[order], np.cumsum(weight[order]) / weight.sum()
+        ends = np.flatnonzero(np.append(down[1:] != down[:-1], True))
+        fits = ends[much[ends] <= share + 1e-9]
+        return float(down[fits[-1]]) if len(fits) else float(np.nextafter(down[0], np.inf))
     count = int(np.floor(share * len(predicted) + 1e-9))
     down = np.sort(predicted)[::-1]
     if 0 < count < len(down) and down[count] == down[count - 1]:
@@ -48,10 +54,13 @@ def limit_for(predicted: np.ndarray, share: float) -> float:
     return float(down[count - 1])
 
 
-def counts(actual: np.ndarray, predicted: np.ndarray, threshold: float) -> dict[str, Any]:
+def counts(
+    actual: np.ndarray, predicted: np.ndarray, threshold: float, weight: np.ndarray | None = None
+) -> dict[str, Any]:
+    """How many rows get yes, and how many rightly. With `weight`, the shares are of what the rows stand for."""
     said, yes = predicted >= threshold, actual == 1
     called, found = int(said.sum()), int((said & yes).sum())
-    return {
+    out = {
         "threshold": float(threshold),
         "rows": len(actual),
         "yes": int(yes.sum()),
@@ -60,9 +69,15 @@ def counts(actual: np.ndarray, predicted: np.ndarray, threshold: float) -> dict[
         "false": called - found,
         "share": called / len(actual),
     }
+    if weight is None:
+        return out
+    caught = float(weight[said & yes].sum() / max(weight[yes].sum(), 1e-300))
+    return {**out, "share": float(weight[said].sum() / weight.sum()), "caught": caught, "weighted": True}
 
 
-def curve(actual: np.ndarray, predicted: np.ndarray, threshold: float) -> dict[str, list]:
+def curve(
+    actual: np.ndarray, predicted: np.ndarray, threshold: float, weight: np.ndarray | None = None
+) -> dict[str, list]:
     """What would be handled and found at up to 200 limits, closest together where few rows are handled. The limit of
     the run is one of them."""
     order = np.argsort(-predicted, kind="stable")
@@ -74,7 +89,13 @@ def curve(actual: np.ndarray, predicted: np.ndarray, threshold: float) -> dict[s
         ends = ends[np.unique(np.concatenate([near, even]).round().astype(int))]
     if used := int((predicted >= threshold).sum()):
         ends = np.unique(np.append(ends, used - 1))
-    return {"threshold": down[ends].tolist(), "called": (ends + 1).tolist(), "found": found[ends].tolist()}
+    out = {"threshold": down[ends].tolist(), "called": (ends + 1).tolist(), "found": found[ends].tolist()}
+    if weight is None:
+        return out
+    much, right = weight[order], weight[order] * (actual[order] == 1)
+    called, caught = np.cumsum(much)[ends], np.cumsum(right)[ends]
+    out |= {"handled": (called / much.sum()).tolist(), "caught": (caught / right.sum()).tolist()}
+    return {**out, "right": (caught / called).tolist()}
 
 
 def rare_words(rows: dict[str, int]) -> str | None:
@@ -94,6 +115,11 @@ def words(at: dict[str, Any], label: str) -> str:
     return (
         f"You would handle {at['called']:,} of {at['rows']:,} rows, find {at['found']:,} of the {at['yes']:,} with "
         f"{label}, and {at['false']:,} would be false alarms."
+        + (
+            f" By weight, that is {at['share']:.1%} of all and {at['caught']:.1%} of {label}."
+            if "weighted" in at
+            else ""
+        )
     )
 
 
@@ -114,14 +140,14 @@ def limit(
         raise PipelineError("Give either the rows you can handle or the chance, not both.", "usage")
     if threshold is not None and not 0 < threshold < 1:
         raise PipelineError("The chance must be between 0 and 1.")
-    actual, predicted, _ = scores.held_out(store, run)
+    actual, predicted, _, weight = scores.held_out(store, run)
     share = None
     if threshold is None:
         share = share_of(handle if handle is not None else spec.get("handle") or USUAL_SHARE)
         if share * len(actual) < 1:
             raise PipelineError(f"That is less than one of the {len(actual):,} validation rows.")
-        threshold = limit_for(predicted, share)
-    out = {"run": run["id"], "asked": share, **counts(actual, predicted, threshold)}
+        threshold = limit_for(predicted, share, weight)
+    out = {"run": run["id"], "asked": share, **counts(actual, predicted, threshold, weight)}
     notes = ["Counted on validation rows, which the model had not seen."]
     if out["yes"] < FEW:
         notes.append(f"Only {out['yes']} of them have the outcome, so these numbers are rough.")
@@ -142,5 +168,8 @@ def all_the_same(run: dict) -> tuple[bool, str] | None:
     label = yes_label(run["spec"])
     said = f"{called:,} of {rows:,} validation rows are answered with {label}, and {yes:,} really are."
     wanted = run.get("threshold_rule") == "handle"
+    if much := run["curves"].get("confusion_by_weight"):  # a sample can hold far more of one outcome
+        called, rows = much["true_positive"] + much["false_positive"], 1
+        yes = much["true_positive"] + much["false_negative"]
     same = called > 0.99 * rows or (called < yes / 4 and not wanted) or not called
     return same, said + (" Choose from which chance the answer is yes, and train again." if same else "")

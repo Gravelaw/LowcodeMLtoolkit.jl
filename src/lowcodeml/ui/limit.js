@@ -22,10 +22,13 @@ export const handleField = (share, hint) => {
   return { box, node: field("Rows you can handle, out of every 1,000", box, hint), get value() { return `${box.value}/1000`; } };
 };
 
+/** The points of the pictures. With weights of the rows, the shares are of what the rows stand for. */
+const pointsOf = (line, at) => line.called.map((c, i) => (line.handled ? { handled: line.handled[i], found: line.caught[i], right: line.right[i] } : { handled: c / at.rows, found: line.found[i] / at.yes, right: line.found[i] / c }));
+
 /** The part of a run that follows the rows somebody can handle. `use` gets the share, to train with this limit. */
 export function limitPart(app, run, keep, use) {
   const line = run.curves.handle, start = run.handled, yes = (run.spec.labels ?? run.spec.classes)[1];
-  const rare = start.yes / start.rows < RARE, chosen = run.spec.handle != null;
+  const rare = run.curves.prevalence < RARE, chosen = run.spec.handle != null;
   const said = h("b", { "aria-live": "polite" }), wrong = h("div", { role: "alert" }), right = h("div"), pictures = h("div", { class: "form" });
   const box = input("", { type: "number", min: 0.1, max: 999, step: "any" }), from = input("", { type: "number", min: 0.01, max: 99.99, step: "any" }), next = button("Use this limit…", () => use(box.value), "text");
   let turn = 0, wait = 0;
@@ -33,16 +36,16 @@ export function limitPart(app, run, keep, use) {
   const draw = (at) => {
     // The one that was not typed follows the other.
     if (document.activeElement !== from) from.value = +(100 * at.threshold).toPrecision(3);
-    if (document.activeElement !== box) box.value = +((1000 * at.called) / at.rows).toPrecision(3);
-    said.textContent = `You would handle ${num(at.called)} of ${num(at.rows)} rows, find ${num(at.found)} of the ${num(at.yes)} with "${yes}", and ${num(at.false)} would be false alarms.`;
+    if (document.activeElement !== box) box.value = +(1000 * at.share).toPrecision(3);
+    said.textContent = `You would handle ${num(at.called)} of ${num(at.rows)} rows, find ${num(at.found)} of the ${num(at.yes)} with "${yes}", and ${num(at.false)} would be false alarms.${at.weighted ? ` By weight, that is ${pct(at.share)} of all and ${pct(at.caught)} of "${yes}".` : ""}`;
     right.replaceChildren(h("h4", null, `Right and wrong from ${pct(at.threshold, at.threshold < 0.1 ? 1 : 0)}`), table([{ key: "a", label: "What happened", head: true }, { key: "yes", label: `Predicted ${yes}`, num: true }, { key: "no", label: `Predicted not ${yes}`, num: true }],
       [{ a: `Really ${yes}`, yes: at.found, no: at.yes - at.found }, { a: `Really not ${yes}`, yes: at.false, no: at.rows - at.yes - at.false }], { label: "Right and wrong answers" }));
-    const share = at.called / at.rows, found = at.found / at.yes, points = line.called.map((c, i) => ({ handled: c / at.rows, found: line.found[i] / at.yes, right: line.found[i] / c }));
+    const share = at.share, found = at.weighted ? at.caught : at.found / at.yes, points = pointsOf(line, at), usual = points.at(-1).right;
     const data = { columns: [{ key: "handled", label: "Share handled", num: true }, { key: "found", label: "Share found", num: true }, { key: "right", label: "Right among them", num: true }], rows: points };
     const gain = "Share found against share handled", pure = "How pure the top of the list is", about = `At the mark: ${said.textContent}`;
     const first = chart({ title: gain, keep: keep(gain, about), data, note: "Rows with the highest chances come first. The steeper the start, the more is found with little work.",
       svg: lines(gain, [{ name: "Found", tone: "--c1", points: [{ handled: 0, found: 0 }, ...points].map((p) => ({ x: p.handled, y: p.found, tip: `handled ${pct(p.handled)}\nfound ${pct(p.found)}` })) }], { x: "Share of the rows you handle", y: `Share of "${yes}" found` }, { x: share, text: `you: ${pct(share)}` }) });
-    const second = chart({ title: pure, keep: keep(pure, about), data, note: `Precision against recall: of the rows that get "${yes}", the share that is right, by how much of "${yes}" is found. Without a model it would be ${pct(at.yes / at.rows)} everywhere.`,
+    const second = chart({ title: pure, keep: keep(pure, about), data, note: `Precision against recall: of the rows that get "${yes}", the share that is right, by how much of "${yes}" is found. Without a model it would be ${pct(usual)} everywhere.`,
       svg: lines(pure, [{ name: "Right among them", tone: "--c1", points: points.map((p) => ({ x: p.found, y: p.right, tip: `found ${pct(p.found)}\nright ${pct(p.right)}` })) }], { x: `Share of "${yes}" found`, y: "Share that is right" }, { x: found, text: `you: ${pct(found)}` }) });
     const parts = [[gain, first], [pure, second]].map(([title, one]) => h("div", { class: "form" }, h("h4", null, title), one));
     pictures.replaceChildren(...(rare ? parts.toReversed() : parts));

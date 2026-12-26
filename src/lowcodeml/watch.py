@@ -42,7 +42,13 @@ MOST_PERIODS = 60
 SCORED_ROWS = 20_000  # rows per period behind a score; more would not change what the chart shows
 EVERY = ("day", "week", "month")
 FILES = re.compile(r"(counts-\d{4}-\d\d-\d\d-\w+\.json|(answers-\d{4}-\d\d-\d\d|outcomes)-\w+\.jsonl)")
-LINE = {"k": pl.String, "at": pl.String, "t": pl.Float64, "a": pl.String}
+LINE = {
+    "k": pl.String,
+    "at": pl.String,
+    "t": pl.Float64,
+    "a": pl.String,
+    "w": pl.Float64,  # what the row counts
+}
 
 
 def clock() -> float:
@@ -166,21 +172,28 @@ class Recorder:
         lines = []
         for stamp, rows, result, keys in items:
             total["rows"] += rows.height
-            lines.append(self._answers(day, stamp, result, keys))
+            lines.append(self._answers(day, stamp, result, keys, rows))
         if items and not self.scorer.forecasts:  # dates and values of a history always move on
             raw = pl.concat(
                 [core.cast_table(i[1].lazy(), self.scorer.spec["inputs"]).collect() for i in items]
             )
+            weight = None
+            if any(core.WEIGHT in i[1].columns for i in items):
+                parts = [
+                    i[1][core.WEIGHT] if core.WEIGHT in i[1].columns else np.ones(i[1].height) for i in items
+                ]
+                weight = np.concatenate(parts)
             for column, shape in self.baseline["columns"].items():
                 if column != self.id:
-                    _add_up(total["columns"], column, registry.count_shape(shape, raw[column]))
+                    _add_up(total["columns"], column, registry.count_shape(shape, raw[column], weight))
             answers = pl.concat([self._answer(i[2]) for i in items])
             if self.scorer.spec.get("handle"):  # somebody planned for so many rows
-                said = int((answers >= self.scorer.spec["threshold"]).sum())
+                said = (answers >= self.scorer.spec["threshold"]).to_numpy()
+                said = int(said.sum()) if weight is None else float(weight[said].sum())
                 total["yes"] = total.get("yes", 0) + said
             for name in ("prediction", "prediction_final"):
                 if name in self.baseline:
-                    _add_up(total["answer"], name, registry.count_shape(self.baseline[name], answers))
+                    _add_up(total["answer"], name, registry.count_shape(self.baseline[name], answers, weight))
         kept = [part for part in lines if part is not None]
         if kept:
             with open(self.folder / f"answers-{day}-{self.writer}.jsonl", "ab") as handle:
@@ -203,7 +216,9 @@ class Recorder:
             return result[f"{target}_probability"].alias("a")
         return result[target].cast(pl.Float64).alias("a")
 
-    def _answers(self, day: str, stamp: float, result: pl.DataFrame, keys: list[str] | None):
+    def _answers(
+        self, day: str, stamp: float, result: pl.DataFrame, keys: list[str] | None, rows: pl.DataFrame
+    ):
         spec = self.scorer.spec
         if spec["task"] in NO_OUTCOMES:  # there is no outcome to wait for
             return None
@@ -224,9 +239,12 @@ class Recorder:
         found = pl.DataFrame(
             {"a": self._answer(result).cast(pl.String), "at": at, "k": names.cast(pl.String)}
         )
+        more = []
+        if core.WEIGHT in rows.columns:
+            found, more = found.with_columns(w=rows[core.WEIGHT]), ["w"]
         found = found.filter(pl.col("k").is_not_null())
         return found.select(
-            pl.Series("k", _digests(found["k"]), dtype=pl.String), "at", pl.lit(stamp).alias("t"), "a"
+            pl.Series("k", _digests(found["k"]), dtype=pl.String), "at", pl.lit(stamp).alias("t"), "a", *more
         )
 
 
@@ -571,11 +589,15 @@ def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float 
         return out
     known = known[core.some_rows(known.height, SCORED_ROWS, 0)]
     real = known["real"].cast(pl.Float64).to_numpy()
+    weight = known["w"].fill_null(1.0).to_numpy() if "w" in known.columns and known["w"].count() else None
     if core.is_multiclass(spec):
         said = np.eye(len(spec["classes"]))[core.encode_target(known["a"], _by_label(spec)).astype(int)]
     else:
         said = known["a"].cast(pl.Float64).to_numpy()
-        out |= {"average_answer": float(said.mean()), "average_real": float(real.mean())}
+        out |= {
+            "average_answer": float(np.average(said, weights=weight)),
+            "average_real": float(np.average(real, weights=weight)),
+        }
 
     mine = {n: m for n, m in (spec.get("metrics") or {}).items() if n == metric}
     own = core.own_scores({**spec, "metrics": mine})
@@ -584,7 +606,10 @@ def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float 
         if forecasts:
             gap, size = np.abs(said[use] - real[use]), float(np.abs(real[use]).sum())
             return float(gap.mean()) if metric == "mae" else float(gap.sum()) / size if size else None
-        return core.score_metrics(real[use], said[use], spec["task"], spec["threshold"], own=own).get(metric)
+        much = None if weight is None else weight[use]
+        return core.score_metrics(
+            real[use], said[use], spec["task"], spec["threshold"], own=own, weight=much
+        ).get(metric)
 
     out["score"] = score(np.arange(len(real)))
     if out["score"] is None or len(real) < MIN_KNOWN:

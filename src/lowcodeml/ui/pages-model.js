@@ -67,7 +67,7 @@ function bestBefore({ id, kept: found, params: asked }, info) {
   if (!found) return null;
   const { best, metric } = found, number = typeof asked.threshold === "number";
   return { id, stopped: true, metric, threshold_rule: number ? null : asked.handle ? "handle" : asked.threshold ?? "weights", suspects: [], trials: [],
-    spec: { model: best.model, params: best.params, prep: { ...asked.prep, ...best.prep }, features: asked.features ?? inputsOf(info), seed: asked.seed ?? 42, log_target: Boolean(asked.log_target), calibrate: asked.calibrate ?? "auto", handle: shareOf(asked.handle), threshold: number ? asked.threshold : 0.5, times: [asked.at ?? ""], within: asked.within } };
+    spec: { model: best.model, params: best.params, prep: { ...asked.prep, ...best.prep }, features: asked.features ?? inputsOf(info), seed: asked.seed ?? 42, log_target: Boolean(asked.log_target), calibrate: asked.calibrate ?? "auto", learn_weight: asked.learn_weight ?? true, handle: shareOf(asked.handle), threshold: number ? asked.threshold : 0.5, times: [asked.at ?? ""], within: asked.within } };
 }
 
 /** The settings of a new run stay as they were left while somebody looks at other runs or pages. `old`: a run to copy them from. */
@@ -160,6 +160,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const outcomes = now.labels ?? now.classes, scarce = task === "classification" && now.class_rows ? rareWords(Object.fromEntries(outcomes.map((c, i) => [c, now.class_rows[i]]))) : null;
   const handle = handleField(app.query.handle ? app.query.handle / 1000 : spec?.handle, "The answer is yes for about as many new rows, those with the highest chances.");
   const calibrate = select([["auto", "Automatic"], ["yes", "Always"], ["no", "Never"]], spec ? spec.calibrate ?? "no" : "auto"), correct = field("Correct the chances", calibrate, `So that a chance of 30% happens in 30 of 100 cases. ${several ? "With three or more outcomes, automatic leaves them as they are" : "Automatic does it when the model weighs outcomes"}. Training then takes up to six times as long. Known as calibration.`);
+  const learnWeight = checkbox(spec?.learn_weight !== false), weighs = now.weight && h("div", null, tick("Learn with the weights", learnWeight), h("small", null, `Each row counts by ${now.weight}. Scores use it in any case, so you can compare a model that learned without.`));
   const count = h("span"), counted = () => (count.textContent = `Inputs: ${features.chosen.length} of ${usable.length}`);
   const differs = h("small"), differ = () => { // what is not learned from although the Data page has it as an input
     const others = usual.filter((c) => !features.chosen.includes(c)), kept = !spec && others.length > 0 && others.every((c) => away.includes(c));
@@ -364,7 +365,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
     const run = await app.run("train", {
       model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(asked.beside?.length ? { beside: asked.beside } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
-      prep: chosen, ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
+      prep: chosen, ...(now.weight && !learnWeight.checked ? { learn_weight: false } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
       ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : { log_target: logTarget.checked }),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
     if (!run) return;
@@ -374,7 +375,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
   prep.node, tries.node,
-  fold("More", field("Name of this run", name), several || survival ? null : task === "classification" ? !near && [say, handle.node] : tick("Predict the logarithm (for amounts with a long tail)", logTarget), task === "classification" && correct, field("Seed", seed)));
+  fold("More", field("Name of this run", name), several || survival ? null : task === "classification" ? !near && [say, handle.node] : tick("Predict the logarithm (for amounts with a long tail)", logTarget), task === "classification" && correct, weighs, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;
     model.value = "custom_network";
@@ -606,7 +607,7 @@ const useless = (run) => run.model !== "baseline" && !beatsSimple(run);
 /** What a run is worth. One that is no better than a simple guess says so first: other numbers about it can look good. */
 export function worth(run) {
   if (!useless(run)) return h("p", { class: "lead" }, inPlainWords(run));
-  const x = run.curves.confusion, said = x && x.true_positive + x.false_positive, yes = (run.spec.labels ?? run.spec.classes)?.[1];
+  const x = run.curves.confusion_by_weight ?? run.curves.confusion, said = x && x.true_positive + x.false_positive, yes = (run.spec.labels ?? run.spec.classes)?.[1];
   return h("div", { class: "form" }, h("p", { class: "lead" }, `By ${scoreWords(run.metric)}, this model is not better than ${simplest(run.task)}.`),
     h("p", null, said ? `It says "${yes}" for ${pct(said / (said + x.false_negative + x.true_negative), 0)} of the rows. ` : "", inPlainWords(run)));
 }
@@ -626,7 +627,7 @@ export function inPlainWords(run) {
     return `On average a prediction of ${spec.target} is ${off(summary.mae.mean)} off, where ${spec.target} is about ${off(usual)}.${run.model === "baseline" ? "" : ` Always guessing the average is ${off(base.mae.mean)} off.`}`;
   }
   if (curves.classes) return `The answer is right for ${pct(summary.accuracy.mean, 0)} of the rows. Always the most common one would be right for ${pct(base.accuracy.mean, 0)}.`;
-  const x = curves.confusion, yes = (spec.labels ?? spec.classes)[1], said = x.true_positive + x.false_positive, real = x.true_positive + x.false_negative;
+  const x = curves.confusion_by_weight ?? curves.confusion, yes = (spec.labels ?? spec.classes)[1], said = x.true_positive + x.false_positive, real = x.true_positive + x.false_negative;
   if (!said) return `This model never says "${yes}", which is the answer for ${pct(curves.prevalence, 0)} of the rows.`;
   return `When this model says "${yes}", it is right in ${pct(x.true_positive / said, 0)} of the cases. It finds ${pct(x.true_positive / real, 0)} of the rows with "${yes}", which are ${pct(curves.prevalence, curves.prevalence < 0.01 ? 2 : 0)} of all rows.`;
 }
@@ -643,6 +644,7 @@ function whatDiffers(run, other, except = []) {
   }
   if (!same(a.prep, b.prep)) out.push("the preparation");
   if ((a.calibrate ?? "no") !== (b.calibrate ?? "no")) out.push({ yes: "chances always corrected", no: "chances not corrected", auto: "chances corrected when outcomes are weighted" }[a.calibrate ?? "no"]);
+  if (a.learn_weight !== b.learn_weight) out.push(a.learn_weight ? "learned with the weights" : "learned without the weights");
   if (a.log_target !== b.log_target) out.push(a.log_target ? "the logarithm" : "no logarithm");
   if (a.seed !== b.seed) out.push(`seed ${a.seed}`);
   return out.join(", ");

@@ -177,7 +177,17 @@ def run_view(run: dict) -> dict:
     spec, curves = run["spec"], run.get("curves") or {}
     settings = {
         k: spec[k]
-        for k in ("features", "params", "threshold", "handle", "log_target", "calibrate", "seed")
+        for k in (
+            "features",
+            "params",
+            "threshold",
+            "handle",
+            "log_target",
+            "calibrate",
+            "weight",
+            "learn_weight",
+            "seed",
+        )
         if k in spec
     }
     changed = {k: v for k, v in (spec.get("prep") or {}).items() if v != DEFAULT_PREP.get(k)}
@@ -717,8 +727,12 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
         roles: Annotated[
-            dict[str, Literal["target", "event", "id", "group", "time", "feature", "ignore"] | None] | None,
-            Field(description="Column to role; null takes a role away. group: rows that belong together"),
+            dict[str, Literal["target", "event", "id", "group", "time", "weight", "feature", "ignore"] | None]
+            | None,
+            Field(
+                description="Column to role; null takes a role away. group: rows that belong together. weight: how "
+                "many people or cases a row stands for, as in a survey"
+            ),
         ] = None,
         accept_blanks: Annotated[
             bool, Field(description="Turn values that do not fit the new type into blanks. Ask the user")
@@ -1500,6 +1514,13 @@ def _models(app: Server) -> None:
                 "when class_weight was used"
             ),
         ] = None,
+        learn_weight: Annotated[
+            bool | None,
+            Field(
+                description="False: learn as if every row counted the same, to compare. The scores still use the "
+                "column with the role weight"
+            ),
+        ] = None,
         at: Annotated[
             float | None, Field(description="Survival: the time that chances are about, such as 365")
         ] = None,
@@ -1528,6 +1549,7 @@ def _models(app: Server) -> None:
             "threshold": threshold,
             "handle": handle,
             "calibrate": calibrate,
+            "learn_weight": learn_weight,
             "seed": seed,
         }
         more["label"] = label

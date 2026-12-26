@@ -64,6 +64,7 @@ def train(
             same = {k: spec[k] for k in ("prep", "features", "log_target", "seed")}
             own = core.check_model(run["model"], task, spec["params"])
             same["calibrate"] = spec.get("calibrate", "no" if task == "classification" else "auto")
+            same["learn_weight"] = spec.get("learn_weight", True)
             asked.append(("run", run["model"], own, {**options, **same}, None))
         else:  # as it was drawn: a changed setting of a block is part of what is compared
             plain = {k: v for k, v in params.items() if "." not in k and k != "network"}
@@ -107,6 +108,7 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         and ("calibrate" not in spec or spec["calibrate"] == how["calibrate"])
         and run["metric"] == how["metric"]
         and rule == asked
+        and spec.get("learn_weight", True) == how.get("learn_weight", True)
         and spec.get("handle") == how.get("handle")
     )
 

@@ -258,7 +258,7 @@ async function rowsView(app, name) {
 
 // ---- its columns
 
-const ROLE_WORDS = { feature: "Input", target: "Target: predict this", id: "Identifier", ignore: "Not used", group: "Group: keep together", time: "Time: earlier predicts later" };
+const ROLE_WORDS = { feature: "Input", target: "Target: predict this", id: "Identifier", ignore: "Not used", group: "Group: keep together", time: "Time: earlier predicts later", weight: "Weight of the row" };
 const EVENT_WORDS = { ...ROLE_WORDS, target: "Time: how long until it happened", event: "Event: did it happen?", time: "Date: earlier predicts later" };
 const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date" };
 /** Without anything to predict, a role only says what to leave out when rows are compared. */

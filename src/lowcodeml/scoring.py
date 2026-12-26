@@ -407,7 +407,11 @@ def score_file(
         result, notes = scorer.table(frame, output)
         if recorder:
             both = result if output == "both" else scorer.table(frame, "both")[0]
-            live = core.cast_table(lf, scorer.spec["inputs"]).collect(), both
+            rows, weight = (
+                core.cast_table(lf, scorer.spec["inputs"]).collect(),
+                core.weights_of(lf, scorer.spec),
+            )
+            live = rows if weight is None else rows.with_columns(weight), both
         if reasons:
             from .insight import add_reasons
 

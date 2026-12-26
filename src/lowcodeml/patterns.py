@@ -114,7 +114,7 @@ def _columns(
             notes.append(
                 f"'{name}' is the column to predict and was left out. Name the inputs to include it."
             )
-        elif role in ("id", "ignore", "group", "time"):
+        elif role in ("id", "ignore", "group", "time", "weight"):
             continue
         elif role is None and tables.names_rows(name):
             notes.append(

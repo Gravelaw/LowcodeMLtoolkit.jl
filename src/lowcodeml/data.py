@@ -1298,7 +1298,7 @@ def set_types(
 
 
 def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=None) -> None:
-    """Give columns a role; None takes it away. Only one target, event, id, group and time column; the target is never a feature."""
+    """Give columns a role; None takes it away. Only one target, event, id, group, time and weight column; the target is never a feature."""
     columns = {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")}
     _check_columns(roles, columns)
     for role in filter(None, roles.values()):
@@ -1313,7 +1313,7 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         if unsure:
             manifest["tables"][table]["known_before"]["columns"] = [c for c in said if c not in unsure]
         current = manifest["tables"][table]["roles"]
-        for role in ("target", "event", "id", "group", "time"):
+        for role in ("target", "event", "id", "group", "time", "weight"):
             chosen = [c for c, r in roles.items() if r == role]
             if len(chosen) > 1:
                 raise PipelineError(f"Only one column can be the {role}. You chose {', '.join(chosen)}.")

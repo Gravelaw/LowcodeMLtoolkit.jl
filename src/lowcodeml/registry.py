@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 import tempfile
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -58,21 +59,25 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         dev = None
         if pattern:
             answers = pl.read_parquet(source / "rows.parquet", glob=False)
+            weight = told = None
             rows, answers = answers[ROW], _names(answers["answer"], run["task"])
             if (source / insight.CENTER).is_file():
                 shutil.copyfile(source / insight.CENTER, work / insight.CENTER)
         else:
             dev = pl.read_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
             rows = dev[ROW]
-            answers = pl.read_parquet(source / "oof.parquet", glob=False)["predicted"]
+            oof = pl.read_parquet(source / "oof.parquet", glob=False)
+            weight, answers = core.row_weights(dev, scorer.spec), oof["predicted"]
+            told = core.row_weights(oof, {"weight": "weight" if scorer.spec.get("weight") else None})
             if not scorer.forecasts:
                 write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
         raw = raw_inputs(store, split or run, scorer.spec["inputs"], rows)
         write_json(work / "golden.json", _golden(scorer, raw, dev))
-        baseline = make_baseline(raw.drop(ROW), answers)
+        baseline = make_baseline(raw.drop(ROW), answers, weight, told)
         if dev is not None and not scorer.forecasts:
-            few = dev[core.some_rows(dev.height, BASELINE_ROWS, 0)]
-            baseline["prediction_final"] = _shape(_answers(scorer, few))
+            some = core.some_rows(dev.height, BASELINE_ROWS, 0)
+            much = None if weight is None else weight[some]
+            baseline["prediction_final"] = _shape(_answers(scorer, dev[some]), much)
         if scorer.forecasts:
             until = int(
                 forecasting.pf.period_numbers(dev[scorer.spec["split"]["time"]], scorer.spec["split"]).max()
@@ -96,6 +101,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "forecast": {k: scorer.spec["split"][k] for k in ("horizon", "every", "time", "group")}
             if scorer.forecasts
             else None,
+            **({"weights": _weights(run, evaluation)} if "weights" in run else {}),
             "metric": run["metric"],
             "validation": {m: v["mean"] for m, v in run["summary"].items()},
             "test": evaluation and evaluation["scores"],
@@ -185,6 +191,20 @@ def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]
     return scorer.frame(frame.lazy()), notes
 
 
+def _unweighted_lines(manifest: dict, line: Callable) -> list[str]:
+    if not (weights := manifest.get("weights")):
+        return []
+    found = {"Validation": weights["validation_unweighted"], "Final test": weights["test_unweighted"]}
+    return [line(f"{name}, every row counted the same", scores) for name, scores in found.items() if scores]
+
+
+def _weights(run: dict, evaluation: dict | None) -> dict:
+    """The column with the weights, how many equal rows would tell as much, and the scores without them."""
+    about = {k: v for k, v in run["weights"].items() if k != "summary"}
+    about["validation_unweighted"] = {m: v["mean"] for m, v in run["weights"]["summary"].items()}
+    return {**about, "test_unweighted": (evaluation or {}).get("unweighted")}
+
+
 def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = None) -> str:
     def line(name: str, scores: dict | None) -> str:
         return (
@@ -203,11 +223,18 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
         scores = [
             line(f"Validation ({len(run['folds'])} folds)", manifest["validation"]),
             line("Final test", manifest["test"]),
+            *_unweighted_lines(manifest, line),
             *([f"| Final test, in words | {looked['words']} |"] if looked else []),
         ]
         top = ", ".join(r["feature"] for r in run["explanation"]["permutation"][:5])
         linked = "; ".join(" + ".join(g["features"]) for g in run["explanation"].get("groups") or [])
         facts = [f"- Split: {split['settings']}"]
+        if weights := manifest.get("weights"):
+            facts.append(
+                f"- Each row counts by its weight in {weights['column']}: {weights['rows']:,} rows, about as precise as "
+                f"{weights['effective']:,.0f} equal ones"
+                + ("" if weights["learned"] else ". Only the scores use it; the model learned without")
+            )
         if top:
             facts.append(f"- Relies most on: {top}")
         if linked:
@@ -657,31 +684,57 @@ def _point(
 # ---- drift
 
 
-def make_baseline(raw: pl.DataFrame, predicted: pl.Series) -> dict:
-    """Shape of the training data: frozen bins and shares, so later data is measured on the same scale."""
-    columns = {c: _shape(raw[c]) for c in raw.columns}
-    return {"rows": raw.height, "columns": columns, "prediction": _shape(predicted)}
+def make_baseline(
+    raw: pl.DataFrame,
+    predicted: pl.Series,
+    weight: np.ndarray | None = None,
+    told: np.ndarray | None = None,
+) -> dict:
+    """Shape of the training data: frozen bins and shares, so later data is measured on the same scale.
+
+    With weights of the rows and of the predictions (`told`), the shares are those of what the rows stand for, because
+    rows in use come from there."""
+    columns = {c: _shape(raw[c], weight) for c in raw.columns}
+    return {"rows": raw.height, "columns": columns, "prediction": _shape(predicted, told)}
 
 
 def _numbers(column: pl.Series) -> np.ndarray:
     return core._as_float(column.drop_nulls())
 
 
-def _shape(column: pl.Series) -> dict:
-    missing = column.null_count() / max(column.len(), 1)
+def _counted(column: pl.Series, weight: np.ndarray | None) -> tuple[float, np.ndarray | None]:
+    """How many values are blank, and what each of the others counts."""
+    if weight is None:
+        return column.null_count(), None
+    blank = column.is_null().to_numpy()
+    return float(weight[blank].sum()), weight[~blank]
+
+
+def _per_label(column: pl.Series, weight: np.ndarray | None) -> pl.DataFrame:
+    """Each label and its count, the most frequent first."""
+    known = column.drop_nulls().cast(pl.String)
+    if weight is None:
+        return known.value_counts(sort=True)
+    counts = known.to_frame().with_columns(count=weight).group_by(column.name).agg(pl.col("count").sum())
+    return counts.sort(["count", column.name], descending=[True, False])
+
+
+def _shape(column: pl.Series, weight: np.ndarray | None = None) -> dict:
+    blank, much = _counted(column, weight)
+    missing = blank / max(column.len(), 1)
     if core._is_numeric(column.dtype):
         values = _numbers(column)
         edges = np.unique(np.quantile(values, np.linspace(0, 1, 11)[1:-1])) if len(values) else np.array([])
-        share = np.bincount(np.searchsorted(edges, values, side="left"), minlength=len(edges) + 1) / max(
-            len(values), 1
-        )
+        places = np.searchsorted(edges, values, side="left")
+        total = max(len(values), 1) if much is None else max(much.sum(), 1e-300)
+        share = np.bincount(places, much, minlength=len(edges) + 1) / total
         return {"kind": "number", "missing": missing, "edges": edges.tolist(), "share": share.tolist()}
-    counts = column.drop_nulls().cast(pl.String).value_counts(sort=True)
+    counts = _per_label(column, much)
     unique = counts.height
     if unique > 0.5 * max(column.len(), 1) and unique > 50:
         return {"kind": "identifier", "missing": missing}
     top = counts.head(30)
-    total = max(int(counts["count"].sum() or 0), 1)
+    total = max(counts["count"].sum() or 0, 1)
     share = dict(zip(top[column.name].to_list(), (top["count"] / total).to_list(), strict=True))
     return {
         "kind": "category",
@@ -696,16 +749,17 @@ def _psi(expected: np.ndarray, actual: np.ndarray) -> float:
     return float(np.sum((a - e) * np.log(a / e)))
 
 
-def count_shape(base: dict, column: pl.Series) -> dict:
+def count_shape(base: dict, column: pl.Series, weight: np.ndarray | None = None) -> dict:
     """How many values fall into each part of a baseline shape. Counts of several batches can be added up."""
-    out: dict = {"rows": column.len(), "missing": column.null_count()}
+    blank, much = _counted(column, weight)
+    out: dict = {"rows": column.len(), "missing": blank}
     if base["kind"] == "number":
         values, edges = _numbers(column), np.array(base["edges"])
         out["counts"] = np.bincount(
-            np.searchsorted(edges, values, side="left"), minlength=len(edges) + 1
+            np.searchsorted(edges, values, side="left"), much, minlength=len(edges) + 1
         ).tolist()
     elif base["kind"] == "category":
-        found = dict(column.drop_nulls().cast(pl.String).value_counts().iter_rows())
+        found = dict(_per_label(column, much).iter_rows())
         known = [found.pop(k, 0) for k in base["share"]]
         out["counts"] = [*known, sum(found.values())]  # the last part holds all other values
         out["others"] = sorted(found, key=lambda k: -found[k])[:5]
@@ -739,7 +793,7 @@ def judge_shape(name: str, base: dict, now: dict, warn: float, alert: float) -> 
     expected = base["share"]
     if base["kind"] == "category":
         expected = [*base["share"].values(), base["other"]]
-        unknown = 0 if base["other"] else int(counts[-1])
+        unknown = 0 if base["other"] else math.ceil(counts[-1])
     row["psi"] = _psi(np.array(expected), counts / max(counts.sum(), 1))
     if unknown:
         row["new_rows"] = unknown
@@ -752,8 +806,10 @@ def judge_shape(name: str, base: dict, now: dict, warn: float, alert: float) -> 
     return row
 
 
-def _compare_shape(name: str, base: dict, column: pl.Series, warn: float, alert: float) -> dict:
-    return judge_shape(name, base, count_shape(base, column), warn, alert)
+def _compare_shape(
+    name: str, base: dict, column: pl.Series, warn: float, alert: float, weight: np.ndarray | None = None
+) -> dict:
+    return judge_shape(name, base, count_shape(base, column, weight), warn, alert)
 
 
 def worst(statuses: Iterable[str]) -> str:
@@ -805,9 +861,10 @@ def drift(
             "message": f"{raw.height:,} rows are too few to judge drift; {min_rows:,} are needed.",
             "columns": [],
         }
-    ids = scorer.spec.get("id")
+    ids, weight = scorer.spec.get("id"), core.weights_of(lf, scorer.spec)
+    much = None if weight is None else weight.to_numpy()
     columns = [
-        _compare_shape(c, baseline["columns"][c], raw[c], warn, alert)
+        _compare_shape(c, baseline["columns"][c], raw[c], warn, alert, much)
         for c in scorer.spec["inputs"]
         if c != ids
     ]
@@ -817,7 +874,7 @@ def drift(
     # final model, for the rows it learned from. Each alone gives false alarms: the final model steps at other
     # places than the folds, and some models are too sure of their own rows. A real shift shows in both.
     shapes = [baseline[k] for k in ("prediction", "prediction_final") if k in baseline]
-    found = [_compare_shape("(prediction)", shape, answers, warn, alert) for shape in shapes]
+    found = [_compare_shape("(prediction)", shape, answers, warn, alert, much) for shape in shapes]
     prediction = min(found, key=lambda row: row["psi"] or 0)
     status = worst(c["status"] for c in [*columns, prediction])
     columns.sort(key=lambda c: -(c["psi"] or 0))

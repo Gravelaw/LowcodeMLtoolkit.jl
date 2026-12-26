@@ -9,7 +9,7 @@ import { cleanFirst, foundWords, lookThrough } from "./pages-clean.js";
 
 const PURPOSE = { classification: "an outcome or a category", regression: "a number", forecasting: "the next days, weeks or months", survival: "how long until something happens" };
 /** Uses that are not inputs, because the column has another job. */
-const OTHER_JOBS = { event: "says if it happened", id: "tells rows apart", group: "keeps rows together", time: "gives the order in time" };
+const OTHER_JOBS = { event: "says if it happened", id: "tells rows apart", group: "keeps rows together", time: "gives the order in time", weight: "says how much a row counts" };
 /** Findings that make a column a bad input, worst first: [what is wrong, what to think about]. */
 const DOUBTS = {
   answer: ["may give away the answer", ""],
@@ -161,7 +161,7 @@ export function targetDialog(app, name, at = "target") {
 
   async function inputs(body, here) {
     const info = table(), goal = targetOf(info), all = [...Object.keys(info.types), ...info.derived];
-    const usable = all.filter((c) => c !== goal && !OTHER_JOBS[info.roles[c]]), jobs = all.filter((c) => OTHER_JOBS[info.roles[c]]);
+    const usable = all.filter((c) => c !== goal && !OTHER_JOBS[info.roles[c]]), jobs = all.filter((c) => OTHER_JOBS[info.roles[c]]), weighed = all.find((c) => info.roles[c] === "weight") ?? "";
     const { node: stage, say } = progress();
     body.replaceChildren(stage);
     let facts = new Map(), doubts = [], codes = [], leaks = [], known = knownFor(app, name, goal);
@@ -177,6 +177,9 @@ export function targetDialog(app, name, at = "target") {
     // The answers are looked up here, because what was measured is not measured again after one.
     if (leaks.length) doubts = [["answer", leaks.map((w) => w.column)], ...doubts.filter(([kind]) => kind !== "answer")];
     const doubt = new Map(doubts.toReversed().flatMap(([kind, columns]) => columns.map((c) => [c, DOUBTS[kind][0]])));
+    // Only a number can say how many cases a row stands for. A file with a survey often says so in the name of the column.
+    const counts = usable.filter((c) => !["category", "text", "boolean"].includes(info.types[c]) && !info.types[c]?.startsWith("date")), hint = counts.find((c) => /(^|_)(weight|wt|wgt|pweight)$/i.test(c));
+    const weight = !survival && select([["", "No, every row counts the same"], ...[weighed, ...counts].filter(Boolean).map((c) => [c, `Yes, ${c} says how many`])], weighed, () => show(), { "data-does": "weight" });
     const note = (c) => {
       const f = facts.get(c);
       return [known.includes(c) && doubt.get(c) === DOUBTS.answer[0] ? "" : doubt.get(c), LEFT_OUT[info.left_out[c]], info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
@@ -184,7 +187,7 @@ export function targetDialog(app, name, at = "target") {
     const now = new Set(inputsOf(info)), count = h("b", null), found = h("ul", { class: "found" });
     const picker = picking("Columns to learn from", usable, usable.filter((c) => now.has(c)), note, () => show());
     const store = async () => {
-      if (!picker.chosen.length) throw new Error("Tick at least one column to learn from.");
+      if (!picker.chosen.some((c) => c !== weight?.value)) throw new Error("Tick at least one column to learn from.");
       await roles(change());
     };
     keep = store;
@@ -196,11 +199,12 @@ export function targetDialog(app, name, at = "target") {
     /** Only what differs, so that columns nobody touched stay automatic. */
     const change = () => {
       const chosen = new Set(picker.chosen);
-      return Object.fromEntries(usable.filter((c) => chosen.has(c) !== now.has(c)).map((c) => [c, !chosen.has(c) ? "ignore" : info.types[c] === "text" || info.left_out[c] ? "feature" : null]));
+      return { ...Object.fromEntries(usable.filter((c) => chosen.has(c) !== now.has(c)).map((c) => [c, !chosen.has(c) ? "ignore" : info.types[c] === "text" || info.left_out[c] ? "feature" : null])),
+        ...(weight && weight.value !== weighed ? { ...(weighed ? { [weighed]: "ignore" } : {}), ...(weight.value ? { [weight.value]: "weight" } : {}) } : {}) };
     };
     const line = (text, why, tool) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tool));
     function show() {
-      const chosen = new Set(picker.chosen);
+      const chosen = new Set(picker.chosen.filter((c) => c !== weight?.value));
       count.textContent = `Learn from ${num(chosen.size)} of ${plural(usable.length, "column")}`;
       next.disabled = !chosen.size;
       const apart = usable.filter((c) => info.left_out[c] === "same rows" && !chosen.has(c)), asked = leaks.filter((w) => chosen.has(w.column) && !known.includes(w.column));
@@ -216,6 +220,7 @@ export function targetDialog(app, name, at = "target") {
       found.hidden = !found.children.length;
     }
     body.replaceChildren(h("p", null, "A model learns ", h("b", null, survival ? `how long until ${jobs.find((c) => info.roles[c] === "event") ?? "it happens"}` : goal), " from the columns you tick. Keep those you will also have for new rows."), found, picker.node,
+      ...(weight ? [field("Does each row stand for a different number of people or cases?", weight, `Such as a survey weight. Models and scores then count the rows by it, and it is no input.${hint && !weighed ? ` ${hint} may be one.` : ""} A column for how important a row is does not fit here.`)] : []),
       ...(jobs.length ? [h("small", null, `Not in the list: ${jobs.map((c) => `${c} (${OTHER_JOBS[info.roles[c]]})`).join(", ")}.`)] : []), node(count), outdates());
     show();
     tell(count.textContent); // it took a moment

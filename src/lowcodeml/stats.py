@@ -1137,6 +1137,10 @@ def _record(store: Store, table: str, result: dict, variables: dict, family: str
     scope |= {"table": table, "used": n["used"]}
     if n["used"] != scope["total"]:
         scope["note"] += f"; {n['used']:,} rows used"
+    roles = store.table_entry(table)["roles"] if table in store.manifest()["tables"] else {}
+    if weight := next((c for c, r in roles.items() if r == "weight"), None):
+        text = f"Each row counts once here. The weights in {weight} are only used by models, so this tells about the rows of the table and not about what they stand for."
+        result["checks"].append(_check("weights not used", False, text))
     path = store.path / "tests.jsonl"
     with file_lock(store.path / ".tests.lock"):
         earlier = _entries(store)

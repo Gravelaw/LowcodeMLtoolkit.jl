@@ -527,7 +527,7 @@ def _settings(run: dict) -> dict:
     """What can differ between two runs on the same rows."""
     spec = run["spec"]
     names = ("features", "params", "prep", "threshold", "handle", "log_target", "calibrate", "seed")
-    return {k: spec.get(k) for k in names}
+    return {**{k: spec.get(k) for k in names}, "learn_weight": spec.get("learn_weight", True)}
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
