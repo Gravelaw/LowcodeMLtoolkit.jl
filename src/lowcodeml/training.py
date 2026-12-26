@@ -642,7 +642,8 @@ def feature_choice(
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]
-            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
+            more = "" if why == "empty" else " Give it the role 'feature' to use it."
+            notes.append(f"'{column}' was left out: {words}.{more}")
             continue
         if role is None and column in few and types.get(column) != "category":
             notes.append(
@@ -1289,7 +1290,7 @@ def train(
     if said := target_words(spec, fitted["model"].get("target")):
         notes.append(said)
     notes += _about_copies(spec, fitted)
-    notes += _about_pieces(fitted)
+    notes += _about_pieces(fitted) + _about_many_labels(fitted)
     made_up = _made_up(df, spec) if smote and model != "baseline" else None
     if made_up:
         notes.append(_made_up_words(made_up))
@@ -1488,6 +1489,18 @@ def _about_pieces(fitted: dict) -> list[str]:
     return [
         f"The model holds pieces of the texts in {', '.join(names)}, a few letters long. They can be parts of real "
         "names, so give the model only to people who may see these texts."
+    ]
+
+
+def _about_many_labels(fitted: dict) -> list[str]:
+    """Columns with so many rare labels that the model file does not list them, so a new one goes unnoticed."""
+    entries = [s for part in core.members_of(fitted) or [fitted] for s in part.get("prep") or []]
+    names = dict.fromkeys(s["name"] for s in entries if s.get("other") and "rare" not in s)
+    if not names:
+        return []
+    return [
+        f"More than {core.MOST_RARE:,} labels are rare in {', '.join(names)}, too many to keep with the model. A label "
+        "that is new there is answered like a rare one, and is not counted or named when the model is used."
     ]
 
 
