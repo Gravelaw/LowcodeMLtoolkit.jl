@@ -83,23 +83,43 @@ p.profile("passengers")
 
 **Add several files.** "Add data…" in the browser takes any number of files, by choosing, dropping or ticking them in an approved folder. You can change each table name before you import. A file that cannot be read says why in its own line, and the others still go in. The folders say how many data files they hold. Those without any are put away until you ask for them. On the command line, name the files after each other: `ithax-ml add a.csv b.csv`. There the first file that cannot be read stops the rest.
 
-**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month. The Explore page opens on the number of rows, by month, or by week or day when the dates span less than about eight months. It draws a date from its first to its last period, with a gap where there are no rows, and hollow points where the first or last period is not complete. A date and a label together make one line per label: the largest three, with the others named below. Codes such as 999 and different spellings of one label are named above the chart.
+**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month, and as `signup:weekday` or `signup:hour` to put the same weekdays or hours of all dates together. The Explore page opens on the number of rows, by month, or by week or day when the dates span less than about eight months. It draws a date from its first to its last period, with a gap where there are no rows, and hollow points where the first or last period is not complete. A date and a label together make one line per label: the largest three, with the others named below. Codes such as 999 and different spellings of one label are named above the chart.
 
 ```python
 p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
 ```
 
-**See how values are spread and how groups compare.** On Explore, under "Show":
+**Make a chart.** Explore opens on "Make a chart". Choose what goes across, and if you like what goes up, a summary and a colour. The chart that fits is drawn at once, and "Kind of chart" lists the others that the same columns can be.
 
-| Choose | You get | In Python |
+| Chosen | You get | Also |
 | --- | --- | --- |
-| How a number is spread | A histogram, for all rows or for up to three groups. Zoom in for finer bars | `p.histogram("passengers", "Age", by="Sex")` |
-| A number in each group | A box plot: the middle half, the middle value and unusual values, for up to 30 groups | `p.boxes("passengers", "Fare", "Pclass")`; `steps=True` for large groups |
-| An average with its range | How sure each average or share is (95% range), or how far the rows spread, per group or over time | `p.averages("passengers", "Fare", "Pclass")`; `shows="spread"` |
-| Two labels together | Bars beside each other, stacked, or as shares of 100% | `p.grouped_bars("passengers", "Pclass", "Sex", form="share")` |
-| Where most rows lie | A grid that counts all rows of a large table. Zoom in for finer fields | `p.density("passengers", "Age", "Fare")`; `form="hexagons"` |
+| A date | A line of the number of rows | Bars |
+| A date and a number | A line of the average | Bars; averages with their range |
+| A number | A histogram. Zoom in for finer bars | Box plot |
+| A label | Bars | |
+| A label and a number | A box plot. With a summary: bars | Box with many steps; averages with their range |
+| Two numbers | Points; from 20,000 rows a density grid | Hexagons |
+| Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100% |
 
-A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up. "One number per group" with two labels draws the same bars, with both names on the chart.
+A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together" and "Groups compared on many columns" take a list of columns instead, under Options.
+
+If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.strip and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
+
+"Save this chart" keeps your choices under a name, in `charts.json` in the project. No numbers are saved, so a saved chart always shows the table as it is now, after cleaning too.
+
+```python
+c = p.chart("passengers", "Pclass", "Fare")          # c["kind"] is "box", c["kinds"] lists what else fits
+p.chart("trips", "start:weekday", colour="start:hour")
+p.chart("passengers", "Pclass", colour="Sex", kind="share", options={"order": "name"})
+p.save_chart("Fares by class", c)
+p.open_chart("Fares by class")["result"]["sentence"]
+```
+
+`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, and `method` of a clustermap. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
+
+Each kind can also be called by itself: `p.histogram`, `p.boxes`, `p.averages`, `p.grouped_bars`, `p.density` and `p.summarize`.
+
+A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up.
 
 **Explain why a number changed.** Give two filters. The change is split into *mix* (more rows in a group that differs from the average) and *rate* (the group itself changed). The parts add up to the total.
 
@@ -112,7 +132,7 @@ print(r["sentence"])
 
 This shows where a change happened. It does not prove the cause.
 
-**See everything at once.** A clustermap colours a table of numbers and puts alike rows and columns side by side. On the Explore page, choose it under "Show".
+**See everything at once.** A clustermap colours a table of numbers and puts alike rows and columns side by side. On the Explore page, choose it under "Kind of chart".
 
 ```python
 p.clustermap("passengers")  # which numbers move together
