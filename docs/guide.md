@@ -28,7 +28,32 @@ Add `--json` to any command to get the full result for a script.
 
 **What stays and what is saved.** Changes in the list of columns are saved with "Save" or Ctrl+S. Until then they stay while you visit other pages, and Data has a dot in the menu. A form for a new model, a chart, a query or a combination of tables also stays as you left it until you reload the page. The browser asks before you close or reload the tab if changes, a query you have not run, a combination you have begun or a comment you are typing would be lost. Every query you run is listed under "Saved and recent". Escape closes a dialog, and going back leaves its page; if you filled something in, do it twice.
 
-**The report.** "Add to report" keeps a result with its notes and cautions, and a zoomed chart with its range. Under each result you can read which table it came from, how many rows that table had and which cleaning steps it had been through. If the table has changed since, a line says so. The title, the summary and your comments are saved when you leave the box. "Remove" can be undone. "Save as HTML" makes one file that opens in any browser without the internet, and prints to PDF.
+**The report.** "Add to report" keeps a result with its notes and cautions, and a zoomed chart with its range. Under each result you can read which table it came from, how many rows that table had and which cleaning steps it had been through. If the table has changed since, a line says so. The title, the summary and your comments are saved when you leave the box. "Up" and "Down" change the order, and "Remove" can be undone. If someone changed the same words in another window, you are told and nothing is lost. "Save as HTML" makes one file that opens in any browser without the internet, and prints to PDF.
+
+The same file comes from the command line and from Python:
+
+```
+ithax-ml report                                   # what is in it
+ithax-ml report --order 2,1,3 --out march.html
+```
+
+```python
+p.add_to_report("Income by left", "compare_groups", table="people", value="income", group="left")
+p.report("march.html", title="March", summary="People who left earn less.")
+```
+
+**The whole result of a run.** Under the sentence that says what a run is worth, "Add to report…" takes everything along: that sentence, the cautions, how it was tested, its scores beside the simple guess, the other runs, the columns it relies on and those that new rows need. Untick what you leave out; the cautions always stay. A run that is no better than a simple guess says so first. The test rows are not opened for it.
+
+```
+ithax-ml summary 3                 # read it here
+ithax-ml summary 3 --add           # and put it in the report
+```
+
+In Python this is `p.summary(3, add=True)`.
+
+**Cautions** have three levels: "Do not use yet", "Read with care" and "Good to know". The three that weigh most are in sight, and the others are folded.
+
+A result that was added from the command line or Python shows its numbers. Its picture is drawn when somebody opens the Report page.
 
 **The log** is on the page "Project settings and log". It says when a table was added, cleaned, combined or removed, when the purpose changed, and when a model was trained, used or tested on the locked rows. Cleaning steps are listed by their kind and the names of their columns, with the rows before and after. The log names columns, never values from your data.
 
@@ -359,6 +384,15 @@ b = p.tune("lightgbm", {"max_depth": [2, 4]}, params={"n_estimators": 60})
 p.compare(a, b)
 ```
 
+**Name runs and write down what you think of them.** A name takes the place of the label. The run itself never changes, and the log says only that a note changed, not its words.
+
+```python
+p.note(a, "Without the postcode. Ask Ann first.", name="No postcode", tags=["idea"], favourite=True)
+p.runs("ann", tag="idea")  # runs with these words in their name, tags or note
+```
+
+On the command line: `ithax-ml note 1 "Ask Ann first." --tag idea --star`, `ithax-ml runs --tag idea` and `ithax-ml note 1 --hide`. In the browser, "Note…" on a run has the same, each line of the list has a star, and from eight runs on there is a search field. The note goes into the model card when you register the run.
+
 **Choose the split that matches real use.** Give a column the role `group` (patient, well, customer) and its rows stay together. Give a column the role `time` and validation rows always come after the training rows. The split then follows the role unless you name another strategy.
 
 The split warns when rows look alike by their id: a few copies, or several rows about the same thing, such as a video on each day. Remove the copies, or give that column the use Group. Columns that only count the rows, such as `rowid`, are no input unless you choose them.
@@ -487,6 +521,15 @@ p.partial_dependence(a, "Age")  # the average prediction as one column changes
 ```
 
 For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Boosted trees use the values that LightGBM or XGBoost compute. A random forest for two classes is explained in chances instead of log-odds. For an SVM with curves, a neural network, a stack and a random forest with three or more classes the values are estimated against 24 typical rows: they still add up exactly, but the credit of one column is approximate. Slow models get fewer sample rows, and the result says so. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `ithax-ml explain 1 --id 12` and `ithax-ml effect 1 Age`.
+
+**Try a row by hand.** Change values and see what the model says then, beside its first answer.
+
+```python
+p.try_row(a, {"Age": 70}, id=12)["said"]  # 'Chance of "yes": was 63%, now 41%.'
+p.try_row(a, {"Age": None})  # from a typical row, with a blank age
+```
+
+On the command line: `ithax-ml try 1 --id 12 --set Age=70`. In the browser, choose "Or type a row" under "Why did one row get its prediction?", or "Type a row by hand" under "Rows" on Deploy. It starts from a typical row (the middle value or the most common label) or from a row the model learned from; a locked test row is refused. You are told when a value lies outside of everything the model has learned from, or when a label or a blank is new to it. This shows what the model says, not what would happen if you changed it. Nothing you type is kept, in no file and no log, unless you add the result to the report. A forecast needs a whole history, so it cannot be tried this way.
 
 **Explain the whole model.**
 

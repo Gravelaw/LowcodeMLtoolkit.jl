@@ -174,7 +174,7 @@ export function forecastDetail(app, run, metric) {
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }),
       h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Forecast"),
       more(button("Export…", () => exportRun(app, run)), h("a", { href: app.address("model", { run: run.id, reuse: 1 }) }, "Reuse settings")))),
-    worth(run),
+    worth(app, run),
     rowsGone(run),
     notesOf(run),
     mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),
@@ -218,7 +218,7 @@ export async function futureChart(app, about, source, series = null, holder = h(
   const svg = timeline(title, { times, lines: [{ name: "forecast", tone: "--c1", points: [...joined, ...r.forecast.map((p) => [at(p), p.predicted])] }, { name: "known", tone: "--ink", points: r.history.map((p) => [at(p), p.value]) }], bands: [{ points: [...(ranged ? joined : []).map(([i, v]) => [i, v, v]), ...r.forecast.map((p) => [at(p), p.low, p.high])] }] }, { x: eachIs(r.every), y: r.target });
   const columns = [{ key: "time", label: "Period" }, T("predicted", "Forecast"), ...(ranged ? [T("low", "Low"), T("high", "High")] : [])];
   holder.replaceChildren(...[picker(r, (one) => futureChart(app, about, source, one, holder)), r.notes.length > 0 && notice("warn", "Read before you use it:", list(r.notes)),
-    chart({ title, svg, legend: legendOf([["Known", "--ink"], [ranged ? `Forecast, with the range for ${pct(r.level, 0)} of the values` : "Forecast", "--c1"]]), data: { columns, rows: r.forecast }, keep: (extra) => app.keep({ title, table: source, text, notes: [...new Set([...known, ...r.notes])], method: `Forecast by ${about.model ?? `run ${about.run}`}`, ...extra }),
+    chart({ title, svg, legend: legendOf([["Known", "--ink"], [ranged ? `Forecast, with the range for ${pct(r.level, 0)} of the values` : "Forecast", "--c1"]]), data: { columns, rows: r.forecast }, keep: (extra) => app.keep({ from: r, title, table: source, text, notes: [...new Set([...known, ...r.notes])], method: `Forecast by ${about.model ?? `run ${about.run}`}`, ...extra }),
       note: ranged && `About ${pct(r.level, 0)} of the real values should fall in the shaded range, if the future behaves like the past.` })].filter(Boolean));
   return holder;
 }
@@ -229,7 +229,7 @@ export function accuracyResult(app, r, model, source) {
   const rows = [{ what: `${r.from} to ${r.to}`, error: r.scores.mase }, { what: "Validation, average window", error: r.usual }, { what: "Validation, worst window", error: r.worst }];
   const columns = [{ key: "what", label: "Periods" }, T("error", metricName("mase"))], scope = `The last periods of ${source}, forecast from the rows before them`;
   return section(title, null, h("p", { class: `lead ${tone ?? ""}` }, said),
-    r.notes.length > 0 && notice("warn", r.notes.join(" ")), chart({ title, keep: (picked) => app.keep({ title, table: source, text: said, scope, ...picked }), svg: bars(title, rows.map((x) => ({ label: x.what, value: x.error }))), data: { columns, rows }, note: "Error divided by the usual change of each series." }),
+    r.notes.length > 0 && notice("warn", r.notes.join(" ")), chart({ title, keep: (picked) => app.keep({ from: r, title, table: source, text: said, scope, ...picked }), svg: bars(title, rows.map((x) => ({ label: x.what, value: x.error }))), data: { columns, rows }, note: "Error divided by the usual change of each series." }),
     r.in_range != null && h("p", null, `${pct(r.in_range, 0)} of the real values were inside the ${pct(r.range_level, 0)} range.`),
     r.series.length > 1 && fold("Per series", table([{ key: "series", label: "Series" }, T("mase", metricName("mase"), { sort: true })], r.series)));
 }
@@ -281,7 +281,7 @@ export function trendForm({ app, name, columns, holder }) {
 
 function patternResult(app, name, r, pick, lengthen) {
   const about = `${r.value}${r.series ? `, ${r.series}` : ""}`, [times, at] = axis(r.points), unit = periodWords(r.every);
-  const keep = (title) => (extra) => app.keep({ title, table: name, text: r.sentence, scope: r.scope.note, method: "STL decomposition", ...extra });
+  const keep = (title) => (extra) => app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, method: "STL decomposition", ...extra });
   const points = (key) => r.points.map((p) => [at(p), p[key]]), over = { x: eachIs(r.every) || r.time };
   const main = `${about} over time`, season = `What the ${r.season_name || "season"} does to ${about}`, acf = `How ${about} goes with its own past`, rest = `What ${r.season_shown ? "trend and season do" : "the trend does"} not explain in ${about}`;
   const said = r.measure === r.value ? r.value : r.measure[0].toUpperCase() + r.measure.slice(1), trend = r.enough;

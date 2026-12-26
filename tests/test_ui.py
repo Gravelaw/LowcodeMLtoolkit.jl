@@ -3184,6 +3184,45 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     assert not page.evaluate("performance.getEntriesByType('resource').filter((r) => /^http/.test(r.name))")
 
 
+def test_the_report_draws_what_came_from_elsewhere_and_moves_results(page, workbench, tmp_path):
+    (tmp_path / "t.csv").write_text("arm,score\n" + "\n".join(f"{'abc'[i % 3]},{i}" for i in range(60)))
+    p = lc.create(tmp_path / "projects" / "doors")
+    p.add(tmp_path / "t.csv")
+    p.add_to_report("Rows per arm", "summarize", table="t", by=["arm"])
+    p.add_to_report("First rows", "query", sql="SELECT score FROM t LIMIT 3")
+    page.goto(workbench)
+    with page.expect_response(lambda r: r.url.endswith("/image")):
+        page.goto(f"{page.url.split('#')[0]}#/doors/report")
+    expect(page.locator("svg.kept")).to_have_count(1)
+    assert "<svg" in p.store.path.joinpath("findings.json").read_text("utf-8")
+    names = page.locator("main section h2")
+    page.get_by_role("button", name="Move Rows per arm down").click()
+    expect(names).to_have_text(["First rows", "Rows per arm"])
+    assert [r["title"] for r in p.report()["results"]] == ["First rows", "Rows per arm"]
+    expect(page.locator("#spoken")).to_contain_text("It is number 2 of 2")
+
+    # Another window saved other words. What is typed here stays, and is saved by leaving the box once more.
+    comment = page.get_by_label("Your comment").first
+    from lowcodeml import report
+
+    first = report.findings(p.store)[0]["id"]
+    report.comment_on(p.store, first, "Theirs")
+    comment.fill("Mine")
+    page.get_by_label("Title").focus()
+    expect(page.locator("#toasts")).to_contain_text("It now says: “Theirs”")
+    expect(comment).to_have_value("Mine")
+    assert report.findings(p.store)[0]["comment"] == "Theirs"
+    comment.focus()
+    page.get_by_label("Title").focus()
+    expect(page.locator("#toasts")).to_contain_text("Saved.")
+    assert report.findings(p.store)[0]["comment"] == "Mine"
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Save as HTML").click()
+    saved.value.save_as(tmp_path / "browser.html")
+    p.report(tmp_path / "python.html")
+    assert (tmp_path / "browser.html").read_bytes() == (tmp_path / "python.html").read_bytes()
+
+
 def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, workbench, tmp_path):
     scores = pl.Series([20.0 + i % 9 for i in range(200)] + [999.0] * 8)
     frame = pl.DataFrame({"yr": [2022 + i % 3 for i in range(208)], "score": scores})
@@ -3640,6 +3679,107 @@ def test_weights_of_the_rows_from_the_dialog_to_the_run(page, workbench, tmp_pat
     made = [json.loads((p.store.path / "runs" / r / "run.json").read_text()) for r in ("0001", "0002")]
     assert [r["weights"]["learned"] for r in made] == [True, False]
     assert not problems, problems
+
+
+def test_runs_get_a_name_a_note_tags_and_a_star(page, workbench, tmp_path):
+    from test_swap import project as orders_project
+
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = orders_project(tmp_path / "projects", "numbers", "random")
+    for alpha in range(1, 9):
+        p.train("ridge", params={"alpha": alpha})
+    runs = page.get_by_role("region", name="Runs", exact=True).locator("tbody tr:visible")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop", exact=True).first.click()
+    page.evaluate("location.hash = '#/shop/model?run=0003'")
+    page.get_by_role("button", name="Note…").click()
+    box = page.get_by_role("dialog")
+    box.get_by_label("Name").fill("Firm start")
+    box.get_by_label("Note", exact=True).fill("Ask Ann first.")
+    box.get_by_label("Tags").fill("idea, late")
+    # Another window saves one in between: the words stay in the box, and a second press takes its place.
+    p.note(3, "From elsewhere.")
+    box.get_by_role("button", name="Save").click()
+    expect(box.get_by_role("alert")).to_contain_text("From elsewhere.")
+    box.get_by_role("button", name="Save").click()
+    expect(page.get_by_role("heading", name="Run 0003, Firm start")).to_be_visible()
+    expect(page.locator(".written")).to_contain_text("Ask Ann first.")
+    assert p.note(3)["tags"] == ["idea", "late"]
+
+    star = page.get_by_role("button", name="Favourite: run 0005")
+    star.press("Enter")
+    expect(star).to_have_attribute("aria-pressed", "true")
+    expect(runs).to_have_count(9)  # eight runs and the simple guess
+    find = page.get_by_role("searchbox", name="Find a run")
+    find.fill("ann idea")
+    expect(runs).to_have_count(1)
+    find.fill("")
+    page.get_by_label("Only favourites").check()
+    expect(runs).to_have_count(1)
+    expect(page.get_by_text("1 of 8 runs")).to_be_visible()
+
+    p.note(4, hidden=True)
+    page.reload()
+    expect(page.get_by_text("1 hidden run.")).to_be_visible()
+    expect(runs).to_have_count(8)
+    page.get_by_role("button", name="Show", exact=True).click()
+    expect(runs).to_have_count(9)
+    assert not problems, problems
+
+
+def test_a_row_is_tried_by_hand(page, workbench, tmp_path):
+    from test_swap import project as orders_project
+
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = orders_project(tmp_path / "projects", "two", "random")
+    run = p.train("logistic")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop", exact=True).first.click()
+    log = p.store.path / "audit.jsonl"
+    before = log.read_bytes()
+
+    page.evaluate("location.hash = '#/shop/model?run=0001'")
+    page.get_by_role("radio", name="Or type a row").check()
+    answer = page.locator("[data-does=tried]")
+    expect(answer.locator(".lead")).to_contain_text("Chance of")
+    page.get_by_role("spinbutton", name="income").fill("99999")
+    expect(answer.locator(".lead")).to_contain_text("was ")
+    expect(answer.get_by_text("above all values the model has learned from")).to_be_visible()
+    expect(answer.get_by_text("not what would happen if you changed it")).to_be_visible()
+    known, locked = (p.store.path.glob(f"splits/*/{n}.parquet") for n in ("dev", "test"))
+    key = run["spec"]["id"]
+    mine, closed = (str(pl.read_parquet(next(f))[key][0]) for f in (known, locked))
+    page.get_by_label("Start from").select_option("own")
+    page.get_by_role("textbox", name=key).last.fill(closed)
+    page.get_by_role("button", name="Start from this row").click()
+    expect(page.get_by_text("Locked test rows and rows without a target cannot be the start")).to_be_visible()
+    page.get_by_role("textbox", name=key).last.fill(mine)
+    page.get_by_role("button", name="Start from this row").click()
+    expect(page.get_by_text(f"These are the values of {key} {mine}.")).to_be_visible()
+    assert log.read_bytes() == before and not (p.store.path / "findings.json").exists()
+
+    # The same on Deploy, in place of a table.
+    page.evaluate("location.hash = '#/shop/deploy?model=run:0001'")
+    page.get_by_label("Rows", exact=True).select_option(label="Type a row by hand")
+    page.get_by_label("city", exact=True).select_option("")
+    expect(answer.locator(".lead")).to_contain_text("Chance of")
+    answer.get_by_role("button", name="Add to report").click()
+    expect(page.locator(".toast")).to_contain_text("report")
+    assert len(p.report()["results"]) == 1
+    assert not problems, problems
+
+
+def test_a_page_that_was_left_at_once_does_not_dim_the_next(page, workbench, tmp_path):
+    from test_swap import project as orders_project
+
+    orders_project(tmp_path / "projects", "numbers", "random")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop", exact=True).first.click()
+    page.evaluate("location.hash = '#/shop/explore'")
+    page.wait_for_timeout(900)
+    expect(page.locator("#main")).not_to_have_attribute("aria-busy", "true")
 
 
 def test_from_a_filled_table_to_a_model(page, workbench, tmp_path):

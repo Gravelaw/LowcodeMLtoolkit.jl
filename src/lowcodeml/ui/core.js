@@ -122,7 +122,8 @@ export const get = async (path) => (await send("GET", path)).json();
 export const post = async (path, body = {}) => (await send("POST", path, body)).json();
 export const put = async (path, body) => (await send("PUT", path, body)).json();
 export const del = async (path) => (await send("DELETE", path)).json();
-export const blob = async (path) => (await send("GET", path)).blob();
+/** A file from the app. With `body` the file is made of what is sent. */
+export const blob = async (path, body) => (await send(body ? "POST" : "GET", path, body)).blob();
 export const url = encodeURIComponent;
 
 // ---- numbers and words
@@ -829,7 +830,14 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
     lines.set(row, all);
     return all;
   };
-  const draw = (list) => body.replaceChildren(...(listed = list).flatMap(made));
+  let wanted = null;
+  const sift = () => {
+    for (const [row, all] of lines) for (const line of all) line.hidden = Boolean(wanted) && !wanted(row);
+  };
+  const draw = (list) => {
+    body.replaceChildren(...(listed = list).flatMap(made));
+    sift();
+  };
   let first = rows;
   const heads = shown.map((c) => {
     if (sorting && c.sort !== false) {
@@ -860,11 +868,17 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
   sizes.observe(box);
   sizable(box, label ?? "the table", () => label ?? box.closest("section")?.querySelector("h2")?.textContent ?? "");
   box.addEventListener("scroll", () => beyond(box), { passive: true });
-  return Object.assign(box, { listed: () => listed, again: (row) => {
+  /** Show only the rows for which `test` holds. */
+  const only = (test) => {
+    wanted = test;
+    sift();
+  };
+  return Object.assign(box, { listed: () => listed, only, again: (row) => {
     const [line, ...extra] = lines.get(row) ?? [];
     if (!line) return;
     for (const old of extra) old.remove();
     line.replaceWith(...made(row));
+    sift();
   } });
 }
 const plain = (v) => (v == null ? "" : String(v));

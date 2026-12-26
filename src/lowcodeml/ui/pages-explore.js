@@ -122,7 +122,7 @@ function glanceForm({ app, name, columns, holder, log }) {
       one_row: (single && one.value) || null, ...(one.value === "visit" ? { visit_column: visits.value, visit: visit.value.trim() } : {}), where: where(),
     });
     const look = r.checks.filter((c) => !c.ok), data = r.columns.map((c) => ({ ...c, head: c.key === "name" }));
-    const keep = () => app.keep({ table: name, title: r.question, text: r.sentence, scope: r.scope.note, method: r.method, notes: look.map((c) => c.detail), code: r.code, columns: r.columns, rows: r.rows });
+    const keep = () => app.keep({ from: r, table: name, title: r.question, text: r.sentence, scope: r.scope.note, method: r.method, notes: look.map((c) => c.detail), code: r.code, columns: r.columns, rows: r.rows });
     aged(holder);
     holder.replaceChildren(
       section(r.question, [button("Copy", () => copyTable(r.columns, r.rows), "text"), button("Download", () => save(new Blob([csv(r)], { type: "text/csv" }), `${name} by group.csv`), "text", { title: "The table as a CSV file" }), button("Add to report", keep)], h("p", { class: "lead" }, r.sentence),
@@ -263,7 +263,7 @@ function changeForm({ app, name, columns, holder, log }) {
     aged(holder);
     holder.replaceChildren(
       section("Answer", null, h("p", { class: "lead" }, r.sentence), facts(periods), list(r.warnings)),
-      section(title, null, chart({ title, svg: bars(title, top), data, note: "Within one column, the parts add up to the whole change.", keep: (extra) => app.keep({ title, table: name, text, scope: r.scope.note, notes: r.warnings, ...extra }) })));
+      section(title, null, chart({ title, svg: bars(title, top), data, note: "Within one column, the parts add up to the whole change.", keep: (extra) => app.keep({ from: r, title, table: name, text, scope: r.scope.note, notes: r.warnings, ...extra }) })));
     tell(r.sentence);
     log();
   }, field("Explain", how), field("Of", value), months, own, segments);
@@ -306,7 +306,7 @@ function answer({ app, name, holder, log }, r, figures, data = figures[0]?.data,
   const p = r.p != null && `p ${r.p < 0.0001 ? "" : "= "}${pText(r.p)}`;
   const method = `${r.method}. ${r.estimate != null ? `Estimate ${num(r.estimate)}${r.interval ? ` (95% range ${range(r.interval)})` : ""}. ` : ""}${r.statistic != null ? `Statistic ${num(r.statistic)}${r.df != null ? `, df ${[r.df].flat().map((d) => num(d)).join(", ")}` : ""}${p ? `, ${p}` : ""}. ` : ""}${num(r.n.used)} rows used${r.n.pairs ? ` in ${num(r.n.pairs)} pairs` : ""}, ${num(r.n.excluded)} left out for missing values${r.n.not_chosen ? `, ${num(r.n.not_chosen)} in groups you did not choose` : ""}.`;
   const size = r.effect?.value != null && `${r.effect.name} ${num(r.effect.value, 3)}${r.effect.interval ? ` (95% range ${range(r.effect.interval)})` : ""}. `, notes = failed.map((c) => c.detail);
-  const drawing = (f) => picture(f.svg, null, { wide: 640, tips: true }), shared = { table: name, scope: r.scope.note, method: `${method} ${size || ""}`.trim(), notes, code: r.code };
+  const drawing = (f) => picture(f.svg, null, { wide: 640, tips: true }), shared = { from: r, table: name, scope: r.scope.note, method: `${method} ${size || ""}`.trim(), notes, code: r.code };
   // The whole answer goes along. A cloud of points is only a picture there: its numbers are as many as the rows.
   const parts = [...(r.more ?? []), ...figures.slice(1).map((f) => ({ title: f.title, note: f.note, image: drawing(f), ...(f.data.rows.length <= 200 ? f.data : {}) }))];
   const keep = () => app.keep({ ...shared, title: r.question, text: [r.sentence, r.verdict].filter(Boolean).join(" "), ...(figures[0] ? { image: drawing(figures[0]), note: figures[0].note } : {}), ...(data ?? {}), ...(parts.length ? { more: parts } : {}) });

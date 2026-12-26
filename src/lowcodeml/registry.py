@@ -16,9 +16,11 @@ import polars as pl
 from . import data as tables
 from . import forecasting, insight, own_code, patterns, rare, scores
 from . import portable as core
+from .notes import in_words
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
+from .summary import LEVELS, cautions, verdict
 from .training import (
     GROUP_NAMES,
     _beats,
@@ -122,7 +124,9 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "notes": [*([] if pattern or not (w := suspect_words(store, run)) else [w]), *run["notes"]],
         }
         (work / "CARD.md").write_text(
-            _card(manifest, run, split, (evaluation or {}).get("range")), encoding="utf-8", newline="\n"
+            _card(manifest, run, split, cautions(store, run), (evaluation or {}).get("range")),
+            encoding="utf-8",
+            newline="\n",
         )
         files = sorted(p for p in work.iterdir() if p.is_file())
         manifest["files"] = {p.name: core.sha256_file(p) for p in files}
@@ -214,7 +218,9 @@ def _weights(run: dict, evaluation: dict | None) -> dict:
     return {**about, "test_unweighted": (evaluation or {}).get("unweighted")}
 
 
-def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = None) -> str:
+def _card(
+    manifest: dict, run: dict, split: dict | None, known: list[dict], looked: dict | None = None
+) -> str:
     def line(name: str, scores: dict | None) -> str:
         return (
             f"| {name} | "
@@ -226,7 +232,7 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
     if split is None:
         what, checked = core.PATTERN_TASKS[run["task"]], len(run["folds"])
         scores = [line(f"Learned again from {checked} random halves", manifest["validation"])]
-        facts, warnings = _pattern_facts(run), manifest["notes"]
+        facts, warnings = _pattern_facts(run), []
         intro = f"{run['label']}: finds {what}. There is no target, so there is no accuracy to report."
     else:
         scores = [
@@ -257,13 +263,18 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
             facts.append(
                 f"- Forecasts {ahead['horizon']} periods ({ahead['every']}) from the rows it is given"
             )
-        warnings = split["warnings"] + manifest["notes"]
+        warnings = split["warnings"]
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
+    said = verdict(run)
+    warnings = [f"{LEVELS[c['level']]}: {c['text']}" for c in known] + warnings
+    written = in_words(run["about"])
     return "\n".join(
         [
             f"# {manifest['name']}",
             "",
             intro,
+            "",
+            " ".join(filter(None, [said["lead"], said["more"]])),
             "",
             "| Scores | |",
             "| --- | --- |",
@@ -274,6 +285,7 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
             *(f"  - {c}: {text}" for c, text in manifest["made_by"].items()),
             "",
+            *(["## Notes", "", *(f"- {line}" for line in written), ""] if written else []),
             "## Known limits",
             "",
             *([f"- {w}" for w in warnings] or ["- None recorded."]),

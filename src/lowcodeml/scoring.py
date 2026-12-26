@@ -120,9 +120,8 @@ class Scorer:
             unseen_total.update({f"{c}, blank": n for c, n in (left | blanks).items()})
             unseen_total.update({f"{target}, {k}": n for k, n in ((NO_ANSWER, endless), (FAR, far)) if n})
         notes += left_notes(left) + blank_notes(blanks, frame.height)
-        return (
-            result,
-            notes + reach_notes(target, endless, far, self.fitted.get("largest")) + self._beyond(frame),
+        return result, notes + self._beyond(frame) + reach_notes(
+            target, endless, far, self.fitted.get("largest")
         )
 
     def _beyond(self, frame: pl.DataFrame) -> list[str]:

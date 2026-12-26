@@ -19,7 +19,19 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, kept, networks, own_code, portable_network, rare, scores, tuning
+from . import (
+    cluster,
+    folds,
+    forecasting,
+    kept,
+    networks,
+    notes,
+    own_code,
+    portable_network,
+    rare,
+    scores,
+    tuning,
+)
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -2212,7 +2224,7 @@ def get_run(store: Store, run_id: str | int) -> dict:
     if (names := path.with_name(GROUP_NAMES)).is_file():
         for number, given in read_json(names).items():
             run["result"]["groups"][int(number) - 1] |= given
-    return run
+    return notes.with_note(store, run)
 
 
 def get_model_run(store: Store, run_id: str | int) -> dict:

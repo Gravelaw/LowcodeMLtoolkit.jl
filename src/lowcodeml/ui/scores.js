@@ -4,28 +4,9 @@ import { chart, legendOf, lines } from "./charts.js";
 
 const refuse = (text) => { throw new ApiError({ title: text }); };
 
-const METRIC = {
-  log_loss: ["Log loss", "how far the predicted chances are from what happened"], roc_auc: ["ROC AUC", "how often a yes is ranked above a no"], pr_auc: ["PR AUC", "precision over all thresholds, useful when yes is rare"],
-  brier: ["Brier score", "average squared error of the chances"], accuracy: ["Accuracy", "share of right answers"], precision: ["Precision", "share of predicted yes that is right"], recall: ["Recall", "share of real yes that is found"],
-  specificity: ["Specificity", "share of real no that is recognized"], balanced_accuracy: ["Balanced accuracy", "share of right answers, every outcome counts the same"],
-  f1: ["F1", "balance of precision and recall"], f2: ["F2", "like F1, but finding yes counts more"], f05: ["F0.5", "like F1, but being right about yes counts more"],
-  mcc: ["MCC", "how well answers and reality go together: 1 is perfect, 0 is guessing. Fair when an outcome is rare"], kappa: ["Cohen's kappa", "right answers beyond what luck would give: 1 is perfect, 0 is luck"],
-  f1_macro: ["F1, average of classes", "balance of precision and recall, every class counts the same"], f1_weighted: ["F1, weighted by rows", "balance of precision and recall, large classes count more"], f1_micro: ["F1, all rows together", "every row counts the same, which is the share of right answers"],
-  precision_macro: ["Precision, average of classes", "share of right answers among those given, every class counts the same"], recall_macro: ["Recall, average of classes", "share of each class that is found, every class counts the same"],
-  roc_auc_macro: ["ROC AUC, average of classes", "how often a row of a class is ranked above the others"],
-  ...Object.fromEntries([2, 3, 5].map((n) => [`top_${n}_accuracy`, [`Right within ${n} guesses`, `share of rows whose class is among the ${n} most likely ones`]])),
-  rmse: ["RMSE", "typical error, large errors count more"], mae: ["MAE", "average error"], median_ae: ["Median error", "half of the errors are smaller, so a few large ones do not matter"], max_error: ["Largest error", "the worst single row"],
-  mape: ["MAPE", "average error as a share of the real value"], r2: ["R²", "share of variation explained"], rmsle: ["RMSLE", "typical relative error"],
-  quantile_10: ["10% level error", "how good a low estimate is that 1 in 10 values should stay below"], quantile_90: ["90% level error", "how good a high estimate is that 9 in 10 values should stay below"],
-  poisson: ["Poisson error", "for counts: a miss weighs more where little is expected"], tweedie: ["Tweedie error", "for amounts with many zeros and a long tail, such as claims"],
-  wape: ["Error share", "all errors as a share of all real values"], mase: ["Error against usual change", "average error divided by how much the series usually changes"],
-  smape: ["sMAPE", "average error as a share of forecast and real value together"], bias: ["Bias", "above 0 the forecasts are too high on average, below 0 too low. Best at 0"],
-  concordance: ["Concordance", "of two rows, how often the one where it happens first is named. 1 is perfect, 0.5 is guessing"], concordance_uno: ["Concordance (Uno)", "the same, corrected for rows that were watched for a shorter time"],
-  concordance_within: ["Concordance within groups", "how often the right row is named, comparing only rows of the same group, averaged over the groups"], auc_by_time: ["AUC by that time", "how often a row where it had happened by the chosen time is ranked above one where it had not"],
-  brier_by_time: ["Brier score at that time", "average squared error of the chances by the chosen time"], brier_integrated: ["Brier score over time", "average squared error of the chances over the whole time"],
-  silhouette: ["Silhouette", "how much closer rows are to their own group than to the next"], stability: ["Stability", "how alike the answers are when learned from other rows"],
-  davies_bouldin: ["Davies-Bouldin", "how wide groups are against the distance between them"], calinski_harabasz: ["Calinski-Harabasz", "how far groups lie apart against how wide they are"], bic: ["BIC", "how well the groups describe the rows, with a price for every extra group"],
-};
+/** Names and explanations by score. They come from scores.py with the rest of what the app knows, see app.js. */
+const METRIC = {};
+export const learnNames = (names) => Object.assign(METRIC, names);
 const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", "specificity", "f1", "f2", "f05", "mcc", "kappa", "r2", "roc_auc_macro", "balanced_accuracy", "f1_macro", "f1_weighted", "f1_micro", "precision_macro", "recall_macro", "top_2_accuracy", "top_3_accuracy", "top_5_accuracy", "silhouette", "stability", "calinski_harabasz", "concordance", "concordance_uno", "concordance_within", "auc_by_time"]);
 const SHARES = new Set(["mape", "smape", "wape"]);
 export const GOAL = { drawn: "As drawn, in the Answer block", squared: "The average", huber: "The average, extreme values count less", absolute: "The middle (absolute errors)", percentage: "Small errors in percent", quantile: "A low or high level", poisson: "Counts", tweedie: "Amounts with many zeros", none: "As they come", balanced: "Every outcome counts the same", costs: "By what mistakes cost" };
@@ -40,7 +21,7 @@ export const lossOf = (m, value, own) => (m === "bias" ? Math.abs(value) : highe
 /** The same for the score of a run, which holds the average over the folds, and for a bias also its average size. */
 export const costOf = (m, found, own) => lossOf(m, found?.size ?? found?.mean, own);
 /** The name of a score inside a sentence: "log loss", but "RMSE". */
-export const scoreWords = (m) => (!METRIC[m] || /^(Brier|Poisson|Tweedie|Cohen|.?[A-Z][A-Z\d²])/.test(metricName(m)) || metricName(m).length < 3 ? metricName(m) : metricName(m)[0].toLowerCase() + metricName(m).slice(1));
+export const scoreWords = (m) => (!METRIC[m] || /^(Brier|Poisson|Tweedie|Cohen|Davies|Calinski|.?[A-Z][A-Z\d²])/.test(metricName(m)) || metricName(m).length < 3 ? metricName(m) : metricName(m)[0].toLowerCase() + metricName(m).slice(1));
 export const scoreText = (m, value) => (SHARES.has(m) ? pct(value) : num(value));
 const price = (pair) => Object.entries(pair).map(([k, v]) => `${k} ${num(v)}`).join(", ");
 export function aboutMetric(m, own) {
