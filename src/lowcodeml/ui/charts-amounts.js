@@ -2,13 +2,16 @@
 // a calendar, a treemap and every pair of a few numbers. Each works as those in charts.js do.
 import { num, pct, s } from "./core.js";
 import { frame, inside, ORDERS, references, seen } from "./charts.js";
-import { LETTER, bubble, clip, laneName, lanePlaces, nameBelow, namesAre, numbersBelow, plate, plateWide, shade, stacked, steps, stripe } from "./chart-parts.js";
+import { LETTER, THIN, bubble, clip, laneName, lanePlaces, nameBelow, namesAre, numbersBelow, plate, plateWide, shade, stacked, steps, stripe } from "./chart-parts.js";
 import { axis, color, ink, padded, plot, short, ticks } from "./chart-plot.js";
 
 const signed = (v) => `${v > 0 ? "+" : ""}${num(v)}`;
 const ring = (cx, cy, r, tone) => s("circle", { cx, cy, r, style: { fill: "var(--bg)", stroke: ink(tone) }, "stroke-width": 2.5 });
 const brief = (v) => short(+v.toPrecision(4));
 const wordsWide = (text, t) => String(text).length * LETTER * t;
+
+/** A path through the places, with a gap where there is none. A place by itself becomes a short line of this width. */
+const along = (places, wide) => places.map((p, i) => p && `${places[i - 1] ? "L" : "M"}${p[0]},${p[1]}`).filter(Boolean).join("") + (wide && places[0] ? `h${wide}` : "");
 
 /**
  * Parts on top of each other over time. given: {places, series: [{name, values, tone}], share}. The part that changes
@@ -27,9 +30,9 @@ export const areas = (title, { places, series, share }, labels) => plot(title, (
     const over = new Map(every.map((i) => [i, under.get(i) + part(one, i)]));
     for (const i of every) dots.get(i).push({ y: at(over.get(i)), tone: one.tone });
     const edge = (ends, back) => (back ? every.toReversed() : every).map((i) => `${x(i) + (back ? wide : 0)},${at(ends.get(i))}`).join("L"), d = `M${edge(over)}L${wide ? `${x(0) + wide},${at(over.get(0))}L` : ""}${edge(under, true)}z`;
-    const low = under, middle = (i) => at((low.get(i) + over.get(i)) / 2);
+    const low = under, middle = (i) => at((low.get(i) + over.get(i)) / 2), thick = (i) => at(low.get(i)) - at(over.get(i));
     under = over;
-    return [s("path", { d, style: { ...color(one.tone), stroke: "var(--bg)" }, "stroke-width": 1.5, "stroke-linejoin": "round" }), stripe(one.tone, `M${every.map((i) => `${x(i)},${middle(i)}`).join("L")}${wide ? `h${wide}` : ""}`)];
+    return [s("path", { d, style: { ...color(one.tone), stroke: "var(--bg)" }, "stroke-width": 1.5, "stroke-linejoin": "round" }), stripe(one.tone, along(every.map((i) => thick(i) >= THIN && [x(i), middle(i)]), wide), Infinity)];
   });
   const said = (one, i) => `${one.name ? `${one.name}: ` : ""}${num(one.values[i])}${kept.length > 1 && totals[i] ? ` (${pct(one.values[i] / totals[i], 0)})` : ""}`, order = kept.toReversed();
   return {

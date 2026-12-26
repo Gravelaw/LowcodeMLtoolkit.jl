@@ -46,8 +46,9 @@ export const steps = (styles, { x, y, wide = 16, gap = 0 }) => styles.map((style
 
 export const DASHES = ["", "7 4", "2 3"];
 const PLACE = { "--c1": 0, "--c2": 1, "--c3": 2 };
-/** A light line along a filled part: none for the first colour, dashes for the second, dots for the third. */
-export const stripe = (tone, d, wide = 2) => PLACE[tone] > 0 && s("path", { d, fill: "none", style: { stroke: "var(--bg)" }, "stroke-width": wide, "stroke-dasharray": DASHES[PLACE[tone]] });
+export const THIN = 8; // a part that is lower than this would be covered by a line along it
+/** A light line along a filled part of this height: none for the first colour, dashes for the second, dots for the third. */
+export const stripe = (tone, d, tall, wide = 2) => PLACE[tone] > 0 && tall >= THIN && s("path", { d, fill: "none", style: { stroke: "var(--bg)" }, "stroke-width": wide, "stroke-dasharray": DASHES[PLACE[tone]] });
 /** A point as a circle, a triangle or a square of about the same area. */
 export const symbol = (cx, cy, r, shape, more) => (!shape ? s("circle", { cx, cy, r, ...more })
   : s("path", { d: shape === 1 ? `M${cx},${cy - 1.3 * r}L${cx + 1.2 * r},${cy + 0.8 * r}H${cx - 1.2 * r}z` : `M${cx - 0.88 * r},${cy - 0.88 * r}h${1.76 * r}v${1.76 * r}h${-1.76 * r}z`, ...more }));
@@ -59,7 +60,7 @@ export function sign(tone, how) {
   return s("svg", { class: "sign", viewBox: "0 0 24 12", "aria-hidden": "true" }, typeof how === "number" ? symbol(12, 6, 4.5, how, { style: color(tone) })
     : how === "ring" ? s("circle", { cx: 12, cy: 6, r: 4, ...line, fill: "none" })
       : how === "bubble" ? bubble(12, 6, 5, tone)
-        : how === "fill" ? [s("rect", { x: 1, y: 0, width: 22, height: 12, rx: 2, style: color(tone) }), stripe(tone, "M1,6H23")]
+        : how === "fill" ? [s("rect", { x: 1, y: 0, width: 22, height: 12, rx: 2, style: color(tone) }), stripe(tone, "M1,6H23", 12)]
           : s("path", { d: "M1,6H23", fill: "none", ...line, "stroke-dasharray": how || null }));
 }
 

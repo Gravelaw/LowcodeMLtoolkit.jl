@@ -83,7 +83,7 @@ export const shares = (title, rows) => plot(title, (view) => {
       const [x, end] = places[col], width = end - x;
       const words = `${short(p.value)} (${p.value < r.total && p.value / r.total > 0.995 ? "over 99" : p.value / r.total < 0.005 ? "under 1" : Math.round((100 * p.value) / r.total)}%)`;
       targets.push({ box: [x, y, Math.max(1.5, width - 1.5), 24], tip: `${r.label}: ${p.label}\n${num(p.value)} of ${num(r.total)} rows`, tone: p.tone, row: i, col });
-      return [s("rect", { x, y, width: Math.max(1.5, width - 1.5), height: 24, style: color(p.tone) }), stripe(p.tone, `M${x},${y + 12}h${Math.max(1.5, width - 1.5)}`), view.values !== false && width > words.length * 6.6 * t && s("text", { class: "value", x, y: y + 24 + 14 * t }, words)];
+      return [s("rect", { x, y, width: Math.max(1.5, width - 1.5), height: 24, style: color(p.tone) }), stripe(p.tone, `M${x},${y + 12}h${Math.max(1.5, width - 1.5)}`, 24), view.values !== false && width > words.length * 6.6 * t && s("text", { class: "value", x, y: y + 24 + 14 * t }, words)];
     })];
   });
   return { height: rows.length * step, marks, targets, axes: {}, can: { values: true } };
@@ -589,7 +589,7 @@ export const grouped = (title, groups, series, { by, measure, form = "beside" })
       if (beside) {
         const end = held(v ?? 0), size = Math.abs(end - base), text = v == null ? "–" : short(v);
         targets.push({ box: [left, y - 1, wide - left, tall + gap], at: [end, y + tall / 2], tip: said(g, one), tone: one.tone, row: i, col: j, pick: g.pick && { ...g.pick, ...one.pick } });
-        return [size > 0 && s("path", { d: barPath(Math.min(base, end), y, Math.max(size, 1), tall, end < base ? "left" : "right"), style: color(one.tone) }), size > 3 && stripe(one.tone, `M${Math.min(base, end)},${y + tall / 2}h${size - 2}`),
+        return [size > 0 && s("path", { d: barPath(Math.min(base, end), y, Math.max(size, 1), tall, end < base ? "left" : "right"), style: color(one.tone) }), size > 3 && stripe(one.tone, `M${Math.min(base, end)},${y + tall / 2}h${size - 2}`, tall),
           view.values !== false && s("text", { class: "value", x: v < 0 ? end - 5 : Math.max(end, base) + 5, y: y + tall / 2 + 4 * t, "text-anchor": v < 0 ? "end" : "start" }, text)];
       }
       if (!v || !g.total) return null;
@@ -597,7 +597,7 @@ export const grouped = (title, groups, series, { by, measure, form = "beside" })
       if (b - a <= 0) return null;
       targets.push({ box: [a, y, Math.max(b - a, 1), tall], tip: said(g, one), tone: one.tone, row: i, col: j, pick: g.pick && { ...g.pick, ...one.pick } });
       const text = share ? pct(part, 0) : short(v);
-      return [s("rect", { x: a, y, width: Math.max(width, 0.75), height: tall, rx: Math.min(2, Math.max(width, 0) / 2), style: color(one.tone) }), stripe(one.tone, `M${a},${y + tall / 2}h${Math.max(width, 0.75)}`),
+      return [s("rect", { x: a, y, width: Math.max(width, 0.75), height: tall, rx: Math.min(2, Math.max(width, 0) / 2), style: color(one.tone) }), stripe(one.tone, `M${a},${y + tall / 2}h${Math.max(width, 0.75)}`, tall),
         view.values !== false && width > plateWide(text, t) + 4 && plate(text, a + width / 2, y + tall / 2, t)];
     });
     const total = !beside && !share && view.values !== false && s("text", { class: "value", x: held(sum(g)) + 5, y: top + tall / 2 + 4 * t }, short(sum(g)));
