@@ -542,6 +542,19 @@ def _chosen(step: dict, inputs: list[dict]) -> list[dict]:
     return found
 
 
+def reads(spec: dict) -> dict:
+    """What the first blocks cannot do without: columns by name, and whether they need any labels or numbers."""
+    first = [s for s in take_apart(graph_of(spec)) if s["kind"] in ("input", "embedding", "tokens")]
+    wanted = [(s["kind"], s["settings"]["columns"]) for s in first]
+    return {
+        "columns": {c for _, names in wanted if isinstance(names, list) for c in names},
+        "labels": any(
+            names == "labels" or (kind == "embedding" and names == "all") for kind, names in wanted
+        ),
+        "numbers": any(names == "numbers" for _, names in wanted),
+    }
+
+
 def usual_size(levels: int) -> int:
     """How many learned numbers a column with this many labels gets when nobody says."""
     return max(1, min(50, round(1.6 * levels**0.56)))
@@ -946,6 +959,8 @@ def fit(
         {k: s[k] for k in ("id", "kind", "settings", "from", "node", "out", "reads") if k in s} for s in steps
     ]
     for step, own in zip(kept, weights, strict=True):
+        if step["kind"] in ("input", "embedding", "tokens"):
+            step["reads"] = {**step["reads"], "labels": _average_labels(step, own, x)}
         step["weights"] = {name: _pack(value) for name, value in own.items()}
     return {
         "kind": "graph",
@@ -969,6 +984,24 @@ def fit(
         },
         "notes": notes,
     }
+
+
+def _average_labels(step: dict, own: dict, x: np.ndarray) -> list[dict]:
+    """A new label, and a blank where there was none, had no row to learn from. In place of its random start it gets
+    the average of what the network learned for the other labels, each counted as often as it occurs."""
+    out = []
+    for i, one in enumerate(step["reads"]["labels"]):
+        found = np.bincount(x[:, one["at"]].astype(np.int64), minlength=one["levels"])[one["codes"]]
+        share = found / max(1, found.sum())
+        if f"table{i}" in own:
+            table = own[f"table{i}"].copy()
+            for code in {0, 1} - set(one["codes"]):
+                table[code] = share @ table[one["codes"]]
+            own[f"table{i}"] = table
+        else:
+            one = {**one, "shares": share.tolist()}
+        out.append(one)
+    return out
 
 
 _GAINS = {"relu": 2.0, "gelu": 2.0, "silu": 2.0, "leaky_relu": 2.0}
@@ -1469,6 +1502,9 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
             codes = [x[:, one["at"]].astype(np.int64) for one in labels]
             if kind == "input":
                 hot = [(x[:, one["at"], None] == np.array(one["codes"])).astype(np.float64) for one in labels]
+                for one, part in zip(labels, hot, strict=True):
+                    if "shares" in one:
+                        part[~part.any(axis=1)] = one["shares"]
                 v = np.concatenate([numbers, *hot], axis=1)
             elif kind == "embedding":
                 v = np.concatenate([w[f"table{i}"][code] for i, code in enumerate(codes)], axis=1)

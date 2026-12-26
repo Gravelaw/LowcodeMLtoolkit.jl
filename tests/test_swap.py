@@ -40,6 +40,7 @@ SETUPS = {
     "blanks estimated, components": ("two", {"prep": {"numeric_missing": "estimate", "pca": 3}}, "random"),
     "numbers in groups": ("two", {"prep": {"bins": 5}}, "random"),
     "rare outcomes count more": ("two", {"params": {"class_weight": "balanced"}}, "random"),
+    "chances corrected, three classes": ("three", {"params": {"class_weight": "balanced"}, "calibrate": "yes"}, "random"),
 }
 GOALS = ["absolute", "percentage", "quantile", "poisson", "tweedie"]
 

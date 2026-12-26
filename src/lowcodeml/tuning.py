@@ -28,7 +28,6 @@ STACK_OF = 3  # kinds of models that go into the stack at the end
 ENOUGH_TO_WEIGH = 10  # finished trials from which it can be said which settings mattered
 
 _BOOSTED = {
-    "n_estimators": (50, 1000, "log"),
     "learning_rate": (0.005, 0.2, "log"),
     "subsample": (0.5, 1.0, "even"),
     "colsample_bytree": (0.3, 1.0, "even"),
@@ -66,6 +65,8 @@ SPACES: dict[str, dict[str, Any]] = {
     },
     "xgboost": {**_BOOSTED, "max_depth": (2, 10, "even"), "reg_lambda": (0.01, 100.0, "log")},
 }
+# Boosted trees stop by themselves, see `portable._trees`. Where they do not, their number is tried too.
+_NUMBER_OF_TREES = {"n_estimators": (50, 1000, "log")}
 AUTO = {
     "regression": ["ridge", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "classification": ["logistic", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
@@ -78,18 +79,19 @@ AUTO_ROWS = {
 }  # with more rows these take too long to be tried unasked
 
 
-def usual_space(model: str, params: dict | None = None) -> dict[str, Any]:
+def usual_space(model: str, task: str, params: dict | None = None) -> dict[str, Any]:
     """Where the settings of a model are looked for. For a stack, those of its members with their names in front."""
     if model != "stack":
-        return dict(SPACES.get(model, {}))
+        counted = model in ("lightgbm", "xgboost") and task in ("survival", "forecasting")
+        return {**(_NUMBER_OF_TREES if counted else {}), **SPACES.get(model, {})}
     names = (params or {}).get("models") or []
-    return {f"{n}.{k}": v for n in names for k, v in SPACES.get(n, {}).items()}
+    return {f"{n}.{k}": v for n in names for k, v in usual_space(n, task).items()}
 
 
 def spaces_shown(task: str) -> dict[str, dict]:
     """The usual ranges for the pages and for assistants: {model: {setting: {from, to} or a list}}."""
     known = pf.FORECASTERS if task == "forecasting" else core.MODELS
-    return {m: {k: shown(v) for k, v in s.items()} for m, s in SPACES.items() if m in known}
+    return {m: {k: shown(v) for k, v in usual_space(m, task).items()} for m in SPACES if m in known}
 
 
 def shown(place: Any) -> Any:
@@ -162,7 +164,7 @@ def plan(
         if search.get("models") or search.get("stack"):
             raise PipelineError('Choosing models and a stack at the end need the model "auto".', "usage")
         checked = _checked(model, task, params)["params"]
-        usual = usual_space(model, checked) if usual is None else usual
+        usual = usual_space(model, task, checked) if usual is None else usual
         # Naming the settings to try means only those. Otherwise all usual ones that were not given a value.
         chosen = own if "space" in search else {k: v for k, v in usual.items() if k not in params}
         space = {k: _place(model, k, v, usual.get(k)) for k, v in chosen.items()}
@@ -200,7 +202,7 @@ def plan(
         raise PipelineError(
             f"Trying {len(names)} kinds of models takes at least {len(names)} trials.", "usage"
         )
-    space = {m: usual_space(m) | ways for m in names}
+    space = {m: usual_space(m, task) | ways for m in names}
     return Plan(names, int(trials), minutes, space, {}, bool(search.get("stack")), True)
 
 
@@ -282,6 +284,7 @@ class Search:
         optuna.logging.set_verbosity(optuna.logging.WARNING)
         self.plan, self.standards, self.prep = plan, standards, prep
         self.began, self.count, self.ended = time.monotonic(), 0, "trials"
+        self.aside = 0.0  # seconds of the time limit that are kept for what comes after the trials
         self.stages = math.ceil(math.log2(len(plan.models))) + 1
         self.stage = 0
         self.kinds = []
@@ -308,7 +311,7 @@ class Search:
             return first + self._more(self.kinds, min(ROUND, self.plan.trials) - 1)
         room = min(ROUND, self.plan.trials - self.count)
         if self.plan.minutes and room > 0:
-            left, each = self.plan.minutes * 60 - self.seconds, self.seconds / self.count
+            left, each = self.time_left(), self.seconds / self.count
             room = min(room, int(left / each))
             if room < 1:
                 self.ended = "minutes"
@@ -325,6 +328,21 @@ class Search:
     def seconds(self) -> float:
         return max(time.monotonic() - self.began, 1e-6)
 
+    def time_left(self) -> float:
+        """Seconds until the trials have to end. Endless without a time limit."""
+        return self.plan.minutes * 60 - self.aside - self.seconds if self.plan.minutes else math.inf
+
+    def cut(self, trials: list[Trial]) -> None:
+        """The time was up before these were finished. They are the latest ones, and count as never asked for."""
+        for kind in self.kinds:
+            kind.trials = [t for t in kind.trials if all(t is not gone for gone in trials)]
+        self.count -= len(trials)
+        self.ended = "minutes"
+
+    def never(self) -> list[_Kind]:
+        """The kinds that the time limit left no room for."""
+        return [kind for kind in self.kinds if not kind.trials]
+
     @property
     def share(self) -> float:
         """How much of what was allowed has been used, from 0 to 1."""
@@ -335,7 +353,7 @@ class Search:
         """About how many trials are still to come."""
         left = self.plan.trials - self.count
         if self.plan.minutes and self.count:
-            left = min(left, int((self.plan.minutes * 60 - self.seconds) / (self.seconds / self.count)))
+            left = min(left, int(self.time_left() / (self.seconds / self.count)))
         return max(0, left)
 
     def _more(self, kinds: list[_Kind], room: int) -> list[Trial]:
@@ -408,9 +426,13 @@ class Search:
                 out += [Trial(-1, kind.model, top, {name: v}) for v in kind.space[f"prep.{name}"]]
         return out
 
+    def leading(self) -> list[Trial]:
+        """The best trial of each of the best kinds, which can be put together."""
+        return [k.best for k in self.ranked() if k.best][:STACK_OF]
+
     def stack(self, params: Callable[[Trial], dict]) -> Trial | None:
-        """The best trial of each of the leading kinds, put together. `params` gives all settings of a trial."""
-        leading = [k.best for k in self.ranked() if k.best][:STACK_OF]
+        """The leading trials put together. `params` gives all settings of a trial."""
+        leading = self.leading()
         if not self.plan.stack or self.ended == "stopped" or len(leading) < 2:
             return None
         both: dict[str, Any] = {"models": [t.model for t in leading]}
@@ -506,6 +528,16 @@ class Search:
             "all": f"The search ended after {self.count} trials: nothing new was left to try.",
             "stopped": f"The search was ended by hand after {self.count} trials.",
         }.get(self.ended)
+
+
+def over_time(plan: Plan, seconds: float) -> str | None:
+    """What to say when everything took longer than the limit."""
+    if not plan.minutes or seconds <= plan.minutes * 66:  # a tenth more is what anybody would expect
+        return None
+    return (
+        f"All in all this took {seconds / 60:.1f} minutes, longer than the limit of {plan.minutes:g}. One model has to "
+        "be finished and then trained on all rows, however long that takes."
+    )
 
 
 def _distribution(name: str, place: Any) -> Any:

@@ -253,7 +253,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "score_functions": sorted(SCORE_FUNCTIONS),
             "models": {
                 name: {"choices": {}}
-                | {k: m[k] for k in ("label", "tasks", "params", "choices", "also", "usual") if k in m}
+                | {k: m[k] for k in ("label", "tasks", "params", "choices", "also", "not_for", "usual") if k in m}
                 for name, m in MODELS.items()
             },
             "forecasters": FORECASTERS,
@@ -354,7 +354,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "suspects": training.open_suspects(store, run),
                     "inputs": list(run["spec"].get("inputs", {})),
                 }
-                | {"calmer": training.calmer(run["spec"])}
+                | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
         return out
@@ -369,7 +369,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "split_info": training.get_split(store, found["split"]) if found["split"] else None,
             "rows_deleted": data.rows_deleted(store, found),
             "suspects": training.open_suspects(store, found),
-            "calmer": training.calmer(found["spec"]),
+            "calmer": training.calmer(found["spec"], found.get("trees")),
             "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
             if found["table"] in store.manifest()["tables"]
             else [],
@@ -522,7 +522,7 @@ def _table(store: Store, name: str) -> dict:
 def _settings(run: dict) -> dict:
     """What can differ between two runs on the same rows."""
     spec = run["spec"]
-    names = ("features", "params", "prep", "threshold", "log_target", "seed")
+    names = ("features", "params", "prep", "threshold", "log_target", "calibrate", "seed")
     return {k: spec.get(k) for k in names}
 
 

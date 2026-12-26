@@ -15,9 +15,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__
+from . import Project, __version__, kept
 from .data import table_name
-from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
+from .portable import AUTO_PREP, CALIBRATE, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, size_words
 
@@ -315,7 +315,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--metric", help="the score to choose by; `metric list` shows them all")
     p.add_argument("--log-target", action="store_true")
     p.add_argument(
-        "--threshold", type=_value, default=0.5, help="a number, or best: the best one for the chosen score"
+        "--threshold",
+        type=_value,
+        help="from which chance the answer is yes: a number, or best: the best one for the chosen score "
+        "(default: 0.5, or where the weights of the outcomes balance)",
+    )
+    p.add_argument(
+        "--calibrate",
+        choices=CALIBRATE,
+        default="auto",
+        help="make chances real shares again; auto: when outcomes were weighted",
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
@@ -477,6 +486,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rejects", help="file for records that cannot be scored (default: OUT.rejects.jsonl)")
     p.add_argument("--checkpoint", help="where the position is kept (default: OUT.checkpoint.json)")
     p.add_argument("--once", action="store_true", help="stop at the end of the file")
+    text = (
+        "fill blanks from the other rows of a batch, for a history in order; answers then depend on the batch"
+    )
+    p.add_argument("--fill-from-batch", action="store_true", help=text)
     watch_option(p)
     p.add_argument("--allow-code", action="store_true")
 
@@ -750,6 +763,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             metric=args.metric,
             log_target=args.log_target,
             threshold=args.threshold,
+            calibrate=args.calibrate,
             seed=args.seed,
             threads=args.threads,
             label=args.label,
@@ -790,6 +804,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "network":
         return _run_network(project.store, args), 0
     if name == "runs":
+        _tell_unfinished(args.project)
         return project.runs(), 0
     if name == "compare":
         return project.compare(*args.runs, metric=args.metric), 0
@@ -1099,7 +1114,8 @@ def _run_stream(args: argparse.Namespace) -> dict:
     try:
         with contextlib.closing(Follower(path, **options)) as follower:
             sinks = JsonlSink(args.out), JsonlSink(refused)
-            totals = run_stream(follower.now.scorer, source, *sinks, follow=not args.once, follower=follower)
+            settings = {"follow": not args.once, "from_rows": args.fill_from_batch}
+            totals = run_stream(follower.now.scorer, source, *sinks, follower=follower, **settings)
         if totals["unfinished_bytes"]:
             print("The last line has no line end, so it was not scored.", file=sys.stderr)
         return totals
@@ -1137,6 +1153,10 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "own" in result and "metrics" in result:
         return show_metrics(result)
+    if "range" in result and "validation" in result:
+        scores = ", ".join(f"{k} {v:.4g}" for k, v in result["scores"].items())
+        said = [result["range"]["words"], f"{result['rows']:,} test rows: {scores}"]
+        return "\n".join([*said, *([f"warning: {result['warning']}"] if "warning" in result else [])])
     if "recipe" in result and "sentence" in result:
         return show_combined(result)
     if "periods" in result and "missed" in result:
@@ -1529,6 +1549,18 @@ def show_line(item: Any) -> str:
     return "  ".join(f"{k}={v}" for k, v in item.items())
 
 
+def _tell_unfinished(folder: str) -> None:
+    """Tunings that were cut off, on the way that notes take, so that the output stays the same."""
+    for one in kept.unfinished(Store(folder)):
+        best = one["best"]
+        shown_ = json.dumps({"model": best["model"], "params": best["params"], "prep": best["prep"]})
+        print(
+            f"A tuning was cut off. {one['said']}\n  Its settings: {shown_}\n  All of them: {one['file']} "
+            "(delete this file when you do not need it)",
+            file=sys.stderr,
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     as_json = getattr(args, "json", False)
@@ -1551,6 +1583,11 @@ def main(argv: list[str] | None = None) -> int:
     except MemoryError:
         print("error: not enough memory", file=sys.stderr)
         return 7
+    except KeyboardInterrupt:
+        print("Stopped.", file=sys.stderr)
+        if args.command == "train":
+            _tell_unfinished(args.project)
+        return 130
     if result is not None:
         try:
             print(

@@ -175,7 +175,7 @@ def _best_mean(run: dict) -> float:
 def run_view(run: dict) -> dict:
     """A run without checksums and points that only a chart needs."""
     spec, curves = run["spec"], run.get("curves") or {}
-    settings = {k: spec[k] for k in ("features", "params", "threshold", "log_target", "seed") if k in spec}
+    settings = {k: spec[k] for k in ("features", "params", "threshold", "log_target", "calibrate", "seed") if k in spec}
     changed = {k: v for k, v in (spec.get("prep") or {}).items() if v != DEFAULT_PREP.get(k)}
     done = [f"{c['column']}: {c['did']}" for c in (run.get("preparation") or {}).get("columns", [])]
     out = {k: run[k] for k in _RUN_PARTS if run.get(k) not in (None, [], "")}
@@ -490,6 +490,9 @@ class Server:
                 return view(now_["kind"], now_["result"])
             if now_["state"] in FINISHED:
                 error = now_.get("error") or {"message": f"The work was {now_['state']}."}
+                if found := now_.get("kept"):
+                    best = json.dumps({k: found["best"][k] for k in ("model", "params", "prep")})
+                    error["message"] += f" {found['said']} Its settings: {best}"
                 raise PipelineError(error["message"], error.get("code", "failed"), error.get("details", []))
             if passed >= WAIT:
                 share = now_.get("share")
@@ -1219,9 +1222,10 @@ def _finding(app: Server, project: str, tool: str, arguments: dict) -> dict:
 
 def _model(entry: dict, task: str) -> dict:
     """A model with the settings it has for this task."""
-    also = entry.get("also", {}).get(task, {})
-    choices = {k: v for k, v in entry.get("choices", {}).items() if k in entry["params"] or k in also}
-    out = {"label": entry["label"], "params": {**entry["params"], **also}}
+    settings = {**entry["params"], **entry.get("also", {}).get(task, {})}
+    settings = {k: v for k, v in settings.items() if k not in entry.get("not_for", {}).get(task, ())}
+    choices = {k: v for k, v in entry.get("choices", {}).items() if k in settings}
+    out = {"label": entry["label"], "params": settings}
     return out | ({"choices": choices} if choices else {}) | {k: entry[k] for k in ("usual",) if k in entry}
 
 
@@ -1478,6 +1482,13 @@ def _models(app: Server) -> None:
                 "on validation rows, for scores of yes and no such as f1, mcc or costs"
             ),
         ] = None,
+        calibrate: Annotated[
+            Literal["auto", "yes", "no"] | None,
+            Field(
+                description="Make chances real shares (30% happens in 30 of 100 cases). auto: for two outcomes, "
+                "when class_weight was used"
+            ),
+        ] = None,
         at: Annotated[
             float | None, Field(description="Survival: the time that chances are about, such as 365")
         ] = None,
@@ -1501,7 +1512,8 @@ def _models(app: Server) -> None:
         """Train on the folds and score on validation rows. Compare with `baseline` in the result. Start with
         a simple model. Test rows are not touched."""
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
-        more = {"log_target": log_target, "threshold": threshold, "seed": seed, "label": label}
+        more = {"log_target": log_target, "threshold": threshold, "calibrate": calibrate, "seed": seed}
+        more["label"] = label
         more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within, "beside": beside}
         return await app.job(ctx, project, "train", model=model, **options, **more)
 

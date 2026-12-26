@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, networks, own_code, portable_network, scores, tuning
+from . import cluster, folds, forecasting, kept, networks, own_code, portable_network, scores, tuning
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -106,6 +106,7 @@ def make_split(
         raise PipelineError("A stratified split needs a classification target.")
 
     warnings += tables.outdated_note(store, table)
+    warnings += [n for n in tables.table_meta(store, table)["notes"] if tables.NOT_KNOWN_YET in n]
     if strategy != "horizon":
         warnings += _repeated_ids(store, table, by_role, strategy)
     settings = {"strategy": strategy, "folds": 5 if folds is None else folds}
@@ -333,6 +334,7 @@ def feature_choice(
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
     unusual = tables.left_out(store, split["table"], split["target"])
+    few = tables.table_meta(store, split["table"]).get("few_values", {})
     answers = [split["target"], *([split["event"]["column"]] if split.get("event") else [])]
     found = tables.found_columns(tables.table_meta(store, split["table"]))
     if features:
@@ -358,11 +360,16 @@ def feature_choice(
             continue
         if why := unusual.get(column):
             words = {
+                "few values": "its name says that it tells things apart, such as customers, but it has only "
+                f"{few.get(column)} values",
                 "names rows": "it only names the rows, and new rows have other names",
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]
-            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
+            how = "Give it the role 'feature' to use it."
+            if why == "few values":
+                how = "If they are labels, such as kinds or places, give it the type category to use it."
+            notes.append(f"'{column}' was left out: {words}. {how}")
             continue
         if role is None and split["types"].get(column) == "text":
             notes.append(
@@ -496,7 +503,8 @@ def train(
     features: list[str] | None = None,
     metric: str | None = None,
     log_target: bool = False,
-    threshold: float | str = 0.5,
+    threshold: float | str | None = None,
+    calibrate: str = "auto",
     seed: int = 42,
     threads: int | None = None,
     split_id: str | None = None,
@@ -526,7 +534,10 @@ def train(
     settings (see `portable.DEFAULT_PREP`), or "auto" to let the training rows decide. The grid can try them
     too, as in `{"C": [0.1, 1], "prep.groups": [0, 4]}`.
 
-    The last two are for survival projects. `at` is the time that chances are about: 365 for "has it happened within
+    `calibrate` corrects the chances of a model, so that 30% happens in 30 of 100 cases: "yes", "no", or "auto" for
+    two outcomes that were weighted while the model learned (`class_weight`).
+
+    The next two are for survival projects. `at` is the time that chances are about: 365 for "has it happened within
     365 days?". Left out, it is the time by which half of the events had happened. `within` names a column: the
     concordance is then also worked out within each of its groups and averaged, and that is the score to choose by
     unless `metric` says otherwise.
@@ -539,6 +550,8 @@ def train(
     from . import insight  # both read runs, so they import this module
 
     started, clock = now(), time.perf_counter()
+    unsaid = threshold is None  # 50%, or where the weights of the outcomes put it
+    threshold = 0.5 if unsaid else threshold
     split = get_split(store, split_id)
     if split["stale"]:
         raise PipelineError(
@@ -623,6 +636,14 @@ def train(
             )
     if threshold not in RULES and not (isinstance(threshold, int | float) and 0 < threshold < 1):
         raise PipelineError('threshold must be between 0 and 1, "best" or "best_f1".')
+    if calibrate not in core.CALIBRATE:
+        raise PipelineError(f"calibrate must be one of: {', '.join(core.CALIBRATE)}.")
+    if calibrate == "yes" and (task != "classification" or model == "stack" or (plan and plan.stack)):
+        raise PipelineError(
+            "The chances of a stack are not corrected yet. Leave calibrate out, or train one of its models alone."
+            if task == "classification"
+            else "Only chances can be corrected (calibrate), so the target needs two or more outcomes."
+        )
     if task == "survival" and threshold != 0.5:
         raise PipelineError(
             "The answer is a risk and a curve over time, not yes or no. Leave the threshold out."
@@ -655,7 +676,14 @@ def train(
     linked = []
     if wanted_beside:
         same = {"prep": preps[0], "features": chosen, "metric": metric, "log_target": log_target}
-        same |= {"threshold": threshold, "seed": seed, "threads": asked_threads, "at": at, "within": within}
+        same |= {
+            "threshold": None if unsaid else threshold,
+            "seed": seed,
+            "threads": asked_threads,
+            "at": at,
+            "within": within,
+        }
+        same |= {"calibrate": calibrate}
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
         started, clock = now(), time.perf_counter()  # their time is not that of this run
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
@@ -682,6 +710,7 @@ def train(
         "model": kinds[0],
         **({"networks": graphs} if graphs else {}),
         "log_target": log_target,
+        **({"calibrate": calibrate} if task == "classification" else {}),
         "threshold": None
         if multiclass or event
         else threshold
@@ -710,12 +739,16 @@ def train(
     progress("Loading rows", None)
     # Models that split their training rows again also need the column that puts rows in order of time.
     again = event or (plan and plan.stack) or any(core.checks_itself(name) for name in kinds)
+    again = again or task == "classification"  # correcting chances splits them again too
     moment = [split["settings"]["time"]] if "time" in split["settings"] and again else []
     wanted = dict.fromkeys([ROW, FOLD, *core.answer_columns(spec), *_group_column(split), *moment, *chosen])
     df = pl.read_parquet(rows, columns=list(wanted), glob=False)
     if task == "regression":
         scores.check_target(metric, df[target].to_numpy())
     k, total = split["settings"]["folds"], len(trials_params) * len(preps)
+    keep = None
+    if plan or total > 1:
+        keep = kept.Kept(store, getattr(progress, "trials", None), metric, score_words(metric, spec))
     if graphs:
         progress = _Rounds(progress)
 
@@ -730,6 +763,7 @@ def train(
         ]
         took: list[float] = []
         judge = _Judge(df, spec, learned, own, pick, took)
+        judge.keep, judge.unsaid = keep, unsaid
         if plan:
             wants = stop_weak if stop_weak is not None else df.height >= SMALL_TABLE
             hunt = _Hunt(judge, plan, spec, threads_for, k, wants, stop_weak, seed)
@@ -785,7 +819,13 @@ def train(
             spec = best["spec"] = {**spec, "networks": {ref: graphs[ref]}}
         two = task == "classification" and not multiclass
         suggestion = _best_f1(best["actual"][used], best["oof"][used]) if two else None
-        if rule:
+        if unsaid and spec["threshold"] is not None and core.undoes_weights(spec):
+            rule = "weights"
+            notes.append(
+                f"The answer is yes from a chance of {spec['threshold']:.1%}: there the weights of the outcomes "
+                "balance. Choose another limit with the threshold."
+            )
+        elif rule:
             notes.append(
                 "The threshold was chosen on the validation rows, so scores of yes and no are slightly optimistic: "
                 "accuracy, F1, precision, recall and costs."
@@ -800,19 +840,24 @@ def train(
             if model == "baseline" or parts
             else features_used(df, fitted, list(learned[folds.prep_key(spec)].values()))
         )
+    if plan and (said := tuning.over_time(plan, time.perf_counter() - clock)):
+        notes.append(said)
     if graphs and (read := networks.ranges_read(df, fitted)):
         fitted["model"]["ranges"] = read
     if spec["steps"]:
         progress("Checking that raw rows can be scored", None)
         _check_scoring(store, split, df, fitted, code)
 
-    baseline = core.summarize(_baseline_scores(df, spec, pick, own))
+    alone = {**spec, "threshold": 0.5} if rule == "weights" else spec
+    baseline = core.summarize(_baseline_scores(df, alone, pick, own))
     summary = core.summarize(best["scores"])
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
+    if model != "baseline" and (said := never_answered(spec, best["actual"][used], best["oof"][used])):
+        notes.append(said)
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
-        notes.append(_no_better(metric, spec, summary))
+        notes.append(_no_better(metric, spec, summary, fitted["model"].get("trees")))
 
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
@@ -857,6 +902,7 @@ def train(
                 "explanation": explanation,
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
+                "trees": fitted["model"].get("trees") if model in ("lightgbm", "xgboost") else None,
                 "training_advice": networks.training_advice(best["spec"], fitted["model"])
                 if graphs
                 else None,
@@ -879,7 +925,33 @@ def train(
                 "notes": notes,
             },
         )
+    if keep:
+        keep.done()
     return trained(store, "model trained")
+
+
+def never_answered(spec: dict, actual: np.ndarray, predicted: np.ndarray) -> str | None:
+    """A note that names the outcomes that occur in the validation rows, but that the model never gives as its
+    answer. A good score can hide this when an outcome is rare."""
+    if spec["task"] != "classification":
+        return None
+    names = np.array(spec.get("labels") or spec["classes"])
+    given = set(core.predicted_labels(predicted, spec))
+    rows = np.bincount(actual.astype(int), minlength=len(names))
+    lost = [
+        f"'{name}' ({count:,} rows)"
+        for name, count in zip(names, rows, strict=True)
+        if count and name not in given
+    ]
+    if not lost:
+        return None
+    said = ", ".join(lost[:10]) + (f" and {len(lost) - 10} more" if len(lost) > 10 else "")
+    way = (
+        "Look at the chances, or choose another threshold."
+        if len(names) == 2
+        else "Look at the chances, or let rare outcomes count more with class weights."
+    )
+    return f"On the validation rows the model never answers {said}, though it occurs there. {way}"
 
 
 def _moments(rows: Path, spec: dict, at: float | None) -> list[float]:
@@ -1002,6 +1074,8 @@ class _Judge:
         self.df, self.spec, self.metric, self.learned = df, spec, spec["metric"], learned
         self.own, self.pick, self.took = own, pick, took
         self.best: dict | None = None
+        self.unsaid = False  # nobody chose a threshold
+        self.keep: kept.Kept | None = None  # writes finished trials down, when there are several
         self.last: tuple[float, list[dict]] = (0.0, [])  # the loss and the fold scores of the latest trial
         self.truth: np.ndarray | None = None
 
@@ -1016,6 +1090,9 @@ class _Judge:
         if self.pick:
             spec = {**spec, "threshold": self.pick(actual[used], oof[used])}
             found = _rescore(self.df, spec, actual, oof, self.own)
+        elif self.unsaid and core.undoes_weights(spec):
+            spec = {**spec, "threshold": core.weighted_limit(spec, actual[used])}
+            found = _rescore(self.df, spec, actual, oof, self.own)
         summary = core.summarize(found)
         if self.metric not in summary:
             raise PipelineError(scores.missing_words(self.metric, spec))
@@ -1024,7 +1101,7 @@ class _Judge:
         if self.best is None or rank < self.best["rank"]:
             self.best = {"rank": rank, "number": number + 1, "spec": spec, "scores": found, "used": used}
             self.best |= {"oof": oof, "actual": actual, "last": last, "members": members}
-        return {
+        entry = {
             "trial": number + 1,
             "params": spec["params"],
             "prep": spec["prep"],
@@ -1033,6 +1110,9 @@ class _Judge:
             **{k: summary[self.metric][k] for k in ("size",) if k in summary[self.metric]},
             "seconds": round(sum(self.took[before:]), 3),
         }
+        if self.keep:
+            self.keep.add(entry, spec["model"], rank)
+        return entry
 
     def first(self, spec: dict, found: dict) -> float | None:
         """The score of a trial on the first fold alone, or None when that fold does not allow it."""
@@ -1042,6 +1122,8 @@ class _Judge:
             self.truth = core.real_values(self.df, {**spec, "log_target": False}, valid)
         said = found["answers"]
         at = self.pick(self.truth, said) if self.pick else spec["threshold"]
+        if self.unsaid and not self.pick and core.undoes_weights(spec):
+            at = core.weighted_limit(spec, self.truth)
         asked = {"only": self.metric, "own": self.own, "times": spec.get("times")}
         value = core.score_metrics(self.truth, said, spec["task"], at, **asked)
         return value.get(self.metric)
@@ -1130,19 +1212,26 @@ class _Hunt:
             return out
 
         largest = [self.spec_of(t) for t in search.largest()]
-        results = folds.run_folds(
-            rows,
-            judge.df,
-            specs,
-            k,
-            cores,
-            judge.learned,
-            judge.took,
-            feed,
-            lambda: (search.left() * k, largest),
-            True,
-        )
-        with contextlib.closing(results):
+
+        def work() -> Iterator[dict]:
+            return folds.run_folds(
+                rows,
+                judge.df,
+                specs,
+                k,
+                cores,
+                judge.learned,
+                judge.took,
+                feed,
+                lambda: (search.left() * k, largest),
+                True,
+                # One model has to be finished, or there would be nothing to show for the time.
+                lambda: judge.best is not None and search.time_left() <= 0,
+            )
+
+        trials: list[tuning.Trial] = []
+        results = work()
+        try:
             while trials := search.round(_enough(progress)):
                 specs += [self.spec_of(t) for t in trials]
                 if not (self.stop and judge.best):
@@ -1161,17 +1250,20 @@ class _Hunt:
                 for trial, first in going:
                     rest = itertools.chain([first], _Folds(results, k - 1))
                     self._score(trial, specs[trial.number], rest, progress)
-            together = search.stack(lambda t: self.spec_of(t)["params"])
-            if together:
-                specs.append(self.spec_of(together))
-                queue += [(together.number, n) for n in range(k)]
-                self._score(together, specs[-1], _Folds(results, k), progress)
+        except folds.TimeUpError:
+            queue.clear()
+            search.cut([t for t in trials if t.number not in self.entries])
+        finally:
+            results.close()
+        self._stack(work, queue, specs, progress)
         if judge.best is None:
             raise next(e["error"] for e in self.entries.values() if "error" in e)
         stopped = sum("first_fold" in e for e in self.entries.values())
         failed = [e for e in self.entries.values() if "error" in e]
         if said := search.words():
             self.notes.append(said)
+        if never := [core.MODELS[t.model]["label"].partition(" (")[0] for t in search.never()]:
+            self.notes.append(f"Not tried, because the time was up: {', '.join(never)}. Allow more minutes.")
         if stopped:
             self.notes.append(
                 f"{stopped} of {len(self.entries)} trials stopped after their first fold, which was worse than any fold of the best trial then."
@@ -1185,6 +1277,45 @@ class _Hunt:
             entry = {k: v for k, v in self.entries[number].items() if k != "error"}
             out.append({**entry, "prep": {name: entry["prep"][name] for name in self.plan.prep}})
         return out
+
+    def _stack(self, work: Callable, queue: list, specs: list[dict], progress: Progress) -> None:
+        """Try the best models together, if that was asked for and there is time."""
+        search, k = self.search, self.count
+        together = search.stack(lambda t: self.spec_of(t)["params"])
+        if not together:
+            return
+        search.aside = self._refit(True)
+        together.number = len(specs)  # some numbers may belong to trials that were cut off
+        specs.append(self.spec_of(together))
+        queue += [(together.number, n) for n in range(k)]
+        with contextlib.closing(work()) as results:
+            try:
+                self._score(together, specs[-1], _Folds(results, k), progress)
+            except folds.TimeUpError:
+                self.notes.append(
+                    "The time was up before the best models could be tried together. Allow more minutes for a stack."
+                )
+
+    def _refit(self, stack: bool) -> float:
+        """About how many seconds it takes to train the best model on all rows, at most half of the time limit."""
+        if not self.plan.minutes:
+            return 0.0
+        one = {t.number: self.entries[t.number]["seconds"] / self.count for t in self.search.leading()}
+        # A stack trains each of its models six times. All rows are a little more than those of one fold.
+        fits = (
+            6 * sum(one.values())
+            if stack
+            else self.entries[self.judge.best["number"] - 1]["seconds"] / self.count
+        )
+        return min(1.25 * fits, self.plan.minutes * 30)
+
+    def _reserve(self) -> None:
+        """Keep some of the time for the last fit, and for the stack before it."""
+        if self.plan.minutes and self.judge.best:
+            aside = self._refit(self.plan.stack)
+            if self.plan.stack:  # its folds run side by side
+                aside += 2 * sum(self.entries[t.number]["seconds"] for t in self.search.leading())
+            self.search.aside = min(aside, self.plan.minutes * 30)
 
     def _say(self, progress: Progress, trial: tuning.Trial, share: float) -> None:
         search, best = self.search, self.judge.best
@@ -1245,6 +1376,7 @@ class _Hunt:
         loss, self.tests[trial.number + 1] = self.judge.last
         if trial.model != "stack":
             self.search.tell(trial, loss)
+            self._reserve()
 
 
 def against(
@@ -1421,7 +1553,7 @@ def chooser(rule: str | None, metric: str, spec: dict, own: dict) -> Callable | 
     """How the threshold is chosen from answers for held-out rows. None: it is a fixed number."""
     if rule == "best":
         return lambda actual, predicted: core.best_threshold(actual, predicted, metric, spec, own)
-    return _best_f1 if rule else None
+    return _best_f1 if rule == "best_f1" else None
 
 
 def _combinations(base: dict, grid: dict[str, list] | None) -> list[dict]:
@@ -1495,13 +1627,15 @@ _CALMS = {
 }
 
 
-def calmer(spec: dict) -> dict[str, list]:
+def calmer(spec: dict, trees: int | None = None) -> dict[str, list]:
     """Values to try for a run whose chances are too bold, starting from its own. Empty when no setting is known to
-    help, or when they are as low as they go."""
+    help, or when they are as low as they go. `trees` is the number that a model with automatic trees found."""
     out = {}
     for name in _CALMS.get(spec.get("model"), []):
         _, steps, least = CALMER[name]
         now_ = spec["params"].get(name, core.MODELS[spec["model"]]["params"][name])
+        if now_ == "auto":
+            now_ = trees or core.USUAL_TREES
         values = [float(f"{now_ * s:.6g}") if name == "C" else round(now_ * s) for s in steps]
         if least is not None:
             values = [v for v in values if v >= least]
@@ -1530,7 +1664,7 @@ def suspect_words(store: Store, run: dict) -> str | None:
     return f"This run learned from {some}, which may give {run['spec']['target']} away. Its scores may be too good."
 
 
-def _no_better(metric: str, spec: dict, summary: dict) -> str:
+def _no_better(metric: str, spec: dict, summary: dict, trees: int | None = None) -> str:
     """By which score a model loses against the average. A model can lose because its chances are too bold and still
     put the rows in a useful order: then other settings help, and the inputs are not the problem."""
     same = "giving every row the same curve" if core.is_survival(spec) else "always predicting the average"
@@ -1538,7 +1672,7 @@ def _no_better(metric: str, spec: dict, summary: dict) -> str:
     order = summary.get("roc_auc")
     if metric not in ("log_loss", "brier") or not order or order["mean"] - 2 * (order["sd"] or 0) <= 0.5:
         return text
-    words = [f"{CALMER[p][0]} ({', '.join(map(str, v))})" for p, v in calmer(spec).items()]
+    words = [f"{CALMER[p][0]} ({', '.join(map(str, v))})" for p, v in calmer(spec, trees).items()]
     advice = f"Try {' and '.join(words)}." if words else "Try a simpler model or fewer inputs."
     return (
         f"{text} It does put the rows in a useful order (ROC AUC {order['mean']:.2f}), but its chances are too bold. "
@@ -2001,6 +2135,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         found = forecasting.test_forecast(store, split, fitted, own)
         rows, result = split["rows"]["test"], found["scores"]
         entry["in_range"] = found["in_range"]
+        predicted = None
     else:
         test = pl.read_parquet(tables.split_file(store, run["split"], "test"), glob=False)
         predicted, _ = core.predict_pipeline(fitted, test)
@@ -2012,6 +2147,13 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         "scores": result,
         "validation": {m: v["mean"] for m, v in run["summary"].items()},
     }
+    with contextlib.suppress(PipelineError):  # the score itself must not get lost for it
+        entry["simple"], guess = _simple_answers(store, run, split, own)
+        entry["range"] = (
+            _one_window(run, entry)
+            if guess is None
+            else _ranged(run, spec, split, entry, test, predicted, guess, own)
+        )
     if earlier:
         entry["warning"] = (
             f"Test rows from this file were already used {len(earlier)} time(s) in this project. "
@@ -2020,6 +2162,197 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     with file_lock(lock):
         write_json(path, [entry if e == opened else e for e in _evaluations(store)])
     return entry
+
+
+def simple_on_test(store: Store, run: dict, split: dict, own: dict | None = None) -> dict[str, float]:
+    """What the simple guess scores on the same test rows: the average, one curve for all or the last season, learned
+    from the rows to learn from. Only for a run that has already been scored on them, so it opens nothing new."""
+    return _simple_answers(store, run, split, own)[0]
+
+
+def _simple_answers(store: Store, run: dict, split: dict, own: dict | None) -> tuple[dict, dict | None]:
+    """The scores of the simple guess on the test rows, and its answers there. A forecast has one window to compare."""
+    own = scores.scorers(store, run["spec"], run["id"]) if own is None else own
+    spec = {**run["spec"], "features": [], "model": "baseline", "params": {}, "prep": {}, "log_target": False}
+    if spec["task"] == "forecasting":
+        return forecasting.test_simple(store, split, spec, own), None
+    wanted = [FOLD, *core.answer_columns(spec)]
+    dev = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=wanted, glob=False)
+    test = pl.read_parquet(tables.split_file(store, split["id"], "test"), columns=wanted[1:], glob=False)
+    fitted = core.fit_pipeline(dev, spec)
+    if pick := chooser(run.get("threshold_rule"), run["metric"], spec, own):
+        spec["threshold"] = pick(core.real_values(dev, spec), core.predict_pipeline(fitted, dev)[0])
+    elif run.get("threshold_rule") == "weights":  # they are about the model, not about the average
+        spec["threshold"] = 0.5
+    said, actual = core.predict_pipeline(fitted, test)[0], core.real_values(test, spec)
+    asked = {"own": own, "times": spec.get("times")}
+    found = core.score_metrics(actual, said, spec["task"], spec["threshold"], **asked)
+    return found, {"answers": said, "threshold": spec["threshold"]}
+
+
+def simplest(task: str) -> str:
+    """What the simple guess is, in the words of the task."""
+    said = {"forecasting": "repeating the last season", "survival": "the same curve for every row"}
+    return said.get(task, "the average")
+
+
+def _one_window(run: dict, entry: dict) -> dict:
+    """A forecast is tested on one stretch of time. There is nothing to leave out, so only the better one is named."""
+    metric = run["metric"]
+    score, guess = entry["scores"].get(metric), entry["simple"].get(metric)
+    out = _no_range(metric, score, guess, "There is one stretch of time to test on, so no range is known.")
+    out["verdict"] = _plain_verdict(run, score, guess)
+    return {**out, "words": range_words(run, out)}
+
+
+def _no_range(metric: str, score: float | None, guess: float | None, note: str) -> dict:
+    out = {"metric": metric, "score": score, "low": None, "high": None, "simple": guess}
+    out["difference"] = None if score is None or guess is None else score - guess
+    return out | {
+        "difference_low": None,
+        "difference_high": None,
+        "verdict": "unclear",
+        "note": note,
+        "blocks": None,
+    }
+
+
+def _plain_verdict(run: dict, score: float | None, guess: float | None) -> str:
+    if score is None:
+        return "unclear"
+    if guess is None:  # such as precision, for a guess that never says yes
+        return "passed"
+    ours, theirs = (core.loss(run["metric"], s, run["spec"]) for s in (score, guess))
+    return "passed" if ours < theirs else "failed"
+
+
+def _ranged(
+    run: dict,
+    spec: dict,
+    split: dict,
+    entry: dict,
+    test: pl.DataFrame,
+    said: np.ndarray,
+    guess: dict,
+    own: dict,
+) -> dict:
+    """The score on the test rows with a 95% range, and the same for its distance from the simple guess."""
+    metric, plain = run["metric"], {**spec, "log_target": False}
+    actual = core.real_values(test, plain)
+    score, simple = entry["scores"].get(metric), entry["simple"].get(metric)
+    out = _no_range(metric, score, simple, "")
+    kind, block = core.test_blocks(test, split["settings"])
+    if score is None:
+        note = f"{score_words(metric, spec)} cannot be worked out on the test rows."
+    elif metric in core.NO_RANGE:
+        out["verdict"] = _plain_verdict(run, score, simple)
+        note = "This score hangs on a few rows, so no range is known."
+    elif block is None:
+        least = f"{core.BLOCKS} groups" if kind == "groups" else f"{core.LEAST_ROWS} rows"
+        note = f"The test rows are too few for a range: that needs {least}."
+    else:
+        out["blocks"], note = kind, _shaky(spec, metric, actual, said)
+        asked = {"only": metric, "own": own, "times": spec.get("times")}
+
+        def both(use: np.ndarray) -> list[float | None]:
+            with contextlib.suppress(ValueError):  # these rows hold one outcome only
+                mine, theirs = (
+                    core.score_metrics(actual[use], a[use], spec["task"], at, **asked).get(metric)
+                    for a, at in ((said, spec["threshold"]), (guess["answers"], guess["threshold"]))
+                )
+                if mine is not None:
+                    worse = (
+                        None
+                        if theirs is None
+                        else core.loss(metric, mine, spec) - core.loss(metric, theirs, spec)
+                    )
+                    return [mine, worse]
+            return [None, None]
+
+        whole, against = core.leave_out(both, block)
+        if "low" not in whole:
+            note = "Without some of the rows this score cannot be worked out, so no range is known."
+        else:
+            out["low"], out["high"] = _within(metric, spec, whole["low"], whole["high"])
+            if simple is None:
+                out["verdict"] = "passed"
+            elif "low" in against:
+                low, high = against["low"], against["high"]
+                out["verdict"] = "passed" if high < 0 else "failed" if low >= 0 else "unclear"
+                turned = core.higher_is_better(metric, spec)
+                out["difference"] = -against["score"] if turned else against["score"]
+                out["difference_low"], out["difference_high"] = (-high, -low) if turned else (low, high)
+            out["far"] = _far(run, whole)
+    return {**out, "note": note, "words": range_words(run, {**out, "note": note})}
+
+
+def _within(metric: str, spec: dict, low: float, high: float) -> tuple[float, float]:
+    """A range does not go where the score cannot."""
+    if metric in (spec.get("metrics") or {}):
+        return low, high
+    if core.higher_is_better(metric, spec):
+        return low if metric in ("r2", "mcc", "kappa") else max(low, 0.0), min(high, 1.0)
+    return max(low, 0.0), high
+
+
+def _shaky(spec: dict, metric: str, actual: np.ndarray, said: np.ndarray) -> str:
+    """Why the range may be too narrow, or nothing."""
+    if spec["task"] == "classification" and not core.is_multiclass(spec):
+        yes = int(np.sum(actual == 1))
+        if yes < core.LEAST_ROWS:
+            return f"Only {yes} of the test rows {'is' if yes == 1 else 'are'} {spec['classes'][1]}, so the real range is wider."
+    if spec["task"] == "regression" and metric in ("rmse", "r2"):
+        gaps = np.sort((actual - said) ** 2)[::-1]
+        if gaps[: max(1, len(gaps) // 100)].sum() > gaps.sum() / 2:
+            return "A hundredth of the rows makes more than half of the error, so the real range is wider."
+    return ""
+
+
+def _far(run: dict, whole: dict) -> bool:
+    """Whether the test score is further from validation than chance explains. Both are uncertain."""
+    from scipy.stats import t
+
+    metric, folds = run["metric"], len(run["folds"])
+    fold = run["summary"][metric]
+    if metric not in run["summary"] or folds < 2:
+        return False
+    test = (whole["high"] - whole["score"]) / t.ppf(0.975, core.BLOCKS - 1)
+    known = fold["sd"] / np.sqrt(folds)
+    both = test**2 + known**2
+    if not both:
+        return bool(whole["score"] != fold["mean"])
+    freedom = both**2 / (test**4 / (core.BLOCKS - 1) + known**4 / (folds - 1))
+    return bool(abs(whole["score"] - fold["mean"]) > t.ppf(0.975, freedom) * np.sqrt(both))
+
+
+def range_words(run: dict, found: dict) -> str:
+    """The result of the test in one or two sentences, the same on every page and in every command."""
+    metric, spec = run["metric"], run["spec"]
+    named, simple = score_words(metric, spec), simplest(run["task"])
+    named = named[0].upper() + named[1:]
+    if found["score"] is None:
+        return found["note"]
+    said = f"{named} on the test rows: {_short(found['score'])}"
+    if found["low"] is not None:
+        said += f", between {_short(found['low'])} and {_short(found['high'])} (95% range)"
+    said += f". {simple[0].upper()}{simple[1:]}: {'none' if found['simple'] is None else _short(found['simple'])}. "
+    clear = found["low"] is not None and found["simple"] is not None
+    if found["verdict"] == "unclear":
+        said += "Whether the model is better is unclear."
+    elif found["verdict"] == "passed":
+        said += "Clearly better." if clear else "Better."
+    else:
+        said += "Not better."
+    if found.get("far"):
+        said += (
+            f" Validation is far from the test: it said {_short(run['summary'][metric]['mean'])}. The test rows "
+            "differ from the others, or an input knows the answer."
+        )
+    return f"{said} {found['note']}".strip()
+
+
+def _short(value: float) -> str:
+    return f"{value:,.0f}" if abs(value) >= 1000 else f"{value:.3g}"
 
 
 # ---- evidence

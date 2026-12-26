@@ -1,7 +1,7 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { aged, button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTest, trained, worth } from "./pages-model.js";
+import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, withAuto } from "./tuning.js";
 import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
@@ -104,7 +104,7 @@ export function forecastTrainForm(app, now, old) {
   };
   const first = all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show), { settings } = now;
   show(first);
-  const parts = [h("h2", null, "New forecast"), old && h("small", null, `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
+  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
       const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
@@ -176,8 +176,8 @@ export function forecastDetail(app, run, metric) {
     worth(run),
     rowsGone(run),
     notesOf(run),
-    mine && h("div", { class: "form" }, h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),
-      table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), T("validation", "Validation", { render: (r) => num(r.validation) })], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })))),
+    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),
+      table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), mine.simple && T("simple", "Last season again, test periods", { render: (r) => num(r.simple) }), T("validation", "Validation", { render: (r) => num(r.validation) })].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })))),
     h("div", { class: "form" }, h("h3", null, "Forecast against what happened"), windows,
       h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. `, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}. ` : "",
         curves.level?.share != null && run.spec.params.objective === "quantile" && `The forecast aims for the value that ${pct(run.spec.params.quantile, 0)} of the real ones stay below. In validation it was ${pct(curves.level.share, 0)}.`)),

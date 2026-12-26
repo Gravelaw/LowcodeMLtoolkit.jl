@@ -16,6 +16,11 @@ WHO = {"by": "dana", "reason": "test"}
 
 
 @pytest.fixture
+def how_many():
+    return 2000
+
+
+@pytest.fixture
 def model(split):
     split.register(split.train("logistic"), "churn")
     return split

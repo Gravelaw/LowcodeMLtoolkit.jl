@@ -40,7 +40,6 @@ MOST_WAITING = 500_000  # rows held in memory when the disk cannot keep up
 MIN_KNOWN = 30  # outcomes needed before a period gets a score
 MOST_PERIODS = 60
 SCORED_ROWS = 20_000  # rows per period behind a score; more would not change what the chart shows
-BLOCKS = 20
 EVERY = ("day", "week", "month")
 FILES = re.compile(r"(counts-\d{4}-\d\d-\d\d-\w+\.json|(answers-\d{4}-\d\d-\d\d|outcomes)-\w+\.jsonl)")
 LINE = {"k": pl.String, "at": pl.String, "t": pl.Float64, "a": pl.String}
@@ -577,12 +576,11 @@ def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float 
     if out["score"] is None or len(real) < MIN_KNOWN:
         return out
     # How far off the score can be by chance: leave out one block of rows after the other (jackknife).
-    block = np.random.default_rng(0).permutation(len(real)) % BLOCKS
-    left = [v for b in range(BLOCKS) if (v := score(np.flatnonzero(block != b))) is not None]
-    spread = 1.96 * float(
-        np.sqrt((len(left) - 1) / len(left) * np.sum((np.array(left) - np.mean(left)) ** 2))
-    )
-    out |= {"low": out["score"] - spread, "high": out["score"] + spread}
+    block = np.random.default_rng(0).permutation(len(real)) % core.BLOCKS
+    [found] = core.leave_out(lambda use: [score(use)], block)
+    if "low" not in found:
+        return out
+    out |= found
     if expected is not None:
         out["worse"] = bool(
             out["high"] < expected if core.higher_is_better(metric, spec) else out["low"] > expected

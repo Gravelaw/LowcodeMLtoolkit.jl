@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 
 FIRST_ROWS = 20  # of the predictions, for the page
+NO_ANSWER, FAR = "no answer", "far above what was learned"  # counted beside the values the model never met
 
 
 class Scorer:
@@ -34,7 +35,7 @@ class Scorer:
         if not (self.folder / "model.json").is_file():
             raise PipelineError(f"No model found in {self.folder}.", "not_found")
         self.fitted = read_json(self.folder / "model.json")
-        if self.fitted.get("format") != core.FORMAT:
+        if self.fitted.get("format") not in (core.FORMAT, core.CORRECTED):
             raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
@@ -69,15 +70,27 @@ class Scorer:
             return pf.forecast_rows(self.fitted, frame)[0][self.spec["target"]].to_numpy()
         return core.predict_pipeline(self.fitted, frame)[0]
 
-    def frame(self, lf: pl.LazyFrame) -> pl.DataFrame:
+    def frame(self, lf: pl.LazyFrame, from_rows: bool = True) -> pl.DataFrame:
+        """The rows as the model wants them. Without `from_rows`, no blank is filled from the rows around it."""
         if self.forecasts:
             return pf.prepare_history(lf, self.spec, self.code)
-        return core.prepare_for_scoring(lf, self.spec, self.code)
+        return core.prepare_for_scoring(lf, self.spec, self.code, from_rows)
+
+    def left_blank(self, frame: pl.DataFrame) -> dict[str, int]:
+        """Blanks that the table steps would have filled from the rows around them, by column."""
+        filled = {c for s in self.spec["steps"] if core.reads_neighbours(s) for c in s["columns"]}
+        return {c: n for c in sorted(filled) if c in frame.columns and (n := frame[c].null_count())}
 
     def table(
-        self, frame: pl.DataFrame, output: str = "label", unseen_total: Counter | None = None
+        self,
+        frame: pl.DataFrame,
+        output: str = "label",
+        unseen_total: Counter | None = None,
+        from_rows: bool = True,
     ) -> tuple[pl.DataFrame, list[str]]:
-        """Predictions and notes. `unseen_total` adds up values that were never seen in training, by column."""
+        """Predictions and notes. `unseen_total` adds up values that were never seen in training, by column, blanks
+        where there were none, as "column, blank", and answers that are missing or far too large. `from_rows` tells
+        how the frame was made."""
         if output not in ("label", "probability", "both"):
             raise PipelineError("output must be label, probability or both.")
         if self.forecasts:
@@ -95,7 +108,18 @@ class Scorer:
             )
             for c, n in unseen.items()
         ]
-        return result, notes + self._beyond(frame)
+        left = {} if from_rows else self.left_blank(frame)
+        blanks = {c: n for c, n in core.new_blanks(self.fitted, frame).items() if c not in left}
+        target = self.spec["target"]
+        endless, far = core.answers_out_of_reach(self.fitted, result)
+        if unseen_total is not None:
+            unseen_total.update({f"{c}, blank": n for c, n in (left | blanks).items()})
+            unseen_total.update({f"{target}, {k}": n for k, n in ((NO_ANSWER, endless), (FAR, far)) if n})
+        notes += left_notes(left) + blank_notes(blanks, frame.height)
+        return (
+            result,
+            notes + reach_notes(target, endless, far, self.fitted.get("largest")) + self._beyond(frame),
+        )
 
     def _beyond(self, frame: pl.DataFrame) -> list[str]:
         """Notes on values that no range of a network has seen, see `networks.ranges_read`."""
@@ -115,12 +139,14 @@ class Scorer:
         output: str = "both",
         unseen_total: Counter | None = None,
         seen: Callable[[pl.DataFrame, pl.DataFrame], None] | None = None,
+        from_rows: bool = False,
     ) -> tuple[list[dict], list[str]]:
-        """Score JSON records. They go through the same text-to-type path as a CSV file.
+        """Score JSON records. They go through the same text-to-type path as a CSV file. Each is answered on its own;
+        `from_rows` also fills blanks from the rows around them, as a file does, when the records are a history.
 
         `seen` gets the rows as they came and the predictions, to keep a record of live use."""
         frame, notes = self.read_records(rows)
-        result, more = self.table(self.frame(frame.lazy()), output, unseen_total)
+        result, more = self.table(self.frame(frame.lazy(), from_rows), output, unseen_total, from_rows)
         if seen:
             seen(frame, result)
         return tables.json_rows(result), notes + more
@@ -161,6 +187,10 @@ def check_fitted(fitted: dict) -> None:
             _check_model(part["model"], width)
             if spec["task"] == "survival":
                 _check_curve(part["model"]["curve"])
+            if chances := part["model"].get("chances"):
+                _check_chances(chances, max(2, len(part["model"].get("seen", []))))
+        if (fitted.get("format") == core.CORRECTED) != ("slope" in (fitted["model"].get("chances") or {})):
+            raise ValueError("the correction of its answers does not fit its format")
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         if isinstance(error, PipelineError):
             raise
@@ -176,6 +206,15 @@ def _check_curve(curve: dict) -> None:
         raise ValueError("the moments of the curve are not in order")
     if (np.diff(hazard, prepend=0.0) < 0).any():
         raise ValueError("the curve goes back up")
+
+
+def _check_chances(chances: dict, count: int) -> None:
+    """How chances are corrected, see `portable._correct_chances`."""
+    _finite(chances["shifts"], (count,))
+    if chances["way"] == "curve" and _finite(chances["slope"], ()) < 0:
+        raise ValueError("the slope of the corrected chances is below 0")
+    if "soften" in chances and _finite(chances["soften"], ()) <= 0:
+        raise ValueError("the corrected chances have no rows behind them")
 
 
 def _finite(values: object, shape: tuple) -> np.ndarray:
@@ -234,6 +273,41 @@ def _check_model(model: dict, width: int | None) -> None:
             raise ValueError("there are no trees")
     elif width is not None:
         raise ValueError(f"unknown kind of model '{kind}'")
+
+
+def blank_notes(blanks: dict[str, int], rows: int) -> list[str]:
+    """Said beside predictions and explanations when a column is blank that never was in training."""
+    return [
+        f"{c}: {'blank' if rows == 1 else f'{n:,} blank value' + ('s' if n > 1 else '')}, but it was never blank in "
+        "training. The model has not learned what that means, so its answer there is a guess."
+        for c, n in blanks.items()
+    ]
+
+
+def left_notes(left: dict[str, int]) -> list[str]:
+    """Said when blanks were not filled from other rows, though the training rows were."""
+    return [
+        f"{c}: {n:,} blank value{'s' if n > 1 else ''} not filled from the rows around, because the answer would depend "
+        "on which rows are sent together. The model treats them as blank. If the rows are a history in order, ask for "
+        "the fill (fill_from_rows in a request, --fill-from-batch for a stream), or score them as a file."
+        for c, n in left.items()
+    ]
+
+
+def reach_notes(target: str, endless: int, far: int, largest: float | None) -> list[str]:
+    """Said when the inputs lie so far from the training rows that the predicted number makes no sense."""
+    notes = []
+    if endless:
+        notes.append(
+            f"{target}: {endless:,} answer{'s' if endless > 1 else ''} left blank, because the number was too large to "
+            "write. These rows are far from anything the model learned from."
+        )
+    if far:
+        notes.append(
+            f"{target}: {far:,} answer{'s are' if far > 1 else ' is'} more than 10 times the largest value in training "
+            f"({largest:,.6g}). Do not trust {'them' if far > 1 else 'it'} without a look at the inputs."
+        )
+    return notes
 
 
 def records_to_frame(

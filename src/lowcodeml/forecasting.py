@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code, scores, tuning
+from . import kept, own_code, scores, tuning
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -211,6 +211,9 @@ def train(
 
     with PeakMemory() as memory:
         log, best, tests = [], None, {}
+        several = plan or len(trials) > 1
+        words = score_words(metric, spec)
+        keep = kept.Kept(store, getattr(progress, "trials", None), metric, words) if several else None
 
         def test(number: int, trial: dict, stage: str, share: Callable[[float], float]) -> float:
             """Test one setting on every window. Returns its loss."""
@@ -233,13 +236,18 @@ def train(
             loss, tests[number] = core.mean_loss(metric, summary, spec), tested["scores"]
             if best is None or loss < best["loss"]:
                 best = {"number": number, "spec": trial, "tested": tested, "summary": summary, "loss": loss}
+            if keep:
+                keep.add(entry, trial["model"], loss)
             return loss
 
         if plan:
             standards = {m: pf.check_forecaster(m, plan.fixed) for m in plan.models}
             search, problem = tuning.Search(plan, standards, {}, seed), None
             while found := search.round(enough):
-                for trial in found:
+                for place, trial in enumerate(found):
+                    if best and search.time_left() <= 0:
+                        search.cut(found[place:])
+                        break
                     params = pf.check_forecaster(trial.model, standards[trial.model] | trial.params)
                     kind = pf.FORECASTERS[trial.model]["label"].partition(" (")[0]
                     of = "" if plan.minutes else f" of {plan.trials}"
@@ -365,6 +373,8 @@ def train(
                 "notes": notes,
             },
         )
+    if keep:
+        keep.done()
     return trained(store, "model trained")
 
 
@@ -582,7 +592,14 @@ def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = No
     }
 
 
-test_forecast.__test__ = False  # not a pytest test
+def test_simple(store: Store, split: dict, spec: dict, own: dict | None = None) -> dict[str, float]:
+    """What repeating the last season scores on the locked periods. `spec` is that of the simple guess."""
+    panel = _panel(store, split)
+    fitted = pf.fit_final(panel, spec, pf.backtest(panel, spec, own=own))
+    return test_forecast(store, split, fitted, own)["scores"]
+
+
+test_forecast.__test__ = test_simple.__test__ = False  # not pytest tests
 
 
 # ---- charts

@@ -609,6 +609,8 @@ def _simple_scores(store: Store, run: dict, spec: dict, own: dict) -> dict:
         rule = training.chooser(
             run.get("threshold_rule"), run["metric"], run["spec"], scorers(store, run["spec"], run["id"])
         )
+        if run.get("threshold_rule") == "weights":
+            spec = {**spec, "threshold": 0.5}
         return core.summarize(training._baseline_scores(df, spec, rule, own))
     return {}
 

@@ -3058,11 +3058,11 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
     page.get_by_label("Trials, at most").fill("10")
     page.get_by_text("Where to look").click()
-    page.get_by_role("textbox", name="Trees: to").fill("150")
+    page.get_by_role("textbox", name="Leaves per tree: to").fill("40")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
     run = p.runs()[-1]
-    assert run["tuning"]["space"]["lightgbm"]["n_estimators"] == {"from": 50, "to": 150}
+    assert run["tuning"]["space"]["lightgbm"]["num_leaves"] == {"from": 4, "to": 40}
     expect(page.get_by_role("figure", name="Which settings mattered")).to_be_visible()
 
     page.get_by_label("Trials, at most").fill("200")

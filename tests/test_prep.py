@@ -75,11 +75,15 @@ def test_limits_pull_extreme_numbers_in():
     df = pl.DataFrame({"a": [float(v) for v in [*range(1, 100), 5000]]})
     [s] = fit(df, ["a"], {"outliers": "iqr", "scale": False})
     first, third = np.quantile(df["a"], [0.25, 0.75])
-    assert s["clip"] == [1.0, third + 1.5 * (third - first)]
-    x, _ = core.apply_prep(pl.DataFrame({"a": [-7.0, 50.0, 1e9]}), [s])
-    assert x[:, 0].tolist() == [1.0, 50.0, s["clip"][1]]
+    reach = 1.5 * (third - first)
+    assert s["clip"] == [first - reach, third + reach]  # new rows can lie below, although no training row did
+    x, _ = core.apply_prep(pl.DataFrame({"a": [-1e9, 50.0, 1e9]}), [s])
+    assert x[:, 0].tolist() == [s["clip"][0], 50.0, s["clip"][1]]
     mostly_zero = pl.DataFrame({"a": [0.0] * 90 + [*range(10)]})
-    assert fit(mostly_zero, ["a"], {"outliers": "iqr"})[0]["clip"] is None  # or it would erase the column
+    assert fit(mostly_zero, ["a"], {"outliers": "iqr"})[0]["clip"] == [
+        0.0,
+        9.0,
+    ]  # or it would erase the column
 
 
 def test_the_curve_is_yeo_johnson_and_only_for_skewed_columns():

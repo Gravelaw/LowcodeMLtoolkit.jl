@@ -15,7 +15,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
   const info = app.info.search, auto = model === "auto", spaces = info.spaces[task];
   const trials = input(auto ? info.trials.auto : info.trials.one, { type: "number", min: 2, max: info.trials.most }), minutes = input(10, { type: "number", min: 0.1, step: "any" });
   const limits = [h("div", { class: "two" }, field("Trials, at most", trials), field("Minutes, at most", minutes)),
-    h("small", null, "It ends at whichever comes first. Leave the minutes empty for no time limit. The last models are finished, then the best one is trained on all rows.")];
+    h("small", null, "It ends at whichever comes first. Leave the minutes empty for no time limit. Trials that are not finished by then are dropped, and some of the time is kept to train the best model on all rows. The first model is always finished.")];
   const number = (box, words) => {
     const value = Number(box.value);
     if (box.value.trim() === "" || Number.isNaN(value)) throw Object.assign(new Error(`${words}: "${box.value}" is not a number.`), { control: box });
@@ -27,7 +27,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     const mix = checks("Kinds of models to try", known, usual, "All start with their usual settings. The weaker half drops out after each stage, so most of the time goes to the ones that suit your data."), stack = checkbox(false);
     mix.addEventListener("change", changed);
     return {
-      node: h("div", { class: "form" }, limits, fold("Kinds of models", mix), task !== "forecasting" && tick("Also try the best ones together (a stack). This comes after the limit and takes a while", stack)),
+      node: h("div", { class: "form" }, limits, fold("Kinds of models", mix), task !== "forecasting" && tick("Also try the best ones together (a stack). This needs much of the time", stack)),
       read() {
         if (!mix.chosen.length) throw new Error("Choose at least one kind of model to try.");
         return { ...limit(), models: mix.chosen, ...(stack.checked ? { stack: true } : {}) };
