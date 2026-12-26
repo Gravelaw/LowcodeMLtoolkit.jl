@@ -285,10 +285,13 @@ def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict]:
     if not any(all_.target_of(t) for t in all_.tables):
         return {}, {}
     mine, answers = set(all_.target_of(base)), all_.answers(base)
+    if mine:  # also by the name that the target has in its file: the other table may have the same file
+        called = {n: c for c, n in tables.names_now(store, base).items()}
+        mine |= {called[c] for c in mine if c in called}
     out = {
         name: {
             c for c, trail in all_.of(name).items()
-            if c in mine or c in all_.target_of(name) or trail.reads & (answers | all_.answers(name))
+            if c in mine or c in all_.target_of(name) or trail.reads & (answers | all_.answers(name) | {(name, m) for m in mine})
         }
         for name in names if name != base
     }  # fmt: skip
