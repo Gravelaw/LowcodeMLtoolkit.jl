@@ -2,7 +2,7 @@
 import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, notice, num, plural, problem, select, size, start, tell, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 
-const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
+const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
 const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
 const ICONS = { xlsx: "table", xls: "table", xlsm: "table", xlsb: "table", ods: "table", parquet: "stack", sqlite: "data", sqlite3: "data", db: "data", duckdb: "data", ddb: "data" };
 const iconOf = (kind) => ICONS[kind] ?? "sheet";
@@ -35,7 +35,7 @@ export function addData(app) {
     if (running) return;
     const wrong = [...chosen].filter((f) => !usable(f.name)).map((f) => f.name);
     for (const f of chosen) if (usable(f.name)) add(`${f.name}/${f.size}/${f.lastModified}`, { upload: f }, f.name, f.size);
-    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, Parquet, SQLite or DuckDB files. For a folder, open it and choose the files in it.`)] : []));
+    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB files. For a folder, open it and choose the files in it.`)] : []));
     if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }
@@ -266,7 +266,7 @@ function places(app, own, chosen) {
     const bare = wanted || all ? [] : folders.filter((e) => e.data === false), rest = folders.filter((e) => !bare.includes(e));
     const scrolled = list.scrollTop, focused = list.contains(document.activeElement) ? document.activeElement.value : null;
     list.replaceChildren(...rest.map(folderRow), ...files.map(fileRow),
-      ...(rest.length + files.length ? [] : [h("li", { class: "nothing" }, wanted ? "Nothing here has this name." : "No data files here. The app reads CSV, TSV, Excel, Parquet, SQLite and DuckDB files.")]));
+      ...(rest.length + files.length ? [] : [h("li", { class: "nothing" }, wanted ? "Nothing here has this name." : "No data files here. The app reads CSV, TSV, Excel, JSON, Parquet, SQLite and DuckDB files.")]));
     list.scrollTop = scrolled;
     if (focused) [...list.querySelectorAll("button, input")].find((n) => n.value === focused)?.focus();
     const open_ = files.map((e) => [inside(e.name), e]).filter(([at]) => !chosen.find(shown.root, at));

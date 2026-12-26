@@ -245,8 +245,8 @@ export const FIXES = {
     const name = newName(context, ""), columns = context.columns.filter((c) => !context.fixed.includes(c)), tests = conditions({ ...context, columns }, start.columns?.[0]);
     return [() => ({ op: "derive", name: name.read(), formula: `if_else(${tests.formula()}, "yes", "no")` }), h("p", null, "Yes when"), ...tests.nodes, field("Name of the new column", name.box)];
   } },
-  derive: { group: "New column", title: "Write a formula", make(context) {
-    const name = newName(context, ""), formula = h("textarea", { rows: 3, required: true, class: "mono" });
+  derive: { group: "New column", title: "Write a formula", make(context, start) {
+    const name = newName(context, start.step?.name ?? ""), formula = h("textarea", { rows: 3, required: true, class: "mono" }, start.step?.formula ?? "");
     return [() => ({ op: "derive", name: name.read(), formula: formulaOf(formula) }), field("New column", name.box), field("Formula", formula), formulaHelp(context.app)];
   } },
   where: { group: "Rows", title: "Keep rows by a formula", make(context) {
@@ -316,7 +316,7 @@ export function foundIn(app, name) {
   }
   return each;
 }
-export const CARD_WORDS = { spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text" };
+export const CARD_WORDS = { spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text", dates: "dates or times to put right" };
 /** What was found in a few words, or nothing. Blanks and columns without content are told elsewhere on the page. */
 export const foundWords = (app, name) => (foundParts(app, name).length ? `Found: ${foundParts(app, name).join(", ")}.` : "");
 export function foundParts(app, name) {

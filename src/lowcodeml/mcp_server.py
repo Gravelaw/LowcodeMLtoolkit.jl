@@ -622,7 +622,7 @@ def _projects_and_data(app: Server) -> None:
         folder: Annotated[str, Field(description="Name of a folder from list_projects")],
         path: Annotated[str, Field(description="Subfolder, relative to that folder")] = "",
     ) -> dict:
-        """Data files that can be imported: CSV, TSV, Excel, Parquet, SQLite and DuckDB."""
+        """Data files that can be imported: CSV, TSV, Excel, JSON, Parquet, SQLite and DuckDB."""
         return workspace.list(folder, path)
 
     def may_import(

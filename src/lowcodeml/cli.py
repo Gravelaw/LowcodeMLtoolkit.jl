@@ -127,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--task", choices=TASKS, default="analysis")
 
-    p = command("add", "Import CSV, Excel, Parquet, SQLite or DuckDB files, each as a table")
+    p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
     p.add_argument("files", nargs="+", metavar="file")
     p.add_argument("--name", help="name of the table, for one file (default: the name of the file)")
     p.add_argument("--like", help="reuse types, roles and steps of this table")

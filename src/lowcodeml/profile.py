@@ -345,10 +345,13 @@ def answer_warnings(df: pl.DataFrame, target: str, names: list[str], roles: dict
     goal, found = _target_numbers(df[target]), []
     if np.ptp(goal, axis=0).max() == 0:
         return []
-    two = df[target].n_unique() == 2
+    kinds = df[target].n_unique()
+    two = kinds == 2
 
     numeric_goal = core._is_numeric(df[target].dtype) and df[target].n_unique() > 20
     outcome = None if numeric_goal else df[target].cast(pl.String).replace(_YES_NO)
+
+    several = 2 < kinds <= MOST_OUTCOMES and not numeric_goal
 
     def warn(column: str, kind: str, evidence: str) -> None:
         found.append({"column": column, "kind": kind, "evidence": evidence})
@@ -375,9 +378,8 @@ def answer_warnings(df: pl.DataFrame, target: str, names: list[str], roles: dict
         if core._is_numeric(column.dtype):
             link = _strength(core._as_float(column.filter(present)), goal[present])
             whole = column.dtype.is_integer() and column.drop_nulls().n_unique() == present.sum()
-            names_rows = roles.get(name) == "id" or tables.names_rows(name)
             sure = 0.0
-            if two and not names_rows:
+            if two and not names_rows_by_name(name, roles):
                 sure = _told_apart(core._as_float(column.filter(present)), goal[present, 0])
             if link > 0.95:
                 warn(name, "answer", f"Almost the same as the target (rank correlation {link:.2f}).")
@@ -392,6 +394,10 @@ def answer_warnings(df: pl.DataFrame, target: str, names: list[str], roles: dict
                     "id",
                     f"This identifier goes with the target (rank correlation {link:.2f}). Row order may leak.",
                 )
+        said = found and found[-1]["column"] == name
+        look = several and not said and not names_rows_by_name(name, roles)
+        if look and (text := _one_apart(column, df[target].cast(pl.String))):
+            warn(name, "answer", text)
         # A number can be a code for the outcome without going up and down with it.
         if not (found and found[-1]["column"] == name):
             pairs = pl.DataFrame({"k": column.cast(pl.String), "y": df[target].cast(pl.String)}).drop_nulls()
@@ -406,6 +412,42 @@ def answer_warnings(df: pl.DataFrame, target: str, names: list[str], roles: dict
                     warn(name, "answer", f"Its value alone predicts the target for {best:.1%} of rows.")
         single(name)
     return found
+
+
+MOST_OUTCOMES = 20  # with more, one of them is told apart by chance too easily
+
+
+def names_rows_by_name(name: str, roles: dict) -> bool:
+    return roles.get(name) == "id" or tables.names_rows(name)
+
+
+def _one_apart(column: pl.Series, outcome: pl.Series) -> str | None:
+    """Whether a column alone separates one of several outcomes from all others, in words. A model that is good at
+    that outcome may then only repeat the column, although the others stay hard."""
+    pairs = pl.DataFrame({"value": column, "outcome": outcome}).drop_nulls()
+    sizes = {
+        o: n for o, n in pairs["outcome"].value_counts().iter_rows() if n >= max(30, 0.05 * pairs.height)
+    }
+    if len(pairs) < 100:
+        return None
+    levels = pairs["value"].n_unique()
+    best = (0.0, "", "")
+    for one, size in sorted(sizes.items()):
+        mine = (pairs["outcome"] == one).to_numpy()
+        if core._is_numeric(column.dtype) and levels > 20:
+            sure, unit = _told_apart(core._as_float(pairs["value"]), mine.astype(float)), "pairs of rows"
+        elif levels <= pairs.height / 5:
+            each = pairs.select("value", mine=pl.Series(mine)).group_by("value").agg(pl.len(), pl.sum("mine"))
+            right = each.select(pl.max_horizontal("mine", pl.col("len") - pl.col("mine")).sum()).item()
+            sure, unit = right / pairs.height, "rows"
+            if sure - max(size, pairs.height - size) / pairs.height <= 0.02:
+                continue
+        else:
+            continue
+        best = max(best, (sure, one, unit))
+    if best[0] <= 0.98:
+        return None
+    return f"Its value alone tells {best[1]} from all other outcomes (right for {best[0]:.1%} of {best[2]})."
 
 
 _YES_NO = {"true": "yes", "false": "no"}
