@@ -40,6 +40,19 @@ KINDS = {
     "heatmap": "c.heatmap(t, {rows: names, columns: names, values: names.map((_, i) => names.map((_, j) =>"
     " i === 3 && j === 1 ? null : Math.cos(i - j))), row_tree: [{at: [0, 1], height: [0, 0.4, 0.4, 0]"
     ".slice(0, 2)}], column_tree: []}, {limit: 1, scaleLabel: 'link', tip: (i, j) => `${i} and ${j}`})",
+    "outlines": "c.outlines(t, {edges: many, groups: ['--c1', '--c2', '--c3'].map((tone, k) => ({name: `g${k}`, tone,"
+    " rows: 100, counts: many.slice(1).map((i) => (i * (k + 1)) % 9)}))}, 'income')",
+    "boxPlot": "c.boxPlot(t, names.slice(0, 4).map((name, i) => ({name, rows: 9 + i, min: i, q1: 2 + i, median: 3 + i,"
+    " q3: 5 + i, max: 14 + i, low: i, high: 8 + i, beyond: 1, few: i === 3, all_points: i > 1, points: [[1 + i, false],"
+    " [14 + i, true]]})), 'income', {by: 'city'})",
+    "grouped": "c.grouped(t, names.slice(0, 4).map((name, i) => ({name, values: [i, null, 5 - 2 * i], rows: [i, 0, 3],"
+    " total: 3})), ['--c1', '--c2', '--c3'].map((tone, k) => ({name: `s${k}`, tone})), {by: 'city', measure: 'sales'})",
+    "stacked": "c.grouped(t, names.slice(0, 4).map((name, i) => ({name, values: [i + 1, null, 5], rows: [i, 0, 3], total: i + 6})),"
+    " ['--c1', '--c2', '--c-rest'].map((tone, k) => ({name: `s${k}`, tone})), {by: 'city', measure: 'rows', form: 'stacked'})",
+    "share": "c.grouped(t, names.slice(0, 4).map((name, i) => ({name, values: [i + 1, null, 5], rows: [i, 0, 3], total: i + 6})),"
+    " ['--c1', '--c2', '--c-rest'].map((tone, k) => ({name: `s${k}`, tone})), {by: 'city', measure: 'rows', form: 'share'})",
+    "densityGrid": "c.densityGrid(t, {x_edges: many.slice(0, 21), y_edges: many.slice(0, 11), cells: many.map((i) =>"
+    " [(i * 7) % 20, (i * 3) % 10, i + 1]), most: 80}, {x: 'across', y: 'up'})",
     "swarm": "c.swarm(t, ['age', 'city'].map((label) => ({label, points: many.map((i) => ({x: Math.sin(i),"
     " tone: i % 2 ? '--c1' : '--c2', tip: `${label} ${i}`}))})), 'push')",
 }
