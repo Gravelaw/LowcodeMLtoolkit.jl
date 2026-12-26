@@ -2769,6 +2769,84 @@ def test_explore_draws_time_whole_and_marks_an_older_answer(page, workbench, tmp
     expect(page.get_by_text("your earlier choices")).to_be_hidden()
 
 
+def test_everyday_charts_on_explore(page, workbench, tmp_path):
+    rng = np.random.default_rng(1)
+    n = 3000
+    arm = rng.choice(["placebo", "low", "high", "usual"], n, p=[0.4, 0.3, 0.2, 0.1])
+    table = pl.DataFrame(
+        {
+            "arm": arm,
+            "agegroup": rng.integers(1, 6, n),
+            "study": rng.choice([1, 2], n),
+            "weight": rng.normal(70, 9, n).round(1),
+            "pressure": (rng.normal(120, 12, n) - 8 * (arm == "high")).round(1),
+        }
+    )
+    table.write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "every").add(tmp_path / "t.parquet")
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t")
+    says, panel = page.locator(".says").first, page.locator(".panel").first
+    lead = says.locator(".lead")
+
+    def take_field(name, value):
+        label = panel.locator("label").filter(has=page.locator("span", has_text=re.compile(f"^{name}$")))
+        label.locator("select").select_option(value)
+
+    # Both columns are named, and all five age groups are there although only three get a colour.
+    take_field("For each", "study")
+    take_field("And each", "agegroup")
+    expect(says.get_by_role("heading", name="Number of rows by agegroup and study")).to_be_visible()
+    expect(says.locator(".legend")).to_contain_text("study = 1")
+    assert page.evaluate("document.querySelector('.says svg.plot').plot.made.targets.length") == 10
+    take_field("For each", "arm")
+    expect(says.locator("svg.plot").first).to_contain_text("arm placebo, agegroup")
+
+    take_field("Show", "spread")
+    take_field("Number", "pressure")
+    expect(lead).to_contain_text("Half of the values lie between")
+    bars = "document.querySelector('.says svg.plot').plot.made.targets.map((t) => t.tip)"
+    wide = page.evaluate(bars)
+    says.get_by_role("button", name="Zoom in").click()
+    says.get_by_role("button", name="Zoom in").click()
+    says.get_by_role("button", name="Zoom in").click()
+    expect(says.locator(".state")).to_contain_text("In this part each bar is")
+    assert not set(page.evaluate(bars)) & set(wide)
+    take_field("Split by", "arm")
+    expect(says.locator(".legend")).to_contain_text("arm = high")
+    expect(says).to_contain_text("other value of arm (usual)")
+
+    take_field("Show", "boxes")
+    take_field("Number", "pressure")
+    take_field("For each", "arm")
+    expect(lead).to_contain_text("lowest for arm = high")
+    says.get_by_role("link", name="Test whether they differ").click()
+    page.get_by_role("button", name="Test", exact=True).click()
+    expect(says).to_contain_text("pressure")
+    expect(page.get_by_role("heading", name="Average pressure by arm")).to_be_visible()
+
+    page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t")
+    take_field("Show", "bars")
+    take_field("Split by", "arm")
+    take_field("For each", "arm")  # the two lists never name the same column
+    expect(says.locator(".chart-box")).to_be_visible()
+    take_field("Split by", "study")
+    take_field("Bars", "share")
+    expect(lead).to_contain_text("The share of study = 1 is highest for arm =")
+    says.get_by_role("button", name="Add to report").click()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+
+    take_field("Show", "grid")
+    expect(lead).to_contain_text("Half of the rows lie in")
+    says.get_by_role("application").focus()
+    page.keyboard.press("ArrowRight")
+    expect(says.locator(".tip")).to_contain_text("row")
+    assert not problems
+
+
 def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     lines = [f"2024-{m:02d}-{d:02d},{'abc'[d % 3]},{m * d % 17}" for m in range(1, 13) for d in range(1, 21)]
     (tmp_path / "t.csv").write_text("day,arm,score\n" + "\n".join(lines))
