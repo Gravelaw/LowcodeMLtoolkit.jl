@@ -48,6 +48,7 @@ from . import (
     connections,
     data,
     formulas,
+    made_up,
     notes,
     origin,
     pipelines,
@@ -131,6 +132,35 @@ def prune(value: Any, *paths: str) -> Any:
     for path in paths:
         value = without(value, path.split("."))
     return value
+
+
+def lineage(tables: dict, split: dict | None, runs: list[dict], models: list[dict]) -> dict[str, dict]:
+    """For each table what it was made from and what uses it, as the menu of the workbench says it."""
+    sources = {name: table["source"] for name, table in tables.items()}
+    made_from = {
+        name: [source["copied"]["table"]]
+        if source.get("copied")
+        else list({**source.get("inputs", {}), **source.get("made_from", {})})
+        for name, source in sources.items()
+    }
+    out = {}
+    for name in tables:
+        mine = {r["id"] for r in runs if r["table"] == name}
+        live = [m["name"] for m in models if any(v["production"] and v["run"] in mine for v in m["versions"])]
+        rows = split and split["table"] == name and ("old test rows" if split["stale"] else "test rows")
+        used = {
+            "split": rows and f"new models learn from it, and {rows} are set aside",
+            "runs": len(mine),
+            "live_models": live,
+            "tables": [other for other, names in made_from.items() if name in names],
+        }
+        out[name] = {
+            "made_from": made_from[name],
+            "removed_sources": [n for n in made_from[name] if n not in tables],
+            "used_by": {k: v for k, v in used.items() if v},
+        }
+        out[name] = {k: v for k, v in out[name].items() if v}
+    return out
 
 
 def brief(value: Any, items: int) -> Any:
@@ -280,6 +310,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "look": lambda r: prune(r, "rows", "misfits.examples", "questions.*.details"),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
     "save_result": lambda r: prune(r, *_IMPORT_CUT),
+    "read_list": lambda r: prune(r, "judge"),
+    "lists": lambda r: [prune(one, "checked.*.judge") for one in r],
     "save_combine": lambda r: prune(r, *_IMPORT_CUT),
     "save_alone": lambda r: prune(r, *_IMPORT_CUT),
     "suggest_names": lambda r: prune(r, "choices"),
@@ -481,6 +513,14 @@ class InTime(BaseModel):
         str | float | None, Field(description="How long after `dated` a value was known. Ask the user")
     ] = None
     age: Annotated[bool, Field(description="Add a column that says how old the value is")] = True
+    rows_back: Annotated[
+        int | None,
+        Field(
+            description="With summary, known_by and dated: put this many of the last rows before each row side by side, as "
+            "speed_back_1 (the last), speed_back_2 and so on, for the columns with the measure rows_back. For drawn networks "
+            "that read in order"
+        ),
+    ] = None
 
 
 class Link(InTime):
@@ -548,7 +588,7 @@ class Recipe(InTime):
     measures: Annotated[
         dict[str, list[str]] | None,
         Field(
-            description=f"With summary, column to a list of: {', '.join(combine.SUMMARIES)}. last needs known_by and dated"
+            description=f"With summary, column to a list of: {', '.join(combine.SUMMARIES)}. last and rows_back need known_by and dated"
         ),
     ] = None
     columns: Annotated[list[str] | None, Field(description="With each: columns to add; all if left out")] = (
@@ -878,6 +918,14 @@ def _projects_and_data(app: Server) -> None:
         Store.create(workspace.folder / name, task)
         return {"project": name, "task": task}
 
+    @app.tool("Open the practice project")
+    def practice_project() -> dict:
+        """A project with made-up customers, some of whom leave, and their orders, for a user without data of their
+        own or to show how something works. It is made on the first call and opened after that. Say that the data
+        is made up."""
+        store, made = made_up.start(workspace.folder / made_up.NAME)
+        return {"project": store.path.name, "made": made, "tables": list(store.manifest()["tables"])}
+
     def may_change_task(project: str, task: str, ctx: Context) -> Approval | Elicit[Approval]:
         split = app.locked(project)
         if split is None or app.store(project).manifest()["task"] == task:
@@ -901,7 +949,8 @@ def _projects_and_data(app: Server) -> None:
 
     @app.tool("Describe a project", reads=True)
     def describe_project(project: Project) -> dict:
-        """Tables with types and roles, the active split, the latest runs and the registered models."""
+        """Tables with types and roles, what each was made from and what uses it, the active split, the latest runs
+        and the registered models."""
         store = app.store(project)
         manifest = store.manifest()
         cut = ("id", "options", "imported", "source.sha256", "source.inputs", "source.origins")
@@ -914,21 +963,26 @@ def _projects_and_data(app: Server) -> None:
             for r in every
             if not r["about"]["hidden"]
         ]
+        registered = registry.list_models(store)
         models = [
             {
                 "name": m["name"],
                 "production": m["production"],
                 "versions": [{k: v[k] for k in ("version", "run", "label")} for v in m["versions"]],
             }
-            for m in registry.list_models(store)
+            for m in registered
         ]
+        tables = {name: _table(store, name) for name in manifest["tables"]}
+        ties = lineage(tables, split, runs, registered)
         return {
             "project": project,
             "task": manifest["task"],
             "folder": str(store.path),
             "tables": {
-                name: prune(_table(store, name), *cut) | ({"can_refresh": True} if "place" in entry else {})
-                for name, entry in manifest["tables"].items()
+                name: prune(table, *cut)
+                | ties[name]
+                | ({"can_refresh": True} if "place" in manifest["tables"][name] else {})
+                for name, table in tables.items()
             },
             "split": split and view("split", split) | {"stale": split["stale"]},
             "runs": sorted(runs, key=lambda r: r["id"], reverse=True),
@@ -2242,10 +2296,17 @@ def _questions(app: Server) -> None:
             Literal["silhouette", "davies_bouldin", "calinski_harabasz", "bic"] | None,
             Field(description="Which score chooses how many groups; bic is for gaussian_mixture"),
         ] = None,
+        learn_weight: Annotated[
+            bool,
+            Field(
+                description="False: count every row the same, though a column has the role weight. gaussian_mixture needs it"
+            ),
+        ] = True,
     ) -> dict:
         """Put similar rows together. Groups come out of noise too: compare the silhouette with
         shuffled_silhouette and read the stability and the notes. The result is a run."""
         options = {"groups": groups, "method": method, "features": features, "prep": prep, "metric": metric}
+        options["learn_weight"] = learn_weight
         return await app.job(ctx, project, "find_groups", table=table, **options)
 
     @app.tool("Name the groups of a run")
@@ -2285,13 +2346,38 @@ def _questions(app: Server) -> None:
         rest_checked: Annotated[
             bool, Field(description="True only if the user says that all other rows were checked too")
         ] = False,
-        method: Literal["distance", "isolation_forest", "neighbours"] = "distance",
+        method: Annotated[
+            Literal["distance", "isolation_forest", "neighbours", "autoencoder"],
+            Field(
+                description="distance first. autoencoder also finds rows that break curved relations or run another "
+                "way over time; it needs PyTorch and always says what the two simpler ones flag"
+            ),
+        ] = "distance",
+        settings: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description="Of the method, such as neighbours; for the autoencoder middle, layers as '64, 32', noise, "
+                "noise_kind (swap, blank), max_epochs, or network: the name of a drawn one"
+            ),
+        ] = None,
         features: list[str] | None = None,
         prep: Prep = None,
+        learn_weight: Annotated[
+            bool,
+            Field(
+                description="False: count every row the same, though a column has the role weight, which no method here can use"
+            ),
+        ] = True,
     ) -> dict:
         """Flag the most unusual rows, with the columns that make each one stand out. The result is a run."""
         options = {"share": share, "method": method, "features": features, "prep": prep}
-        options |= {"handle": handle, "known": known, "rest_checked": rest_checked}
+        options |= {
+            "handle": handle,
+            "known": known,
+            "rest_checked": rest_checked,
+            "learn_weight": learn_weight,
+            "params": settings,
+        }
         return await app.job(ctx, project, "find_unusual", table=table, **options)
 
     def may_save(project: str, table: str, replace: bool, ctx: Context) -> Approval | Elicit[Approval]:
@@ -2317,6 +2403,44 @@ def _questions(app: Server) -> None:
         """Keep the rows with their group or unusualness score as a table."""
         approved(answer)
         return await app.job(ctx, project, "save_result", run_id=run, name=table)
+
+    @app.tool("Make a list to check")
+    async def make_check_list(
+        project: Project,
+        run: Annotated[str, Field(description="Run of find_unusual")],
+        ctx: Context,
+        rows: Annotated[
+            int | None,
+            Field(ge=1, description="Flagged rows, the most unusual first; all, at most 500, if left out"),
+        ] = None,
+        others: Annotated[
+            float, Field(gt=0, le=1, description="Random rows among them, as a share of the flagged ones")
+        ] = 0.2,
+    ) -> dict:
+        """Write flagged rows and random others to a CSV file in the exports folder, for a person to write yes or no in the
+        column verdict. Never fill in verdicts yourself. Do not tell the user which rows were flagged before they are
+        done: that would sway them. Read the file back with read_check_list."""
+        return await app.job(ctx, project, "make_list", run_id=run, rows=rows, others=others)
+
+    @app.tool("Lists to check", reads=True)
+    def check_lists(project: Project, run: RunId | None = None) -> list[dict]:
+        """The lists that were made to be checked, the newest first, and what was found on each."""
+        return app.act(project, "lists", run_id=run)
+
+    @app.tool("Read a checked list")
+    async def read_check_list(
+        project: Project,
+        number: Annotated[str, Field(description="Number of the list, such as 0001")],
+        folder: Annotated[str, Field(description="Name of a folder from list_projects")],
+        file: Annotated[str, Field(description="Path of the checked file, relative to that folder")],
+        ctx: Context,
+        table: Annotated[str | None, Field(description="Name for the new table")] = None,
+    ) -> dict:
+        """Take a list back that a person checked. `words` says how many flagged and random rows were real. Makes a new
+        table with the verdict as target and a weight. Scores count by the weight and models learn without it; both can be
+        compared with learn_weight in train."""
+        path = str(app.file(project, folder, file))
+        return await app.job(ctx, project, "read_list", list_id=number, path=path, name=table)
 
     @app.tool("Add a result to the report")
     def add_to_report(
@@ -2708,7 +2832,7 @@ def _models(app: Server) -> None:
             bool | None,
             Field(
                 description="False: learn as if every row counted the same, to compare. The scores still use the "
-                "column with the role weight"
+                "column with the role weight. True: also learn with the weights of a checked list"
             ),
         ] = None,
         at: Annotated[

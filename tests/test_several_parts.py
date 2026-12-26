@@ -36,7 +36,7 @@ def p(tmp_path):
 
 def folder_of(tmp_path, **files):
     folder = tmp_path / "sales"
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     for name, text in files.items():
         (folder / f"{name}.csv").write_text(text)
     return folder
@@ -186,3 +186,64 @@ def test_parquet_and_text_together(p, tmp_path):
     p.add(folder, as_one=True)
     assert p.frame("mixed")["w"].to_list() == [1.5, 2.5, 4]
     assert p.types("mixed")["w"] == "number"
+
+
+GERMAN = "id;price\n1;1,5\n2;2,25\n"
+ENGLISH = 'id,price\n3,"1,500"\n4,"12,000"\n'
+
+
+def test_each_part_is_read_by_its_own_decimal_mark(p, tmp_path):
+    folder = folder_of(tmp_path, de=GERMAN, us=ENGLISH)
+    added = p.add(folder, "prices", as_one=True)
+    assert p.frame("prices")["price"].to_list() == [1.5, 2.25, 1500, 12000]
+    assert any("decimal mark in de.csv" in n for n in added["notes"])
+    folder_of(tmp_path, de="id;price\n1;1,500\n", us=ENGLISH)  # here only the semicolon tells
+    p.refresh("prices")
+    assert p.frame("prices")["price"].to_list() == [1.5, 1500, 12000]
+
+
+def test_a_later_file_with_another_decimal_mark(p, tmp_path):
+    folder = folder_of(tmp_path, a=GERMAN)
+    folder_of(tmp_path, b=GERMAN + "5;3,5\n")
+    p.add(folder, "prices", as_one=True)
+    folder_of(tmp_path, us=ENGLISH)
+    p.refresh("prices")
+    assert p.frame("prices")["price"].to_list() == [1.5, 2.25, 1.5, 2.25, 3.5, 1500, 12000]
+
+
+def test_a_part_that_does_not_say_its_decimal_mark_is_a_question(p, tmp_path):
+    folder = folder_of(tmp_path, de=GERMAN)
+    (folder / "x.txt").write_text("id\tprice\n3\t1,500\n")
+    with pytest.raises(PipelineError, match=r"'price' of x\.txt") as caught:
+        p.add(folder, "prices", as_one=True)
+    assert caught.value.code == "decimal_mark"
+    for kind, value in (("amount", 1500), ("amount_comma", 1.5)):
+        p.add(folder, kind, as_one=True, types={"price": kind})
+        assert p.frame(kind)["price"].to_list() == [1.5, 2.25, value]
+    (folder / "x.txt").write_text("id\tprice\n3\t2,500\n")
+    p.refresh("amount")  # the answer holds for the next time
+    assert p.frame("amount")["price"].to_list() == [1.5, 2.25, 2500]
+
+
+def test_a_workbook_that_is_open_in_excel_does_not_stop_its_folder(p, tmp_path, book):
+    folder = tmp_path / "books"
+    folder.mkdir()
+    (folder / "m1.xlsx").write_bytes(book.read_bytes())
+    (folder / "~$m1.xlsx").write_bytes(b"\x05me" * 50)
+    assert [f.name for f in parts.files_in(folder)] == ["m1.xlsx"]
+    (folder / "m2.xlsx").write_bytes(b"no workbook")
+    with pytest.raises(PipelineError, match=r"m2\.xlsx"):
+        p.add(folder, "all", as_one=True)
+
+
+def test_one_cell_in_the_last_corner_does_not_end_the_app(p, tmp_path):
+    import openpyxl
+
+    far = openpyxl.Workbook()
+    far.active.append(["a", "b"])
+    far.active.append([1, 2])
+    far.active["XFD1048576"] = 1
+    far.save(tmp_path / "far.xlsx")
+    for read in (look, p.add):
+        with pytest.raises(PipelineError, match="reaches to cell XFD1048576, but only 5 of its"):
+            read(tmp_path / "far.xlsx")

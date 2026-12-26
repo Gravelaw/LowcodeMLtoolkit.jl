@@ -27,6 +27,7 @@ PACKED = {".gz", ".zip"}
 MOST_UNPACKED = 50 << 30
 MOST_FILES = 1_000
 SOURCE_COLUMN = "from_file"
+OPEN_IN_OFFICE = "~$"  # starts the name of the small file that Excel keeps beside a workbook while it is open
 FIRST = 5_000  # rows of each part that tell the types, to compare the parts
 KEEP, REFUSE = "keep", "refuse"  # what to do with parts that differ
 
@@ -55,7 +56,7 @@ def members(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
         path = PurePosixPath(one.filename.replace("\\", "/"))
         if path.is_absolute() or ".." in path.parts or ":" in one.filename:
             raise PipelineError(f"The zip holds a file with an unsafe name: {one.filename}.", "forbidden")
-        hidden = any(p.startswith((".", "__MACOSX")) for p in path.parts)
+        hidden = any(p.startswith((".", "__MACOSX", OPEN_IN_OFFICE)) for p in path.parts)
         if not one.is_dir() and not hidden and path.suffix.lower() in data_files() | {".gz"}:
             found.append(one)
     if len(found) > MOST_FILES:
@@ -155,10 +156,12 @@ def _sheets(path: Path, progress: Progress) -> list[dict]:
     import fastexcel
 
     try:
-        book = fastexcel.read_excel(path)
+        raw = path.read_bytes()
+        book = fastexcel.read_excel(raw)
         found = []
         for at, name in enumerate(book.sheet_names):
             progress(f"Reading the sheet {name}", at / len(book.sheet_names))
+            data._check_size(raw, name)
             sheet = book.load_sheet(name, header_row=None, n_rows=0)
             found.append({"name": name, "rows": max(sheet.total_height - 1, 0), "columns": sheet.width})
     except fastexcel.FastExcelError as error:
@@ -206,7 +209,7 @@ def files_in(folder: Path, names: str | None = None, within: Path | None = None)
         suffix = path.suffix.lower()
         wanted = fnmatch.fnmatch(path.name.lower(), names.lower()) if names else True
         if (
-            path.name.startswith(".")
+            path.name.startswith((".", OPEN_IN_OFFICE))
             or not wanted
             or suffix not in data_files() | PACKED
             or not path.is_file()
@@ -233,7 +236,12 @@ def parts_of(paths: list[Path], chosen: list[str] | None = None, folder: Path | 
     """The tables in these files: all of them, or those with a name in `chosen`."""
     out = []
     for path in paths:
-        inside = contents(path, folder)
+        try:
+            inside = contents(path, folder)
+        except PipelineError as error:
+            if len(paths) == 1 or path.name in str(error):
+                raise
+            raise PipelineError(f"{path.name}: {error}", error.code, error.details) from error
         if chosen is None:  # an empty sheet is no table
             inside = [one for one in inside if one["rows"] != 0] or inside
         for one in inside or [{"name": None}]:
@@ -303,6 +311,7 @@ def import_together(
     own_types: bool | list[str] = False,
     place: dict | None = None,
     keep_test_rows: bool = False,
+    read_as: dict[str, str] | None = None,
     progress: Progress = silent,
     **settings,
 ) -> dict:
@@ -311,6 +320,9 @@ def import_together(
 
     Parts with other columns, or a file that is there twice, are a question: `differ` = "keep" leaves blank what a part
     lacks, and "refuse" stops. `same` says which columns are the same under another name: {name there: name here}.
+
+    Each part is read with its own decimal mark, so 1,5 and 1,500 can stand in one column. Where a part does not say
+    which mark it uses, `types` does: "amount" or "amount_comma". `read_as` holds such answers from before.
     """
     if differ not in (None, KEEP, REFUSE):
         raise PipelineError(f"Unknown choice '{differ}' for parts that differ. Use: {KEEP} or {REFUSE}.")
@@ -328,12 +340,25 @@ def import_together(
     options |= {"differ": differ, "same": same or None}
     options |= {"each": {p.label: p.settings for p in parts if p.settings} or None}
 
+    read_as = (read_as or {}) | {c: t for c, t in (types or {}).items() if t in MARKS}
+    known = _amounts_of(store, like or name) | read_as
+
     def fetch(work: Path) -> tuple[Path, dict]:
         with tempfile.TemporaryDirectory(dir=work.parent, ignore_cleanup_errors=True) as place:
             read = _read_all(parts, Path(place), settings, progress)
-            file, meta = _under_each_other(
-                read, work, source, source_column or SOURCE_COLUMN, differ, same or {}, progress
+            file, meta, answered = _under_each_other(
+                read,
+                work,
+                source,
+                source_column or SOURCE_COLUMN,
+                differ,
+                same or {},
+                known,
+                read_as,
+                progress,
             )
+            if answered:  # only then it makes another table
+                options["read_as"] = answered
             return file, meta | {"chosen": sorted(settings)}
 
     return data.add_table(
@@ -467,8 +492,10 @@ def _under_each_other(
     source_column: str,
     differ: str | None,
     same: dict[str, str],
+    known: dict[str, str],
+    read_as: dict[str, str],
     progress: Progress,
-) -> tuple[Path, dict]:
+) -> tuple[Path, dict, dict[str, str]]:
     columns = {r.part.label: {same.get(c, c): t for c, t in r.types.items()} for r in read}
     if clash := next((r for r in read if len(columns[r.part.label]) < len(r.types)), None):
         raise PipelineError(
@@ -483,9 +510,10 @@ def _under_each_other(
     while column in names:
         column, copy = f"{source_column} ({copy})", copy + 1
     part_column = column
-    frames = [
-        r.rows.rename(lambda c: same.get(c, c)).with_columns(pl.lit(r.part.label).alias(column)) for r in read
-    ]
+    frames, marks = _one_mark(
+        [r.rows.rename(lambda c: same.get(c, c)) for r in read], read, columns, known, read_as
+    )
+    frames = [f.with_columns(pl.lit(r.part.label).alias(column)) for f, r in zip(frames, read, strict=True)]
     kinds: dict[str, set] = {}
     for frame in frames:
         for name, dtype in frame.collect_schema().items():
@@ -495,7 +523,6 @@ def _under_each_other(
         f.with_columns(pl.col(c).cast(pl.String) for c in mixed if c in f.collect_schema()) for f in frames
     ]
     progress("Putting the parts under each other")
-    # Decimal marks can differ between parts, but a column has one type.
     pl.concat(frames, how="diagonal_relaxed").select(*names, column).sink_parquet(work / "source.parquet")
     notes = [
         f"One table from {len(read)} parts. The column {column} names the part of each row. Models leave it out, because "
@@ -505,7 +532,7 @@ def _under_each_other(
         notes += [
             f"{one['part']} has no {', '.join(one['lacks'])}. Blank there." for one in found if one["lacks"]
         ]
-    notes += other_kinds(columns)
+    notes += other_kinds(columns) + marks["notes"]
     for r in read:
         notes += [f"{r.part.label}: {n}" for n in r.meta["notes"] if not n.startswith("Read sheet")]
     files = [
@@ -529,7 +556,120 @@ def _under_each_other(
                 told.setdefault(same.get(column, column), []).append(what)
         if agreed := {c: w[0] for c, w in told.items() if all(one == w[0] for one in w)}:
             meta["source"][kind] = agreed
-    return work / "source.parquet", meta
+    if marks["comma"]:
+        meta["comma"] = marks["comma"]
+    return work / "source.parquet", meta, marks["answered"]
+
+
+MARKS = {"amount": ".", "amount_comma": ","}  # the decimal mark of each type
+
+
+def _amounts_of(store: Store, table: str) -> dict[str, str]:
+    """How the numbers of a table that is there already are written."""
+    entry = store.manifest()["tables"].get(table)
+    if not entry:
+        return {}
+    types = data.snapshot_meta(store, entry["snapshot"])["types"] | entry["types"]
+    return {c: t if t in MARKS else "amount" for c, t in types.items() if t in core.NUMERIC_TYPES}
+
+
+def _one_mark(
+    frames: list[pl.LazyFrame],
+    read: list[_Read],
+    columns: dict[str, dict[str, str]],
+    known: dict[str, str],
+    read_as: dict[str, str],
+) -> tuple[list[pl.LazyFrame], dict]:
+    """The parts with one decimal mark in each column. 1,500 is one and a half in one file and 1500 in another, so
+    each part is read by its own mark first. Where a part leaves that open and the others differ, it is a question.
+    """
+    out, notes, comma, answered = list(frames), [], [], {}
+    wanted = [
+        c
+        for c in dict.fromkeys(c for types in columns.values() for c in types)
+        if any(types.get(c) in MARKS for types in columns.values())
+    ]
+    found = [
+        _marks_in(f, [c for c in wanted if c in columns[r.part.label]], r)
+        for f, r in zip(frames, read, strict=True)
+    ]
+    for column in wanted:
+        here = [marks.get(column) for marks in found]
+        if any(mark == "mixed" for mark in here):
+            continue  # not all of it is a number, so it stays as written
+        if column in read_as and any(m and m.startswith("open") for m in here):
+            answered[column] = read_as[column]
+        says = any(m and m != "open" for m in here)  # another part does say which mark it uses
+        settled = []
+        for mark, r in zip(here, read, strict=True):
+            if mark and mark.startswith("open"):  # every value fits both ways
+                mark = MARKS[read_as[column]] if column in read_as else mark[4:] or None
+                if mark is None and says:
+                    raise _ask_mark(column, r.part.label)
+            settled.append(mark)
+        used = {m for m in settled if m}
+        target = MARKS.get(known.get(column, ""), "," if used == {","} else ".")
+        if target == ",":
+            comma.append(column)
+        for i, mark in enumerate(settled):
+            if mark and mark != target:
+                text = pl.col(column).cast(pl.String).str.replace_all(target, "", literal=True)
+                out[i] = out[i].with_columns(text.str.replace(mark, target, literal=True).alias(column))
+        if len(used) > 1:
+            by_comma = [r.part.label for m, r in zip(settled, read, strict=True) if m == ","]
+            more = f" and {len(by_comma) - 3} more" if len(by_comma) > 3 else ""
+            notes.append(
+                f"'{column}': the comma is the decimal mark in {', '.join(by_comma[:3])}{more}, and the point in the rest. "
+                "Each part was read by its own mark."
+            )
+    return out, {"notes": notes, "comma": comma, "answered": answered}
+
+
+def _marks_in(rows: pl.LazyFrame, columns: list[str], read: _Read) -> dict[str, str | None]:
+    """The decimal mark that a part uses in each column: "." or ",", None where no value has one, "mixed" where some
+    values are no numbers, and "open" where all values fit both ways, followed by what the file as a whole suggests."""
+    schema, asked, out = rows.collect_schema(), [], {}
+    for i, column in enumerate(columns):
+        if schema[column].is_numeric():
+            out[column] = "."
+            continue
+        if schema[column] != pl.String:
+            out[column] = "mixed"
+            continue
+        kinds = {k: core.cast_expr(column, k, pl.String()) for k in ("number", *MARKS)}
+        asked.append(core.clean_text(column).is_not_null().sum().alias(f"{i}|any"))
+        asked += [e.is_not_null().sum().alias(f"{i}|{k}") for k, e in kinds.items()]
+        asked.append(kinds["amount"].eq_missing(kinds["amount_comma"]).all().alias(f"{i}|same"))
+    if not asked:
+        return out
+    full = rows.select(asked).collect(engine="streaming").row(0, named=True)
+    # Semicolons stand between the values where the comma is the decimal mark, and commas where it is not.
+    path = read.part.path
+    name = read.part.name if path.suffix.lower() == ".zip" and read.part.name else path.name
+    text = PurePosixPath(re.sub(r"\.gz$", "", name.lower())).suffix in data.TEXT_FILES
+    likely = {";": ",", ",": "."}.get(read.meta["dialect"].get("separator"), "") if text else ""
+    for i, column in enumerate(columns):
+        if column in out:
+            continue
+        count = {k: full[f"{i}|{k}"] == full[f"{i}|any"] for k in ("number", *MARKS)}
+        if not any(count.values()):
+            out[column] = "mixed"
+        elif full[f"{i}|same"]:
+            out[column] = None
+        elif count["number"] or not count["amount_comma"]:
+            out[column] = "."
+        else:
+            out[column] = f"open{likely}" if count["amount"] else ","
+    return out
+
+
+def _ask_mark(column: str, label: str) -> PipelineError:
+    return PipelineError(
+        f"Is 1,500 in '{column}' of {label} one and a half, or fifteen hundred? The file does not say. Choose the type of "
+        f"{column}: amount if the comma separates thousands, amount_comma if it is the decimal mark.",
+        "decimal_mark",
+        [{"column": column, "part": label}],
+    )
 
 
 def _twice(read: list[_Read]) -> list[list[str]]:

@@ -3,6 +3,7 @@ that mean "no answer"."""
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 from collections import Counter
 from pathlib import Path
@@ -26,6 +27,10 @@ CATALOG = ".sas7bcat"  # where SAS keeps names for codes, beside the file with t
 AT_ONCE = 1_000_000  # rows
 LONGEST = 200  # letters of a text for a column
 KEEP, BLANK = "keep", "blank"
+# Formats that the reader would pass on as bare numbers: months, quarters and weeks, and minutes with seconds.
+DATES = ["MOYR", "QYR", "WKYR", "MONYY", "YYMON", "YYQ", "MMYY", "YYMM"]
+LENGTHS = ("DTIME", "MTIME", "MMSS")  # formats for how long something took, never for a time of day
+DAY = 86_400  # seconds
 
 
 def read(
@@ -39,7 +44,11 @@ def read(
 
     suffix, folder = Path(name).suffix.lower(), target.parent
     reader = getattr(pyreadstat, f"read_{READERS.get(suffix, suffix[1:])}")
-    more: dict[str, Any] = {"output_format": "polars"}
+    more: dict[str, Any] = {
+        "output_format": "polars",
+        "extra_date_formats": DATES,
+        "extra_time_formats": list(LENGTHS),
+    }
     if options.get("encoding"):
         more["encoding"] = options["encoding"]
     if suffix != ".por" and suffix != ".xpt":
@@ -50,11 +59,17 @@ def read(
         more["catalog_file"] = str(catalog)
     wanted, keep = options.get("rows"), options.get("missing_codes") == KEEP
     marked: dict[str, Counter] = {}
+    timed: set[str] = set()
     pieces: list[Path] = []
     meta, total, done = None, None, 0
     while meta is None or (wanted is None and done == len(pieces) * AT_ONCE and done != total):
         try:
             frame, found = reader(str(source), row_limit=wanted or AT_ONCE, row_offset=done, **more)
+            if clocks := _times(frame):  # as times they would lose whole days: 26:30 would be 2:30
+                plain = {**more, "usecols": clocks, "disable_datetime_conversion": True}
+                seconds, _ = reader(str(source), row_limit=wanted or AT_ONCE, row_offset=done, **plain)
+                frame = frame.with_columns(seconds.select(clocks))
+                timed |= {*clocks}
         except (pyreadstat.ReadstatError, pyreadstat.PyreadstatError, UnicodeDecodeError) as error:
             if catalog is not None:
                 _check_catalog(catalog)
@@ -81,6 +96,7 @@ def read(
         done += frame.height
         progress("Reading the file", min(done / total, 1) if total else None)
     lf = pl.concat([pl.scan_parquet(p, glob=False) for p in pieces], how="vertical_relaxed")
+    spans, lf = _spans(lf, sorted(timed), meta.original_variable_types)
     lf.with_columns(pl.col(c).cast(pl.Int64) for c in _whole(lf)).sink_parquet(target)
     for piece in pieces:
         piece.unlink()
@@ -94,7 +110,7 @@ def read(
             if t and t.strip() and t.strip() != c
         },
         "codes": {c: n for c, n in names.items() if n and c in columns},
-        "notes": _said(meta, marked, keep),
+        "notes": _said(meta, marked, keep) + spans,
     }
 
 
@@ -119,6 +135,35 @@ def _all_rows(reader, source: Path, more: dict) -> int | None:
         return reader(str(source), metadataonly=True, **more)[1].number_rows
     except Exception:  # only for the number beside the preview
         return None
+
+
+def _times(frame: pl.DataFrame) -> list[str]:
+    """The columns that were read as times of day. One with letters for blanks holds both."""
+    return [
+        c
+        for c, t in frame.schema.items()
+        if t == pl.Time or (t == pl.Object and any(isinstance(v, dt.time) for v in frame[c].to_list()))
+    ]
+
+
+def _spans(lf: pl.LazyFrame, timed: list[str], formats: dict[str, str]) -> tuple[list[str], pl.LazyFrame]:
+    """Seconds become times of day, or hours where they are lengths of time: by their format, or because one of them is
+    a day or longer. Excel files do the same."""
+    if not timed:
+        return [], lf
+    within = [pl.col(c).is_between(0, DAY, closed="left").all().alias(c) for c in timed]
+    fits = lf.select(within).collect(engine="streaming").row(0, named=True)
+    lengths = [c for c in timed if not fits[c] or formats.get(c, "").upper().startswith(LENGTHS)]
+    out = lf.with_columns(
+        (pl.col(c) / 3600).round(6)
+        if c in lengths
+        else (pl.col(c) * 1e9).round().cast(pl.Int64).cast(pl.Time)
+        for c in timed
+    )
+    note = (
+        f"{', '.join(lengths)}: lengths of time, read as a number of hours. 26:30 in the file is 26.5 here."
+    )
+    return [note] if lengths else [], out
 
 
 def _without_letters(frame: pl.DataFrame, marked: dict[str, Counter]) -> list[pl.Series]:

@@ -36,6 +36,7 @@ from . import (
     data,
     formulas,
     look,
+    made_up,
     parts,
     patterns,
     pipelines,
@@ -110,6 +111,7 @@ NOT_FROM_BROWSER = {
     "refresh_pipeline": {"who"},
     "import_together": {"place"},
     "look": {"path", "folder"},
+    "read_list": {"path", "options"},
 }
 
 
@@ -183,7 +185,7 @@ class Workspace:
             raise PipelineError("That folder does not exist.", "not_found")
         entries, until = [], time.monotonic() + 0.5
         for entry in sorted(os.scandir(folder), key=lambda e: e.name.lower()):
-            if entry.name.startswith("."):
+            if entry.name.startswith((".", parts.OPEN_IN_OFFICE)):
                 continue
             try:
                 if entry.is_dir():
@@ -220,7 +222,7 @@ def _peek(folder: os.DirEntry, until: float) -> dict:
                     if time.monotonic() > until:
                         return {"files": None, "data": True if count else None}
                     project |= entry.name == "project.toml"
-                    if entry.name.startswith(".") or entry.name.lower() in NO_DATA:
+                    if entry.name.startswith((".", parts.OPEN_IN_OFFICE)) or entry.name.lower() in NO_DATA:
                         continue
                     if entry.is_symlink() or getattr(entry, "is_junction", bool)():
                         sure = False
@@ -332,7 +334,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "combine": COMBINE,
             "prep": {"standard": {**DEFAULT_PREP, **MORE_PREP}, "automatic": AUTO_PREP},
             "patterns": {
-                name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()
+                name: {k: m.get(k, {}) for k in ("label", "task", "params", "choices")}
+                for name, m in PATTERNS.items()
             },
         }
 
@@ -350,6 +353,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         Store.create(workspace.folder / name, task)
         return {"project": name}
 
+    @app.post("/api/practice")
+    def practice() -> dict:
+        store, _ = made_up.start(workspace.folder / made_up.NAME)
+        return {"project": store.path.name}
+
     @app.get("/api/files")
     def files(root: str, path: str = "") -> dict:
         return workspace.list(root, path)
@@ -366,6 +374,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
+            "practice": bool(manifest.get("practice")),
             "tables": {
                 name: _table(store, name) | workspace.place(entry)
                 for name, entry in manifest["tables"].items()
@@ -377,6 +386,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "titles": {n: t["titles"] for n, t in manifest["tables"].items() if "titles" in t},
             "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
+            "checked": [n for n in manifest["tables"] if data.was_checked(store, n)],
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
@@ -546,7 +556,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
         if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
             raise PipelineError("Choose a table of this project.")
-        if kind in ("import", "look"):
+        if kind in ("import", "look", "read_list"):
             params = _import_source(workspace, store, dict(params))
         if kind == "refresh":
             workspace.may_refresh(store, params.get("table", ""))

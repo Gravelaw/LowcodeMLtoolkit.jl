@@ -76,6 +76,31 @@ def test_types_are_seen_and_changed_before_the_file_is_added(page, adding, tmp_p
     assert not list((p.store.path / ".tmp").glob("upload-*"))
 
 
+def test_nothing_covers_the_button_on_a_small_phone(page, adding, tmp_path):  # noqa: F811
+    _, start = adding
+    page.set_viewport_size({"width": 360, "height": 740})
+    (tmp_path / "patients.csv").write_text(
+        "id,day,weight\n" + "".join(f"{i},2024-01-02,6{i}\n" for i in range(9))
+    )
+    dialog = start()
+    page.set_input_files("input[type=file]", tmp_path / "patients.csv")
+    expect(dialog.get_by_label("Type of day")).to_be_visible()
+    button = dialog.get_by_role("button", name="Add table")
+    covered = button.evaluate(
+        """button => { const box = button.closest("dialog"), found = [];
+        for (let at = 0; at <= box.scrollHeight - box.clientHeight; at += 10) {
+          box.scrollTop = at;
+          const r = button.getBoundingClientRect();
+          for (const x of [r.left + 4, r.left + r.width / 2, r.right - 4]) {
+            const top = document.elementFromPoint(x, r.top + r.height / 2);
+            if (!button.contains(top)) found.push([at, top?.outerHTML.slice(0, 80)]);
+          }
+        }
+        return found; }"""
+    )
+    assert covered == []
+
+
 def test_twelve_sheets_become_one_table_in_two_clicks(page, adding, tmp_path):  # noqa: F811
     p, start = adding
     months = [f"M{i}" for i in range(1, 13)]

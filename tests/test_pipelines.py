@@ -329,7 +329,7 @@ def test_a_run_after_test_rows_were_set_aside_gives_every_row(store, two, tmp_pa
         assert seen == now.height and "not recognised" in said["news"][0]
     else:
         assert seen <= now.height - 0.9 * split["rows"]["test"], "whoever looks round still sees no test rows"
-        assert not said["news"]
+        assert not said.get("news")
 
 
 def test_from_the_command_line(store, two, capsys):

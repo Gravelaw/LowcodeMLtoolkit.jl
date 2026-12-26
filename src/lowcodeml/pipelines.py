@@ -580,12 +580,13 @@ def _run(
             line["rows"][table] = [before[table], done[table]]
         progress("Checking the finished table")
         _check(draft, name, rest, before, done, info["least"], accepted, base, line)
-    line.setdefault("news", []).extend(
-        f"{t} holds test rows that were set aside in another table. They were not recognised among its new rows, so "
-        "they are shown here and could be used for training."
-        for t in steps
-        if tables.lock_of(store, t) and not tables.lock_of(draft, t)
-    )
+    for t in steps:
+        was, still = _locked(store, t), _locked(draft, t)
+        if still < was:
+            line.setdefault("news", []).append(
+                f"{was - still:,} of the {was:,} test rows in {t} were not recognised among its new rows: they changed or "
+                "are gone. The copy with your test rows stays as it is. A changed one counts as a new row here."
+            )
     if all(_same(draft.now["tables"][t], base["tables"][t]) for t in steps):
         _marks(store, draft, steps)
         (folder / "stopped.json").unlink(missing_ok=True)
@@ -613,6 +614,12 @@ def _run(
         "news": line.get("news", []),
         "now_outdated": [t for t in tables.now_outdated(store, table) if t not in steps],
     }
+
+
+def _locked(store: Store, table: str) -> int:
+    """How many rows of a table are test rows that were set aside in another one."""
+    split = tables.lock_of(store, table)
+    return tables.test_count(store, table, training.get_split(store, split)) if split else 0
 
 
 def _same(one: dict | None, other: dict | None) -> bool:
@@ -785,7 +792,7 @@ def _read_files(copier: _Copier, which: list[str], who: str, alone: int) -> None
         place = copier.draft.table_entry(t)["place"]
         for wait in (*(WAITS if who == "schedule" else ()), None):
             try:
-                done = by_file.refresh(copier.draft, t, progress=copier.progress)
+                done = by_file.refresh(copier.draft, t, keep_test_rows=False, progress=copier.progress)
             except PipelineError as error:
                 if place["kind"] != "folder" and error.code == by_file.AWAY:
                     away.append(str(error))  # often a list that somebody added once

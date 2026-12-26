@@ -184,6 +184,16 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 3
+        used = seen["tables"]["people"]["used_by"]
+        assert used["live_models"] == ["churn"] and used["runs"] == 3
+        assert "test rows are set aside" in used["split"]
+        assert "made_from" not in seen["tables"]["people"]
+        project = lc.open(home / "work" / "demo")
+        project.save_copy("people", "copy")
+        project.save_query("SELECT * FROM copy", "picked")
+        run_action(project.store, "remove_table", {"table": "copy"})
+        tables = (await call("describe_project", project="demo"))["tables"]
+        assert tables["picked"]["made_from"] == tables["picked"]["removed_sources"] == ["copy"]
     log = lc.open(home / "work" / "demo").store.audit_log()
     assert [e["by"] for e in log if "by" in e] == ["Ada (asked by an assistant)"] * 2
 
@@ -289,6 +299,17 @@ async def test_the_model_cannot_answer_for_the_user(home):
     assert "people" in p.store.manifest()["tables"]
 
 
+async def test_the_practice_project_is_made_once(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        for made in (True, False):
+            seen = await call("practice_project")
+            assert seen == {"project": "practice", "made": made, "tables": ["customers", "orders"]}
+        assert "customers" in (await call("describe_project", project="practice"))["tables"]
+    assert asked == []
+
+
 async def test_only_approved_folders_and_read_only_sql(home):
     client, asked = connect(server(home).mcp)
     async with client:
@@ -392,6 +413,13 @@ async def test_questions_and_the_report(home):
         odd = await call("find_unusual", **at, share=0.02)
         assert odd["result"]["top"][0]["reasons"]
         assert await call("get_run", project="demo", run=odd["id"]) == odd
+        made = await call("make_check_list", project="demo", run=odd["id"], rows=3)
+        sheet = pl.read_csv(made["path"], infer_schema=False)
+        sheet.with_columns(verdict=pl.Series(["yes", *["no"] * (sheet.height - 1)])).write_csv(made["path"])
+        where = {"folder": "work", "file": f"demo/exports/{made['file']}"}
+        back = await call("read_check_list", project="demo", number=made["list"], **where)
+        assert back["words"].endswith("real.") and back["table"] == "people checked" and "judge" not in back
+        assert (await call("check_lists", project="demo"))[0]["checked"][0]["words"] == back["words"]
 
         report = {"project": "demo", "title": "Income rises 900%", "comment": "People who left earn more."}
         arguments = {"table": "people", **test}

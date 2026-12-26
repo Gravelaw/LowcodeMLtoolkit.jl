@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import polars as pl
 
@@ -41,6 +41,7 @@ from .project import (
     read_kept,
     replace,
     silent,
+    size_words,
     write_json,
 )
 
@@ -314,7 +315,8 @@ def add_table(
                 )
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
-            comma = meta["dialect"].get("separator") == ";"  # used where the comma is the decimal mark
+            # Used where the comma is the decimal mark. A table of several parts knows it by column.
+            comma = meta.pop("comma", None) or meta["dialect"].get("separator") == ";"
             progress(f"Working out the types from {meta['rows']:,} rows")
             view = work / "typed.parquet"
             fits = source.stat().st_size < free_memory()  # Polars holds rows that the disk is too slow for
@@ -371,13 +373,8 @@ def add_table(
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], settings, *made_from])
         meta["id"], meta["file"] = snapshot, source.name
         held = _held(store, name, meta, lf, progress)
-        if keep_test_rows and (lost := locked.lost(store.manifest(), name, meta["id"], held)):
-            raise PipelineError(
-                f"The test rows of {lost} were not found in the new rows, so they would be shown and used for training. "
-                f"Nothing was changed. To go on without them, add the file by hand under the name {name}, then set test "
-                "rows aside again.",
-                "test_rows",
-            )
+        if keep_test_rows:
+            _all_locked(store, name, meta["id"], held)
         meta["notes"] += locked.words(name, held)
         write_json(work / "meta.json", meta)
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
@@ -458,6 +455,23 @@ def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progr
         return None
     progress("Looking for locked test rows")
     return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits)
+
+
+def _all_locked(store: Store, name: str, snapshot: str, held: dict | None) -> None:
+    """Refuse rows that replace those of a table when one of its test rows cannot be found among them."""
+    manifest = store.manifest()
+    of = {}
+    if own := locks(manifest).get(name):
+        of[own] = read_json(store.path / "splits" / own / "split.json")["rows"]["test"]
+    if lost := locked.lost(manifest, name, snapshot, held, of):
+        n = lost["missing"]
+        raise PipelineError(
+            f"{n:,} of the {lost['of']:,} test rows of {lost['table']} {'was' if n == 1 else 'were'} not found in the new "
+            "rows. They are gone, or a value in them changed, and then they would be shown and used for training. "
+            f"Nothing was changed. To go on, add the file by hand under the name {name}, then set test rows aside again.",
+            "test_rows",
+            [lost],
+        )
 
 
 def types_like(store: Store, old: dict, found: dict[str, str]) -> dict[str, str]:
@@ -1541,6 +1555,7 @@ def _copy_excel(
             raise PipelineError(
                 f"No sheet named '{sheet}'. Sheets: {', '.join(book.sheet_names)}.", "not_found"
             )
+        _check_size(data, sheet)
         # The header is read as data, because the reader would silently rename repeated names.
         cells = book.load_sheet(
             sheet,
@@ -1638,17 +1653,26 @@ def _excel_lengths(book: object, sheet: str, first: int, frame: pl.DataFrame) ->
 _CELL = re.compile(rb"<(?:\w+:)?c\s([^>]*?)(?:/>|>(.*?)</(?:\w+:)?c>)", re.DOTALL)
 
 
-def _excel_faults(data: bytes, sheet: str, header_row: int, columns: list[str]) -> list[str]:
-    """Notes about cells that arrive as blanks: errors such as #DIV/0!, and formulas whose result was never stored.
-    Only .xlsx and .xlsm files can be asked."""
+_OTHER_EXCEL = (
+    zipfile.BadZipFile,
+    KeyError,
+    StopIteration,
+    SyntaxError,
+)  # an older kind, or it has no such part
+_ROW = re.compile(rb"<(?:\w+:)?row\s[^>]*?\br=\"(\d+)\"")
+_COLUMN = re.compile(rb"<(?:\w+:)?c\s[^>]*?\br=\"([A-Z]{1,3})\d")
+CELL_BYTES = 64  # that the reader needs for each cell of the area, also for an empty one
+MOST_EMPTY = 20_000_000  # cells of an area with hardly anything in it
+
+
+@contextlib.contextmanager
+def _cells_of(data: bytes, sheet: str) -> Iterator[IO[bytes]]:
+    """The part of an .xlsx or .xlsm file that holds the cells of a sheet."""
     from xml.etree import ElementTree
 
-    try:
-        book = zipfile.ZipFile(io.BytesIO(data))
-        links = {
-            r.get("Id"): r.get("Target", "")
-            for r in ElementTree.fromstring(book.read("xl/_rels/workbook.xml.rels"))
-        }
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        rels = ElementTree.fromstring(book.read("xl/_rels/workbook.xml.rels"))
+        links = {r.get("Id"): r.get("Target", "") for r in rels}
         parts = [
             e for e in ElementTree.fromstring(book.read("xl/workbook.xml")).iter() if e.tag.endswith("}sheet")
         ]
@@ -1659,9 +1683,62 @@ def _excel_faults(data: bytes, sheet: str, header_row: int, columns: list[str]) 
             for k, v in e.attrib.items()
             if k.endswith("}id")
         )
-        place = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
-        errors, unsolved = Counter(), Counter()
-        with book.open(place) as handle:
+        with book.open(target.lstrip("/") if target.startswith("/") else f"xl/{target}") as handle:
+            yield handle
+
+
+def _check_size(data: bytes, sheet: str) -> None:
+    """Refuse a sheet that the reader could not hold. It makes room for all cells from the first to the last one, so a
+    single cell in the last corner of a sheet would need hundreds of gigabytes and end the app."""
+    last, filled, letters, size, rest = 0, 0, set(), 0, b""
+    try:
+        with _cells_of(data, sheet) as handle:
+            while chunk := handle.read(CHUNK):
+                size += len(chunk)
+                if size > free_memory():
+                    raise PipelineError(
+                        f"The sheet '{sheet}' holds more than {size_words(size)} of text, and this computer has no "
+                        "memory left for it. Save it as a CSV file.",
+                        "too_large",
+                    )
+                text = rest + chunk
+                cut = text.rfind(b"<") if b"<" in text else 0  # a tag can go on in the next piece
+                found = _COLUMN.findall(text, 0, cut)
+                letters.update(found)
+                filled += len(found)
+                last = max(last, max(map(int, _ROW.findall(text, 0, cut)), default=0))
+                rest = text[cut:]
+    except _OTHER_EXCEL:
+        return
+    wide = max((_column_number(c) for c in letters), default=0)
+    area, end = last * wide, f"{max(letters, key=_column_number, default=b'A').decode()}{last}"
+    if area > MOST_EMPTY and area > 50 * filled:
+        raise PipelineError(
+            f"The sheet '{sheet}' reaches to cell {end}, but only {filled:,} of its {area:,} cells are in use. Delete the "
+            "cells far from the table in Excel, save the file and add it again.",
+            "too_large",
+        )
+    if area * CELL_BYTES > free_memory():
+        raise PipelineError(
+            f"The sheet '{sheet}' has {area:,} cells, about {size_words(area * CELL_BYTES)} in memory, and that is not "
+            "free. Save it as a CSV file, which is read in pieces.",
+            "too_large",
+        )
+
+
+def _column_number(letters: bytes) -> int:
+    number = 0
+    for letter in letters:
+        number = number * 26 + letter - 64
+    return number
+
+
+def _excel_faults(data: bytes, sheet: str, header_row: int, columns: list[str]) -> list[str]:
+    """Notes about cells that arrive as blanks: errors such as #DIV/0!, and formulas whose result was never stored.
+    Only .xlsx and .xlsm files can be asked."""
+    errors, unsolved = Counter(), Counter()
+    try:
+        with _cells_of(data, sheet) as handle:
             rest = b""
             while chunk := handle.read(CHUNK):
                 text = rest + chunk
@@ -1669,8 +1746,8 @@ def _excel_faults(data: bytes, sheet: str, header_row: int, columns: list[str]) 
                 for head, inside in _CELL.findall(text[:cut]):
                     _count_fault(head, inside, header_row, errors, unsolved)
                 rest = text[cut:]
-    except (zipfile.BadZipFile, KeyError, StopIteration, ElementTree.ParseError):
-        return []  # an older kind of Excel file
+    except _OTHER_EXCEL:
+        return []
     said = []
     for found, one, many, why in (
         (errors, "cell holds an Excel error", "cells hold an Excel error", ", such as #DIV/0!, and"),
@@ -1824,18 +1901,19 @@ def infer_types(
     lf: pl.LazyFrame,
     rows: int,
     *,
-    prefer_comma: bool = False,
+    prefer_comma: bool | list[str] = False,
     view: Path | None = None,
     signs: dict | None = None,
     as_text: bool = False,
 ) -> tuple[dict[str, str], list[str]]:
     """Pick the narrowest type that fits every value in the file, not just the first rows.
 
-    `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways. When all types of a large file are
+    `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways; a list names the columns. When all types of a large file are
     clear at once, the typed rows are also written to `view`, because they have been read anyway. `signs` is filled
     with the currency and percent signs of each column that may hold amounts. With `as_text`, texts stay texts.
     """
     schema = lf.collect_schema()
+    comma = {*prefer_comma} if isinstance(prefer_comma, list) else {*schema} if prefer_comma else set()
     types, notes, to_check = {}, [], {}
     text_columns = []
     for column, dtype in schema.items():
@@ -1868,7 +1946,7 @@ def infer_types(
 
     sample = lf.select(text_columns).head(5000).collect().lazy()
     candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime"]
-    candidates += ["amount_comma", "amount"] if prefer_comma else ["amount", "amount_comma"]
+    candidates += ["amount", "amount_comma"]
     fits = sample.select(
         [
             core.cast_expr(c, k, pl.String()).is_not_null().sum().alias(f"{i}|{k}")
@@ -1880,12 +1958,13 @@ def infer_types(
     likely = fits.row(0, named=True)
     for i, column in enumerate(text_columns):
         present = likely[f"{i}|any"]
-        to_check[column] = [k for k in candidates if likely[f"{i}|{k}"] >= 0.95 * present]
+        in_order = [*candidates[:-2], *reversed(candidates[-2:])] if column in comma else candidates
+        to_check[column] = [k for k in in_order if likely[f"{i}|{k}"] >= 0.95 * present]
     if rows >= LARGE:
         guesses = {}
         for i, column in enumerate(text_columns):
             fitting = [k for k in to_check[column] if likely[f"{i}|{k}"] == likely[f"{i}|any"] > 0]
-            guesses[column] = _guess(to_check[column], fitting, prefer_comma)
+            guesses[column] = _guess(to_check[column], fitting, column in comma)
         if numbers := [
             c for c, g in guesses.items() if g == "number"
         ]:  # digits alone: too large for a number
@@ -1956,7 +2035,7 @@ def infer_types(
             fitting = []
         if fitting:
             types[column] = fitting[0]
-            if prefer_comma and fitting[0] == "number" and full[f"{i}|dots"]:
+            if column in comma and fitting[0] == "number" and full[f"{i}|dots"]:
                 notes.append(
                     f"'{column}': the dot is read as the decimal mark, so 1.500 is one and a half. If it separates "
                     "thousands, choose amount_comma."
@@ -2126,7 +2205,7 @@ def table_meta(store: Store, table: str) -> dict:
 
 
 def snapshot_meta(store: Store, snapshot: str) -> dict:
-    """The record of an import. It is never changed."""
+    """The record of an import. It is never changed; only `keep_named` adds what an older version did not note."""
     return json.loads(read_kept(store.path / "data" / snapshot / "meta.json"))
 
 
@@ -2253,6 +2332,16 @@ def few_values(store: Store, table: str) -> dict[str, int]:
 def row_numbers(store: Store, table: str) -> list[str]:
     now = names_now(store, table)
     return [now.get(c, c) for c in table_meta(store, table).get("row_numbers", [])]
+
+
+def keep_named(store: Store, table: str, kind: str, named: dict) -> None:
+    """Note which columns the settings of a table meant, where that is missing. The same rows keep the version, and so
+    the settings, that they were first stored with."""
+    path = store.path / "data" / store.table_entry(table)["snapshot"] / "meta.json"
+    meta = read_json(path)
+    if "named" not in meta["options"].get(kind, {"named": 0}):
+        meta["options"][kind]["named"] = named
+        write_json(path, meta)
 
 
 def empty_columns(store: Store, table: str) -> list[str]:
@@ -2590,6 +2679,18 @@ def set_counts_once(store: Store, table: str, on: bool = True, revision: int | N
         store.update(change, revision)
         store.audit("each ID counts once" if on else "each row counts the same", table=table)
     return {"once": counts_once(store, table)}
+
+
+def was_checked(store: Store, table: str) -> bool:
+    """Is this the table of a checked list, or a copy of one? Then models learn without its weights unless asked."""
+    known, seen = store.manifest()["tables"], set()
+    while table in known and table not in seen:
+        seen.add(table)
+        source = table_meta(store, table)["source"]
+        if "judged" in source:
+            return True
+        table = (source.get("copied") or {}).get("table")
+    return False
 
 
 def rows_per_id(store: Store, table: str) -> dict | None:

@@ -204,6 +204,14 @@ def test_test_rows_have_to_be_found_again(tmp_path):
     write(tmp_path / "a.csv", head + "\n".join(more) + "\n")
     done = p.refresh("people")
     assert done["fresh"] and p.store.table_entry("people")["locked"]["from"]["people"]
+    # In every second row a value changed. A changed test row cannot be told from a new one.
+    half = [
+        f"{r.split(',')[0]},{int(r.split(',')[1]) + i % 2 * 100},{r.split(',')[2]}"
+        for i, r in enumerate(more)
+    ]
+    write(tmp_path / "a.csv", head + "\n".join(half) + "\n")
+    with pytest.raises(PipelineError, match=r"\d+ of the \d+ test rows of people were not found"):
+        p.refresh("people")
     # Every row says something else now: none of the test rows is there.
     other = [f"{i + 1000},{i * 7 % 50 + 100},{'yes' if i % 2 else 'no'}" for i in range(200)]
     write(tmp_path / "a.csv", head + "\n".join(other) + "\n")

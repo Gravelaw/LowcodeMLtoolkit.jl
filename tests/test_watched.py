@@ -165,3 +165,19 @@ def test_the_browser_reads_files_only_from_approved_folders(store, folder, tmp_p
                 )
                 assert ended["state"] == "succeeded", ended
     assert rows(moved, "ready").height == 5
+
+
+def test_a_changed_test_row_is_said_and_does_not_stop_the_run(store, folder):
+    from lowcodeml.actions import set_task
+
+    write(folder, "1.csv", [(s, float(i)) for i, s in enumerate("ab" * 60)])
+    pipelines.refresh(store, "daily")
+    set_task(store, "regression")
+    data.set_roles(store, "ready", {"amount": "target"})
+    split = lc.open(store.path).split("ready")
+    write(folder, "1.csv", [(s, i + 0.5) for i, s in enumerate("ab" * 60)])
+    said = pipelines.refresh(store, "daily")
+    assert said["result"] == "done" and rows(store, "ready").height == 122
+    assert any(
+        f"of the {split['rows']['test']} test rows in ready were not recognised" in n for n in said["news"]
+    )

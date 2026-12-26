@@ -24,19 +24,20 @@ def refresh(
     *,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
+    keep_test_rows: bool = True,
     progress: Progress = data.silent,
 ) -> dict:
     """The table from its file as that is today. The answer says whether it is `fresh`, and in a sentence what is new.
 
     A question that the first import would ask is asked here too, and then the table stays as it is. So it does when its
-    test rows cannot be found in the new rows: they would be shown."""
+    test rows cannot be found in the new rows: they would be shown. A pipeline sets `keep_test_rows` to false, because its
+    test rows are in a copy that stays, and says itself how many were not found."""
     place = place_of(store, table)
+    fits = {"accept_blanks": accept_blanks, "own_types": own_types, "keep_test_rows": keep_test_rows}
     lock = store.path / f".refresh-{digest(table)}.lock"
     with held(lock, f"'{table}' is being updated already. Wait for that to end."):
         try:
-            done = KINDS[place["kind"]](
-                store, table, place, {"accept_blanks": accept_blanks, "own_types": own_types}, progress
-            )
+            done = KINDS[place["kind"]](store, table, place, fits, progress)
         except PermissionError as error:
             name = Path(error.filename or place.get("path", "")).name
             raise PipelineError(
@@ -133,7 +134,7 @@ def _file(store: Store, table: str, place: dict, fits: dict, progress: Progress)
         if core.sha256_file(path) == meta["source"]["sha256"]:
             return _nothing(store, table, path.name, place, now)
     made = data.import_table(
-        store, path, table, like=table, catalog=place.get("catalog"), keep_test_rows=True, progress=progress, **fits
+        store, path, table, like=table, catalog=place.get("catalog"), progress=progress, **fits
     )  # fmt: skip
     return _done(table, made, meta["id"], path.name)
 
@@ -195,8 +196,8 @@ def _as_before(meta: dict, table: str) -> dict:
     """What somebody said when these files were put together."""
     options, chosen = meta["options"], meta.get("chosen", ())
     kept = {k: options[k] for k in chosen if k in options}
-    kept |= {k: options[k] for k in ("source_column", "differ", "same") if options.get(k)}
-    return kept | {"like": table, "keep_test_rows": True}
+    kept |= {k: options[k] for k in ("source_column", "differ", "same", "read_as") if options.get(k)}
+    return kept | {"like": table}
 
 
 def _few(names: list[str]) -> str:
