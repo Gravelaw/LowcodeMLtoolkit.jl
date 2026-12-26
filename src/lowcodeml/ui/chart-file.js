@@ -77,7 +77,7 @@ function upright(layer, { targets, box }) {
   }));
 }
 
-async function pixels(markup) {
+export async function pixels(markup) {
   const source = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml" })), image = new Image();
   image.src = source;
   await image.decode();

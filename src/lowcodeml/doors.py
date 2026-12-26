@@ -5,6 +5,8 @@ A new action or command needs an entry here: the tool that does the same, or the
 
 from __future__ import annotations
 
+from .portable import PipelineError
+
 GROUPS = {
     "projects": "Projects",
     "data": "Data",
@@ -82,6 +84,7 @@ TOOLS: dict[str, tuple[str, str]] = {
     "set_preparation": ("model", "Set the preparation"),
     "preview_preparation": ("model", "Tried the preparation"),
     "network_options": ("model", "Listed networks and their parts"),
+    "get_network": ("model", "Read a network"),
     "check_network": ("model", "Checked a network"),
     "save_network": ("model", "Saved a network"),
     "train_model": ("model", "Trained a model"),
@@ -109,6 +112,9 @@ TOOLS: dict[str, tuple[str, str]] = {
     "add_outcomes": ("deploy", "Added real outcomes"),
     "draft_contract": ("deploy", "Drafted a data contract"),
     "add_to_report": ("report", "Added a result to the report"),
+    "read_report": ("report", "Read the report"),
+    "write_report": ("report", "Wrote a heading or a text for the report"),
+    "update_report": ("report", "Worked results of the report out again"),
     "save_report": ("report", "Saved the report as a file"),
 }
 
@@ -144,6 +150,8 @@ CHANGES = {
     "compare_unusual",
     "save_result",
     "add_to_report",
+    "write_report",
+    "update_report",
     "save_report",
     "split_data",
     "add_metric",
@@ -290,7 +298,7 @@ ACTIONS: dict[str, str] = {
     "allow_file": CODE,
     "show_file": CODE,
     "networks": "network_options",
-    "get_network": DRAWS,
+    "get_network": "get_network",
     "check_network": "check_network",
     "save_network": "save_network",
     "network_code": CODE,
@@ -321,6 +329,8 @@ ACTIONS: dict[str, str] = {
     "reshape": "try_reshape",
     "save_reshape": "save_reshape",
     "similar": "similar_spellings",
+    "update_report": "update_report",
+    "pack_report": FILES,
 }
 
 # What a person can type: `ithax-ml …`.
@@ -378,6 +388,7 @@ COMMANDS: dict[str, str] = {
     "live": "model_in_use",
     "summary": "get_run",
     "report": "save_report",
+    "repeat": FILES,
     "lineage": FILES,
     "model": "register_model",
     "reshape": "try_reshape",
@@ -389,6 +400,36 @@ COMMANDS: dict[str, str] = {
     "test": "compare_visits",
     "target": FILES,
 }
+
+
+def groups(chosen: str | list[str] | None) -> list[str] | None:
+    """The groups that somebody named, such as "data,explore". The tools for projects are always among them, because
+    every other one needs a project."""
+    if not chosen:
+        return None
+    names = [
+        n.strip().lower() for n in (chosen.split(",") if isinstance(chosen, str) else chosen) if n.strip()
+    ]
+    if wrong := [n for n in names if n not in GROUPS]:
+        raise PipelineError(f"There is no group of tools '{wrong[0]}'. Groups: {', '.join(GROUPS)}.", "usage")
+    return [g for g in GROUPS if g in names or g == "projects"]
+
+
+def count(group: str) -> dict[str, int]:
+    """How many tools a group has, and how many of them only read."""
+    names = [t for t, (g, _) in TOOLS.items() if g == group]
+    return {"all": len(names), "reading": sum(t not in CHANGES for t in names)}
+
+
+def left_out(tool: str, read_only: bool, offered: list[str] | None) -> str | None:
+    """Why a connection does not offer a tool, or None."""
+    group = TOOLS[tool][0] if tool in TOOLS else None
+    if read_only and tool in CHANGES:
+        return "This connection only reads, so nothing can be changed or tested through it"
+    if offered is not None and group not in offered:
+        titles = ", ".join(offered)
+        return f"This connection only has the tools for: {titles}"
+    return None
 
 
 def did(tool: str) -> str:

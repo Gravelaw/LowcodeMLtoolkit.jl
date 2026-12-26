@@ -492,8 +492,10 @@ let choices = 0;
  * The actions of a part that are seldom needed, behind one button "More". A head shows three buttons at most, and the
  * others stand in here. Use buttons and links as for `section`.
  */
-export function more(...items) {
-  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, h("span", { class: "word" }, "More"), h("span", { class: "arrow", "aria-hidden": "true" }));
+export const more = (...items) => menuOf("More", items);
+/** The same with another word on the button, and `opts` for its attributes. */
+export function menuOf(words, items, opts = {}) {
+  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id, ...opts }, h("span", { class: "word" }, words), h("span", { class: "arrow", "aria-hidden": "true" }));
   const menu = h("div", { id, popover: "auto", class: "menu of-actions" }, items);
   const place = () => beneath(menu, opener);
   menu.addEventListener("toggle", (e) => {

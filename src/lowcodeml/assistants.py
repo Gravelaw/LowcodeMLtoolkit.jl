@@ -172,6 +172,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         "seen": {k: calls[-1][k] for k in ("app", "time")} if calls else None,
         "refused": any(c["result"] == "refused" for c in calls),
         "connect": connection(folder, roots),
+        "groups": [{"key": k, "title": v, "tools": doors.count(k)} for k, v in doors.GROUPS.items()],
         "goes_to": GOES_TO,
         "cannot": CANNOT,
     }
@@ -184,12 +185,20 @@ def installed() -> bool:
     return importlib.util.find_spec("mcp") is not None
 
 
-def connection(folder: str | Path, roots: Iterable[str | Path] = ()) -> dict:
-    """What to paste into an assistant's app. Full paths, because apps start programs from their own folder."""
+def connection(
+    folder: str | Path,
+    roots: Iterable[str | Path] = (),
+    read_only: bool = False,
+    tools: Iterable[str] | None = None,
+) -> dict:
+    """What to paste into an assistant's app. Full paths, because apps start programs from their own folder. With
+    `read_only` or `tools`, the assistant gets fewer tools: see `doors.offered`."""
     args = ["-P", "-m", "lowcodeml.cli", "mcp", str(Path(folder).resolve())]
     for root in dict.fromkeys(Path(r).resolve() for r in roots):
         if root != Path(folder).resolve():
             args += ["--root", str(root)]
+    args += ["--read-only"] if read_only else []
+    args += ["--tools", ",".join(tools)] if tools else []
     config = {"mcpServers": {"ithax-ml": {"command": sys.executable, "args": args}}}
     command = " ".join(f'"{a}"' if re.search(r"[\s\\&()']", a) else a for a in [sys.executable, *args])
     return {
@@ -214,9 +223,14 @@ def connection(folder: str | Path, roots: Iterable[str | Path] = ()) -> dict:
     }
 
 
-def how_to_connect(folder: str | Path, roots: Iterable[str | Path] = ()) -> str:
+def how_to_connect(
+    folder: str | Path,
+    roots: Iterable[str | Path] = (),
+    read_only: bool = False,
+    tools: Iterable[str] | None = None,
+) -> str:
     """The steps of the page as text, for `ithax-ml mcp --setup`."""
-    how, lines = connection(folder, roots), []
+    how, lines = connection(folder, roots, read_only, tools), []
     if how["install"]:
         lines += [how["install"], ""]
     for name, title in (("code", "Claude Code"), ("desktop", "Claude Desktop, Cursor and most other apps")):

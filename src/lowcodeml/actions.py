@@ -44,6 +44,7 @@ from . import (
     registry,
     related,
     renames,
+    renewal,
     reshape,
     samples,
     scores,
@@ -62,7 +63,7 @@ from . import (
 from . import rules as table_rules
 from .portable import PipelineError
 from .profile import profile
-from .project import TASKS, Store
+from .project import TASKS, Store, check_name
 from .scoring import Scorer
 
 Progress = Callable[[str, float | None], None]
@@ -267,6 +268,17 @@ def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
     return finding_of(store, "try_row", {"run": model, **asked})
 
 
+def pack_report(store: Store, name: str = "report") -> dict:
+    """The folder to repeat every number of the report, among the exports of the project."""
+    from .pack import pack
+
+    place, number = store.path / "exports" / check_name(name, "folder name"), 1
+    while place.exists():
+        number += 1
+        place = place.with_name(f"{name}-{number}")
+    return pack(store, place)
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> dict:
     return {"code": networks.network_code(store, network, graph)}
 
@@ -324,6 +336,8 @@ BACKGROUND: dict[str, Callable] = {
     "drift": drift_check,
     "add_outcomes": watch.add_outcomes,
     "free_space": space.free_space,
+    "update_report": renewal.prepare_all,
+    "pack_report": pack_report,
 }
 IMMEDIATE: dict[str, Callable] = {
     "task": set_task,

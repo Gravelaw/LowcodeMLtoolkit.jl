@@ -1,5 +1,5 @@
 // AI assistants on "Project settings": how to connect one, what it may receive, and what it did.
-import { button, copyText, field, fold, form, get, h, input, notice, num, picks, plural, put, section, select, table, toast, when } from "./core.js";
+import { button, checkbox, checks, copyText, field, fold, form, get, h, input, notice, num, picks, plural, put, section, select, table, tick, toast, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 
 const SEND = [
@@ -11,24 +11,36 @@ const APPS = [["desktop", "Claude Desktop"], ["code", "Claude Code"]];
 /** The three sections. They are made from one answer of the server. */
 export async function assistantSections(app) {
   const home = `${app.home()}/assistants`, found = await get(home);
-  return [connect(found), receives(app, found, home), did(app, found)];
+  return [connect(found, home), receives(app, found, home), did(app, found)];
 }
 
-function connect({ connect: how, seen }) {
-  const steps = h("ol", null);
-  const show = (kind) => {
+function connect({ connect: whole, seen, groups }, home) {
+  const steps = h("ol", null), reads = checkbox(false), some = groups.filter((g) => g.key !== "projects"); // every other tool needs those
+  const kinds = checks("Tools it gets", some.map((g) => [g.key, `${g.title} (${plural(g.tools.all, "tool")})`]), some.map((g) => g.key));
+  let how = whole, kind = APPS[0][0];
+  const show = () => {
     const text = h("pre", { tabindex: 0, "aria-label": kind === "code" ? "Command to copy" : "Text to copy" }, how[kind]), [first, ...rest] = how.steps[kind];
     steps.replaceChildren(
       h("li", null, first, text, h("p", null, button("Copy", () => copyText(how[kind])))),
       ...rest.map((words, i) => h("li", null, words, i === rest.length - 1 && [" For example: ", h("q", null, how.try)])));
   };
-  show(APPS[0][0]);
+  show();
+  const fewer = fold("Give it fewer tools", h("div", { class: "form" }, tick("It may only read: nothing in a project changes", reads), kinds, h("small", null, "The choice is part of the text above, so copy it again. What is left out does not exist for the assistant, and its instructions get shorter.")));
+  fewer.addEventListener("change", async () => {
+    const chosen = kinds.chosen;
+    if (!chosen.length) return toast("Leave at least one kind of tool.", true);
+    how = await get(`${home}/connection?read_only=${reads.checked}&tools=${chosen.length < some.length ? chosen.join() : ""}`);
+    show();
+  });
   return section("Work with an assistant", null,
     h("p", null, "An AI assistant such as Claude can work in this project: import, compare, train and explain. It asks before it does something that cannot be undone, and you see here what it did."),
     h("p", null, h("b", null, "Last seen: "), seen ? `${seen.app}, ${when(seen.time)}` : "none yet"),
     how.install && notice("warn", how.install),
-    field("Which app?", select(APPS, APPS[0][0], show), "Cursor and other apps take the same text as Claude Desktop, in a file of their own."),
-    steps);
+    field("Which app?", select(APPS, kind, (key) => {
+      kind = key;
+      show();
+    }), "Cursor and other apps take the same text as Claude Desktop, in a file of their own."),
+    steps, fewer);
 }
 
 function receives(app, found, home) {

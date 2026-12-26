@@ -34,16 +34,22 @@ from . import (
     __version__,
     assistants,
     data,
+    doors,
+    editions,
     formulas,
     holds,
+    methods,
     patterns,
     registry,
+    renewal,
     report,
     report_page,
     scores,
+    several,
     summary,
     training,
     tuning,
+    writer,
 )
 from . import portable as core
 from .actions import BACKGROUND, IMMEDIATE, run_action
@@ -437,6 +443,15 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         """What AI assistants may receive, what they did, and what to paste to connect one."""
         return assistants.overview(workspace.store(project), workspace.folder, workspace.roots.values())
 
+    @app.get("/api/projects/{project}/assistants/connection")
+    def connection(project: str, read_only: bool = False, tools: str = "") -> dict:
+        """What to paste to connect an assistant that gets fewer tools. `tools`: groups, separated by commas."""
+        workspace.store(project)
+        chosen = [t for t in tools.split(",") if t]
+        return assistants.connection(
+            workspace.folder, workspace.roots.values(), read_only, doors.groups(chosen) if chosen else None
+        )
+
     @app.put("/api/projects/{project}/assistants")
     def choose_for_assistants(
         project: str,
@@ -562,8 +577,97 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         summary: str | None = Body(None),
         before: dict | None = Body(None),
         style: str | None = Body(None),
+        former: str | None = Body(None),
     ) -> dict:
-        return report.save_words(workspace.store(project), title, summary, before, style=style)
+        return report.save_words(workspace.store(project), title, summary, before, style=style, former=former)
+
+    @app.put("/api/projects/{project}/findings/{key}/block")
+    def block(
+        project: str,
+        key: str,
+        kind: str = Body(),
+        text: str = Body(),
+        level: int = Body(1),
+        at: int | None = Body(None),
+        before: str | None = Body(None),
+    ) -> dict:
+        """Change a heading or a text of the report, or with the key "new" add one at the place `at`."""
+        more = {"level": level, "at": at, "before": before, "key": None if key == "new" else key}
+        return report.write_block(workspace.store(project), kind, text, **more)
+
+    @app.get("/api/projects/{project}/report/numbers")
+    def numbers(project: str) -> list[dict]:
+        """The numbers of each result that a text can take in."""
+        found = writer.contents(workspace.store(project), numbers=True)["entries"]
+        return [e for e in found if e["is"] == "result"]
+
+    @app.post("/api/projects/{project}/findings/{key}/take")
+    def take(project: str, key: str) -> dict:
+        """Put the result that was worked out again in the place of the old one."""
+        return renewal.take(workspace.store(project), key)
+
+    @app.post("/api/projects/{project}/findings/{key}/keep")
+    def keep_old(project: str, key: str) -> dict:
+        return renewal.keep_old(workspace.store(project), key)
+
+    @app.put("/api/projects/{project}/findings/{key}/drawn")
+    def drawn(project: str, key: str, made: dict = Body(), of_next: bool = Body(False)) -> dict:
+        """The picture and tables that the page made from the answer of an update."""
+        return renewal.drawn(workspace.store(project), key, made, of_next)
+
+    @app.get("/api/projects/{project}/findings/{key}/word")
+    def for_word(project: str, key: str) -> dict:
+        """One result as HTML and as text, to be pasted into a document."""
+        return report_page.for_word(workspace.store(project), key)
+
+    @app.get("/api/projects/{project}/report/methods")
+    def how(project: str) -> dict:
+        """How the results were made, and what can be chosen about it."""
+        store = workspace.store(project)
+        found = methods.methods(store, leave_out=[])
+        return {**found, "chosen": methods.settings_of(report.words(store)), "asks": methods.GAPS}
+
+    @app.put("/api/projects/{project}/report/methods")
+    def choose_how(
+        project: str,
+        length: str | None = Body(None),
+        leave_out: list[str] | None = Body(None),
+        answers: dict[str, str] | None = Body(None),
+    ) -> dict:
+        return methods.choose(workspace.store(project), length, leave_out, answers)
+
+    @app.get("/api/projects/{project}/editions")
+    def saved_files(project: str) -> dict:
+        store = workspace.store(project)
+        return {"editions": editions.editions(store), "warnings": editions.warnings(store)}
+
+    @app.post("/api/projects/{project}/editions")
+    def save_edition(project: str) -> dict:
+        """Write the file of the report and keep it as an edition."""
+        store = workspace.store(project)
+        return editions.keep(store, report_page.write_page(store))
+
+    @app.get("/api/projects/{project}/editions/{number}")
+    def edition(project: str, number: int) -> FileResponse:
+        page = editions.page(workspace.store(project), number)
+        return FileResponse(page, media_type="text/html", headers={"Content-Security-Policy": "sandbox"})
+
+    @app.get("/api/projects/{project}/reports")
+    def reports(project: str) -> list[dict]:
+        return several.reports(workspace.store(project))
+
+    @app.post("/api/projects/{project}/reports")
+    def copy_report(project: str, title: str = Body(), results: bool = Body(True)) -> dict:
+        """A copy of the open report, or with `results` off an empty one. It is opened."""
+        return several.copy(workspace.store(project), title, results=results)
+
+    @app.put("/api/projects/{project}/reports/open")
+    def open_report(project: str, name: str = Body(embed=True)) -> list[dict]:
+        return several.open_report(workspace.store(project), name)
+
+    @app.delete("/api/projects/{project}/reports/{name}")
+    def delete_report(project: str, name: str) -> list[dict]:
+        return several.delete(workspace.store(project), name)
 
     @app.get("/api/projects/{project}/holds")
     def what_it_holds(project: str) -> dict:

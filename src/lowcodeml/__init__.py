@@ -21,6 +21,8 @@ from .project import Store
 if TYPE_CHECKING:
     import polars as pl
 
+    from .writer import Report
+
 __version__ = version("lowcodeml")
 __all__ = ["PipelineError", "Project", "create", "open"]
 
@@ -892,15 +894,17 @@ class Project:
         *,
         title: str | None = None,
         summary: str | None = None,
-        order: list[int] | None = None,
+        order: list[int | str] | None = None,
         single_rows: str | None = None,
         small_groups: str | None = None,
         smallest: int | None = None,
         steps: str | None = None,
         sql: str | None = None,
         style: str | None = None,
-    ) -> dict:
-        """What is in the report. With `out`, write it as one HTML file, the same as from the workbench.
+        former_numbers: str | None = None,
+    ) -> Report:
+        """What is in the report. With `out`, write it as one HTML file, the same as from the workbench. The answer
+        also has ways to write in it, such as `p.report().text("...")`, and to update it: see `lowcodeml.writer`.
 
         `holds` in the answer says which single rows and small groups the file would give away. `single_rows` and
         `small_groups` are "hide" or "keep", for results without a choice so far; the choice is saved. A group is
@@ -908,14 +912,17 @@ class Project:
         steps, and `sql="hide"` the text of queries. `style="paper"` writes numbers as journals do, such as "12 of 48 (25%)".
 
         `title` and `summary` are saved with the project. `order` lists the numbers of the results as they are now,
-        in the order they should get, such as [2, 1, 3].
+        in the order they should get, such as [2, 1, 3]. Headings and texts are called a, b, c.
+        `former_numbers="show"` lists the numbers from before an update in the file.
         """
         from . import holds
         from . import report as kept
-        from .report_page import save_page, usual_title
+        from .report_page import save_page
+        from .writer import Report
 
-        if title is not None or summary is not None or style is not None:
-            kept.save_words(self.store, title, summary, style=style)
+        said = (title, summary, style, former_numbers)
+        if any(v is not None for v in said):
+            kept.save_words(self.store, title, summary, style=style, former=former_numbers)
         if order is not None:
             kept.renumber(self.store, order)
         chosen = {
@@ -927,15 +934,7 @@ class Project:
         }
         if any(v is not None for v in chosen.values()):
             holds.choose(self.store, **chosen)
-        file = save_page(self.store, out) if out is not None else None
-        words = kept.words(self.store)
-        results = [
-            {"number": i, "title": f.get("title"), "changed": f["changed"], "about": f["about"]}
-            for i, f in enumerate(kept.shown(self.store), 1)
-        ]
-        said = {"title": words.get("title") or usual_title(self.store), "summary": words.get("summary", "")}
-        held = holds.holds(self.store)
-        return {**said, "results": results, "file": str(file) if file else None, "holds": held}
+        return Report(self.store, save_page(self.store, out) if out is not None else None)
 
     # ---- operations
 

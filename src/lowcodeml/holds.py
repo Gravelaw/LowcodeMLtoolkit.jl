@@ -17,7 +17,7 @@ import polars as pl
 
 from . import data
 from .portable import PipelineError
-from .project import Store, file_lock, write_json
+from .project import Store, file_lock
 from .words import listed, num, plural, precision
 
 SMALLEST, LEAST, MOST = 5, 3, 20  # rows of the smallest group that is shown, and what can be chosen
@@ -71,6 +71,7 @@ _DOTS = {"box", "steps", "boxes", "strip", "swarm"}  # they draw single rows bes
 _ENDS = re.compile(r"^(min|max)( of .*)?$")  # the lowest and highest value are those of one row
 _ALONE = {"min", "max", "first", "last", "any_value", "arg_min", "arg_max", "mode", "list", "string_agg"}
 _CELL = re.compile(r"^([\d,]+) \(([\d.]+)%\)$")
+_ROWS = re.compile(r" \([\d,]+\)$")  # behind the name of a group
 _HEAD = re.compile(r"^(.*) \(([\d,]+)\)$")
 
 
@@ -601,6 +602,10 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
         for key in ("text", "note", "scope", "method"):
             if part.get(key):
                 part[key] = _said(part[key], pattern)
+    if pattern and out.get("answer"):  # a text of the report could take such a number in
+        out["answer"] = _numbers_left(out["answer"], pattern)
+    for name in ("next", "drawing", "former"):  # they still have every line
+        out.pop(name, None)
     if out.get("notes"):
         out["notes"] = [n for n in (_said(n, pattern, smallest) for n in out["notes"]) if n]
     if said := out.get("said"):
@@ -611,6 +616,18 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
         out["title"] = "A result with hidden values"
     out["left_out"] = " ".join(told)
     return out
+
+
+def _numbers_left(answer: dict, gone: re.Pattern) -> dict:
+    """What a test found, without the numbers that the result may not show."""
+
+    def told(value: Any) -> bool:
+        if isinstance(value, dict | list):
+            return any(told(v) for v in (value.values() if isinstance(value, dict) else value))
+        said = {num(value), num(value, 3), str(value)} if isinstance(value, int | float) else {str(value)}
+        return any(gone.search(one) for one in said)
+
+    return {k: v for k, v in answer.items() if not told(v)}
 
 
 def _about_columns(part: dict) -> set[str]:
@@ -743,6 +760,28 @@ def of_result(finding: dict, smallest: int = SMALLEST) -> dict:
     return {"rows": _holds_words(looks), "groups": groups}
 
 
+def group_names(finding: dict) -> list[str]:
+    """The groups whose numbers a result shows, such as "west", or "yes in west" for a cell of a table."""
+    out: list[str] = []
+    for part in _parts(finding):
+        look, rows = _look(finding, part), part.get("rows") or []
+        if look["shape"] in ("overview", "cross"):
+            first = "name" if look["shape"] == "overview" else "row"
+            heads = {c["key"]: c for c in part["columns"] if re.fullmatch(r"[cg]\d+", c["key"])}
+            for row in rows:
+                out += [
+                    f"{row.get(first)} in {re.sub(_ROWS, '', str(c.get('label')))}"
+                    for key, c in heads.items()
+                    if row.get(key) not in (None, "", HIDDEN)
+                ]
+        elif look["counts"] and look["shape"] == "lines":
+            names = _labels(part, look)
+            out += [
+                ", ".join(_words(row.get(n)) for n in names) for row in rows if HIDDEN not in row.values()
+            ]
+    return list(dict.fromkeys(out))
+
+
 def holds(store: Store, findings: list[dict] | None = None) -> dict:
     """What the file of the report would hold beside totals and larger groups, and what was chosen about it."""
     from . import report, stats
@@ -837,5 +876,5 @@ def choose(
                 if choice and found[what] and not own.get(key, {}).get(what):
                     own[key] = {**own.get(key, {}), what: choice}
         mine["results"] = own
-        write_json(store.path / "report.json", {**stored, "holds": mine})
+        report.write_words(store, {**stored, "holds": mine})
     return holds(store)

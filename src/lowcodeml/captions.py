@@ -77,15 +77,13 @@ def _what(finding: dict, part: dict) -> tuple[str, str]:
         what = f"{how} {up}".strip() if up else "number of rows"
         by = [b for b in (across, colour) if b and b != up]
         return kind, what + (f" by {listed(by)}" if by else "")
-    action = (finding.get("request") or {}).get("action", "")
+    asked = finding.get("request") or {}
+    action, params = asked.get("action", ""), asked.get("params") or {}
     keys = {c["key"] for c in columns}
     kind = next((k for own, k in _OF_KEYS if own <= keys), None)
-    if (
-        action == "compare_groups"
-        and part is finding
-        and (finding["request"]["params"].get("method") == "rank")
-    ):
-        kind = "Box plot"
+    if action == "compare_groups" and part is finding:
+        kind = "Box plot" if params.get("method") == "rank" else kind or "Averages with their range"
+        return part.get("kind") or kind, f"{params.get('value')} by {params.get('group')}"
     kind = part.get("kind") or kind or _OF_ACTION.get(action) or ("Bars" if columns else "Chart")
     labels, numbers = [c for c in columns if not c.get("num")], [c for c in columns if c.get("num")]
     if part.get("draw") or (labels and numbers):
@@ -96,6 +94,11 @@ def _what(finding: dict, part: dict) -> tuple[str, str]:
         if shown and labels:
             return kind, f"{_name(shown)} by {_name(labels[0])}"
     return kind, listed([_name(c) for c in columns], 4)
+
+
+def _named(kind: str, what: str) -> str:
+    head, ranged, _ = kind.partition(" with their range")
+    return f"{head} of {what}{', with their range' if ranged else ''}" if what else kind
 
 
 def _size(part: dict) -> str:
@@ -122,15 +125,14 @@ def describe(finding: dict, part: dict | None = None) -> str:
     """What a picture shows, for somebody who cannot see it: kind, columns, size and the sentence about it."""
     part = part or finding
     kind, what = _what(finding, part)
-    facts = [f"{kind} of {what}" if what else kind, _size(part), _behind(finding)]
+    facts = [_named(kind, what), _size(part), _behind(finding)]
     message = part.get("caption") or first_sentence(part.get("text"))
     return " ".join(filter(None, [f"{', '.join(filter(None, facts))}.", message]))
 
 
 def _about(finding: dict, part: dict) -> str:
     kind, what = _what(finding, part)
-    said = f"{kind} of {what}" if what else kind
-    return ", ".join(filter(None, [said, _behind(finding)])) + "."
+    return ", ".join(filter(None, [_named(kind, what), _behind(finding)])) + "."
 
 
 def _of_table(finding: dict, part: dict, figure: int | None) -> str:
@@ -161,6 +163,9 @@ def numbered(findings: Iterable[dict]) -> list[list[dict]]:
     out = []
     for finding in findings:
         parts = []
+        if "block" in finding:  # a heading or a text has neither
+            out.append(parts)
+            continue
         for part in [finding, *(finding.get("more") or [])]:
             one: dict[str, Any] = {}
             own = (part.get("caption") or "").strip()

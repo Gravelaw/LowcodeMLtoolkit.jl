@@ -50,6 +50,7 @@ from . import (
     check,
     combine,
     data,
+    doors,
     formulas,
     holds,
     notes,
@@ -63,7 +64,9 @@ from . import (
     summary,
     training,
     tuning,
+    writer,
 )
+from . import methods as how_made
 from .actions import run_action, set_task
 from .api import Workspace, _import_source, _table
 from .gate import Gate, told
@@ -731,7 +734,15 @@ def _app_of(context: Any) -> str:
 class Server:
     """What all tools share: the workspace, the job queue and how a function becomes a tool."""
 
-    def __init__(self, workspace: Workspace, runner: JobRunner | None = None):
+    def __init__(
+        self,
+        workspace: Workspace,
+        runner: JobRunner | None = None,
+        read_only: bool = False,
+        groups: list[str] | None = None,
+    ):
+        self.read_only, self.groups = read_only, groups  # what this connection offers
+        self.left_out: dict[str, str] = {}  # the other tools, and why
         self.workspace, self.runner = workspace, runner or JobRunner()
         self.shown: dict[str, str] = {}  # checksum of the metrics.py that a user was asked about, by project
         self.started: list[tuple[Store, str]] = []
@@ -771,6 +782,10 @@ class Server:
         )
 
         def add(function: Callable) -> Callable:
+            if why := doors.left_out(function.__name__, self.read_only, self.groups):
+                self.left_out[function.__name__] = why
+                return function
+
             @functools.wraps(function)
             async def call(*args: Any, **kwargs: Any) -> str:
                 try:
@@ -801,6 +816,12 @@ class Server:
 
     def fits(self, tool: str, asked: dict) -> None:
         """A tool or an input that does not exist is refused: an answer that ignores a filter would mislead."""
+        if tool in self.left_out:
+            raise PipelineError(
+                f"{self.left_out[tool]}. {tool} is left out. The user can connect with more tools: see “How to connect” "
+                "under Assistants in the workbench, or run ithax-ml mcp --setup.",
+                "not_offered",
+            )
         if tool not in self.shapes:
             names = list(self.shapes)
             likely = advice.near([tool], names) or f" Tools: {', '.join(names[:12])} and others."
@@ -826,7 +847,10 @@ class Server:
         if not isinstance(cause, PipelineError | ValidationError):  # refused on purpose, with all it needs
             return text
         named = re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", text)
+        if getattr(cause, "code", "") == "not_offered":
+            return text
         tool = NEXT.get(call.tool, "describe_project" if call.gate else "list_projects")
+        tool = tool if tool in self.shapes else "describe_project"
         return text if set(named) & set(self.shapes) else f"{text}\nSee {tool}."
 
     def passed(self, found: Any) -> Any:
@@ -2052,6 +2076,97 @@ def _questions(app: Server) -> None:
         said += f"{chr(10) if said else ''}{comment} (Comment by an assistant.)" if comment else ""
         return report.keep_finding(store, None, {**found, "comment": said}, name=(tool, arguments))
 
+    @app.tool("Read the report", reads=True)
+    def read_report(
+        project: Project,
+        methods: Annotated[
+            bool, Field(description="Also how the results were made, in sentences from the records")
+        ] = False,
+    ) -> dict:
+        """What is in the open report: results, headings and texts in order, and the numbers of each result by the
+        name that a text can take in. Results are called 1, 2, 3 and texts a, b, c."""
+        store = app.store(project)
+        found = writer.contents(store, numbers=True, careful=CALL.get().gate.on)
+        found.pop("results")
+        if methods:
+            hide = holds.settings_of(report.words(store))["steps"]
+            made = how_made.methods(store, steps="hide" if CALL.get().gate.on else hide)
+            found["how_this_was_done"] = [
+                {
+                    "part": p["title"],
+                    "text": " ".join(line["text"] for line in p["lines"]),
+                    **({"missing": [g["ask"] for g in p["gaps"]]} if p["gaps"] else {}),
+                }
+                for p in made["parts"]
+            ]
+        return found
+
+    @app.tool("Write a heading or a text in the report")
+    def write_report(
+        project: Project,
+        text: Annotated[
+            str,
+            Field(
+                description="A heading, or a text with **bold**, lists and [links](https://...). Take numbers in from a "
+                "result as {2: p}, with a name from read_report. Numbers that you type yourself are refused"
+            ),
+        ],
+        kind: Annotated[Literal["text", "heading"], Field(description="What it is")] = "text",
+        level: Annotated[Literal[1, 2], Field(description="Of a heading")] = 1,
+        after: Annotated[
+            str | None, Field(description="The number or letter that it follows. Left out: at the end")
+        ] = None,
+        change: Annotated[
+            str | None, Field(description="The letter of a text of yours to replace, in place of adding one")
+        ] = None,
+    ) -> dict:
+        """Add a heading or a text to the report, or replace one that an assistant wrote. It is marked as written by an
+        assistant. Only do so when the user asks for it."""
+        store = app.store(project)
+        key = at = None
+        if change is not None:
+            entry = report.at_ref(store, change)
+            if entry.get("block") != kind or not entry.get("by_assistant"):
+                raise PipelineError(
+                    f"{change} is not a {kind} that an assistant wrote. A person changes it on the Report page.",
+                    "usage",
+                )
+            key = entry["id"]
+        elif after is not None:
+            wanted = report.at_ref(store, after)["id"]
+            at = [e["id"] for e in report.entries(store)].index(wanted) + 1
+        done = report.write_block(store, kind, text, level=level, key=key, at=at, assistant=True)
+        items = report.entries(store)
+        ref = dict(zip((e["id"] for e in items), report.refs(items), strict=True))[done["id"]]
+        return {"written": ref, "text": done["text"], "marked": "Text by an assistant."}
+
+    @app.tool("Work results of the report out again")
+    async def update_report(
+        ctx: Context,
+        project: Project,
+        results: Annotated[
+            list[int] | None, Field(description="Their numbers. Left out: all whose table has changed")
+        ] = None,
+    ) -> dict:
+        """Ask the questions of the report again on the tables as they are now, and lay each new result beside the old
+        one. The report stays as it is: the user takes the new results or keeps the old ones on the Report page."""
+        found = await app.job(ctx, project, "update_report", places=results)
+        if "updated" not in found:
+            return found
+        return {
+            "prepared": [
+                {
+                    "result": one["place"],
+                    "title": one["title"],
+                    "changes": [*one["shown"], *one["folded"]],
+                    "notes": one["notes"],
+                }
+                for one in found["updated"]
+            ],
+            "stayed": [{"result": s["place"], "title": s["title"], "why": s["why"]} for s in found["stayed"]],
+            "next": "The user chooses on the Report page: Take the new one, or Keep the old one.",
+        }
+
     def may_write(
         project: str, title: str | None, summary: str | None, ctx: Context
     ) -> Approval | Elicit[Approval]:
@@ -2306,6 +2421,18 @@ def _models(app: Server) -> None:
         }
         blocks = [{k: b[k] for k in ("name", "about", "built_in")} for b in found["blocks"]]
         return {**found, "parts": parts, "blocks": blocks}
+
+    @app.tool("Read a network", reads=True)
+    def get_network(
+        project: Project,
+        network: Annotated[str, Field(description="Its name for the newest version, or name@version")],
+    ) -> dict:
+        """A saved network: its drawing, its versions, and the size after every block. To change one block, change it in
+        `graph`, call check_network, and save it under the same name: that makes a new version, and the old ones stay."""
+        found = app.act(project, "get_network", network=network)
+        said = app.act(project, "check_network", graph=found["graph"])
+        out = {k: found[k] for k in ("name", "version", "versions", "note", "graph") if k in found}
+        return out | {k: said[k] for k in ("ready", "weights", "problems", "layers")}
 
     @app.tool("Check a network", reads=True)
     def check_network(
@@ -2879,7 +3006,9 @@ def _operations(app: Server) -> None:
 # ---- starting it
 
 
-def serve(folder: str | Path, roots: list[str]) -> None:
+def serve(
+    folder: str | Path, roots: list[str], read_only: bool = False, groups: list[str] | None = None
+) -> None:
     """Answer an assistant's app over standard input and output until it closes them."""
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
-    Server(Workspace(folder, roots)).mcp.run()
+    Server(Workspace(folder, roots), read_only=read_only, groups=groups).mcp.run()

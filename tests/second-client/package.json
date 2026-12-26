@@ -1,0 +1,8 @@
+{
+  "name": "second-client",
+  "private": true,
+  "description": "The MCP Inspector, with which tests/test_second_client.py asks the server as another program would.",
+  "dependencies": {
+    "@modelcontextprotocol/inspector": "2.20.0"
+  }
+}

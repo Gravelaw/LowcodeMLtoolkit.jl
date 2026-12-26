@@ -59,7 +59,7 @@ let changes = 0, known = 0, saving = 0;
 /** What was asked for each result, so that one in the report can be asked again. */
 const requests = new WeakMap();
 const asks = (result, action, params) => {
-  if (result && typeof result === "object") requests.set(result, { action, params });
+  if (result && typeof result === "object") requests.set(action === "chart" ? result.result : result, { action, params }); // a chart is kept with its numbers
   return result;
 };
 app.act = async (action, params) => {
@@ -168,14 +168,16 @@ async function askToRun(project, file, sha256) {
   });
 }
 app.board = (table, settings) => toBoard(app, table, settings);
+/** The few numbers of a test that stand in no table. A text of the report can take them in, and an update compares them. */
+const of = (from) => (from.estimand ? Object.fromEntries(["estimate", "interval", "p", "statistic", "df", "effect", "n", "r_squared", "estimand", "average", "references"].filter((k) => from[k] != null).map((k) => [k, from[k]])) : null);
 /** Keep a result for the report, or only `look` at it. `from` is the answer of the app it was made of. `note` is what stands under a chart; what the finding says already is left out. */
 app.keep = async ({ note, total, from, look, ...finding }, quiet = false) => {
-  const request = requests.get(from);
+  const request = requests.get(from), answer = request && of(from);
   // With `look` nothing is kept: it is told what the result would give away.
   if (look) return look(await post(`${app.home()}/holds`, { findings: [{ ...finding, ...(request && { request }) }] }));
   const id = app.id, said = [finding.text, finding.scope, ...(finding.notes ?? [])].join(" ").toLowerCase();
   const more = (note ?? "").split(/(?<=[.!?]) +(?=[A-Z])/).filter((one) => one && !said.includes(one.toLowerCase().replace(/[.]$/, ""))).join(" ");
-  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }), ...(request && { request }) });
+  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }), ...(request && { request }), ...(answer && { answer }) });
   if (app.id === id) {
     app.view.findings = count;
     bar();
