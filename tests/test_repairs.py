@@ -616,7 +616,11 @@ def test_an_answer_without_end_is_blank_and_told_at_every_door(steep, tmp_path):
     totals = run_stream(scorer, FileSource(lines, tmp_path / "at.json"), *sinks, follow=False)
     streamed = [json.loads(line)["y"] for line in (tmp_path / "out.jsonl").read_text().splitlines()]
     assert streamed == pytest.approx(by_file)
-    assert totals["unseen_values"] == {"y, no answer": 1, "y, far above what was learned": 1}
+    assert totals["unseen_values"] == {
+        "y, no answer": 1,
+        "y, far above what was learned": 1,
+        "x, far outside": 2,
+    }
 
 
 # ---- 16. an answer does not depend on the rows sent with it
