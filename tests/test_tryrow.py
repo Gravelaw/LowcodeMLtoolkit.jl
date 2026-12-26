@@ -86,3 +86,11 @@ def test_every_door_and_the_report(tmp_path, capsys):
     kept = json.loads((p.store.path / "findings.json").read_text("utf-8"))[0]
     assert kept["rows"][0]["column"] == "income" and kept["rows"][0]["value"] == 987654321
     assert "987654321" not in (p.store.path / "audit.jsonl").read_text("utf-8")
+
+
+def test_an_answer_without_end_is_said_and_has_no_reasons(tmp_path):
+    p, _ = of_kind("numbers", tmp_path)
+    run = p.train("ridge", log_target=True)
+    tried = p.try_row(run, {"a": 1e6})
+    assert tried["now"]["number"] is None and tried["reasons"] == []
+    assert "too large to write" in tried["said"] and any("No reasons" in n for n in tried["notes"])

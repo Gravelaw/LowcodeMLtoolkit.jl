@@ -20,7 +20,7 @@ from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store
-from .scoring import Scorer, blank_notes
+from .scoring import Scorer, blank_notes, reach_notes
 from .training import get_split, raw_inputs
 from .words import num, pct
 
@@ -192,7 +192,7 @@ def _notes(frame: pl.DataFrame, about: dict, changed: list[str]) -> list[str]:
 
 def _answer(scorer: Scorer, frame: pl.DataFrame) -> tuple[dict, list[str]]:
     """What a file of predictions would say for this row, and what the model does not know about it."""
-    unseen: Counter = Counter()
+    spec, unseen = scorer.spec, Counter()
     result, _ = scorer.table(frame, "both", unseen)
     blanks = {c.removesuffix(", blank"): n for c, n in unseen.items() if c.endswith(", blank")}
     labels = [c for c in unseen if c in frame.columns and c not in blanks]
@@ -200,7 +200,9 @@ def _answer(scorer: Scorer, frame: pl.DataFrame) -> tuple[dict, list[str]]:
         f"{c}: this label was never seen in training, so the model treats it as unknown." for c in labels
     ]
     row = tables.json_rows(result.drop(scorer.spec["id"] or [], strict=False))[0]
-    return row, notes + blank_notes(blanks, 1)
+    endless, far = core.answers_out_of_reach(scorer.fitted, result)
+    notes += blank_notes(blanks, 1) + reach_notes(spec["target"], endless, far, scorer.fitted.get("largest"))
+    return row, notes
 
 
 def _number(scorer: Scorer, answer: dict, outcome: str | None) -> float | None:
@@ -210,7 +212,11 @@ def _number(scorer: Scorer, answer: dict, outcome: str | None) -> float | None:
         return values[1 + spec["classes"].index(outcome)]
     if spec["task"] == "classification":
         return values[1]
-    return None if spec["task"] == "clustering" else next(v for v in values if isinstance(v, int | float))
+    return (
+        None
+        if spec["task"] == "clustering"
+        else next((v for v in values if isinstance(v, int | float)), None)
+    )
 
 
 def _in_words(
@@ -227,6 +233,8 @@ def _in_words(
         "survival": "Risk",
         "anomaly": "How unusual",
     }.get(task, f"Predicted {target}")
+    if now is None or was is None:
+        return f"{what}: " + ("no number, it is too large to write." if now is None else f"{say(now)}.")
     if was == now:
         said = f"{what}: {say(now)}."
     elif say(was) == say(now):
@@ -281,7 +289,8 @@ def try_row(
         notes.append(
             "Some blanks are filled from other rows of the table. A row that is tried by hand stands alone."
         )
-    reasons, scale = _reasons(store, run, scorer, new, outcome)
+    endable = numbers[1] is not None or run["task"] == "clustering"
+    reasons, scale = _reasons(store, run, scorer, new, outcome) if endable else (None, None)
     if reasons is None:
         notes.append("No reasons: the answer is outside of all learned values.")
     row_now = tables.json_rows(after.drop(ROW))[0]
