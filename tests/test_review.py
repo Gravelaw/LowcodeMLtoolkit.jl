@@ -141,8 +141,8 @@ def test_scores_on_other_rows_are_no_better_scores(tmp_path):
     rng = np.random.default_rng(0)
     p = lc.create(tmp_path / "p", task="regression")
     for number, (name, scale) in enumerate({"jan": 100, "feb": 1}.items(), 1):
-        x = rng.normal(size=200)
-        pl.DataFrame({"x": x, "y": scale * (x + rng.normal(size=200))}).write_csv(tmp_path / f"{name}.csv")
+        x = rng.normal(size=1000)
+        pl.DataFrame({"x": x, "y": scale * (x + rng.normal(size=1000))}).write_csv(tmp_path / f"{name}.csv")
         p.add(tmp_path / f"{name}.csv")
         p.roles(name, y="target")
         p.split(name)

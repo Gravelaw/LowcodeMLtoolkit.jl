@@ -41,7 +41,7 @@ from .portable import PipelineError
 
 FORMAT_VERSION = 1
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
-ROLES = ("target", "event", "id", "feature", "ignore", "group", "time")
+ROLES = ("target", "event", "id", "feature", "ignore", "group", "time", "weight")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 

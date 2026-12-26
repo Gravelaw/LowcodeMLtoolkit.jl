@@ -41,7 +41,7 @@ ithax-ml profile passengers
 
 ithax-ml split passengers
 ithax-ml train logistic
-ithax-ml train lightgbm --grid max_depth=2,4 --grid n_estimators=100,200
+ithax-ml train lightgbm --grid max_depth=2,4
 ithax-ml compare 1 2
 ```
 
@@ -53,7 +53,7 @@ Not sure which model or settings to take? `ithax-ml train auto --minutes 10` sea
 
 ```
 0001  Logistic regression                  log_loss 0.4661 ± 0.068
-0002  LightGBM (gradient-boosted trees)    log_loss 0.4251 ± 0.079  difference -0.041, better in 4 of 5, within noise
+0002  LightGBM (gradient-boosted trees)    log_loss 0.425 ± 0.079   difference -0.041, better in 4 of 5, within noise
 ```
 
 Now use the test rows once, then score a file and export the run:

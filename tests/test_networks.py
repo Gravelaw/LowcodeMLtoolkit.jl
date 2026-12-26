@@ -788,7 +788,7 @@ def test_a_network_is_trained_beside_a_tree_and_the_version_before(torch, drawn)
     few = {"network": "first", "max_epochs": 3}
     run = drawn.train("custom_network", params=few, beside=["tree", "first@1"])
     tree, before = (training.get_run(drawn.store, link["run"]) for link in run["beside"])
-    assert tree["model"] == "lightgbm" and tree["spec"]["params"]["n_estimators"] == 200
+    assert tree["model"] == "lightgbm" and tree["spec"]["params"]["n_estimators"] == "auto"
     assert before["spec"]["params"]["network"] == "first@1" and before["spec"]["params"]["max_epochs"] == 3
     for other in (tree, before):  # the same rows, folds, inputs and preparation
         assert other["split_checksum"] == run["split_checksum"]

@@ -442,7 +442,7 @@ class Project:
 
     def train(self, model: str, **options: Any) -> dict:
         """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target,
-        threshold, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
+        threshold, handle, calibrate, learn_weight, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 
         return train(self.store, model, **options)
@@ -656,6 +656,15 @@ class Project:
         from .insight import importance
 
         return importance(self.store, _run_id(run))
+
+    def limit(
+        self, run: dict | str | int, handle: float | str | None = None, threshold: float | None = None
+    ) -> dict:
+        """How many rows would get yes, and how many of them rightly, when you can handle so many: "20/1000" or 0.02.
+        Counted on validation rows. Train with `handle` to use the limit."""
+        from .rare import limit
+
+        return limit(self.store, _run_id(run), handle, threshold)
 
     def largest_errors(self, run: dict | str | int, limit: int = 10) -> list[dict]:
         """The validation rows the run got most wrong."""

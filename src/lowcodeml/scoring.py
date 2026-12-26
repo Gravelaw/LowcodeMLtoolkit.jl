@@ -35,7 +35,7 @@ class Scorer:
         if not (self.folder / "model.json").is_file():
             raise PipelineError(f"No model found in {self.folder}.", "not_found")
         self.fitted = read_json(self.folder / "model.json")
-        if self.fitted.get("format") != core.FORMAT:
+        if self.fitted.get("format") not in (core.FORMAT, core.CORRECTED):
             raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
@@ -190,6 +190,10 @@ def check_fitted(fitted: dict) -> None:
             _check_model(part["model"], width)
             if spec["task"] == "survival":
                 _check_curve(part["model"]["curve"])
+            if chances := part["model"].get("chances"):
+                _check_chances(chances, max(2, len(part["model"].get("seen", []))))
+        if (fitted.get("format") == core.CORRECTED) != ("slope" in (fitted["model"].get("chances") or {})):
+            raise ValueError("the correction of its answers does not fit its format")
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         if isinstance(error, PipelineError):
             raise
@@ -205,6 +209,15 @@ def _check_curve(curve: dict) -> None:
         raise ValueError("the moments of the curve are not in order")
     if (np.diff(hazard, prepend=0.0) < 0).any():
         raise ValueError("the curve goes back up")
+
+
+def _check_chances(chances: dict, count: int) -> None:
+    """How chances are corrected, see `portable._correct_chances`."""
+    _finite(chances["shifts"], (count,))
+    if chances["way"] == "curve" and _finite(chances["slope"], ()) < 0:
+        raise ValueError("the slope of the corrected chances is below 0")
+    if "soften" in chances and _finite(chances["soften"], ()) <= 0:
+        raise ValueError("the corrected chances have no rows behind them")
 
 
 def _finite(values: object, shape: tuple) -> np.ndarray:
@@ -407,7 +420,11 @@ def score_file(
             notes = [_flagged(scorer.spec, result, output), *notes]
         if recorder:
             both = result if output == "both" else scorer.table(frame, "both")[0]
-            live = core.cast_table(lf, scorer.spec["inputs"]).collect(), both
+            rows, weight = (
+                core.cast_table(lf, scorer.spec["inputs"]).collect(),
+                core.weights_of(lf, scorer.spec),
+            )
+            live = rows if weight is None else rows.with_columns(weight), both
         if reasons:
             from .insight import add_reasons
 

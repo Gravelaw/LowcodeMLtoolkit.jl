@@ -154,7 +154,7 @@ def explain_rows(
         raise PipelineError("At least two rows are needed.", "empty")
     why = _explain(scorer, frame, _center(store, run, scorer))
     pushes, start = why.pushes[:, at], float(why.start[at])
-    size = np.abs(pushes).mean(axis=0)
+    size = np.average(np.abs(pushes), axis=0, weights=_weights(frame, spec))
     order = np.argsort(-size, kind="stable")
     shown = tables.json_rows(frame.select(spec["features"]))
     features = []
@@ -287,7 +287,7 @@ def importance(store: Store, run_id: str | int, rows: int = 2000) -> dict:
     fitted, spec, found = scorer.fitted, scorer.spec, run["explanation"]
     frame = _sample(store, run, _affordable(fitted, rows))
     why = _explain(scorer, frame, _center(store, run, scorer))
-    push = np.abs(why.pushes).mean(axis=(0, 1))
+    push = np.average(np.abs(why.pushes).mean(axis=1), axis=0, weights=_weights(frame, spec))
     shuffled = {p["feature"]: p for p in found["permutation"]}
     gain = (
         _by_feature(fitted, np.array(fitted["model"]["gain"])[None])[0] if "gain" in fitted["model"] else None
@@ -419,6 +419,7 @@ def partial_dependence(
         return answers[:, at] if many else answers
 
     sample = _sample(store, run, rows)
+    much = _weights(sample, spec)
     present = sample[column].drop_nulls()
     if present.is_empty():
         raise PipelineError(f"'{column}' has no values in these rows.")
@@ -432,7 +433,7 @@ def partial_dependence(
 
     def average(value: Any) -> float:
         same = sample.with_columns(pl.lit(value, dtype=dtype).alias(column))
-        return float(predict(same).mean())
+        return float(np.average(predict(same), weights=much))
 
     shown = [r[column] for r in tables.json_rows(chosen.to_frame(column))]
     line = [
@@ -448,7 +449,7 @@ def partial_dependence(
         "by": spec["times"][0] if core.is_survival(spec) else None,
         "points": line,
         "missing": average(None) if sample[column].null_count() else None,
-        "average": float(usual.mean()),
+        "average": float(np.average(usual, weights=much)),
         "usual_range": np.quantile(usual, [0.1, 0.9]).tolist(),
         "rows": sample.height,
         "labels_left_out": counts.height - len(chosen) if kind == "label" else 0,
@@ -513,9 +514,15 @@ def _dev(store: Store, run: dict) -> pl.LazyFrame:
     return pl.scan_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
 
 
+def _weights(frame: pl.DataFrame, spec: dict) -> np.ndarray | None:
+    """How much each of these rows counts in an average. Rows of another table have no weights."""
+    return core.row_weights(frame, spec) if spec.get("weight") in frame.columns else None
+
+
 def _sample(store: Store, run: dict, rows: int, columns: list[str] | None = None) -> pl.DataFrame:
     """The same random development rows each time."""
-    dev = _dev(store, run).select(ROW, *(columns or run["spec"]["features"]))
+    weight = [w] if (w := run["spec"].get("weight")) else []
+    dev = _dev(store, run).select(ROW, *(columns or run["spec"]["features"]), *weight)
     numbers = dev.select(ROW).collect()[ROW]
     if numbers.len() > rows:
         rng = np.random.default_rng(run["spec"]["seed"])
@@ -648,6 +655,8 @@ def _unseen_notes(fitted: dict, unseen: dict, frame: pl.DataFrame) -> list[str]:
 def _estimated(fitted: dict) -> bool:
     """Whether SHAP values are estimated: this kind of model has no quick exact way to work them out."""
     kind = fitted["model"]["kind"]
+    if kind == "random_forest" and "slope" in (fitted["model"].get("chances") or {}):
+        return True  # its parts add up to the chance before the correction, not to the one after
     return kind in ("kernel", "network", "graph", "stack") or (
         kind == "random_forest" and core.is_multiclass(fitted["spec"])
     )
@@ -786,6 +795,10 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         if "curve" in model:
             out[:, :, -1] -= model["curve"]["center"]
             out *= model["curve"]["slope"]
+    if "slope" in (chances := model.get("chances") or {}):  # a straight line on the scale the parts add up on
+        shifts = np.array(chances["shifts"])
+        out = chances["slope"] * out
+        out[:, :, -1] += shifts if out.shape[1] > 1 else shifts[1] - shifts[0]
     return out - out.mean(axis=1, keepdims=True) if out.shape[1] > 1 else out
 
 
@@ -890,7 +903,8 @@ def _answers(fitted: dict, totals: np.ndarray) -> np.ndarray:
 def _scale(fitted: dict) -> str:
     spec = fitted["spec"]
     if spec["classes"]:
-        if fitted["model"]["kind"] == "random_forest" and not core.is_multiclass(spec):
+        forest = fitted["model"]["kind"] == "random_forest"
+        if forest and not core.is_multiclass(spec) and not _estimated(fitted):
             return "chance"
         return "score" if core.is_multiclass(spec) else "log-odds"
     if core.is_survival(spec):
