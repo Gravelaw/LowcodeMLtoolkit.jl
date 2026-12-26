@@ -965,6 +965,47 @@ def _questions(app: Server) -> None:
             app.act(project, "summarize", table=table, by=by, value=value, how=how, where=where, limit=limit)
         )
 
+    @app.tool("Make a chart", reads=True)
+    def chart(
+        project: Project,
+        table: Annotated[str | None, Field(description="Name of the table; not needed with saved")] = None,
+        across: Annotated[
+            str | None,
+            Field(description="A label, a number, or a date with a period: signup:month, :weekday or :hour"),
+        ] = None,
+        up: Annotated[str | None, Field(description="A number. Without it rows are counted")] = None,
+        colour: Annotated[str | None, Field(description="Split by this label")] = None,
+        summary: Literal["sum", "mean", "median", "min", "max", "unique"] | None = None,
+        kind: Annotated[
+            str | None,
+            Field(description="Only to overrule the suggested kind. The answer lists the kinds that fit"),
+        ] = None,
+        where: Where = None,
+        saved: Annotated[str | None, Field(description="Name of a saved chart to draw instead")] = None,
+    ) -> dict:
+        """The numbers and a sentence of the chart that fits these columns, or of a saved chart."""
+        if saved:
+            return app.act(project, "open_chart", chart=saved)
+        if not table:
+            raise PipelineError("Name a table, or a saved chart.", "usage")
+        asked = {"across": across, "up": up, "colour": colour, "summary": summary, "kind": kind}
+        return app.act(project, "chart", table=table, **asked, where=where)
+
+    @app.tool("List the saved charts", reads=True)
+    def saved_charts(project: Project) -> dict:
+        """Charts that were saved by name, with their settings."""
+        return app.act(project, "saved_charts")
+
+    @app.tool("Save a chart")
+    def save_chart(
+        project: Project,
+        name: Annotated[str, Field(description="A name that no other saved chart has")],
+        table: Table,
+        settings: Annotated[dict[str, Any], Field(description="The settings that the tool chart returned")],
+    ) -> dict:
+        """Save the settings of a chart, so that it can be drawn again from the table as it is then."""
+        return app.act(project, "save_chart", name=name, table=table, settings=settings)
+
     @app.tool("Show how values are spread", reads=True)
     def value_spread(
         project: Project,

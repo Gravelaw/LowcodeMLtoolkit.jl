@@ -1,7 +1,8 @@
-// The everyday charts of Explore: how a number is spread, two labels side by side or stacked, and where most rows lie.
-// Each form returns [draw, ...fields]. The server counts all rows and writes the sentence above the chart.
-import { button, field, fold, h, input, notice, num, pct, plural, section, select } from "./core.js";
-import { boxPlot, chart, densityGrid, grouped, histogram, intervals, legendOf, line, outlines } from "./charts.js";
+// The charts of Explore, one function per kind: (app, name of the table, result, settings) => what to show.
+// The server counts all rows, chooses the kind (chartmaker.py) and writes the sentence above the chart. The settings
+// are those that draw the same chart again, so a saved chart and a chart on a dashboard need nothing else.
+import { button, field, h, input, notice, num, pct, plural, section } from "./core.js";
+import { bars, boxPlot, chart, curve, densityGrid, grouped, heatmap, histogram, intervals, legendOf, line, outlines, padded, scatterPlot, timeline } from "./charts.js";
 import { openClean } from "./pages-quality.js";
 
 export const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Median", min: "Lowest", max: "Highest", unique: "Different values" };
@@ -14,121 +15,168 @@ export const whereField = () => {
 const TONES = ["--c1", "--c2", "--c3"];
 
 /** Heading, sentence and chart. `more` are further words for the note, `rest` goes to the chart. */
-function shown(app, name, r, title, { more = [], action, ...rest }) {
-  const note = [`${sentence(r.scope.note)}.`, r.blank && `${plural(r.blank, "row")} without a value ${r.blank === 1 ? "is" : "are"} left out.`, ...more, ...r.notes].filter(Boolean).join(" ");
-  const keep = (extra) => app.keep({ title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), ...extra });
+function shown(app, name, r, s, title, { more = [], action, ...rest }) {
+  const note = [`${sentence(r.scope.note)}.`, r.blank && `${plural(r.blank, "row")} without a value ${r.blank === 1 ? "is" : "are"} left out.`, ...more, ...(r.notes ?? [])].filter(Boolean).join(" ");
+  const keep = (extra) => app.keep({ title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
   return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), chart({ title, note, keep, ...rest }))];
 }
 const others = (r, column) => r.left_out_count > 0 && `Not drawn: ${plural(r.left_out_rows, "row")} with ${num(r.left_out_count)} other ${r.left_out_count === 1 ? "value" : "values"} of ${column} (${r.left_out.join(", ")}${r.left_out_count > r.left_out.length ? " and more" : ""}).`;
-const different = (box, other) => other.find((c) => c !== box.value) ?? other[0];
-/** Two lists never name the same column: the other one takes what this one had before, if it has that too. */
-function apart(...boxes) {
-  const last = new Map(boxes.map((box) => [box, box.value]));
-  for (const box of boxes) box.addEventListener("change", () => {
-    const other = boxes.find((b) => b !== box), names = [...other.options].map((o) => o.value), before = last.get(box);
-    if (other.value === box.value) other.value = names.includes(before) && before !== box.value ? before : names.find((n) => n !== box.value) ?? other.value;
-    for (const b of boxes) last.set(b, b.value);
+/** A column, or a part of a date, in words: "weekday of signup", "signup by month". */
+export const byWords = (g) => g.replace(/^(.*):(hour|weekday)$/, "$2 of $1").replace(/:(day|week|month|quarter|year)$/, " by $1");
+const byTitle = (g) => g.replace(/^(.*):(day|week|month|quarter|year|hour|weekday)$/, (_, name, period) => (name.toLowerCase() === period ? name : `${period} of ${name}`));
+const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** The start of a period as its name: Sep 2022, Q3 2022 or 2022. */
+const periodWords = (day, period) => ({ month: () => `${MONTH[day.slice(5, 7) - 1]} ${day.slice(0, 4)}`, quarter: () => `Q${Math.ceil(day.slice(5, 7) / 3)} ${day.slice(0, 4)}`, year: () => day.slice(0, 4) })[period]?.() ?? day;
+const word = (v) => (v === true ? "yes" : v === false ? "no" : v ?? "(blank)");
+/** A link to a test with these two columns filled in. A part of a date is no column, so it has none. */
+const testLink = (app, table, q, a, b, words) => ![a, b].some((c) => /:(hour|weekday)$/.test(c)) && h("a", { href: app.address("explore", { table, q, a, b }) }, words);
+
+/** One figure per group or period: bars, or a line over time with up to three lines. */
+function summary(app, name, r, s) {
+  const how = s.summary ?? "rows", plain = how === "rows";
+  const measure = plain ? "Number of rows" : `${HOW[how]} of ${s.up}`, title = `${measure} by ${r.by.map(byTitle).join(" and ")}`;
+  const tipOf = (row) => `${num(row[r.measure])}${plain ? "" : `\n${num(row.rows)} rows`}`;
+  const rows = r.rows.map((row) => ({ label: r.by.map((b) => (b.includes(":") && row[b] ? periodWords(row[b], b.split(":").at(-1)) : `${r.by.length > 1 ? `${b} ` : ""}${word(row[b])}`)).join(", "), value: row[r.measure], tip: tipOf(row) }));
+  const data = { columns: r.columns.map((key) => ({ key, num: typeof r.rows[0]?.[key] === "number" })), rows: r.rows, total: r.groups };
+  const said = [], [by] = r.by, many = s.kind === "line" && r.places?.length > 1, time = r.by.find((b) => b.includes(":")), open = (i) => (i === 0 && r.unfinished.includes("first")) || (i === r.places.length - 1 && r.unfinished.includes("last"));
+  const loose = r.places && r.rows.filter((row) => row[time] == null).reduce((n, row) => n + row.rows, 0);
+  if (loose) said.push(`${plural(loose, "row")} without a date ${loose === 1 ? "is" : "are"} not in the chart.`);
+  const zero = ["rows", "sum", "unique"].includes(how); // the height of a count or a total means something
+  let svg, legend;
+  if (many && r.lines) {
+    const at = new Map(r.places.map((p, i) => [p, i])), tones = ["--c1", "--c2", "--c3"], other = r.by.find((b) => b !== time);
+    const lines = r.lines.map((one, k) => {
+      const points = r.places.map((_, i) => [i, null]);
+      for (const row of one.rows) points[at.get(row[time])][1] = row[r.measure];
+      return { name: String(word(one.name)), tone: tones[k], points, open: [0, r.places.length - 1].filter(open) };
+    });
+    legend = legendOf(lines.map((one) => [one.name, one.tone]));
+    svg = timeline(title, { times: r.places, lines }, { x: time.split(":")[0], y: measure }, { zero });
+    const more = r.left_out_count - r.left_out.length;
+    if (r.left_out_count) said.push(`The chart shows the ${lines.length} largest of ${num(lines.length + r.left_out_count)} values of ${byWords(other)}. Not drawn: ${r.left_out.map(word).join(", ")}${more > 0 ? ` and ${num(more)} more` : ""}. The table has them all.`);
+  } else if (many) {
+    const known = new Map(r.rows.map((row) => [row[time], row]));
+    svg = line(title, r.places.map((p, i) => (known.has(p) ? { label: p, value: known.get(p)[r.measure], tip: tipOf(known.get(p)), open: open(i) } : { label: p, value: null })), { x: time.split(":")[0], y: measure }, null, { zero });
+  } else if (r.ordered_by_number && rows.length > 12 && s.kind === "bars" && !by.endsWith(":hour")) {
+    const points = r.rows.filter((row) => row[by] != null && row[r.measure] != null).map((row) => ({ x: row[by], y: row[r.measure], tip: `${by} ${row[by]}\n${tipOf(row)}` })), ys = points.map((p) => p.y);
+    svg = curve(title, points, { x: by, y: measure }, { xs: padded(points.map((p) => p.x), 0.02), ys: padded(zero ? [0, ...ys] : ys) });
+    const blank = r.rows.find((row) => row[by] == null);
+    if (blank) said.push(`${plural(blank.rows, "row")} with a blank ${by} ${blank.rows === 1 ? "is" : "are"} only in the table.`);
+  } else {
+    svg = bars(title, rows.slice(0, r.most ?? 30));
+    if (rows.length > (r.most ?? 30)) said.push(`The chart shows the ${r.most ?? 30} ${r.ordered_by_time || r.ordered_by_number ? "first" : "highest"} of ${num(r.groups)} groups.`);
+  }
+  if (!plain) said.unshift(`Over all these rows: ${num(r.overall)}.`);
+  const [first, second] = r.by, tested = how === "mean" && !second && !r.places && r.groups > 1 && testLink(app, name, "groups", s.up, first, "Test whether they differ");
+  return shown(app, name, r, s, title, { svg, legend, data, more: said, action: tested });
+}
+
+function scatter(app, name, r, s) {
+  const title = `${r.y} against ${r.x}`, counts = new Map();
+  for (const p of r.points) if (r.color) counts.set(String(p[r.color]), (counts.get(String(p[r.color])) ?? 0) + 1);
+  // The three largest groups get their own colour; the rest share grey, so colours stay easy to tell apart.
+  const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([v]) => v).sort(), tones = ["--c1", "--c2", "--c3"];
+  const legend = r.color ? legendOf([...top.map((v, i) => [v === "null" ? "(blank)" : v, tones[i]]), ...(counts.size > 3 ? [["All others", "--c-rest"]] : [])]) : null;
+  const pointsOf = (all) => all.map((p) => ({ x: p[r.x], y: p[r.y], tone: r.color ? tones[top.indexOf(String(p[r.color]))] ?? "--c-rest" : "--c1", tip: `${r.x}: ${num(p[r.x])}\n${r.y}: ${num(p[r.y])}${r.color ? `\n${r.color}: ${p[r.color] ?? "(blank)"}` : ""}` })), points = pointsOf(r.points);
+  // Only a sample is drawn of a large table, so zooming in asks for the rows of that area.
+  const detail = r.usable > r.points.length && (async (within) => {
+    const part = await app.act("scatter", { table: name, x: r.x, y: r.y, color: r.color, where: s.where ?? null, within });
+    return { points: pointsOf(part.points), note: `In this area: ${part.note}.` };
+  });
+  return shown(app, name, r, s, title, {
+    legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
+    more: [`${r.note}.`, r.points.length > 500 && "The table shows the first 500 points."], action: testLink(app, name, "relate", r.x, r.y, "Test whether they go together"),
   });
 }
 
-export function spreadForm(app, name, columns) {
-  const value = select(columns.numbers, columns.numbers[0]), by = select([["", "Nothing"], ...columns.labels], ""), bars = input("", { type: "number", min: 1, max: 100, placeholder: "Decided by the data" });
-  const height = select([["share", "Percent of each group"], ["rows", "Number of rows"]], "share"), [where, whereBox] = whereField(), tall = field("Height", height);
-  apart(value, by);
-  const draw = async () => {
-    tall.hidden = !by.value;
-    const asked = { table: name, column: value.value, by: by.value || null, bars: bars.value ? Number(bars.value) : null, where: where() }, counted = height.value === "rows";
-    const r = await app.act("histogram", asked), title = `How ${r.column} is spread${r.by ? ` by ${r.by}` : ""}`;
-    const groups = r.groups?.map((g, i) => ({ ...g, tone: TONES[i], name: `${r.by} = ${g.name}` })), wide = r.edges[1] - r.edges[0];
-    const drawing = (part) => (groups ? { edges: part.edges, groups: part.groups.map((g, i) => ({ ...groups[i], counts: g.counts })) } : part);
-    const detail = !(r.whole && wide === 1) && (async (within) => {
-      const part = await app.act("histogram", { ...asked, within });
-      return { points: drawing(part), note: `In this part each bar is ${num(part.edges[1] - part.edges[0])} wide.` };
-    });
-    const each = (i) => (r.whole ? [r.edges[i] + 0.5, r.edges[i + 1] - 0.5] : [r.edges[i], r.edges[i + 1]]);
-    const data = { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }, ...(groups ?? []).map((g, k) => ({ key: `g${k}`, label: g.name, num: true }))], rows: r.counts.map((rows, i) => ({ from: each(i)[0], to: each(i)[1], rows, ...Object.fromEntries((groups ?? []).map((g, k) => [`g${k}`, g.counts[i]])) })) };
-    return shown(app, name, r, title, {
-      data, detail, legend: groups && legendOf(groups.map((g) => [g.name, g.tone])), more: [`Each bar is ${num(wide)} wide.`, groups && others(r, r.by)],
-      svg: groups ? outlines(title, drawing(r), r.column, { counted }) : histogram(title, r, r.column),
-    });
-  };
-  return [draw, field("Number", value), field("Split by", by), fold("Options", field("Number of bars", bars), tall, whereBox)];
+function spread(app, name, r, s) {
+  const asked = { table: name, column: r.column, by: r.by, bars: s.options?.bars ?? null, where: s.where ?? null }, counted = s.options?.height === "rows";
+  const title = `How ${r.column} is spread${r.by ? ` by ${byWords(r.by)}` : ""}`;
+  const groups = r.groups?.map((g, i) => ({ ...g, tone: TONES[i], name: `${byWords(r.by)} = ${g.name}` })), wide = r.edges[1] - r.edges[0];
+  const drawing = (part) => (groups ? { edges: part.edges, groups: part.groups.map((g, i) => ({ ...groups[i], counts: g.counts })) } : part);
+  const detail = !(r.whole && wide === 1) && (async (within) => {
+    const part = await app.act("histogram", { ...asked, within });
+    return { points: drawing(part), note: `In this part each bar is ${num(part.edges[1] - part.edges[0])} wide.` };
+  });
+  const each = (i) => (r.whole ? [r.edges[i] + 0.5, r.edges[i + 1] - 0.5] : [r.edges[i], r.edges[i + 1]]);
+  const data = { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }, ...(groups ?? []).map((g, k) => ({ key: `g${k}`, label: g.name, num: true }))], rows: r.counts.map((rows, i) => ({ from: each(i)[0], to: each(i)[1], rows, ...Object.fromEntries((groups ?? []).map((g, k) => [`g${k}`, g.counts[i]])) })) };
+  return shown(app, name, r, s, title, {
+    data, detail, legend: groups && legendOf(groups.map((g) => [g.name, g.tone])), more: [`Each bar is ${num(wide)} wide.`, groups && others(r, byWords(r.by ?? ""))],
+    svg: groups ? outlines(title, drawing(r), r.column, { counted }) : histogram(title, r, r.column),
+  });
 }
 
-export function boxForm(app, name, columns) {
-  const value = select(columns.numbers, columns.numbers[0]), by = select([["", "Nothing, all rows together"], ...columns.labels], different(value, columns.labels) ?? ""), drawn = select([["", "One box with lines"], ["steps", "Many steps, for large groups"]], ""), [where, whereBox] = whereField();
-  apart(value, by);
-  const draw = async () => {
-    const r = await app.act("boxes", { table: name, column: value.value, by: by.value || null, steps: !!drawn.value, where: where() }), title = r.by ? `${r.column} by ${r.by}` : `How ${r.column} is spread`;
-    const figures = [["rows", "rows"], ["min", "lowest"], ["q1", "a quarter is below"], ["median", "middle value"], ["q3", "three quarters are below"], ["max", "highest"], ["mean", "average"], ["beyond", r.groups.some((g) => g.steps.length) ? "beyond the boxes" : "beyond the lines"]];
-    const data = { columns: [{ key: "name", label: r.by ?? "group" }, ...figures.map(([key, label]) => ({ key, label, num: true, sort: true }))], rows: r.groups };
-    const test = r.by && r.groups.length > 1 && h("a", { href: app.address("explore", { table: name, q: "groups", a: r.column, b: r.by }) }, "Test whether they differ");
-    return shown(app, name, r, title, { data, action: test, more: [others(r, r.by)], svg: boxPlot(title, r.groups, r.column, { by: r.by ?? "" }) });
-  };
-  return [draw, field("Number", value), field("For each", by), field("Boxes", drawn), fold("Options", whereBox)];
+function boxes(app, name, r, s) {
+  const title = r.by ? `${r.column} by ${byWords(r.by)}` : `How ${r.column} is spread`;
+  const figures = [["rows", "rows"], ["min", "lowest"], ["q1", "a quarter is below"], ["median", "middle value"], ["q3", "three quarters are below"], ["max", "highest"], ["mean", "average"], ["beyond", r.groups.some((g) => g.steps.length) ? "beyond the boxes" : "beyond the lines"]];
+  const data = { columns: [{ key: "name", label: r.by ? byWords(r.by) : "group" }, ...figures.map(([key, label]) => ({ key, label, num: true, sort: true }))], rows: r.groups };
+  const test = r.by && r.groups.length > 1 && testLink(app, name, "groups", r.column, r.by, "Test whether they differ");
+  return shown(app, name, r, s, title, { data, action: test, more: [others(r, byWords(r.by ?? ""))], svg: boxPlot(title, r.groups, r.column, { by: byWords(r.by ?? "") }) });
 }
 
 /** An average per group or period, with how sure it is or how far the rows spread. */
-export function averageForm(app, name, columns) {
-  const periods = columns.dates.flatMap((d) => [["fit", "over time"], ["month", "by month"], ["week", "by week"], ["day", "by day"], ["quarter", "by quarter"], ["year", "by year"]].map(([p, words]) => [`${d}:${p}`, `${d} ${words}`]));
-  const value = select(columns.values, columns.values[0]), by = select([...columns.labels.map((c) => [c, c]), ...periods], different(value, columns.labels)), shows = select([["range", "How sure the average is (95% range)"], ["spread", "How far the rows spread (SD)"]], "range"), [where, whereBox] = whereField();
-  apart(value, by);
-  const draw = async () => {
-    const r = await app.act("averages", { table: name, value: value.value, by: by.value, shows: shows.value, where: where() });
-    const share = r.figure !== "average", say = share ? (v) => pct(v, 1) : num, of = r.by.includes(":") && r.timed ? r.by.split(":")[0] : r.by;
-    const title = `${share ? "Share of" : "Average"} ${r.value} ${r.timed ? "over time" : `by ${r.by}`}`, tip = (g) => `${say(g.mean)}${g.low == null ? "\none row, no range" : `\n${say(g.low)} to ${say(g.high)}`}\n${num(g.rows)} rows`;
-    const data = { columns: [{ key: "name", label: of }, { key: "rows", num: true, sort: true }, { key: "mean", label: r.figure, num: true, sort: true }, { key: "low", label: "from", num: true }, { key: "high", label: "to", num: true }, ...(share ? [] : [{ key: "sd", label: "spread (SD)", num: true }])], rows: r.groups };
-    const label = `${share ? "Share of" : "Average"} ${r.value}`;
-    const svg = r.timed ? line(title, r.groups.map((g) => ({ label: g.start, value: g.mean, low: g.low, high: g.high, tip: tip(g) })), { x: of, y: label })
-      : intervals(title, r.groups.map((g) => ({ label: `${r.by} = ${g.name}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: tip(g) })), { zero: r.overall, label: `${label}. The dashed line is that of all rows.` });
-    const test = !r.timed && r.groups.length > 1 && h("a", { href: app.address("explore", { table: name, q: share ? "relate" : "groups", a: r.value, b: r.by }) }, "Test whether they differ");
-    return shown(app, name, r, title, { data, action: test, more: [others(r, r.by)], svg });
-  };
-  return [draw, field("Average of", value), field("For each", by), field("Lines show", shows), fold("Options", whereBox)];
+function averages(app, name, r, s) {
+  const share = r.figure !== "average", say = share ? (v) => pct(v, 1) : num, of = r.by.includes(":") && r.timed ? r.by.split(":")[0] : byWords(r.by);
+  const title = `${share ? "Share of" : "Average"} ${r.value} ${r.timed ? "over time" : `by ${byWords(r.by)}`}`, tip = (g) => `${say(g.mean)}${g.low == null ? "\none row, no range" : `\n${say(g.low)} to ${say(g.high)}`}\n${num(g.rows)} rows`;
+  const data = { columns: [{ key: "name", label: of }, { key: "rows", num: true, sort: true }, { key: "mean", label: r.figure, num: true, sort: true }, { key: "low", label: "from", num: true }, { key: "high", label: "to", num: true }, ...(share ? [] : [{ key: "sd", label: "spread (SD)", num: true }])], rows: r.groups };
+  const label = `${share ? "Share of" : "Average"} ${r.value}`;
+  const svg = r.timed ? line(title, r.groups.map((g) => ({ label: g.start, value: g.mean, low: g.low, high: g.high, tip: tip(g) })), { x: of, y: label })
+    : intervals(title, r.groups.map((g) => ({ label: `${byWords(r.by)} = ${g.name}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: tip(g) })), { zero: r.overall, label: `${label}. The dashed line is that of all rows.` });
+  const test = !r.timed && r.groups.length > 1 && testLink(app, name, share ? "relate" : "groups", r.value, r.by, "Test whether they differ");
+  return shown(app, name, r, s, title, { data, action: test, more: [others(r, byWords(r.by ?? ""))], svg });
 }
 
-/** The chart of `grouped_bars`, also for a summary of two labels. With `whole` there is none when it would leave labels out. */
-export async function twoLabels(app, name, asked, whole = false) {
-  const r = await app.act("grouped_bars", { table: name, ...asked, turn: whole });
-  if (whole && r.left_out_count) return null;
-  const plain = r.how === "rows", figure = plain ? HOW.rows : `${HOW[r.how]} of ${asked.value}`, share = r.form === "share";
-  const title = share ? `${r.split} within each ${r.by}` : `${figure} by ${r.by} and ${r.split}`;
-  const series = r.series.map((one, k) => ({ name: r.rest && k === r.series.length - 1 ? one : `${r.split} = ${one}`, tone: r.rest && k === r.series.length - 1 ? "--c-rest" : TONES[k], unit: plain ? "rows" : "" }));
+/** Two labels: bars beside each other, stacked or as shares. */
+function pairs(app, name, r, s) {
+  const plain = r.how === "rows", figure = plain ? HOW.rows : `${HOW[r.how]} of ${s.up}`, share = r.form === "share";
+  const title = share ? `${byWords(r.split)} within each ${byWords(r.by)}` : `${figure} by ${byWords(r.by)} and ${byWords(r.split)}`;
+  const series = r.series.map((one, k) => ({ name: r.rest && k === r.series.length - 1 ? one : `${byWords(r.split)} = ${one}`, tone: r.rest && k === r.series.length - 1 ? "--c-rest" : TONES[k], unit: plain ? "rows" : "" }));
   const numeric = (key) => r.rows.some((row) => typeof row[key] === "number");
-  const labels = { rows: figure, n: "rows", [r.measure]: figure }, data = { columns: r.columns.map((key) => ({ key, label: labels[key] ?? key, num: numeric(key), sort: true })), rows: r.rows, total: r.pairs };
-  const measure = share ? (plain ? "rows" : `total of ${asked.value}`) : figure;
-  return shown(app, name, r, title, {
-    data, legend: legendOf(series.map((one) => [one.name, one.tone])), svg: grouped(title, r.groups, series, { by: r.by, measure, form: r.form }),
+  const labels = { rows: figure, n: "rows", [r.measure]: figure }, data = { columns: r.columns.map((key) => ({ key, label: labels[key] ?? byWords(key), num: numeric(key), sort: true })), rows: r.rows, total: r.pairs };
+  const measure = share ? (plain ? "rows" : `total of ${s.up}`) : figure;
+  return shown(app, name, r, s, title, {
+    data, legend: legendOf(series.map((one) => [one.name, one.tone])), svg: grouped(title, r.groups, series, { by: byWords(r.by), measure, form: r.form }),
     more: [share ? "Each bar is 100% of its group." : r.form === "stacked" && "Each bar is as long as the total of its group."],
   });
 }
-export function barsForm(app, name, columns) {
-  const by = select(columns.labels, columns.labels[0]), split = select(columns.labels, columns.labels[1] ?? columns.labels[0]), how = select(Object.entries(HOW), "rows"), value = select(columns.values, columns.values[0]), [where, whereBox] = whereField();
-  const form = select([["beside", "Beside each other"], ["stacked", "Stacked"], ["share", "Shares of 100%"]], "beside"), of = field("Of", value);
-  apart(by, split);
-  const draw = () => {
-    of.hidden = how.value === "rows";
-    return twoLabels(app, name, { by: by.value, split: split.value, how: how.value, value: how.value === "rows" ? null : value.value, form: form.value, where: where() });
-  };
-  const swap = button("Swap the two", () => {
-    [by.value, split.value] = [split.value, by.value];
-    by.dispatchEvent(new Event("change", { bubbles: true }));
-  }, "text", { title: "The groups become the colours, and the colours the groups" });
-  return [draw, field("For each", by), field("Split by", split), swap, field("Bars", form), fold("Options", field("The", how), of, whereBox)];
+
+/** Two labels as a table of cells, like ones side by side. */
+function crossing(app, name, r, s) {
+  const plain = r.how === "rows", figure = plain ? HOW.rows : `${HOW[r.how]} of ${s.up}`, title = `${figure} by ${byWords(r.by)} and ${byWords(r.split)}`;
+  const known = r.values.flat().filter((v) => v != null), limit = Math.max(...known.map(Math.abs), 0) || 1, whole = known.every(Number.isInteger);
+  const numeric = (key) => r.rows.some((row) => typeof row[key] === "number"), labels = { rows: figure, n: "rows", [r.measure]: figure };
+  const data = { columns: r.columns.map((key) => ({ key, label: labels[key] ?? byWords(key), num: numeric(key), sort: true })), rows: r.rows, total: r.pairs };
+  const svg = heatmap(title, { ...r, rows: r.row_names, columns: r.column_names }, { limit, lowest: known.some((v) => v < 0) ? -limit : 0, digits: whole ? 0 : 1, scaleLabel: figure.toLowerCase(), tip: (i, j) => `${byWords(r.by)} = ${r.row_names[i]}\n${byWords(r.split)} = ${r.column_names[j]}\n${r.values[i][j] == null ? "no rows" : num(r.values[i][j])}` });
+  return shown(app, name, r, s, title, { data, svg, more: [(r.row_tree.length || r.column_tree.length) && "Groups whose rows are shared out alike sit side by side."] });
 }
 
-export function gridForm(app, name, columns) {
-  const x = select(columns.numbers, columns.numbers[0]), y = select(columns.numbers, columns.numbers[1] ?? columns.numbers[0]), form = select([["squares", "Squares"], ["hexagons", "Hexagons"]], "squares"), [where, whereBox] = whereField();
-  apart(x, y);
-  const draw = async () => {
-    const asked = { table: name, x: x.value, y: y.value, form: form.value, where: where() }, r = await app.act("density", asked), title = `Where most rows lie: ${r.y} against ${r.x}`;
-    const middle = (edges, i) => (edges[i] + edges[i + 1]) / 2;
-    const data = { columns: [{ key: "x", label: `${r.x}, middle of the field`, num: true }, { key: "y", label: `${r.y}, middle of the field`, num: true }, { key: "rows", num: true, sort: true }], rows: r.cells.map(([i, j, rows]) => r.field ? { x: i, y: j, rows } : ({ x: middle(r.x_edges, i), y: middle(r.y_edges, j), rows })) };
-    const detail = async (within) => {
-      const part = await app.act("density", { ...asked, within });
-      return { points: part, note: `In this area: ${plural(part.used, "row")}, in finer fields.` };
-    };
-    return shown(app, name, r, title, { data, detail, svg: densityGrid(title, r, { x: r.x, y: r.y }), action: h("a", { href: app.address("explore", { table: name, q: "relate", a: r.x, b: r.y }) }, "Test whether they go together") });
+function density(app, name, r, s) {
+  const asked = { table: name, x: r.x, y: r.y, form: s.kind === "hexagons" ? "hexagons" : "squares", where: s.where ?? null }, title = `Where most rows lie: ${r.y} against ${r.x}`;
+  const middle = (edges, i) => (edges[i] + edges[i + 1]) / 2;
+  const data = { columns: [{ key: "x", label: `${r.x}, middle of the field`, num: true }, { key: "y", label: `${r.y}, middle of the field`, num: true }, { key: "rows", num: true, sort: true }], rows: r.cells.map(([i, j, rows]) => r.field ? { x: i, y: j, rows } : ({ x: middle(r.x_edges, i), y: middle(r.y_edges, j), rows })) };
+  const detail = async (within) => {
+    const part = await app.act("density", { ...asked, within });
+    return { points: part, note: `In this area: ${plural(part.used, "row")}, in finer fields.` };
   };
-  return [draw, field("Across", x), field("Up", y), fold("Options", field("Fields", form), whereBox)];
+  return shown(app, name, r, s, title, { data, detail, svg: densityGrid(title, r, { x: r.x, y: r.y }), action: testLink(app, name, "relate", r.x, r.y, "Test whether they go together") });
 }
+
+function together(app, name, r, s) {
+  const title = "Columns that move together";
+  const strength = r.method === "strength", pair = (i, j) => `${r.rows[i]}\n${r.columns[j]}\n${r.values[i][j] == null ? "not defined" : num(r.values[i][j], 2)}`;
+  const svg = heatmap(title, r, { limit: 1, lowest: strength ? 0 : -1, tip: pair, scaleLabel: strength ? "strength of the link" : "correlation" });
+  const text = strength ? "0 means no link, 1 means that one column gives away the other." : "Blue: both rise together. Orange: one falls as the other rises.", best = r.pairs.find((p) => p.value != null);
+  const link = best && testLink(app, name, "relate", best.first, best.second, "Test the strongest pair");
+  return shown(app, name, r, s, title, { svg, action: link, more: [text, "Columns that are alike sit side by side. This is not a test."], data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: strength ? "strength" : "correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs } });
+}
+
+function groupMap(app, name, r, s) {
+  const title = `Groups of ${r.by} compared`;
+  const largest = Math.max(...r.values.flat().map((v) => Math.abs(v ?? 0)), 0.1);
+  const svg = heatmap(title, r, { limit: largest, scaleLabel: "standard deviations from the average", tip: (i, j) => `${r.by} = ${r.rows[i]} (${plural(r.sizes[i], "row")})\naverage ${r.columns[j]}: ${num(r.averages[i][j])}\n${r.values[i][j] == null ? "no values" : `${num(r.values[i][j], 2)} standard deviations from the average`}` });
+  const data = { columns: [{ key: "group", label: r.by }, { key: "size", label: "rows", num: true, sort: true }, ...r.columns.map((c, j) => ({ key: `c${j}`, label: `average ${c}`, num: true, sort: true }))], rows: r.rows.map((group, i) => ({ group, size: r.sizes[i], ...Object.fromEntries(r.columns.map((_, j) => [`c${j}`, r.averages[i][j]])) })) };
+  const text = "Blue: the group's average is above that of all rows. Orange: below. Small groups differ more by chance.";
+  return shown(app, name, r, s, title, { svg, data, more: [text, "What is alike sits side by side."] });
+}
+
+export const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, scatter, density, hexagons: density, together, groups: groupMap };
