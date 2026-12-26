@@ -328,7 +328,7 @@ async function testLog(app, box) {
   const entries = await app.act("test_log", {}), different = entries.filter((e) => e.repeat_of == null).length;
   if (!entries.length) return;
   const columns = [{ key: "number", label: "#", num: true }, { key: "time", label: "When", render: (e) => when(e.time) }, { key: "table", label: "Table" }, { key: "method", label: "Method", wrap: true }, { key: "asked", label: "Columns", wrap: true }, { key: "p", num: true, render: (e) => pText(e.p) }, { key: "p_holm", label: "p, adjusted", num: true, render: (e) => pText(e.p_holm) }, { key: "note", label: "", wrap: true, render: (e) => e.note ?? "" }];
-  const rows = entries.map((e) => ({ ...e, asked: Object.entries(e.variables).filter(([, v]) => v != null).map(([k, v]) => `${k}: ${v}`).join(", ") }));
+  const rows = entries.map((e) => ({ ...e, asked: Object.entries(e.variables).filter(([, v]) => v != null).map(([k, v]) => `${k}: ${v}`).join(", "), note: [e.note, e.by && "By an assistant."].filter(Boolean).join(" ") }));
   const open = box.querySelector("details")?.open;
   box.replaceChildren(fold(`${plural(different, "test")} run in this project`, h("p", null, "About 1 in 20 tests looks unusual by chance alone. The adjusted p-value (Holm) allows for how many you ran."), table(columns, rows), h("p", null, button("Copy", () => copyTable(columns, rows), "text"))));
   box.firstChild.open = !!open;

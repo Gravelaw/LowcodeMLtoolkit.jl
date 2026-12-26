@@ -19,7 +19,7 @@ import psutil
 from . import kept
 from .folds import MEMORY_LIMIT, kill_tree, tree
 from .portable import PipelineError
-from .project import Store, now, read_json, write_json
+from .project import ACTOR, Store, now, read_json, write_json
 
 FINISHED = {"succeeded", "failed", "cancelled", "interrupted"}
 CLOSED = {"message": "The app closed while this was running."}
@@ -86,6 +86,7 @@ class JobRunner:
         folder = store.path / "jobs" / job_id
         folder.mkdir(parents=True)
         named = {"title": title[:200]} if title else {}  # what the person who started it calls it
+        named |= {"by": ACTOR.get()} if ACTOR.get() else {}
         write_json(
             folder / "request.json", {"kind": kind, "params": params, "created": _precise_now(), **named}
         )
@@ -252,6 +253,7 @@ def work(project: str, job_id: str) -> int:
     progress.enough = (folder / ENOUGH).exists  # asked between trials
     progress.trials = folder / kept.TRIALS  # each finished trial is written there at once
     progress("Starting")
+    ACTOR.set(request.get("by"))
     try:
         status |= {
             "state": "succeeded",

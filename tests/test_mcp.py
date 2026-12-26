@@ -11,7 +11,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import mcp_server, report, report_page
+from lowcodeml import assistants, mcp_server, report, report_page
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
@@ -25,6 +25,12 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def rows_allowed(monkeypatch):
+    """These projects may send rows. What leaves a project that may not is the subject of test_gate.py."""
+    monkeypatch.setattr(assistants, "USUAL", "rows")
 
 
 @pytest.fixture
@@ -119,6 +125,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         assert (await call("list_projects"))["projects"] == []
         assert (await call("list_files", folder="shared"))["entries"][0]["name"] == "people.csv"
         await load(call)
+        lc.open(home / "work" / "demo").assistants(
+            send="rows"
+        )  # the person's choice holds from the next call on
         assert (await call("profile_table", project="demo", table="people"))["target"] == "left"
         found = await call("suggest_cleaning", project="demo", table="people")
         assert [f["columns"] for f in found["found"]] == [["age"]]
@@ -181,7 +190,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 3
     log = lc.open(home / "work" / "demo").store.audit_log()
-    assert [e["by"] for e in log if "by" in e] == ["Ada (asked by an assistant)"] * 2
+    asked = "Ada (asked by an assistant)"
+    assert [e["by"] for e in log if e.get("by") != "an assistant" and "by" in e] == [asked] * 2
+    assert {"table imported", "model trained"} & {e["event"] for e in log if e.get("by") == "an assistant"}
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -630,7 +641,7 @@ async def test_setup_shows_full_paths(home, capsys):
     assert config["command"] == sys.executable
     assert config["args"][-3:] == [str(folder), "--root", str(home / "shared")]
     assert "claude mcp add" in text
-    assert "sent to the company" in text
+    assert "goes to the company" in text
 
 
 async def test_scores_of_the_users_own(home):

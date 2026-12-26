@@ -182,6 +182,26 @@ class Project:
 
         return scoped_scan(self.store, table, scope)[0].collect()
 
+    def assistants(
+        self, send: str | None = None, never: list[str] | None = None, keep_days: int | None = None
+    ) -> dict:
+        """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
+        "results" or "rows"; columns in `never` do not exist for them."""
+        from . import assistants
+
+        if any(v is not None for v in (send, never, keep_days)):
+            assistants.choose(self.store, send, never, keep_days)
+        return assistants.overview(self.store, self.store.path)
+
+    def log(self, by: str | None = None) -> list[dict]:
+        """The main events of the project, the oldest first. `by="assistant"`: every call that an AI assistant
+        made, also those that were refused."""
+        from . import assistants
+
+        if by not in (None, "assistant"):
+            raise PipelineError('by must be "assistant", or left out.', "usage")
+        return assistants.log(self.store) if by else self.store.audit_log()
+
     def disk_space(self) -> dict:
         """What the project takes up, and what no table uses any more."""
         from .space import disk_space

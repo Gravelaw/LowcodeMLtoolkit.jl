@@ -2235,7 +2235,9 @@ def get_run(store: Store, run_id: str | int) -> dict:
     run_id = f"{int(run_id):04d}" if str(run_id).isdigit() else str(run_id)
     path = store.path / "runs" / run_id / "run.json"
     if not run_id.isdigit() or not path.is_file():
-        raise PipelineError(f"Run {run_id} not found.", "not_found")
+        home = path.parent.parent
+        last = sorted((f.parent.name for f in home.glob("*/run.json")), reverse=True)[:5]
+        raise PipelineError(f"Run {run_id} not found. Newest runs: {', '.join(last) or 'none'}.", "not_found")
     run = scores.with_later(store, {"id": run_id, **read_json(path)})
     if (names := path.with_name(GROUP_NAMES)).is_file():
         for number, given in read_json(names).items():

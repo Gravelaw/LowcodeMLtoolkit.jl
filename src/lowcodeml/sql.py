@@ -29,7 +29,7 @@ import psutil
 from . import data as tables
 from . import portable as core
 from .portable import PipelineError
-from .project import Store, check_name
+from .project import ACTOR, Store, check_name
 from .sql_words import explained, unreadable
 
 # Lists of what is allowed, not of what is forbidden: something new in DuckDB is then refused, not let in.
@@ -364,12 +364,13 @@ def session(
         raise PipelineError(
             f"SQL cannot tell these tables apart: {', '.join(names)}. Import one under another name."
         )
-    notes, scopes, views = [], [], {}
+    notes, scopes, views, closed = [], [], {}, _closed(store)
     for name in names:
         path, hidden, scope = tables.scoped_file(store, name)
-        views[name] = (path, hidden)
+        columns = [*pl.scan_parquet(path, glob=False).collect_schema()]
+        views[name] = (path, [*hidden, *(c for c in columns if c in closed and c not in hidden)])
         scopes.append(f"{name}: {scope['note']}")
-        columns = [c.lower() for c in pl.scan_parquet(path, glob=False).collect_schema()]
+        columns = [c.lower() for c in columns]
         if len(set(columns)) < len(columns):
             notes.append(
                 f"'{name}' has column names that differ only in capitals. SQL adds _1 to the second one."
@@ -393,10 +394,24 @@ def session(
             raise explained(error, sql, _all_columns(store) if sql else None) from error
 
 
+def _closed(store: Store) -> set[str]:
+    """Columns that do not exist for whoever asks: those that an AI assistant must never receive."""
+    if not ACTOR.get():
+        return set()
+    from .assistants import settings
+
+    return set(settings(store)["never"])
+
+
 def _all_columns(store: Store) -> dict[str, list[str]]:
     """The columns of every table by name, without opening their rows."""
+    closed = _closed(store)
     return {
-        name: [*tables.table_types(store, name), *tables.derived_columns(store, name)]
+        name: [
+            c
+            for c in [*tables.table_types(store, name), *tables.derived_columns(store, name)]
+            if c not in closed
+        ]
         for name in store.manifest()["tables"]
     }
 

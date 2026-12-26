@@ -18,6 +18,7 @@ import time
 import uuid
 import webbrowser
 from collections import deque
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import (
     __version__,
+    assistants,
     data,
     holds,
     patterns,
@@ -43,6 +45,7 @@ from . import (
     tuning,
 )
 from .actions import BACKGROUND, IMMEDIATE, run_action
+from .advice import near
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
     AUTO_PREP,
@@ -93,6 +96,13 @@ STATUS = {
 NOT_FROM_BROWSER = {"import": {"path"}, "export": {"out", "contract"}}
 
 
+def _there(what: str, names: Iterable[str]) -> str:
+    """The names there are, as many as somebody can read."""
+    names = list(names)
+    more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+    return f"{what}: {', '.join(names[:10]) or 'none'}{more}."
+
+
 def problem(error: PipelineError) -> JSONResponse:
     status = STATUS.get(error.code, 422)
     body = {"title": str(error), "status": status, "code": error.code, "details": error.details[:50]}
@@ -122,13 +132,17 @@ class Workspace:
     def store(self, name: str) -> Store:
         folder = self.stores().get(name)
         if folder is None:
-            raise PipelineError(f"No project named '{name}'.", "not_found")
+            raise PipelineError(
+                f"No project named '{name}'. {_there('Projects', self.stores())}", "not_found"
+            )
         return Store(folder)
 
     def resolve(self, root: str, relative: str) -> Path:
         """The real path, refused when it leaves the approved folder, also through a link."""
         if root not in self.roots:
-            raise PipelineError(f"'{root}' is not an approved folder.", "forbidden")
+            raise PipelineError(
+                f"'{root}' is not an approved folder. {_there('Folders', self.roots)}", "forbidden"
+            )
         path = (self.roots[root] / relative).resolve()
         if not path.is_relative_to(self.roots[root]):
             raise PipelineError("That path is outside the approved folder.", "forbidden")
@@ -411,6 +425,20 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         events = store.audit_log()
         return {"intact": store.audit_intact(), "total": len(events), "events": events[-500:]}
 
+    @app.get("/api/projects/{project}/assistants")
+    def about_assistants(project: str) -> dict:
+        """What AI assistants may receive, what they did, and what to paste to connect one."""
+        return assistants.overview(workspace.store(project), workspace.folder, workspace.roots.values())
+
+    @app.put("/api/projects/{project}/assistants")
+    def choose_for_assistants(
+        project: str,
+        send: str | None = Body(None),
+        never: list[str] | None = Body(None),
+        keep_days: int | None = Body(None),
+    ) -> dict:
+        return assistants.choose(workspace.store(project), send, never, keep_days)
+
     # ---- changing a project
 
     @app.post("/api/projects/{project}/actions/{action}")
@@ -625,7 +653,13 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     path = workspace.resolve(root, file)
     # A folder or a pattern would be expanded later and could then follow a link out of the approved folder.
     if any(c in file for c in "*?[") or not path.is_file():
-        raise PipelineError("Choose one file.", "not_found")
+        folder = path.parent
+        files = (
+            [f.name for f in folder.iterdir() if f.suffix.lower() in DATA_FILES] if folder.is_dir() else []
+        )
+        raise PipelineError(
+            f"Choose one file. There is no {path.name} here.{near([path.name], files)}", "not_found"
+        )
     return {**params, "path": str(path)}
 
 

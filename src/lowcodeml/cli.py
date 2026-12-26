@@ -160,6 +160,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", action="append", default=[], help="another folder whose files may be imported")
     p.add_argument("--setup", action="store_true", help="show how to connect Claude and other apps")
 
+    p = command("assistants", "What AI assistants may receive from this project, and how to change it")
+    p.add_argument(
+        "--send",
+        choices=["results", "rows"],
+        help="results: totals and scores only (default). rows: single rows as well",
+    )
+    p.add_argument(
+        "--never",
+        nargs="*",
+        metavar="COLUMN",
+        help="columns to keep from assistants, even their names. The list replaces the one before; none ends it",
+    )
+    p.add_argument(
+        "--keep-days", type=int, metavar="DAYS", help="how long to keep what assistants did (default: 90)"
+    )
+
+    p = command("log", "The main events of the project, or what AI assistants did")
+    p.add_argument("--assistant", action="store_true", help="every call of an assistant, also refused ones")
+
     p = command("create", "Start a project in a new folder", project=False)
     p.add_argument("path")
     p.add_argument("--task", choices=TASKS, default="analysis")
@@ -1160,6 +1179,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.comment and not args.add:
             raise PipelineError("--comment only works together with --add.", "usage")
         return project.summary(args.run, add=args.add, parts=args.parts, comment=args.comment), 0
+    if name == "assistants":
+        chosen = {"send": args.send, "never": args.never, "keep_days": args.keep_days}
+        found = project.assistants(**chosen)
+        return (found if args.json else _assistant_words(found)), 0
+    if name == "log":
+        return project.log(by="assistant" if args.assistant else None), 0
     if name == "report":
         names = (
             "title",
@@ -1177,6 +1202,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     return registry.lineage(store, args.file), 0
 
 
+def _assistant_words(found: dict) -> str:
+    from .assistants import in_words
+
+    return in_words(found)
+
+
 def _drift_limits(args: argparse.Namespace) -> dict:
     return {"warn": args.warn, "alert": args.alert, "min_rows": args.min_rows}
 
@@ -1192,15 +1223,16 @@ def _drift_of_bundle(path: Path, args: argparse.Namespace) -> dict:
 
 
 def _run_mcp(args: argparse.Namespace) -> str | None:
+    from . import assistants
+
+    if args.setup:
+        return assistants.how_to_connect(args.workspace, args.root)
     try:
-        from .mcp_server import serve, setup_text
+        from .mcp_server import serve
     except ModuleNotFoundError as error:
         if (error.name or "").partition(".")[0] != "mcp":
             raise
-        text = 'This needs the mcp extra. Install it with: uv tool install "./LowcodeMLtoolkit.jl[mcp]"'
-        raise PipelineError(text, "usage") from error
-    if args.setup:
-        return setup_text(args.workspace, args.root)
+        raise PipelineError(assistants.MISSING, "usage") from error
     serve(args.workspace, args.root)
     return None
 
@@ -2053,6 +2085,15 @@ def show_line(item: Any) -> str:
         return f"{item['name']}: {item['settings']['kind']} of {item['table']}{gone}"
     if "gate" in item:
         return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
+    if "said" in item and "tool" in item:
+        return f"{item['time'][:16].replace('T', ' ')}  {item['app']}: {item['said']}"
+    if "event" in item and "time" in item:
+        rest = {
+            k: v for k, v in item.items() if k not in ("time", "event", "previous") and v not in (None, "")
+        }
+        return "  ".join(
+            [item["time"][:16].replace("T", " "), item["event"], *(f"{k}={v}" for k, v in rest.items())]
+        )
     if "versions" in item:
         versions = [
             f"  {item['name']}@{v['version']}  run {v['run']}  {v['label']}{'  <- production' if v['production'] else ''}"

@@ -1057,7 +1057,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 
 `ithax-ml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
 
-**Connect it.** Install the extra with `uv tool install "./LowcodeMLtoolkit.jl[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. Then print the setup for your folder:
+**Connect it.** The page **Project settings and log** shows three steps for Claude Desktop and Claude Code, with the text to copy. Install the extra first with `uv tool install "./LowcodeMLtoolkit.jl[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. The same steps in the terminal:
 
 ```
 ithax-ml mcp my-projects --root path/to/data --setup
@@ -1077,7 +1077,16 @@ ithax-ml mcp my-projects --root path/to/data --setup
 - "Train three models on churn, compare them, and explain the best one."
 - "Forecast the next eight weeks for each shop and add the result to the report."
 
-**What it can do.** Projects, import, types and roles, table steps, SQL, summaries, changes, tests, clustermaps, groups, unusual rows, training, tuning, comparison, explanations, forecasts, scoring, export, model versions, drift, models in use and the report. Everything it makes is in the project folder, so the workbench shows it after a reload. Streaming, the HTTP service and your own `steps.py` stay with you.
+**What it can do.** Everything it makes is in the project folder, so the workbench shows it after a reload. A star marks tools that change something. Streaming, the HTTP service and your own `steps.py` stay with you.
+
+| About | Tools |
+| --- | --- |
+| Projects | `list_projects`, `create_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
+| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`*, `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `remove_table`* (asks), `month_filters` |
+| Explore | `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `relate_columns`*, `regression`*, `survival_curves`*, `survival_factors`*, `test_log`, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `save_result`* (asks) |
+| Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `network_options`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `backtest`, `final_evaluation`* (asks) |
+| Use a model | `forecast`, `score_table`*, `export_run`*, `register_model`*, `check_model`, `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `draft_contract` |
+| Report | `add_to_report`*, `save_report`* (asks) |
 
 **What it has to ask you.** These need your yes, in a form that the assistant cannot fill in:
 
@@ -1091,7 +1100,33 @@ ithax-ml mcp my-projects --root path/to/data --setup
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
 
-**What leaves your computer.** The assistant reads column names, results and the rows it asks for. The company that runs the assistant receives them. Leave out data that must stay with you. Locked test rows are only shown if you agree to unlock them.
+**What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it.
+
+| | Results only | Results and rows |
+| --- | --- | --- |
+| Totals, averages, tests, scores | Yes, for groups of at least 5 | Yes |
+| Names of tables and columns | Yes | Yes |
+| Labels, such as a city | If at least 5 rows or people share them | Yes |
+| Single rows, free text, ids, names of people | No | Yes |
+| Smallest and largest value | No. The 5% and 95% points stand in for them | Yes |
+| Why one row got its answer, the largest errors | No | Yes |
+| Locked test rows | No | No |
+
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one.
+- 5 is the smallest group of your report. If you change it there, it changes here too.
+- An answer that left something out says so under `not_sent`.
+- Some columns can be closed fully. For an assistant they do not exist, not even their names.
+- This cannot stop an assistant that may open files or run commands on your computer. And two totals that differ by one person can be subtracted.
+
+```
+ithax-ml assistants                      # what is sent, and who was here last
+ithax-ml assistants --send rows          # allow rows; --send results ends it
+ithax-ml assistants --never salary name  # close columns; --never alone opens them again
+```
+
+In Python: `p.assistants(send="results", never=["salary"])`.
+
+**What it did.** Each call is written into `assistant.jsonl` in the project: when, which app, which tool, the tables, columns and runs it named, how many rows it got from SQL, and whether it was refused. No values, formulas or SQL are kept. You see the list under **Project settings and log**, with `ithax-ml log --assistant`, or with `p.log(by="assistant")`. After 90 days a line is deleted; `--keep-days` changes that. If the line cannot be written, nothing is changed. In the audit log and the list of tests, whatever an assistant did is marked.
 
 **Long work.** Training runs in its own process. After 45 seconds the assistant gets a job number and checks again. Closing the app stops the work that it started.
 

@@ -1,0 +1,71 @@
+// AI assistants on "Project settings": how to connect one, what it may receive, and what it did.
+import { button, copyText, field, fold, form, get, h, input, notice, num, picks, plural, put, section, select, table, toast, when } from "./core.js";
+import { columnPicker } from "./columns.js";
+
+const SEND = [
+  ["results", "Results only", "Totals, averages, tests and scores. No rows, no names of people, no free text, and no number about a very small group."],
+  ["rows", "Results and rows", "Single rows as well, for example to ask why one customer got this answer. Locked test rows stay out."],
+];
+const APPS = [["desktop", "Claude Desktop"], ["code", "Claude Code"]];
+
+/** The three sections. They are made from one answer of the server. */
+export async function assistantSections(app) {
+  const home = `${app.home()}/assistants`, found = await get(home);
+  return [connect(found), receives(app, found, home), did(app, found)];
+}
+
+function connect({ connect: how, seen }) {
+  const steps = h("ol", null);
+  const show = (kind) => {
+    const text = h("pre", { tabindex: 0, "aria-label": kind === "code" ? "Command to copy" : "Text to copy" }, how[kind]), [first, ...rest] = how.steps[kind];
+    steps.replaceChildren(
+      h("li", null, first, text, h("p", null, button("Copy", () => copyText(how[kind])))),
+      ...rest.map((words, i) => h("li", null, words, i === rest.length - 1 && [" For example: ", h("q", null, how.try)])));
+  };
+  show(APPS[0][0]);
+  return section("Work with an assistant", null,
+    h("p", null, "An AI assistant such as Claude can work in this project: import, compare, train and explain. It asks before it does something that cannot be undone, and you see here what it did."),
+    h("p", null, h("b", null, "Last seen: "), seen ? `${seen.app}, ${when(seen.time)}` : "none yet"),
+    how.install && notice("warn", how.install),
+    field("Which app?", select(APPS, APPS[0][0], show), "Cursor and other apps take the same text as Claude Desktop, in a file of their own."),
+    steps);
+}
+
+function receives(app, found, home) {
+  const send = picks("What may be sent", "send", SEND, found.send);
+  const never = columnPicker("Columns that are never sent", [...new Set([...found.columns, ...found.never])], found.never, { hint: "For an assistant they do not exist, not even their names." });
+  const days = input(String(found.keep_days), { type: "number", min: 30, max: 3650, required: true });
+  return section("What an assistant may receive", null,
+    // Said once, where nobody has chosen yet and an assistant already asked for more.
+    !found.chosen && found.refused && notice("info", "New: assistants now receive results only. One asked for rows and was refused. To allow rows, choose \"Results and rows\" and save."),
+    form("Save the choice", async () => {
+      await put(home, { send: send.value, never: never.chosen, keep_days: Number(days.value) });
+      toast("Saved. It holds from the next question on.");
+      app.reload();
+    }, send.node, h("p", null, found.goes_to),
+    fold(found.never.length ? `More choices: ${plural(found.never.length, "column")} never sent` : "More choices", never, field("Keep what assistants did for this many days", days, "From 30 to 3,650.")),
+    h("small", null, `Smallest group: ${num(found.smallest)}, as in the report. ${found.cannot}`)));
+}
+
+function did(app, { calls, total }) {
+  const list = h("div");
+  const show = (kind) => {
+    const rows = kind === "changes" ? calls.filter((c) => c.changes && c.result === "done") : calls;
+    list.replaceChildren(rows.length ? table([
+      { key: "time", label: "When", render: (c) => when(c.time) },
+      { key: "app", label: "App" },
+      { key: "said", label: "What", wrap: true, render: (c) => [c.said, " ", place(app, c)] },
+    ], rows, { label: "What the assistant did" }) : h("p", null, calls.length ? "Nothing was changed." : "Nothing yet. Every question of an assistant will be listed here, also those that were refused."));
+  };
+  show("all");
+  return section("What the assistant did", calls.length > 0 && select([["all", "Everything"], ["changes", "Only changes"]], "all", show, { "aria-label": "Show" }),
+    total > calls.length && h("p", null, h("small", null, `The last ${num(calls.length)} of ${num(total)}. All of them: ithax-ml log --assistant`)),
+    list);
+}
+
+/** A link to what a call was about, while it is still there. */
+function place(app, { tables = [], runs = [] }) {
+  if (runs.length === 1) return h("a", { href: app.address("model", { run: runs[0] }) }, `Open run ${runs[0]}`);
+  const name = tables.find((t) => app.view.tables[t]);
+  return name && h("a", { href: app.address("data", { table: name }) }, `Open ${name}`);
+}

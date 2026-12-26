@@ -413,6 +413,19 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
 
 
 def run_action(store: Store, name: str, params: dict, progress: Progress | None = None) -> Any:
+    """Every action of the browser, of background jobs and of AI assistants runs here."""
+    from . import advice
+
+    try:
+        return _run(store, name, params, progress)
+    except PipelineError as error:
+        better = advice.helped(store, error, params)
+        if better is error:
+            raise
+        raise better from error
+
+
+def _run(store: Store, name: str, params: dict, progress: Progress | None) -> Any:
     function = BACKGROUND.get(name) or IMMEDIATE.get(name)
     if function is None:
         raise PipelineError(f"Unknown action '{name}'.", "not_found")

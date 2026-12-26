@@ -3,6 +3,7 @@ import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, em
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { showWork, tableLinks, tableList } from "./menu-tables.js";
+import { assistantSections } from "./assistants.js";
 import { addData } from "./pages-add.js";
 import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { toBoard } from "./pages-boards.js";
@@ -455,7 +456,7 @@ function newProject() {
 
 async function projectPage() {
   const { machine, roots, version, workspace } = app.info;
-  const audit = await get(`${app.home()}/audit`);
+  const [audit, assistants] = await Promise.all([get(`${app.home()}/audit`), assistantSections(app)]);
   const purpose = select(Object.entries(TASK_WORDS), app.view.task);
   const gpu = h("span", null, button("Check", async () => {
     gpu.textContent = "Checking…";
@@ -465,8 +466,8 @@ async function projectPage() {
   const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k.replaceAll("_", " ")}: ${Array.isArray(v) ? v.join("; ") : v}`).join(", ") }));
   return {
     title: "Project settings and log",
-    about: "What this project is for, and a log of its main events.",
-    body: split([
+    about: "What this project is for, how AI assistants may work in it, and a log of its main events.",
+    body: [split([
       form("Save purpose", async () => {
         await app.act("task", { task: purpose.value });
         toast("Saved.");
@@ -475,11 +476,11 @@ async function projectPage() {
       fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
-    ], section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
+    ], assistants), section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
       h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
       audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them are in audit.jsonl in the project's folder.`)),
       !audit.intact && notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
-      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true, render: ({ detail }) => (detail.length > 300 ? fold(`${detail.slice(0, 160)}…`, detail) : detail) }], events))),
+      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true, render: ({ detail }) => (detail.length > 300 ? fold(`${detail.slice(0, 160)}…`, detail) : detail) }], events, { label: "Audit log" }))],
   };
 }
 
