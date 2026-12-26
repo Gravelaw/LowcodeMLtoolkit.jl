@@ -176,6 +176,44 @@ def test_a_password_goes_only_to_the_server_it_was_typed_for(shop, store, server
     assert "changed" in str(error.value)
 
 
+@pytest.mark.parametrize("change", ["port", "user"])
+@pytest.mark.parametrize("place", ["variable", "file"])
+def test_a_password_from_outside_goes_to_another_server_only_when_typed(
+    server, home, tmp_path, monkeypatch, place, change
+):
+    if place == "variable":
+        monkeypatch.setenv("ITHAX_ML_PASSWORD_SHOP", PASSWORD)
+    else:
+        file = tmp_path / "pw.txt"
+        file.write_text(PASSWORD, encoding="utf-8")
+        file.chmod(0o600)
+        monkeypatch.setenv("ITHAX_ML_PASSWORD_FILE_SHOP", str(file))
+    remote.test(server.connection())
+    assert not (home / "password-servers.json").exists(), "one that is only tried leaves no note"
+    connections.save(server.connection())
+    assert connections.shown(connections.get("shop"))["password"] == place
+    server.asked.clear()
+    path = home / "connections.toml"  # by hand, as somebody else could
+    if change == "port":
+        path.write_text(path.read_text().replace(f"port = {server.port}", "port = 1"))
+    else:
+        path.write_text(path.read_text().replace('user = "reader"', 'user = "writer"'))
+    assert connections.get("shop")[change] != server.connection()[change]
+    with refusal("password_needed") as error:
+        remote.list_tables("shop")
+    assert f"The one in the {place} was meant for another server" in str(error.value)
+    assert server.asked == [], "no server heard of it"
+    connections.give_password("shop", "another one")
+    assert passwords.find(connections.get("shop"))[:2] == ("another one", "asked")
+    connections.give_password("shop", PASSWORD)
+    assert passwords.find(connections.get("shop"))[:2] == (PASSWORD, place)
+    assert PASSWORD not in (home / "password-servers.json").read_text()
+    (home / "password-servers.json").write_text("{")
+    passwords.forget("shop")
+    with refusal("password_needed"):
+        passwords.find(connections.get("shop"))
+
+
 def test_a_removed_connection_takes_its_password_along(shop, store):
     connections.give_password("shop", "x")
     passwords.keep(connections.get("shop"), "x")

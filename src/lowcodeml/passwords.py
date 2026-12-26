@@ -3,6 +3,10 @@
 A password is looked for in this order: a file, a variable, the password store of the system, and what the person typed
 since this program started. It never stands in a project, a job, a log, a command line or an answer to an assistant.
 The store does not protect against another program that runs as the same user.
+
+A password goes only to the server and the user that it was meant for. What was typed or kept says so itself. For a
+variable or a file, `password-servers.json` in the user's folder notes where its password went first. After a change of
+the connection it is used again only once somebody typed the same password for the new server.
 """
 
 from __future__ import annotations
@@ -17,8 +21,9 @@ import sys
 import urllib.parse
 from pathlib import Path
 
+from .own_code import home_folder
 from .portable import PipelineError
-from .project import digest
+from .project import digest, file_lock, read_json, write_json
 
 VARIABLE, FILE = "ITHAX_ML_PASSWORD_", "ITHAX_ML_PASSWORD_FILE_"
 SECRETS = Path("/run/secrets")  # where Docker puts them
@@ -55,9 +60,50 @@ def clean_environment() -> dict[str, str]:
 
 
 def server_of(connection: dict) -> str:
-    """What a password was typed for. Another address, port or encryption is another server."""
-    keys = ("kind", "address", "port", "encryption", "certificate", "certificate_name", "proxy")
+    """What a password was typed for. Another address, port, user or encryption is another server."""
+    keys = ("kind", "address", "port", "user", "encryption", "certificate", "certificate_name", "proxy")
     return digest([connection.get(k) or "" for k in keys], 32)
+
+
+# ---- where the password of a variable or a file may go
+
+
+def _servers_file() -> Path:
+    return home_folder() / "password-servers.json"
+
+
+def _note(name: str, server: str | None) -> None:
+    path = _servers_file()
+    with contextlib.suppress(OSError):  # a folder that nobody can write to keeps no notes
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with file_lock(path.with_name(".password-servers.lock")):
+            known = _servers() or {}
+            known.pop(name, None)
+            write_json(path, {**known, **({name: server} if server else {})})
+
+
+def _servers() -> dict[str, str] | None:
+    path = _servers_file()
+    try:
+        return read_json(path) if path.is_file() else {}
+    except ValueError:  # damaged: ask for each
+        return None
+
+
+def _meant_for(connection: dict, note: bool) -> bool:
+    known, name, server = _servers(), connection["name"], server_of(connection)
+    if known is None:
+        return False
+    if name not in known and note:
+        _note(name, server)
+    return known.get(name, server) == server
+
+
+def allow(connection: dict, password: str) -> None:
+    """Somebody typed this password for this server. If a variable or a file holds the same one, it may go there, too."""
+    with contextlib.suppress(PipelineError):
+        if (outside := _outside(connection["name"])) and outside[0] == password:
+            _note(connection["name"], server_of(connection))
 
 
 # ---- the store of the system
@@ -120,8 +166,11 @@ def typed(connection: dict, password: str) -> None:
     _typed[connection["name"]] = (server_of(connection), password)
 
 
-def forget(name: str) -> None:
+def forget(name: str, server: bool = False) -> None:
+    """Forget what was typed and kept. Where the password of a variable may go stays known, unless `server` is true."""
     _typed.pop(name, None)
+    if server:
+        _note(name, None)
     backend, _ = _store()
     if backend is not None:
         with contextlib.suppress(Exception):  # there was none
@@ -145,9 +194,8 @@ def _file(name: str) -> tuple[Path, bool] | None:
     return next(((p / called, False) for p in places if (p / called).is_file()), None)
 
 
-def find(connection: dict) -> tuple[str, str, list[str]]:
-    """The password, where it was found and warnings. Without one, the error `password_needed` asks the person."""
-    name, server = connection["name"], server_of(connection)
+def _outside(name: str) -> tuple[str, str, list[str]] | None:
+    """The password that a file or a variable holds, which of the two, and warnings."""
     take_environment()
     if found := _file(name):
         path, look = found
@@ -161,19 +209,34 @@ def find(connection: dict) -> tuple[str, str, list[str]]:
         open_to_all = look and os.name != "nt" and path.stat().st_mode & 0o044
         said = f"Others on this computer can read {path}, which holds the password of {name}. Close it with: chmod 600"
         return text.removesuffix("\n").removesuffix("\r"), "file", [said] if open_to_all else []
-    if (key := VARIABLE + variable(name)) in _from_environment:
-        return _from_environment[key], "variable", []
-    moved = False
+    held = _from_environment.get(VARIABLE + variable(name))
+    return None if held is None else (held, "variable", [])
+
+
+def find(connection: dict, note: bool = True) -> tuple[str, str, list[str]]:
+    """The password, where it was found and warnings. Without one, the error `password_needed` asks the person.
+
+    `note` is false for a connection that is only tried and not kept."""
+    name, server = connection["name"], server_of(connection)
+    outside, moved = _outside(name), False
+    if outside and _meant_for(connection, note):
+        return outside
     for where, held in (("asked", _typed.get(name)), ("store", _kept(connection))):
         if held and held[0] == server:
             return held[1], where, []
         moved |= bool(held)
-    why = (
-        f"The address or the encryption of {name} changed. Its password was typed for another server, so type it again."
-        if moved
-        else f"What is the password of {connection.get('user') or 'the user'} on {name}?"
+    why = f"What is the password of {connection.get('user') or 'the user'} on {name}?"
+    if moved or outside:
+        whose = f"The one in the {outside[1]}" if outside else "Its password"
+        why = (
+            f"The address, the user or the encryption of {name} changed. {whose} was meant for another server, so type "
+            "the password again."
+        )
+    raise PipelineError(
+        why,
+        "password_needed",
+        [{"connection": name, "user": connection.get("user") or "", "moved": bool(moved or outside)}],
     )
-    raise PipelineError(why, "password_needed", [{"connection": name, "user": connection.get("user") or ""}])
 
 
 def for_job(names: list[str], connections: dict[str, dict]) -> dict[str, str]:

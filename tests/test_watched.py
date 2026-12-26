@@ -86,7 +86,7 @@ def test_a_file_that_is_still_written_waits(store, folder, monkeypatch):
     monkeypatch.setattr(time, "sleep", sleep)
     write(folder, "3.csv", [("a", 5.0)])
     before = store.manifest()["tables"]
-    with pytest.raises(PipelineError, match="3.csv is still being written"):
+    with pytest.raises(PipelineError, match=r"3\.csv is still being written"):
         pipelines.refresh(store, "daily")
     assert store.manifest()["tables"] == before
     assert pipelines.refresh(store, "daily", who="schedule")["result"] == "done"

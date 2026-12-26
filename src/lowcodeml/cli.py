@@ -2441,7 +2441,7 @@ def _add_connection(args: argparse.Namespace) -> dict:
     ask("user", "User")
     connection = connections.checked(wanted)
     try:
-        password = passwords.find({**connection, "keep": "ask"})[0]  # from a file or a variable
+        password = passwords.find(connection, note=False)[0]  # from a file or a variable
         given = None
     except PipelineError as error:
         if error.code != "password_needed":

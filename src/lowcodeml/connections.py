@@ -43,7 +43,6 @@ FIELDS = (
     "proxy",
     "keep",
 )
-SERVER = ("kind", "address", "port", "encryption", "certificate", "certificate_name", "proxy")
 
 
 def folder() -> Path:
@@ -171,7 +170,8 @@ def checked(connection: dict) -> dict:
 def save(connection: dict, password: str | None = None, before: str | None = None) -> dict:
     """Add a connection or change one. `before` is its name until now, and None for a new one.
 
-    Without a password the one that is kept stays, unless the server is another one now: then it is asked again."""
+    Without a password the one that is kept stays, unless the server or the user is another one now: then it is asked
+    again."""
     new = checked(connection)
     known = load()
     if before is not None and before not in known:
@@ -201,6 +201,7 @@ def save(connection: dict, password: str | None = None, before: str | None = Non
             passwords.keep(new, password)
         else:
             passwords.typed(new, password)
+        passwords.allow(new, password)
     elif before is not None and new["keep"] != known[before]["keep"]:
         with contextlib.suppress(PipelineError):
             held = passwords.find(new)[0]
@@ -213,7 +214,7 @@ def save(connection: dict, password: str | None = None, before: str | None = Non
 def remove(name: str) -> dict:
     get(name)
     _write(lambda entries: entries.pop(name, None))
-    passwords.forget(name)
+    passwords.forget(name, server=True)
     return {"removed": name}
 
 
@@ -245,6 +246,7 @@ def give_password(name: str, password: str) -> dict:
         raise PipelineError("Type the password.", "field", [{"field": "password"}])
     passwords.forget(name)
     (passwords.keep if connection["keep"] == "store" else passwords.typed)(connection, password)
+    passwords.allow(connection, password)
     return shown(connection)
 
 

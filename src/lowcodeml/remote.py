@@ -197,12 +197,10 @@ def stop(name: str) -> dict:
 
 def test(connection: dict | str, password: str | None = None) -> dict:
     """Connect and say what was found. Writes nothing, there or here."""
-    if isinstance(connection, str):
-        connection = connections.get(connection)
-    else:
-        connection = connections.checked(connection)
+    kept = isinstance(connection, str)
+    connection = connections.get(connection) if kept else connections.checked(connection)
     if password is None:
-        password = passwords.find(connection)[0]
+        password = passwords.find(connection, note=kept)[0]
     helper = _Helper(connection, password)  # one of its own, because this connection may not be saved
     with _HELPERS:
         key = f"test {connection['name']}"

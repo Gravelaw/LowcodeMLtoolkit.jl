@@ -755,6 +755,12 @@ def _copy_sources(copier: _Copier, sources: list[str], who: str) -> None:
             except PipelineError as error:
                 if error.code == "password_needed" and who == "schedule":
                     named = recipe["connection"]
+                    if error.details[0].get("moved"):
+                        raise PipelineError(
+                            f"{error} Type it once in a terminal, with: ithax-ml connect password {named}",
+                            error.code,
+                            error.details,
+                        ) from None
                     raise PipelineError(
                         f"Nobody is here to type the password of {named}. Keep it in the password store of this computer, "
                         "or write it into a file that only you can read, and name that file in the variable "

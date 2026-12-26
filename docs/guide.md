@@ -1379,7 +1379,7 @@ ClickHouse needs no package. With `pip install "lowcodeml[databases]"` passwords
 3. What you typed since the app started.
 4. The password store of Windows, macOS or your Linux desktop.
 
-A password goes only to the server that it was typed for. After a change of address, port or encryption it is asked again.
+A password goes only to the server and the user that it was meant for. After a change of address, port, user or encryption it is asked again, also when it stands in a file or a variable. Once you typed the same password for the new server, the file or the variable is used again. Without the app, type it with `ithax-ml connect password "my shop"`.
 
 **Encryption.** It is on, and the server has to prove who it is. If its certificate comes from its owner, choose that file under *Encryption*. Through a tunnel, give the name on the certificate. Encryption can be off only for a server on this computer.
 
