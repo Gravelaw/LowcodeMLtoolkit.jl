@@ -452,3 +452,21 @@ def test_a_test_does_not_count_a_copied_result_as_many(line):
     said = [c["detail"] for c in found["checks"] if "copied from lab" in c["detail"]]
     assert said and "5 rows hold about 3 different results" in said[0]
     assert "copied from lab" not in str(line.relate("log", "speed", "speed2")["checks"])
+
+
+def test_one_result_per_product_is_not_given_to_the_time_before_it(tmp_path):
+    log = {
+        "time": [at(h) for h in range(12)],
+        "sku": [f"S{h // 4}" for h in range(12)],
+        "y": [h % 5 for h in range(12)],
+    }
+    lab = {"sku": ["S0", "S1"], "result_at": [at(2), at(5)], "moisture": [1.0, 2.0]}
+    facts = {"sku": ["S0", "S1", "S2"], "designed_at": [at(-90)] * 3, "width": [1, 2, 3]}
+    p = project(tmp_path, "regression", log=log, lab=lab, facts=facts)
+    assert p.combine("log", "lab")["recipe"]["repeats"] == "latest"
+    assert p.combine("log", "facts")["recipe"]["repeats"] == "each"  # known all along
+    found = p.combine("log", "lab", repeats="each", save="t") and p.combine("log", "lab", repeats="each")
+    text = "3 rows of log get values of lab that are dated later than the row (result_at is after time)"
+    assert text in " ".join(found["warnings"])
+    p.roles("t", y="target", sku="group")
+    assert text in " ".join(p.split("t", folds=2)["warnings"])

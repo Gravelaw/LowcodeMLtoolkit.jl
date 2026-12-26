@@ -763,7 +763,7 @@ A machine logs its speed every second, and the laboratory measures one sample of
 | two records of the same moment whose clocks differ a little, or visits planned for a certain day | The nearest in time | yes |
 | the other table has a start and an end: batches, shifts, treatments | The period around the row | if the values were only known at the end |
 
-The app suggests one of the first two if both tables have dates and several rows for an ID. It does not matter if the records are seconds, weeks or uneven times apart.
+The app suggests one of the first two if both tables have dates and several rows for an ID. If each product has one result that came in the middle of its log, the app suggests the first, so the time before it stays blank. If you keep the result on all rows, the app says how many got it too early. It does not matter if the records are seconds, weeks or uneven times apart.
 
 - **Values never come from another ID.** A product without a sample stays blank, and so does the time before its first result. The page counts both, and draws them.
 - **When.** Choose the date on which the result was there, not the one on which the sample was taken. If only the time of the sample is known, type how much later the result came under "More about the time". Days without a time count from the next day, unless you tick "A day counts on the day itself".

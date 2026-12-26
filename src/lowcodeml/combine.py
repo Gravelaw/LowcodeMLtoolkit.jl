@@ -934,6 +934,7 @@ class _Link:
         self.added: list[tuple[str, str | None, str | None]] = []
         self.codes: list[str] = []  # numbers that look like names, so their most common value was suggested
         self.suggested = self.repeated = False
+        self.ahead, self.dates = 0, ("", "")  # rows that get something dated later, and the two dates
         self.fills: dict[str, str] = {}  # columns that both tables have, by their name in the first one
         self.hollow: set[str] = set()  # those without a single value in the first table
         self.time: in_time.InTime | None = None
@@ -1096,7 +1097,8 @@ class _Link:
         on = _and([a for a, _ in recipe["on"]] or ["time"])
         say(f"Matching {self.base} and {self.other.label} on {on}", None)
         self.facts = facts = self._facts()
-        if recipe["repeats"] is None:
+        asked = recipe["repeats"] is not None
+        if not asked:
             recipe["repeats"] = "summary" if facts["most_per_key"] > 1 else "each"
             # Many rows on both sides, both with a moment: a log, and results that come in now and then.
             if facts["most_per_key"] > 1 and facts["left"]["most"] > 1 and all(in_time.InTime.moments(self)):
@@ -1109,6 +1111,12 @@ class _Link:
                     }
                     self._settle_time()
                     self.time.suggest_back()
+        if recipe["repeats"] == "each" and facts["most_per_key"] == 1 and all(in_time.InTime.moments(self)):
+            self.ahead, rows, dated = self._not_known_yet()
+            # One result per product, in the middle of its log: it stays blank until then.
+            if not asked and 0 < self.ahead < rows and facts["left"]["most"] > 1:
+                recipe |= {"repeats": "latest", "dated": dated}
+                self.ahead = 0
         self._settle_time()
         self._pair_up()
         if recipe["repeats"] in in_time.ONE:
@@ -1121,6 +1129,35 @@ class _Link:
             say(f"Looking at the time before each row of {self.base}", None)
             self.time.look()
         self.repeated = recipe["repeats"] == "each" and facts["most_matched"] > 1
+
+    def _not_known_yet(self) -> tuple[int, int, str]:
+        """How many rows come before the one row they match, of how many, and the date that says so."""
+        recipe = self.recipe
+        self.recipe = recipe | in_time.ORIGINAL | {"repeats": "latest"}
+        try:
+            way = in_time.InTime(self)
+        finally:
+            self.recipe = recipe
+        same = " AND ".join(f"{a} = {b}" for a, b in zip(self.keys(0, "l."), self.keys(1, "r."), strict=True))
+        now, then = way._now("l"), way._then(f"r.{quoted(way.recipe['dated'])}")
+        ahead, rows = self.db.execute(
+            f"SELECT count(*) FILTER ({then} > {now}), count({then} > {now}) "
+            f"FROM {self.table.source} l JOIN {self.other.source} r ON {same}"
+        ).fetchall()[0]
+        self.dates = way.recipe["known_by"], way.recipe["dated"]
+        return ahead, rows, way.recipe["dated"]
+
+    def later(self) -> str | None:
+        """Why a model must not learn from this, if it has to answer at the moment of each row."""
+        if self.time:
+            return self.time.later()
+        if not self.ahead:
+            return None
+        mine, dated = self.dates
+        return (
+            f"{_count(self.ahead)} of {self.base} get values of {self.other.label} that are dated later than the row "
+            f'({dated} is after {mine}). If they were not known yet, choose "The last one known by then".'
+        )
 
     def settle(self, anew: bool = True) -> None:
         if anew:
@@ -1213,7 +1250,8 @@ class _Link:
         """What this link writes from one row of the other table to many rows. An empty `by` means the time alone."""
         columns = [name for name, *_ in self.added] + (self.recipe["fill"] or [])
         by = [a for a, _ in self.recipe["on"]]
-        return {"by": by, "table": self.other.label, "columns": columns, "moment": self.recipe["known_by"]}
+        out = {"by": by, "table": self.other.label, "columns": columns, "moment": self.recipe["known_by"]}
+        return out | ({"later": later} if (later := self.later()) else {})
 
     def rules(self) -> dict[str, str]:
         """How each new column was made. Whoever asks a model about new rows has to make it in the same way."""
@@ -1633,7 +1671,7 @@ class _Columns:
         else:
             sentence = f"The result has {size}. {base} has {_count(own)}."
         warnings = [w for i in sorted(self.found) for w in self.found[i].warnings()]
-        warnings += [w for i in sorted(self.found) if (t := self.found[i].time) and (w := t.later())]
+        warnings += [w for i in sorted(self.found) if (w := self.found[i].later())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].lost())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].twice_summed())]
         if lost:

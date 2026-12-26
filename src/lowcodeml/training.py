@@ -226,6 +226,10 @@ def _copied_values(store: Store, table: str, by_role: dict[str, str], strategy: 
     there, target = view.collect_schema().names(), by_role["target"]
     for link in links:
         by, other = [c for c in link["by"] if c in there], link["table"]
+        if link.get("later"):
+            said.append(
+                f"{link['later']} Scores look too good if a model learns what it cannot know in time."
+            )
         if by:
             rows, different = (
                 view.select(pl.len(), pl.struct(by).n_unique().alias("n")).collect(engine="streaming").row(0)
