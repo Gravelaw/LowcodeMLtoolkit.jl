@@ -675,7 +675,7 @@ def _estimated(fitted: dict) -> bool:
     kind = fitted["model"]["kind"]
     if kind == "random_forest" and "slope" in (fitted["model"].get("chances") or {}):
         return True  # its parts add up to the chance before the correction, not to the one after
-    return kind in ("kernel", "network", "graph", "stack") or (
+    return kind in ("kernel", "network", "graph", "stack", "steps") or (
         kind == "random_forest" and core.is_multiclass(fitted["spec"])
     )
 
@@ -756,8 +756,15 @@ def _estimate(fitted: dict, frame: pl.DataFrame, center: dict) -> Explained:
         for j in range(d):
             own = np.take_along_axis(change, ranks[None, None, :, j, None], axis=1)[:, 0]
             pushes[rows, :, j] = own.mean(axis=1)
-    note = f"Estimated from {m} typical rows in {orders} orders. The parts add up; small ones can be noise."
-    return Explained(pushes, begins.mean(axis=0), predicted, [*_unseen_notes(fitted, unseen, frame), note])
+    notes = [
+        f"Estimated from {m} typical rows in {orders} orders. The parts add up; small ones can be noise."
+    ]
+    if fitted["model"]["kind"] == "steps":
+        at = fitted["spec"]["times"][0]
+        notes.append(
+            f"Effects can change over time in this model. These are about what gathers until {at:g}."
+        )
+    return Explained(pushes, begins.mean(axis=0), predicted, [*_unseen_notes(fitted, unseen, frame), *notes])
 
 
 def _by_feature(fitted: dict, values: np.ndarray) -> np.ndarray:

@@ -1088,7 +1088,7 @@ Without the last answer it only tells you what it would make, and proposes the l
 p.survival_curves("patients", "days", "end", happened="relapse", ended_by="died")  # remembered for the table
 ```
 
-A hazard ratio then says how fast it happens among those still going, not how many get it in the end. When other outcomes end more than 5% of the rows, a model says who comes first but gives no chances. Rows that came into view later cannot be combined with this yet.
+A hazard ratio then says how fast it happens among those still going, not how many get it in the end. When other outcomes end more than 5% of the rows, most models say who comes first but give no chances. Trees that let effects change (`step_trees`) learn every outcome, so they give both. Rows that came into view later cannot be combined with this yet.
 
 **How much longer, on average?** With groups, the answer also says how much longer it takes in one group, up to a moment that all groups reach (choose another with `upto=24`). When the effect changes over time, this comes first, because one hazard ratio does not describe it. With three to ten groups, every pair is compared, and p is adjusted for the number of pairs.
 
@@ -1124,7 +1124,10 @@ In the app, choose "Predict how long until something happens" as the purpose, th
 | `baseline` | gives every row the same curve; always scored next to the others |
 | `cox` | says how much each column speeds it up. A good first model |
 | `lightgbm`, `xgboost` | trees that learn from the same likelihood, for curved patterns |
+| `step_trees` | trees whose effects may change over time, for parts that fail early beside parts that wear out. Slower |
 | `stack` | combines them |
+
+**When effects change over time.** The other models give every row the same curve, moved up or down, so no row can start safer than another and end worse. `p.train("step_trees", at=365)` cuts the time into 12 steps (`steps`, 5 to 40) and learns the chance of each step. Its chances are corrected on training rows that it had not seen. On made-up data with 2,000 rows, its Brier score was about 0.013 better than that of Cox regression where effects turned around, and 0.003 worse where they stayed the same. So compare it by the Brier score, and with fewer than 100 events use Cox regression. It has no hazard ratios, because there is no single one. Its risk, and the reasons for a row, are about what gathers until `at`.
 
 **Read the scores.** The concordance is the share of pairs of rows where the model names the one where it happens first: 0.5 is guessing, 1 is perfect. It says nothing about the chances. For those, see the Brier score, which must be below that of one curve for all, and the charts of what was said beside what happened.
 

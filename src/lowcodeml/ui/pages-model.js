@@ -157,7 +157,7 @@ export const SETTINGS = {
 };
 
 const WHY = {
-  cox: "Says how much each column speeds it up or slows it down. A good first model.", linear: "A straight line through the data.", ridge: "A straight line that copes with many columns. A good first model.", logistic: "Simple and fast. A good first model.",
+  step_trees: "When something matters more early than late, such as early failures beside wear. Slower than the others.", cox: "Says how much each column speeds it up or slows it down. A good first model.", linear: "A straight line through the data.", ridge: "A straight line that copes with many columns. A good first model.", logistic: "Simple and fast. A good first model.",
   random_forest: "Many small trees that vote.", svm: "For smaller tables with curved patterns.", neural_network: "For many rows and curved patterns.", custom_network: "You put the layers together, or begin with a ready-made one.", lightgbm: "Often the strongest on tables.", glm: "For counts and amounts that are never below 0.", quantile: "Predicts a low or high level instead of the average.", stack: "Combines the models you pick.",
 };
 
@@ -395,9 +395,20 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const say = task === "classification" && !several && field("Say yes", threshold, "With two outcomes, the model gives a chance. This is where yes begins.");
   const purer = button("Choose by PR AUC", () => metric.use("pr_auc"), "text", { title: "It asks how pure the top of the list is." });
   const first = app.query.network ? "custom_network" : spec && app.info.models[spec.model] ? spec.model : { classification: "logistic", survival: "cox" }[task] ?? "ridge";
-  const model = choice("Model", withAuto(models.map((m) => modelPick(m, WHY))), first, show);
+  const model = choice("Model", withAuto(models.map((m) => modelPick(m, WHY))), first, (key) => {
+    show(key);
+    if (survival) chances();
+  });
   show(first);
   metric.refresh();
+  // Where something else ends many rows, only a model that learns every outcome gives chances, so only it has scores of them.
+  const chances = () => {
+    const none = survival.about(model.value);
+    for (const option of metric.node.querySelectorAll('option[value*="_time"], option[value="brier_integrated"]')) {
+      option.disabled = none;
+      if (none && metric.value === option.value) metric.use("concordance");
+    }
+  };
   // The score within groups needs groups, and is what somebody who chose them wants.
   const grouped = () => {
     const option = metric.node.querySelector('option[value="concordance_within"]'), on = survival.within.chosen.length > 0;
@@ -405,7 +416,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (on ? metric.value === "concordance" : metric.value === "concordance_within") metric.use(on ? "concordance_within" : "concordance");
   };
   if (survival) {
-    if (riskOnly(now)) for (const option of metric.node.querySelectorAll('option[value*="_time"], option[value="brier_integrated"]')) option.disabled = true;
+    chances();
     survival.within.node.addEventListener("change", grouped);
     grouped();
   }

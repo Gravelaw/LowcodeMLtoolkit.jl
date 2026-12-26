@@ -4074,8 +4074,19 @@ def test_something_else_can_end_it(page, workbench, tmp_path):
     expect(page.get_by_role("combobox", name="died")).to_have_value("ended")
     page.get_by_role("button", name="Set aside").click()
     expect(page.get_by_text("models say who comes first but give no chances")).to_be_visible()
+    time_asked = page.get_by_role("spinbutton", name="Give chances for this time (years)")
+    expect(time_asked).to_be_hidden()
+    take(page, "Model", "Trees that let effects change")
+    expect(time_asked).to_be_visible()
+    take(page, "Model", "Cox regression")
+    expect(time_asked).to_be_hidden()
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("figure", name="Does it tell high from low risk?")).to_be_visible()
+    take(page, "Model", "Trees that let effects change")
+    time_asked.fill("1")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_text("Effects change over time here")).to_be_visible()
+    expect(page.get_by_role("figure", name="Can the chances by 1 be trusted?")).to_be_visible()
     assert not problems
 
 

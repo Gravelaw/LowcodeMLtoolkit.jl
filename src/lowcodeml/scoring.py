@@ -342,6 +342,21 @@ def _check_model(model: dict, width: int | None) -> None:
         for name in ("prior", "center"):
             if model.get(name) is not None:
                 _finite(model[name], (count,))
+    elif kind == "steps":
+        steps, codes = model["steps"], model["codes"]
+        if (
+            not isinstance(steps, int)
+            or not 1 <= steps <= 1000
+            or 1 not in codes
+            or codes != sorted({0, *codes})
+        ):
+            raise ValueError("the steps of time do not fit the outcomes")
+        _check_model(model["inside"], width + 1)
+        _finite(model["shifts"], (steps, len(codes) - 1))
+        if _finite(model["slope"], ()) < 0 or model["outcomes"] < codes[-1]:
+            raise ValueError("the correction of the chances is wrong")
+        if max(model["curve"]["hazard"]) > steps:
+            raise ValueError("the curve goes beyond the last step")
     elif kind in ("lightgbm", "xgboost"):
         if not isinstance(model["text"], str):
             raise ValueError("the trees are missing")

@@ -185,6 +185,7 @@ export function survivalParts(run, keep) {
 /** The coefficients of a Cox model as hazard ratios. */
 export function hazardPart(run, keep) {
   const all = run.explanation.coefficients;
+  if (run.model === "step_trees") return ["What makes it happen sooner", [h("p", null, "Effects change over time here, so there is no single hazard ratio per column. See what the model relies on, or let effects be the same all the time with Cox regression.")]];
   if (run.model !== "cox" || !all?.length) return null;
   const top = all.slice(0, 15).map((c) => ({ ...c, ratio: Math.exp(c.coefficient) })), scaled = run.explanation.scaled, title = "What makes it happen sooner";
   const note = `Right of 0 it happens sooner${scaled ? `, per ${{ robust: "distance between the quartiles", minmax: "way from the lowest to the highest value" }[scaled] ?? "usual step (one standard deviation)"} of a number` : ""}. The labels give how many times as often. Large weights are held back by the penalty, so for ranges and p-values use Explore.`;
@@ -205,6 +206,10 @@ export function survivalChoices(app, now, info, spec) {
   const at = input(spec ? spec.times[0] : "", { type: "number", min: 0, step: "any", placeholder: "Halfway" });
   const groups = Object.keys(info.types).filter((c) => c !== now.target && c !== now.event.column && ["category", "boolean", "integer"].includes(info.types[c]) && info.roles[c] !== "id");
   const within = inside(groups, [spec?.within ?? []].flat(), "Which rows the concordance puts in order. Choose a column when each study or place is judged on its own.");
-  return { at, within, read: () => ({ at: at.value.trim() && !riskOnly(now) ? Number(at.value) : null, within: within.chosen.length ? within.chosen : null }),
-    nodes: [riskOnly(now) ? h("p", null, `${now.event.ended_by.join(" or ")} ended many rows before it could happen, so models say who comes first but give no chances.`) : field(`Give chances for this time (${now.target})`, at, "The model gives a risk, a curve, and the chance that it has happened by this time."), within.node] };
+  const bare = h("p", { hidden: true }, riskOnly(now) && `${now.event.ended_by.join(" or ")} ended many rows before it could happen, so most models say who comes first but give no chances. Trees that let effects change give both.`);
+  const when = field(`Give chances for this time (${now.target})`, at, "The model gives a risk, a curve, and the chance that it has happened by this time.");
+  /** Show what fits this model. True when it gives no chances. */
+  const about = (model) => (when.hidden = !(bare.hidden = !(riskOnly(now) && model !== "step_trees")));
+  about(spec?.model ?? "cox");
+  return { at, within, about, nodes: [bare, when, within.node], read: () => ({ at: at.value.trim() && !when.hidden ? Number(at.value) : null, within: within.chosen.length ? within.chosen : null }) };
 }

@@ -1078,11 +1078,15 @@ def train(
         raise PipelineError(
             "A threshold only works with two classes. With more, the most likely class is the answer."
         )
+    if core.no_chances(split) and kinds == [core.STEP_TREES] and not (plan and plan.stack):
+        # This model learns every outcome, so its chances are right although something else ends many rows.
+        split = {**split, "event": {k: v for k, v in split["event"].items() if k != "risk_only"}}
     mine, left_out = scores.for_training(store, metric, task, split["classes"])
     scores.check_metric(metric, task, split["classes"], mine)
     if core.no_chances(split) and (metric in scores.OF_CHANCES or at is not None):
         raise PipelineError(
-            "Something else ends many rows before it can happen, so models say who comes first but give no chances. "
+            "Something else ends many rows before it can happen, so this model says who comes first but gives no "
+            "chances. Trees that let effects change (step_trees) give them. "
             + ("Leave `at` out." if at is not None else f"Use concordance in place of {metric}."),
             "usage",
         )
@@ -2404,6 +2408,7 @@ _CALMS = {
     "random_forest": ["min_child_samples"],
     "lightgbm": ["n_estimators", "min_child_samples"],
     "xgboost": ["n_estimators"],
+    "step_trees": ["n_estimators", "min_child_samples"],
 }
 
 

@@ -518,8 +518,9 @@ def without_chances(df: pl.DataFrame, event: dict) -> tuple[dict, list[str]]:
     if share <= MUCH_ENDED:
         return event, [f"{what}. That is little, so the chances of a model are a little too high at most."]
     return event | {"risk_only": True}, [
-        f"{what}, so it can no longer happen there. Models then say who comes first (the risk), but no chances. For "
-        "the share by a moment, look at the curves per outcome on Explore."
+        f"{what}, so it can no longer happen there. Most models then say who comes first (the risk), but no "
+        "chances. Trees that let effects change (step_trees) learn every outcome and give chances too. For the share by a "
+        "moment in groups of rows, look at the curves per outcome on Explore."
     ]
 
 
@@ -1175,7 +1176,8 @@ def _cox(time, status, x, strata, terms: list[str], came=None) -> dict:
     lowest = min((p for p in steady if p is not None), default=None)
     text = (
         f"The effect of {', '.join(changing)} changes over time (smallest {_p_text(lowest)}), so its hazard ratio is an "
-        "average over the whole time. Look at the curves too."
+        "average over the whole time. Look at the curves too. To predict, compare the model Trees that let effects "
+        "change (step_trees)."
         if changing
         else "No sign that an effect changes over time"
         + (f" ({_p_text(lowest)})." if lowest is not None else ".")

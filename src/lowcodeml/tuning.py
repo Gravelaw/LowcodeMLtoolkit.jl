@@ -68,6 +68,13 @@ SPACES: dict[str, dict[str, Any]] = {
         "min_child_samples": (2, 100, "log"),
         "reg_lambda": (0.001, 10.0, "log"),
     },
+    "step_trees": {
+        **_BOOSTED,
+        "steps": (6, 24, "even"),
+        "num_leaves": (3, 32, "log"),
+        "min_child_samples": (5, 200, "log"),
+        "reg_lambda": (0.001, 10.0, "log"),
+    },
     "xgboost": {**_BOOSTED, "max_depth": (2, 10, "even"), "reg_lambda": (0.01, 100.0, "log")},
 }
 # Boosted trees stop by themselves, see `portable._trees`. Where they do not, their number is tried too.
@@ -75,20 +82,21 @@ _NUMBER_OF_TREES = {"n_estimators": (50, 1000, "log")}
 AUTO = {
     "regression": ["ridge", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "classification": ["logistic", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
-    "survival": ["cox", "lightgbm", "xgboost"],
+    "survival": ["cox", "lightgbm", "xgboost", "step_trees"],
     "forecasting": ["last_value", "ets", "arima", "ridge", "lightgbm", "xgboost", "neural_network"],
 }
 AUTO_ROWS = {
     "svm": 5_000,
     "neural_network": 100_000,
     "arima": 5_000,
+    "step_trees": 50_000,
 }  # with more rows these take too long to be tried unasked
 
 
 def usual_space(model: str, task: str, params: dict | None = None) -> dict[str, Any]:
     """Where the settings of a model are looked for. For a stack, those of its members with their names in front."""
     if model != "stack":
-        counted = model in ("lightgbm", "xgboost") and task in ("survival", "forecasting")
+        counted = model in ("lightgbm", "xgboost", "step_trees") and task in ("survival", "forecasting")
         return {**(_NUMBER_OF_TREES if counted else {}), **SPACES.get(model, {})}
     names = (params or {}).get("models") or []
     return {f"{n}.{k}": v for n in names for k, v in usual_space(n, task).items()}
