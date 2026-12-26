@@ -2390,8 +2390,14 @@ def _no_better(metric: str, spec: dict, summary: dict, trees: int | None = None)
     )
 
 
-def rows_known_to(store: Store, run_id: str | None, sha256: str, snapshot: str | None = None) -> list[str]:
-    """A note for predictions on the very rows that a run was made from. They look better than they will later."""
+def rows_known_to(
+    store: Store, run_id: str | None, sha256: str, snapshot: str | None = None, model: str | None = None
+) -> list[str]:
+    """A note for predictions on the very rows that a run was made from. They look better than they will later.
+    `model` is the checksum of the model that predicts: one from another project can have the same number of a run."""
+    file = store.path / "runs" / str(run_id) / "model.json"
+    if model and file.is_file() and core.sha256_file(file) != model:
+        return []
     try:
         run = get_run(store, run_id)
         split = get_split(store, run["split"]) if run["split"] and run["task"] != "forecasting" else None

@@ -3108,7 +3108,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     assert there.models()[0]["production"] == 2
     box.get_by_role("button", name="Cancel").click()
     expect(page.get_by_text("Version 2 was put back on")).to_contain_text(
-        "When it was promoted, 1 check failed"
+        "When it was promoted, 1 check did not pass"
     )
     page.get_by_role("navigation", name="Show").get_by_role("link", name="Use").click()
 

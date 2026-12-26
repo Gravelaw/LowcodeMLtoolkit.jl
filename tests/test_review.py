@@ -179,7 +179,7 @@ def test_new_rows_of_the_same_kind_are_no_drift(tmp_path):
 def test_a_bundle_can_check_drift_on_its_own(split, tmp_path, csv, capsys):
     split.register(split.train("logistic"), "m")
     bundle = tmp_path / "out" / "m.lcml"  # the folder does not exist yet
-    registry.package(registry.resolve(split.store, "m@1"), bundle)
+    registry.package(split.store, "m@1", bundle)
     assert main(["drift", "--model", str(bundle), "--in", str(csv), "--min-rows", "100"]) == 0
     assert "ok" in capsys.readouterr().out.lower()
 

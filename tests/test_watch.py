@@ -291,7 +291,7 @@ def test_a_forecast_meets_what_happened(tmp_path):
 
 
 def test_a_record_from_another_computer(churn, tmp_path):
-    lcml = registry.package(folder(churn), tmp_path / "churn.lcml")
+    lcml = registry.package(churn.store, "churn@1", tmp_path / "churn.lcml")
     rows = newcomers(30, 9, 1000).to_dicts()
     with pytest.raises(PipelineError, match="--watch FOLDER"):
         create_app(lcml, watch=True)

@@ -450,7 +450,7 @@ def test_a_file_that_grows_is_not_replaced(tmp_path):
         assert len(source.poll(10, 0)) == 1
 
 
-def started(model, folder, *more):
+def started(model, folder, *more, **options):
     order = [
         sys.executable,
         "-m",
@@ -462,7 +462,31 @@ def started(model, folder, *more):
         "m@1",
     ]
     order += ["--in", str(folder / "in.jsonl"), "--out", str(folder / "out.jsonl"), *more]
-    return subprocess.Popen(order, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.Popen(order, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **options)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no nohup")
+@pytest.mark.parametrize("nohup", [True, False])
+def test_a_stream_started_with_nohup_goes_on_when_its_terminal_closes(model, tmp_path, nohup):
+    write(tmp_path, "in.jsonl", lines([0.1, 0.2]))
+    out = tmp_path / "out.jsonl"
+    # What nohup does: the program starts with this signal ignored.
+    ignore = (lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN)) if nohup else None
+    stream = started(model, tmp_path, preexec_fn=ignore)
+    try:
+        until(lambda: stream.poll() is not None or (out.exists() and len(out.read_text().splitlines()) == 2))
+        stream.send_signal(signal.SIGHUP)
+        if not nohup:
+            assert stream.wait(PATIENCE) == 0
+            return
+        with open(tmp_path / "in.jsonl", "ab") as handle:
+            handle.write(lines([0.3]).encode() if isinstance(lines([0.3]), str) else lines([0.3]))
+        until(lambda: stream.poll() is not None or len(out.read_text().splitlines()) == 3)
+        assert stream.poll() is None, stream.stderr.read()
+        stream.send_signal(signal.SIGTERM)
+        assert stream.wait(PATIENCE) == 0
+    finally:
+        stream.kill()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no stop signal that a program can answer")

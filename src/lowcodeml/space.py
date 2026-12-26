@@ -21,6 +21,7 @@ from .project import Store, file_lock, read_json, replace
 
 ABANDONED = 24 * 3600  # seconds after which an unfinished file in .tmp belongs to nobody
 RECORDS = {"meta.json", "split.json"}
+CARD = {"manifest.json", "CARD.md"}  # what stays of a model version, so that its number is never used again
 
 
 def disk_space(store: Store) -> dict:
@@ -177,13 +178,44 @@ def _unused(store: Store) -> list[dict]:
                 "The model keeps working. It cannot be brought back.",
             }
         )
+    found += _versions(store)
     for item in found:
         item["bytes"] = sum(map(_size, item["paths"]))
         item["models"] = _models(store, item["runs"]) if item["runs"] else []
         item["loses"] = item.get("loses") or _losses(item, item.pop("exports", True))
         # Everything else can be made again from the import and the settings.
-        item["safe"] = item["kind"] not in ("table", "live") and not item["runs"]
+        item["safe"] = item["kind"] not in ("table", "live", "version") and not item["runs"]
     return sorted((i for i in found if i["paths"]), key=lambda i: -i["bytes"])
+
+
+def _versions(store: Store) -> list[dict]:
+    """Versions of models that are not live. A service that runs with one keeps it in memory until it stops."""
+    out = []
+    for model in registry.list_models(store):
+        for version in model["versions"]:
+            if version["production"]:
+                continue
+            name, folder = f"{model['name']}@{version['version']}", store.path / "models" / model["name"]
+            state = "Taken out of use" if version["withdrawn"] else "Not in production"
+            source = f"run {version['run']}" if version["run"] else "added from a file"
+            out.append(
+                {
+                    "id": f"version:{name}",
+                    "kind": "version",
+                    "title": f"Model {name}",
+                    "about": f"{state}. {version['label']}, {source}",
+                    "paths": [p for p in _files(folder / f"{version['version']:04d}") if p.name not in CARD],
+                    "runs": [],
+                    "loses": f"{name} can no longer answer, be promoted or be packaged, and services that were "
+                    f"started for it do not start again. Its model card stays."
+                    + (
+                        ""
+                        if version["run"]
+                        else " Its run is not in this project, so it cannot be registered again."
+                    ),
+                }
+            )
+    return out
 
 
 def _losses(item: dict, exports: bool) -> str | None:

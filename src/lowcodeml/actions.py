@@ -56,6 +56,7 @@ from . import (
     target,
     training,
     tryrow,
+    versions,
     visits,
     watch,
 )
@@ -175,6 +176,7 @@ def score(
         scorer.learned = training.learned(store, training.get_run(store, run_id), scorer)
     elif model:
         folder = registry.resolve(store, model)
+        versions.refuse_withdrawn(folder)
         registry.verify(folder)
         scorer = Scorer(folder, model)
     else:
@@ -331,6 +333,7 @@ BACKGROUND: dict[str, Callable] = {
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,
     "register": registry.register,
+    "add_model": registry.add_model,
     "score": score,
     "drift": drift_check,
     "add_outcomes": watch.add_outcomes,
@@ -454,6 +457,12 @@ IMMEDIATE: dict[str, Callable] = {
     "gates": registry.gates,
     "promote": registry.promote,
     "rollback": registry.rollback,
+    "withdraw": lambda store, name, version, by, reason: registry.withdraw(
+        store, f"{name}@{version}", by=by, reason=reason
+    ),
+    "put_back": lambda store, name, version, by, reason: registry.put_back(
+        store, f"{name}@{version}", by=by, reason=reason
+    ),
     "contract": check.draft_contract,
 }
 

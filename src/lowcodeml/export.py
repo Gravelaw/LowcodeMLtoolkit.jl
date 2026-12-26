@@ -366,7 +366,7 @@ def score_table_file(
         "recorder": recorder,
         "with_ids": with_ids,
         "rejects": rejects,
-        "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
+        "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"], scorer.sha256),
         "rename": renames.for_model(store, table, core.read_inputs(scorer.spec), rename),
     }
     return score_file(scorer, source, out, **chosen, options=options)

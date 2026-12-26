@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import each_row, own_code, portable_network
+from . import each_row, own_code, portable_network, versions
 from . import portable as core
 from . import portable_forecast as pf
 from .each_row import Each, in_one
@@ -674,7 +674,7 @@ def score_file(
     manifest = {
         "created": now(),
         "model": scorer.name,
-        "model_name": scorer.manifest.get("name"),
+        "model_name": versions.name_of(scorer.folder, scorer.manifest) if scorer.manifest else None,
         "model_version": scorer.version,
         "run_id": scorer.run,
         **request,

@@ -96,7 +96,12 @@ STATUS = {
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
-NOT_FROM_BROWSER = {"import": {"path"}, "export": {"out", "contract"}}
+NOT_FROM_BROWSER = {
+    "import": {"path"},
+    "export": {"out", "contract"},
+    "add_model": {"file", "allow_code"},  # code of somebody else comes in on the command line only
+}
+MODEL_FILES = {".lcml"}
 
 
 def problem(error: PipelineError) -> JSONResponse:
@@ -446,8 +451,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.post("/api/projects/{project}/uploads", status_code=201)
     async def upload(project: str, name: str, request: Request) -> dict:
         store = workspace.store(project)
-        if Path(name).suffix.lower() not in DATA_FILES or name != Path(name.replace("\\", "/")).name:
-            raise PipelineError("Use a CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB file.", "unsupported")
+        if (
+            Path(name).suffix.lower() not in {*DATA_FILES, *MODEL_FILES}
+            or name != Path(name.replace("\\", "/")).name
+        ):
+            raise PipelineError(
+                "Use a CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB file, or a model file (.lcml).",
+                "unsupported",
+            )
         key = uuid.uuid4().hex
         folder = store.path / ".tmp" / f"upload-{key}"
         folder.mkdir(parents=True)
@@ -480,6 +491,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError("Choose a table of this project.")
         if kind == "import":
             params = _import_source(workspace, store, dict(params))
+        if kind == "add_model":
+            sent = _import_source(workspace, store, {k: v for k, v in params.items() if k == "upload"})
+            params = {"file": sent["path"], "name": params.get("name")}
         return runner.submit(store, kind, params, title)
 
     @app.get("/api/projects/{project}/jobs")

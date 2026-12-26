@@ -961,6 +961,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--by", required=True)
     p.add_argument("--reason", required=True)
+    p = command("add", "Take in a model file (.lcml) from another project or computer", actions)
+    p.add_argument("file", help="the .lcml file")
+    p.add_argument("--name", help="another name for it here (default: the name in the file)")
+    text = "for a model with its author's Python code (steps.py), once you have read that file"
+    p.add_argument("--allow-code", action="store_true", help=text)
+    text = "Take a version out of use: services and streams of this project stop answering with it"
+    p = command("withdraw", text, actions)
+    p.add_argument("model", help="name@version, or name for the version in production")
+    p.add_argument("--by", required=True)
+    p.add_argument("--reason", required=True)
+    p = command("putback", "Put a version back into use that was taken out", actions)
+    p.add_argument("model", help="name@version")
+    p.add_argument("--by", required=True)
+    p.add_argument("--reason", required=True)
     p = command("package", "Write a version as one .lcml file", actions)
     p.add_argument("model")
     p.add_argument("--out", required=True)
@@ -993,13 +1007,13 @@ def _fits(args: argparse.Namespace) -> dict:
     return {k: True if v == ["all"] else v for k, v in given.items() if v}
 
 
-def _model_path(project: str, reference: str) -> Path:
+def _model_path(project: str, reference: str, to_serve: bool = False) -> Path:
     path = Path(reference)
     if path.exists() and (path.is_file() or (path / "manifest.json").is_file()):
         return path
-    from .registry import resolve
+    from . import registry
 
-    return resolve(Store(project), reference)
+    return (registry.to_serve if to_serve else registry.resolve)(Store(project), reference)
 
 
 def _follows(path: Path, reference: str) -> bool:
@@ -1070,7 +1084,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "serve":
         from .serve import serve
 
-        path, key = _model_path(args.project, args.model), os.environ.get("ITHAX_ML_API_KEY")
+        path, key = _model_path(args.project, args.model, to_serve=True), os.environ.get("ITHAX_ML_API_KEY")
         key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
         print(f"Serving on http://{args.host}:{args.port}: {_served(path, args.model)}", file=sys.stderr)
         options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
@@ -1635,13 +1649,20 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         options = {"to": args.to, "expected": args.expected}
         done = registry.rollback(store, args.model, by=args.by, reason=args.reason, **options)
         return done, 0
-    return {"file": str(registry.package(registry.resolve(store, args.model), args.out))}, 0
+    if action == "add":
+        return registry.add_model(store, args.file, args.name, allow_code=args.allow_code), 0
+    if action == "withdraw":
+        return registry.withdraw(store, args.model, by=args.by, reason=args.reason), 0
+    if action == "putback":
+        return registry.put_back(store, args.model, by=args.by, reason=args.reason), 0
+    return {"file": str(registry.package(store, args.model, args.out))}, 0
 
 
 def _scorer(args: argparse.Namespace):
     from .registry import OpenBundle
     from .scoring import Scorer
     from .training import get_run, learned
+    from .versions import refuse_withdrawn
 
     if getattr(args, "run", None):
         store = Store(args.project)
@@ -1649,8 +1670,10 @@ def _scorer(args: argparse.Namespace):
         scorer = Scorer(store.path / "runs" / run["id"], f"run {run['id']}")
         scorer.learned = learned(store, run, scorer)
         return scorer, None
-    bundle = OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
-    bundle.scorer.name = args.model if "@" in args.model else bundle.manifest["name"]
+    path = _model_path(args.project, args.model)
+    refuse_withdrawn(path)
+    bundle = OpenBundle(path, allow_code=args.allow_code)
+    bundle.scorer.name = args.model if "@" in args.model else bundle.scorer.name
     return bundle.scorer, bundle
 
 
@@ -1720,7 +1743,7 @@ def _rows_known(project: str, scorer: Any, sha256: str) -> list[str]:
     from .training import rows_known_to
 
     with contextlib.suppress(PipelineError):  # a bundle needs no project
-        return rows_known_to(Store(project), scorer.run, sha256)
+        return rows_known_to(Store(project), scorer.run, sha256, model=scorer.sha256)
     return []
 
 
@@ -1733,7 +1756,7 @@ def _run_stream(args: argparse.Namespace) -> dict:
     refused = args.rejects or f"{args.out}.rejects.jsonl"
     for written in (args.out, refused, checkpoint):
         refuse_same_file(written, args.source)
-    path = _model_path(args.project, args.model)
+    path = _model_path(args.project, args.model, to_serve=True)
     options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     busy = f"Another stream writes to {args.out} at the moment. Stop it first, or choose another --out."
@@ -1754,7 +1777,7 @@ def _run_stream(args: argparse.Namespace) -> dict:
 def _stop_signals() -> Iterator[threading.Event]:
     """An event that is set by Ctrl+C, by the signal with which systemd, Docker and others stop a program, and by a
     terminal that is closed. So the batch at hand is finished and the record of use is written. A second signal stops
-    at once."""
+    at once. A signal that was ignored from the start stays ignored: that is what nohup is for."""
     stop, before = threading.Event(), {}
     kinds = [
         s for n in ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP") if (s := getattr(signal, n, None)) is not None
@@ -1766,8 +1789,9 @@ def _stop_signals() -> Iterator[threading.Event]:
 
     if threading.current_thread() is threading.main_thread():
         for kind in kinds:
-            before[kind] = signal.getsignal(kind)
-            signal.signal(kind, asked)
+            if signal.getsignal(kind) is not signal.SIG_IGN:
+                before[kind] = signal.getsignal(kind)
+                signal.signal(kind, asked)
     try:
         yield stop
     finally:
@@ -2606,10 +2630,12 @@ def show_line(item: Any) -> str:
         gone = "  (its table is gone)" if item["table_gone"] else ""
         return f"{item['name']}: {item['settings']['kind']} of {item['table']}{gone}"
     if "gate" in item:
-        return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
+        said = "pass" if item["passed"] else "FAIL" if item.get("known", True) else "open"
+        return f"{said}  {item['gate']}: {item['detail']}"
     if "versions" in item:
         versions = [
-            f"  {item['name']}@{v['version']}  run {v['run']}  {v['label']}{'  <- production' if v['production'] else ''}"
+            f"  {item['name']}@{v['version']}  {'run ' + v['run'] if v['run'] else 'from a file'}  {v['label']}"
+            f"{'  <- production' if v['production'] else ''}{'  (taken out of use)' if v['withdrawn'] else ''}"
             for v in item["versions"]
         ]
         return "\n".join([item["name"], *versions])

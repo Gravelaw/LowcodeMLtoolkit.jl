@@ -120,3 +120,52 @@ def test_rows_that_do_not_fit_stand_apart(page, workbench, shop, tmp_path):  # n
         page.get_by_role("button", name="Save the description of the service (OpenAPI)").click()
     about = json.loads(got.value.path().read_text())
     assert about["components"]["schemas"]["Row"]["properties"]["income"]["type"] == "number"
+
+
+def test_a_model_comes_from_a_file_and_goes_out_of_use(page, workbench, split, tmp_path):  # noqa: F811
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    split.register(split.train("lightgbm", params={"n_estimators": 20}), "churn")
+    split.package("churn@1", tmp_path / "churn.lcml")
+    there = lc.create(tmp_path / "projects" / "shop", task="classification")
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/shop/deploy?tab=versions")
+    page.get_by_role("button", name="Add a model file…").click()
+    box = page.get_by_role("dialog")
+    box.get_by_label("Model file (.lcml)").set_input_files(tmp_path / "churn.lcml")
+    picture(page, "add-model")
+    box.get_by_role("button", name="Add", exact=True).click()
+    table = page.locator("#main").get_by_role("region", name="Table")
+    expect(table).to_contain_text("from churn.lcml", timeout=60_000)
+
+    # What only the other project knows is said, and somebody has to agree.
+    page.get_by_role("button", name="Promote churn version 1").click()
+    expect(box).to_contain_text("Not known: this model was trained in another project.")
+    picture(page, "not-known")
+    box.get_by_label("Your name").fill("Ada")
+    box.get_by_label("Reason").fill("tested there")
+    box.get_by_label("Promote although 4 checks are not known here").check()
+    box.get_by_role("button", name="Promote", exact=True).click()
+    expect(table).to_contain_text("1, in production")
+
+    page.get_by_role("button", name="More for churn version 1").click()
+    picture(page, "version-menu")
+    page.get_by_role("button", name="Take out of use…").click()
+    expect(box).to_contain_text("a copied file cannot know")
+    box.get_by_label("Reason").fill("It says yes to everybody")
+    picture(page, "take-out")
+    box.get_by_role("button", name="Take out of use").click()
+    expect(page.get_by_text("Version 1 was taken out of use on")).to_contain_text(
+        "Nothing is in production since."
+    )
+    assert there.models()[0]["production"] is None
+    picture(page, "taken-out")
+    page.get_by_role("link", name="Use", exact=True).click()  # nothing to use, and no error
+    expect(page.get_by_text("No model to use yet")).to_be_visible()
+    page.get_by_role("link", name="Versions").click()
+    page.get_by_role("button", name="Put churn version 1 back into use").click()
+    expect(box).to_contain_text("It says yes to everybody")
+    box.get_by_label("Reason").fill("It was the data")
+    box.get_by_role("button", name="Put back").click()
+    expect(table).to_contain_text("1, in production")
+    assert not problems, problems

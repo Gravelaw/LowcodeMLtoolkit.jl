@@ -284,12 +284,18 @@ def run_stream(
     totals, unseen = {"scored": 0, "rejected": 0, "batches": 0}, Counter()
     while not stop.is_set():
         batch = source.poll(max_rows, max_wait if follow else 0)
+        if follower:
+            follower.look()
+            if follower.withdrawn:  # the position was saved after the last batch, and this one is not scored
+                raise PipelineError(
+                    f"{follower.withdrawn} The stream stopped and keeps its position. Start it again later.",
+                    "withdrawn",
+                )
         if not batch:
             if not follow or getattr(source, "ended", False):
                 break
             continue
         if follower:
-            follower.look()
             scorer, recorder = follower.now.scorer, follower.now.recorder
         good, bad = score_batch(scorer, source.name, batch, unseen, recorder, from_rows)
         out.write(good)
