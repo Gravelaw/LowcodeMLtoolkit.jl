@@ -12,6 +12,7 @@ import re
 import numpy as np
 import polars as pl
 
+from . import codes
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -36,8 +37,16 @@ MAX_SCALE = 200  # a scale such as the frames of a play has no more values than 
 MAX_LINES = 3  # as many as there are colours that are easy to tell apart
 
 
-def filtered(store: Store, table: str, where: str | None = None) -> tuple[pl.LazyFrame, dict]:
-    """Rows to answer a question with, and `scope`: which rows those are, in words a report can print."""
+def filtered(
+    store: Store,
+    table: str,
+    where: str | None = None,
+    *,
+    names: list[str | None] | None = None,
+    in_order: bool = False,
+) -> tuple[pl.LazyFrame, dict]:
+    """Rows to answer a question with, and `scope`: which rows those are, in words a report can print. The columns in
+    `names` are used as labels, so their codes give way to the names that they have. A filter is about the codes."""
     lf, scope = tables.scoped_scan(store, table)
     if where:
         lf = core.filter_rows(lf, where)
@@ -47,7 +56,8 @@ def filtered(store: Store, table: str, where: str | None = None) -> tuple[pl.Laz
         scope |= {"filter": where, "total": kept, "note": f"{note}; {left_out}" if left_out else note}
     if not scope["total"]:
         raise PipelineError("No rows match the filter.", "empty")
-    return lf, scope
+    known = codes.codes_of(store, table) if names else {}
+    return codes.named(lf, known, names, in_order=in_order) if known else lf, scope
 
 
 def _key(item: str, schema: pl.Schema) -> tuple[str, pl.Expr]:
@@ -214,7 +224,7 @@ def summarize(
     """
     if how not in AGGREGATES:
         raise PipelineError(f"Unknown summary '{how}'. Use one of: {', '.join(AGGREGATES)}.")
-    lf, scope = filtered(store, table, where)
+    lf, scope = filtered(store, table, where, names=by)
     tables_only = lf.collect_schema()
     lf = with_parts(lf, by)
     schema = lf.collect_schema()
@@ -389,7 +399,7 @@ def scatter(
     `within` = {"x": [low, high], "y": [low, high]} keeps to a part of the chart, so that zooming in shows
     rows that the sample of the whole table left out. Either axis may be absent or None.
     """
-    lf, scope = filtered(store, table, where)
+    lf, scope = filtered(store, table, where, names=[color])
     schema = lf.collect_schema()
     for c in (x, y, *([color] if color else [])):
         if c not in schema:

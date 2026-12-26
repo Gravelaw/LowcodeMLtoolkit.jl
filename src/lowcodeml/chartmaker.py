@@ -11,7 +11,7 @@ from typing import Any
 
 import polars as pl
 
-from . import amounts, charts, cluster, explore, shapes
+from . import amounts, charts, cluster, codes, explore, shapes
 from . import data as tables
 from .chartkinds import DATE, KINDS, LABEL, NUMBER, find_kind, fitting
 from .portable import ROW, PipelineError
@@ -296,11 +296,13 @@ def _panels(
     in which order, so that the same place means the same in every panel."""
     from .dashboards import condition
 
+    known = codes.codes_of(store, table)
     sizes = lf.group_by(panels).agg(n=pl.len()).collect(engine="streaming")
     ranked = sizes.sort(["n", panels], descending=[True, False], nulls_last=True)
     shown = ranked.head(PANELS)
-    if explore.has_order(shown.schema[panels]):
+    if explore.has_order(shown.schema[panels]) and known.get(panels, {}).get("kind") != "labels":
         shown = shown.sort(panels, nulls_last=True)
+    names = charts._names(codes.named(shown.lazy(), known, [panels]).collect()[panels])
     limits = [f"({where})"] if where else []
     drawn_labels = _colours(whole, kind)
     if s["colour"] and drawn_labels is not None:
@@ -309,13 +311,13 @@ def _panels(
                 f"In panels a stack needs a colour with at most {charts.SERIES} values, and {s['colour']} has more."
             )
         if explore.part_of(s["colour"], lf.collect_schema()) is None:
-            limits.append(f"({condition(lf, {'column': s['colour'], 'values': drawn_labels})})")
+            limits.append(f"({condition(lf, {'column': s['colour'], 'values': drawn_labels}, known)})")
     across = whole["by"][0] if isinstance(whole.get("by"), list) else s["across"]
     # Beside each other the label with few values may have got the colours. The panels keep that.
     own = s | ({"across": whole["by"], "colour": whole["split"]} if kind == "beside" else {"across": across})
     out, empty = [], []
-    for name, rows in zip(charts._names(shown[panels]), shown["n"], strict=True):
-        only = " and ".join([*limits, f"({condition(lf, {'column': panels, 'values': [name]})})"])
+    for name, rows in zip(names, shown["n"], strict=True):
+        only = " and ".join([*limits, f"({condition(lf, {'column': panels, 'values': [name]}, known)})"])
         try:
             one = _draw(store, table, kind, own, only, None, options, turn=False, like=whole)
         except PipelineError as error:

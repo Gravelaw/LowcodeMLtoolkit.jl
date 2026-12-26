@@ -72,7 +72,7 @@ def density_of(
 
 
 def _numbers(store: Store, table: str, column: str, by: str | None, where: str | None):
-    lf, scope = filtered(store, table, where)
+    lf, scope = filtered(store, table, where, names=[by])
     lf = with_parts(lf, [by])
     schema = lf.collect_schema()
     charts._number(schema, column)
@@ -102,7 +102,7 @@ def _largest(
         return [("All rows", df[column].to_numpy())], charts._left_out([], 0)
     ranked = df.group_by(by).agg(n=pl.len()).sort(["n", by], descending=[True, False], nulls_last=True)
     top, others = ranked.head(most), ranked[most:]
-    if top.schema[by].is_numeric() or top.schema[by] == pl.Boolean:
+    if charts.has_order(top.schema[by]) or top.schema[by] == pl.Boolean:
         top = top.sort(by, nulls_last=True)
     groups = []
     for value, name in zip(top[by], charts._names(top[by]), strict=True):

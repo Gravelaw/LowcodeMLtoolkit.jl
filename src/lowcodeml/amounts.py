@@ -103,7 +103,7 @@ def area(
     _parts_only(how, "An area chart")
     if share and not split:
         raise PipelineError("Shares need a column for the parts. Choose one under Colour.")
-    lf, scope = explore.filtered(store, table, where)
+    lf, scope = explore.filtered(store, table, where, names=[split])
     dates = lf.collect_schema()
     across, period, start, notes = _dated(lf, across)
     lf = explore.with_parts(lf, [split])
@@ -191,7 +191,7 @@ def slope(
     where: str | None = None,
 ) -> dict:
     """Who rose and who fell between the first and the last whole period of a date, one line per label."""
-    lf, scope = explore.filtered(store, table, where)
+    lf, scope = explore.filtered(store, table, where, names=[split])
     across, period, start, notes = _dated(lf, across)
     lf = explore.with_parts(lf, [split])
     schema = lf.collect_schema()
@@ -279,7 +279,7 @@ def gaps(
 ) -> dict:
     """One or two values for each label, as dots. Two values come from the two largest groups of `split`, or from two
     numbers, `value` and `also`. With `one` there is a single dot, and a line from zero to it."""
-    lf, scope = explore.filtered(store, table, where)
+    lf, scope = explore.filtered(store, table, where, names=[by, split])
     dates = lf.collect_schema()
     lf = explore.with_parts(lf, [by, split])
     schema = lf.collect_schema()
@@ -418,7 +418,7 @@ def lean(
     """How answers on a scale lean: the share of each answer, to the left and to the right of the middle one. `middle`
     names the answer that stands in the middle. A scale with an even number of answers has none, unless you name one."""
     _parts_only(how, "A chart of answers")
-    lf, scope = explore.filtered(store, table, where)
+    lf, scope = explore.filtered(store, table, where, names=[by, answers])
     dates = lf.collect_schema()
     lf = explore.with_parts(lf, [by, answers])
     schema = lf.collect_schema()
@@ -528,7 +528,7 @@ def bubbles(
     where: str | None = None,
 ) -> dict:
     """Three numbers of each row: two for its place and one for the area of its circle."""
-    lf, scope = explore.filtered(store, table, where)
+    lf, scope = explore.filtered(store, table, where, names=[colour])
     schema = lf.collect_schema()
     if not size:
         raise PipelineError("Bubbles need a third number, for their size. Choose one under Size.")
@@ -653,7 +653,7 @@ def treemap(
 ) -> dict:
     """Which parts are large: a field for each value of `by`, or for each value of `split` inside those of `by`."""
     _parts_only(how, "A treemap")
-    lf, scope = explore.filtered(store, table, where)
+    lf, scope = explore.filtered(store, table, where, names=[by, split])
     lf = explore.with_parts(lf, [by, split])
     schema = lf.collect_schema()
     charts._label(schema, by)
