@@ -119,6 +119,10 @@ class Origins:
         for column, features in source.get("found", {}).items():
             if column in out and not (made or "inputs" in source):
                 out[column] = self._answer(table, source, column, features)
+        for column, words in source.get("judged", {}).items():
+            if column in out and not (made or "inputs" in source):
+                out[column] = _Trail(made=words)
+                out[column].then(table, words, "found")
         for column, trail in out.items():
             trail.reads.add((table, column))
         return out

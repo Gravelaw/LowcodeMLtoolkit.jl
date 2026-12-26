@@ -24,6 +24,10 @@ def node(key, kind, /, **settings):
     return {"id": key, "kind": kind, "settings": settings}
 
 
+# The one for readings over time needs columns that hold some: see test_sequences.py.
+READY = [name for name in networks.TEMPLATES if name != "over_time"]
+
+
 def chain(*nodes, more=()):
     ids = [n["id"] for n in nodes]
     return {"nodes": list(nodes), "edges": [*itertools.pairwise(ids), *more]}
@@ -83,6 +87,9 @@ def problem(graph, inputs=INPUTS):
 def test_every_ready_made_network_fits_a_table(drawn):
     for one in networks.templates():
         said = drawn.check_network(one["graph"])
+        if one["name"] == "over_time":  # this table has no readings, and it says where they come from
+            assert not said["ready"] and "Combine tables" in said["problems"][0]["text"]
+            continue
         assert said["ready"], (one["name"], said["problems"])
         assert said["weights"] == sum(layer["weights"] for layer in said["layers"]) > 0
 
@@ -244,7 +251,7 @@ def prepared(kind):
 
 
 @pytest.mark.parametrize("kind", ["numbers", "two", "three"])
-@pytest.mark.parametrize("name", list(networks.TEMPLATES))
+@pytest.mark.parametrize("name", READY)
 def test_it_answers_like_pytorch_without_pytorch(torch, name, kind):
     df, spec = prepared(kind)
     params = {"network": "n@1", "max_epochs": 12, "batch_size": 64}
@@ -332,6 +339,9 @@ def test_the_example_leaves_no_setting_out():
         if k != "columns"
     }
     never = {("attention", "learns"), ("embedding", "learns")}  # dense_2 stands for them
+    never |= {("attention", "order")} | {
+        (kind, k) for kind in ("readings", "recurrent", "window") for k in pn.BLOCKS[kind]["settings"]
+    }  # in test_sequences.py
     never |= {("tokens", "ranges")}  # it takes the place of waves, see `ranged`
     never |= {("output", k) for k in [*pn._LOSS, "members"]}  # these have tests of their own
     assert seen == every - never
@@ -486,7 +496,7 @@ def test_networks_from_before_a_setting_existed_still_answer(torch):
         "tokens": ["columns", "size", "numbers"], "attention": ["heads"], "normalize": ["over"],
         "dense": ["units", "activation"], "activation": ["kind"], "embedding": ["columns", "size"], "output": [],
     }  # fmt: skip
-    for name in networks.TEMPLATES:
+    for name in READY:
         df, fitted = trained(networks.template(name), max_epochs=2)
         said = core.predict_pipeline(fitted, df)[0]
         for step in fitted["model"]["steps"]:
@@ -547,7 +557,7 @@ def test_a_falling_plan_learns_all_its_rounds(torch):
     assert not fitted["model"]["notes"]
 
 
-@pytest.mark.parametrize("name", list(networks.TEMPLATES))
+@pytest.mark.parametrize("name", READY)
 def test_the_code_builds_the_same_network(torch, drawn, name):
     said, code = drawn.check_network(name_graph := drawn.network(name)), drawn.network_code(name_graph)
     made: dict = {}

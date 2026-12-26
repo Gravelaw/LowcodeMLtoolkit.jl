@@ -19,8 +19,10 @@ if TYPE_CHECKING:
     from .combine import _Link
 
 ONE = ("latest", "nearest", "period")  # ways that give each row one row of the other table
-SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age")
+SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age", "rows_back")
 ORIGINAL = dict.fromkeys(SETTINGS) | {"same_day": False, "age": True}
+USUAL_BACK = 20  # readings side by side when nobody says how many
+MOST_BACK = 100
 NR = '"__nr"'  # no column of a table can start with two underscores
 THEN, _AT, _ONE = '"__then"', '"__at"', '"__one"'
 MOST_COMPARED = 50_000  # moments at which a column is compared with the target
@@ -69,6 +71,14 @@ def checked(repeats: str | None, given: dict) -> dict:
         raise PipelineError(f"repeats='{repeats}' has no {'delay' if out['delay'] else 'back'}.")
     if out["back_of"] and repeats not in (None, "latest", "nearest"):
         raise PipelineError("back_of belongs to repeats='latest' or 'nearest'.")
+    if out["rows_back"] is not None:
+        if repeats != "summary":
+            raise PipelineError(
+                "rows_back puts several rows side by side, so it belongs to repeats='summary'."
+            )
+        number = out["rows_back"]
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= MOST_BACK:
+            raise PipelineError(f"rows_back is a whole number from 1 to {MOST_BACK}. Got: {number!r}.")
     spans = [("back", out["back"]), ("delay", out["delay"]), *(out["back_of"] or {}).items()]
     for name, span in spans:
         if isinstance(span, str) and not _SPAN.fullmatch(span):
@@ -113,6 +123,16 @@ def rough(seconds: float) -> str:
 def rounded(seconds: float) -> str:
     """The next usual length that is not shorter, such as 8 hours."""
     return rough(next((n for n in _ROUND if n >= seconds * 0.999), seconds))
+
+
+def _place(how: str | None) -> int:
+    """3 for the measures "rows_back 3" and "age 3" of rows side by side, 0 for all others."""
+    return int((how or "").partition(" ")[2] or 0)
+
+
+def ordered(added: list) -> bool:
+    """Whether a summary asks which row came last. Then the order in the file decides between equal moments."""
+    return any(how == "last" or _place(how) for *_, how in added)
 
 
 class InTime:
@@ -503,8 +523,10 @@ class InTime:
         link, now, known = self.link, self._now(first), self._known(quoted(self.recipe["dated"]))
         mine, theirs = link.keys(0, f"{first}."), link.keys(1)
         names = [f"key{i}" for i in range(1, len(mine) + 1)]
-        used = list(dict.fromkeys(c for _, c, _ in added if c is not None))
-        order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}", NR] if self._last(added) else []
+        used = {c: None for _, c, _ in added if c is not None}
+        if any(_place(how) for *_, how in added):
+            used[self.recipe["dated"]] = None
+        order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}", NR] if ordered(added) else []
         # Strictly before is the same as a microsecond later and not after. A window that ends with the row itself takes
         # a third less time than one that ends before it.
         later = self.strict and self.dates
@@ -518,7 +540,9 @@ class InTime:
         lines = [
             f"{'count(' + _ONE + ')' if column is None else link.calculated(column, measure)} OVER earlier AS v{i}"
             for i, (_, column, measure) in enumerate(added)
+            if not _place(measure)
         ]
+        lines += [line.replace(" AS latest", " OVER earlier AS latest") for line in self._latest(added)]
         far = "UNBOUNDED" if reach == math.inf else f"to_microseconds({round(reach * 1e6) - later})"
         there = [" AND ".join(f"{x} IS NOT NULL" for x in side) for side in ([*theirs, known], [*mine, now])]
         order_by = _AT  # the current row has all rows of its moment with it
@@ -531,10 +555,6 @@ class InTime:
             f"RANGE BETWEEN {far} PRECEDING AND CURRENT ROW))\n  WHERE nr IS NOT NULL AND found > 0"
         )  # fmt: skip
 
-    @staticmethod
-    def _last(added: list) -> bool:
-        return any(how == "last" for *_, how in added)
-
     def _before_by_pairs(self, first: str, source: str, added: list) -> str:
         link, dated = self.link, quoted(self.recipe["dated"])
         keys = " AND ".join(
@@ -542,7 +562,7 @@ class InTime:
         )
         now, then = self._now(first), self._then(f"o.{dated}")
         more = "" if self.back is None else f", unnest([0, 1]) AS {quoted('__s')}"
-        more += f", {self._moment(dated)} AS {THEN}" if self._last(added) else ""
+        more += f", {self._moment(dated)} AS {THEN}" if ordered(added) else ""
         when = [keys, f"{now} {'>' if self.strict else '>='} {self._known(f'o.{dated}')}"]
         if self.back is not None:
             when.append(f"{self._bucket(now)} = {self._bucket(then)} + o.{quoted('__s')}")
@@ -550,9 +570,10 @@ class InTime:
             when.append(f"{now} {apart} {then} + {self._span(self.back)}")
         lines = [f"{first}.{NR} AS nr"]
         for i, (_, column, measure) in enumerate(added):
-            lines.append(
-                f"{'count(*)' if column is None else link.calculated(column, measure, 'o.')} AS v{i}"
-            )
+            if not _place(measure):
+                value = "count(*)" if column is None else link.calculated(column, measure, "o.")
+                lines.append(f"{value} AS v{i}")
+        lines += self._latest(added, "o.")
         return (
             "SELECT\n    " + ",\n    ".join(lines) + f"\n  FROM {first}\n  JOIN (SELECT *{more} FROM {source}) o\n    ON "
             + "\n    AND ".join(when) + f"\n  GROUP BY {first}.{NR}"
@@ -744,6 +765,29 @@ class InTime:
         ).fetchall()[0][0]
 
     # -- in words
+
+    def _latest(self, added: list, alias: str = "") -> list[str]:
+        """The latest rows before each row, the last one first. A blank keeps its place, so that every new column shows
+        the same row at the same place."""
+        if not (columns := {c for _, c, how in added if _place(how)}):
+            return []
+        kept = ", ".join(
+            f"{quoted(c)} := {alias}{quoted(c)}" for c in sorted(columns | {self.recipe["dated"]})
+        )
+        order = f"struct_pack(at := {alias}{THEN}, nr := {alias}{NR})"
+        there = f" FILTER ({alias}{THEN} IS NOT NULL)"
+        return [f"arg_max(struct_pack({kept}), {order}, {self.recipe['rows_back']}){there} AS latest"]
+
+    def beside(self, column: str, how: str, first: str, joined: str) -> str:
+        """One of the latest rows: what it holds in a column, or how long before the row it was."""
+        value = f"{joined}.latest[{_place(how)}].{quoted(column)}"
+        if not how.startswith("age"):
+            return value
+        now, then = self._now(first), self._then(value)
+        if not self.dates:
+            return f"{now} - {then}"
+        unit, parts = ("day", "") if self.by_day else ("millisecond", " / 3600000.0")
+        return f"date_diff('{unit}', {then}, {now}){parts}"
 
     def rule(self) -> str:
         """Which row of the other table counts, for somebody who has to prepare new rows in the same way."""

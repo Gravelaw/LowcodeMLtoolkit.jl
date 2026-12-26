@@ -7,7 +7,7 @@ export const STEP_DOWN = ROW;
 
 const BEND = { relu: "ReLU", gelu: "GELU", silu: "SiLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh", sigmoid: "Sigmoid", none: "straight" };
 export const bendName = (key) => BEND[key] ?? key;
-const HOW = { beside: "side by side", add: "added up", multiply: "multiplied", average: "their average", largest: "the largest", all: "all of them" };
+const HOW = { beside: "side by side", add: "added up", multiply: "multiplied", average: "their average", largest: "the largest", last: "the last one", all: "all of them" };
 const OF = { all: "all columns", numbers: "numbers", labels: "labels" };
 
 /** What a person calls a block. `name_of` in portable_network.py says the same. */
@@ -34,6 +34,7 @@ function main(node, graph, parts) {
   const units = all.units === 0 ? "same size" : `${num(all.units)} units`;
   return {
     input: () => columns, embedding: () => columns, tokens: () => `${columns}, ${all.size} each`,
+    readings: () => (all.columns === "all" ? "the oldest first" : columns), recurrent: () => `${all.memory.toUpperCase()}, ${num(all.units)} units${all.layers > 1 ? `, ${all.layers} layers` : ""}`, window: () => `${all.window} at a time, ${num(all.units)} units`,
     dense: () => `${units}, ${bendName(all.activation)}`, attention: () => `${all.heads} heads`, activation: () => bendName(all.kind),
     normalize: () => ({ batch: "over the rows", layer: "within a row", rms: "by the size of a row" })[all.over], dropout: () => `ignores ${num(100 * all.rate)}%`, join: () => HOW[all.how], pool: () => HOW[all.how],
     output: () => {

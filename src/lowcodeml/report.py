@@ -565,6 +565,7 @@ def _groups(store: Store, run_id: str | int) -> dict:
         raise PipelineError(f"Run {run['id']} did not look for groups.")
     groups = run["result"]["groups"]
     told = any("comes_back" in g for g in groups)  # older runs do not know it
+    weighed = run["spec"].get("weight")
     return {
         "table": run["table"],
         "run": run["id"],
@@ -575,7 +576,7 @@ def _groups(store: Store, run_id: str | int) -> dict:
         "columns": [
             {"key": "group", "label": "Group", "num": False},
             {"key": "rows", "label": "Rows", "num": True},
-            {"key": "share", "label": "Share of rows (%)", "num": True},
+            {"key": "share", "label": f"Share {'by weight' if weighed else 'of rows'} (%)", "num": True},
             *([{"key": "back", "label": "Comes back", "num": False}] if told else []),
             {"key": "traits", "label": "What stands out", "num": False},
         ],
