@@ -546,7 +546,7 @@ def _many(
         names = list(dict.fromkeys([*run["spec"]["features"], *filter(None, [run["spec"]["id"]])]))
         return _sample(store, run, rows or run["rows"], names), run["rows"]
     lf = tables.source_scan(store, table)
-    core.require_columns(lf.collect_schema(), scorer.spec["inputs"])
+    core.require_columns(lf.collect_schema(), core.read_inputs(scorer.spec))
     total = lf.select(pl.len()).collect().item()
     if rows and total > rows:
         chosen = np.random.default_rng(run["spec"]["seed"]).choice(total, rows, replace=False)
@@ -569,7 +569,7 @@ def _find_own(store: Store, run: dict, id: str | int | None, row: int | None) ->
 def _find_other(store: Store, scorer: Scorer, table: str, id: str | int | None, row: int | None):
     spec, lf = scorer.spec, tables.source_scan(store, table)
     schema = lf.collect_schema()
-    core.require_columns(schema, spec["inputs"])
+    core.require_columns(schema, core.read_inputs(spec))
     key = spec["id"]
     if id is None:
         return _single(_frame_of(scorer, lf, pl.col(ROW) == row - 1), id, row, f" in '{table}'")
@@ -667,10 +667,10 @@ def _affordable(fitted: dict, rows: int) -> int:
     model = fitted["model"]
     if _estimated(fitted):
         return min(rows, QUICK_ROWS)
-    if model["kind"] == "xgboost":
-        leaves = sum((int(n) + 1) // 2 for n in re.findall(r'"num_nodes":"(\d+)"', model["text"]))
+    texts = model.get("texts") or [m["text"] for m in model.get("models", [])] or [model.get("text", "")]
+    if model.get("of", model["kind"]) == "xgboost":
+        leaves = sum((int(n) + 1) // 2 for t in texts for n in re.findall(r'"num_nodes":"(\d+)"', t))
     else:
-        texts = model.get("texts") or [model.get("text", "")]
         leaves = sum(int(n) for t in texts for n in re.findall(r"^num_leaves=(\d+)$", t, re.MULTILINE))
     return min(rows, max(50, TREE_WORK // max(leaves, 1)))
 
@@ -688,6 +688,8 @@ def _totals(fitted: dict, predicted: np.ndarray) -> np.ndarray:
         return np.log(chance / (1 - chance))[:, None]
     if core.adds_on_log(fitted):
         return np.log(np.maximum(predicted, 1e-300))[:, None]
+    if target := fitted["model"].get("target"):
+        return core.to_scale(predicted, target)[:, None]
     return (np.log1p(predicted) if spec["log_target"] else predicted)[:, None]
 
 
@@ -777,7 +779,9 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         [booster], trees = core.load_boosters(model, x.shape[1]), model["trees"]
         raw = np.asarray(core.ask_forest(booster, x, pred_contrib=True), dtype=np.float64)
         raw[:, -1] += trees * model.get("center", [0.0])[0] + (model["prior"][0] if model["prior"] else 0.0)
-        return raw[:, None, :] / (trees + bool(model["prior"]))
+        raw /= trees + bool(model["prior"])
+        raw[:, -1] += (model.get("target") or {}).get("shift", 0.0)
+        return raw[:, None, :]
     if model["kind"] == "linear":
         center = np.array(center)
         weights = np.atleast_2d(np.array(model["coef"]))
@@ -786,11 +790,13 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
             [weights * (x - center)[:, None, :], np.tile(start[:, None], (len(x), 1, 1))], axis=2
         )
     else:
-        booster = core.load_booster(model, x.shape[1])
-        if model["kind"] == "lightgbm":
-            raw = booster.predict(x, pred_contrib=True, num_threads=core.asking_threads())
+        boosters = core.load_boosters(model, x.shape[1])
+        if model.get("of", model["kind"]) == "lightgbm":
+            found = [b.predict(x, pred_contrib=True, num_threads=core.asking_threads()) for b in boosters]
         else:
-            raw = booster.predict(core.xgb_matrix(model, x), pred_contribs=True)
+            table = core.xgb_matrix(model, x)
+            found = [b.predict(table, pred_contribs=True) for b in boosters]
+        raw = sum(np.asarray(one, dtype=np.float64) for one in found) / len(found)
         out = np.asarray(raw, dtype=np.float64).reshape(len(x), -1, x.shape[1] + 1)
         if "curve" in model:
             out[:, :, -1] -= model["curve"]["center"]
@@ -799,6 +805,8 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         shifts = np.array(chances["shifts"])
         out = chances["slope"] * out
         out[:, :, -1] += shifts if out.shape[1] > 1 else shifts[1] - shifts[0]
+    if target := model.get("target"):
+        out[:, :, -1] += target["shift"]
     return out - out.mean(axis=1, keepdims=True) if out.shape[1] > 1 else out
 
 
@@ -897,6 +905,8 @@ def _answers(fitted: dict, totals: np.ndarray) -> np.ndarray:
         return 1 / (1 + np.exp(-totals))
     if _scale(fitted) == "risk":
         return np.exp(np.minimum(totals, 700))
+    if target := fitted["model"].get("target"):  # its correction is part of where every row starts
+        return core.from_scale(totals, target)
     return np.exp(totals) if core.adds_on_log(fitted) else core.decode(totals, spec)
 
 
@@ -909,7 +919,10 @@ def _scale(fitted: dict) -> str:
         return "score" if core.is_multiclass(spec) else "log-odds"
     if core.is_survival(spec):
         return "risk"
-    return "log" if spec["log_target"] or core.adds_on_log(fitted) else "target"
+    learned = (fitted["model"].get("target") or {}).get("scale")
+    if learned in ("both_sides", "share"):
+        return learned
+    return "log" if learned == "log" or spec["log_target"] or core.adds_on_log(fitted) else "target"
 
 
 def _names(spec: dict) -> list[str]:

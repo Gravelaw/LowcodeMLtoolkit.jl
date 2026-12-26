@@ -12,7 +12,7 @@ import lowcodeml as lc
 from lowcodeml import PipelineError, registry
 from lowcodeml import portable as core
 from lowcodeml import portable_network as pn
-from lowcodeml.scoring import _check_model
+from lowcodeml.scoring import _check_model, check_fitted
 from lowcodeml.serve import create_app
 
 QUICK = {"max_epochs": 40, "layers": "32"}
@@ -217,3 +217,42 @@ def test_the_target_is_not_looked_at_and_frozen_blocks_stay(torch):
     same = [all(torch.equal(v, b[k]) for k, v in own.items()) for own, b in zip(weights, before, strict=True)]
     assert same == [True, True, False, True]
     assert [t[:3] for t in told] == [("rebuilding", i, 5) for i in range(1, 6)] and told[-1][3] < told[0][3]
+
+
+def test_the_middle_becomes_columns_of_the_preparation(torch, tmp_path):
+    halves(500).write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "t.parquet")
+    p.roles("t", y="target")
+    p.split("t", folds=3)
+    prep = {"squeeze": 4, "squeeze_layers": 16, "squeeze_rounds": 20}
+    shown = p.preview_prep("ridge", prep)["squeezed"]
+    assert shown["columns"] == 4 and {c["column"] for c in shown["inputs"]} == set(halves().columns) - {"y"}
+    assert sum(c["share"] for c in shown["inputs"]) == pytest.approx(1)
+    run = p.train("ridge", prep=prep)
+    folder = p.store.path / "runs" / run["id"]
+    fitted = json.loads((folder / "model.json").read_text())
+    assert (folder / "portable_network.py").is_file() and run["spec"]["prep"]["squeeze_layers"] == "16"
+    names = core.prep_names(fitted["prep"])
+    assert [n for n in names if n.startswith("squeezed")] == [f"squeezed {i}" for i in range(1, 5)]
+    rows = halves(50, seed=3)
+    whole, _ = core.apply_prep(rows, fitted["prep"])
+    for i in (0, 17, 49):  # a row gets the same numbers alone
+        np.testing.assert_array_equal(core.apply_prep(rows[i], fitted["prep"])[0][0], whole[i])
+    assert np.abs(whole[:, -4:].mean(axis=0)).max() < 1 and 0.3 < whole[:, -4:].std() < 3
+    row = p.explain_row(run, row=5)
+    assert {c["feature"] for c in row["contributions"]} == set(run["spec"]["features"])
+    p.export(run, tmp_path / "exported", score_table="t")
+    done = execute(tmp_path / "exported")
+    assert done.returncode == 0, done.stdout + done.stderr
+    fitted["prep"][-1]["layers"][0]["shift"].pop()
+    with pytest.raises(PipelineError, match="damaged"):
+        check_fitted(fitted)
+    for wrong in (
+        {"squeeze": 101},
+        {"squeeze_layers": ""},
+        {"squeeze_noise": 1},
+        {"columns": {"c0": {"squeeze": 2}}},
+    ):
+        with pytest.raises(PipelineError):
+            core.check_prep(wrong)

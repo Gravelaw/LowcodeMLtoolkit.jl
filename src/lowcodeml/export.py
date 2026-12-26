@@ -46,7 +46,9 @@ if pipeline.sha256_file(train_file) != plan["train"]["sha256"]:
 
 # 2. Read every row, apply the chosen types and the table steps.
 rows = pipeline.scan(train_file, plan["train"]["dialect"])
-table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["target"], code, plan["event"])
+table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["target"], code, plan["event"],
+    spec.get("outcomes"),
+)
 
 '''
 SPLIT_AGAIN = """\
@@ -57,6 +59,8 @@ if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), folds) != expected["s
 table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
     pipeline.pl.col(pipeline.FOLD) != pipeline.TEST
 )
+if once := spec.get("once"):
+    table = table.with_columns(pipeline.once_each(once).alias(spec["weight"]))
 
 """
 SCORE_AGAIN = """\
@@ -295,7 +299,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
 
     forecasts = run["task"] == "forecasting"
     engine = ["portable.py", *([Path(pf.__file__).name] if forecasts else [])]
-    if run["model"] in ("custom_network", "autoencoder"):
+    if core.needs_torch(run["spec"]):
         engine.append(Path(pn.__file__).name)
     for name in (*engine, "steps.py", "metrics.py"):
         if name in engine or (source / name).is_file():
@@ -354,7 +358,7 @@ def _pyproject(run: dict) -> str:
     needed = set(core.packages(run["spec"])) | (
         {"lightgbm"} if chooses else set()
     )  # it also ranks the columns
-    if run["model"] in ("custom_network", "autoencoder"):  # the export trains it again
+    if core.needs_torch(run["spec"]):  # the export trains it again
         needed.add("torch")
     wanted += sorted(needed)
     packages = run["environment"]["packages"]

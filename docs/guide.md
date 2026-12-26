@@ -441,6 +441,34 @@ On the command line: `ithax-ml note 1 "Ask Ann first." --tag idea --star`, `itha
 
 The split warns when rows look alike by their id: a few copies, or several rows about the same thing, such as a video on each day. Remove the copies, or give that column the use Group. Columns that only count the rows, such as `rowid`, are no input unless you choose them.
 
+**Name the outcomes.** When the same outcome is written in several ways, such as "Oslo" and "OSLO", a model learns each as an outcome of its own. "Choose what to predict" asks about spellings that look alike, and under "Names of the outcomes" every outcome can get another name. Two with the same name are joined. An empty name means unknown: those rows are not used. The table stays as it is, a new split is needed, and outcomes of later rows may still use the old names.
+
+```python
+p.outcomes("cities")  # every outcome with its rows, and which look alike
+p.outcomes("cities", {"OSLO": "Oslo", "not sure": None})
+```
+
+On the command line: `ithax-ml outcomes cities --name OSLO=Oslo --unknown "not sure"`.
+
+**Several answers in one cell.** A cell such as "asthma; diabetes" counts as one label, and every combination as another. With `text="answers"` for that column, each answer gets a column of its own, whatever the order in the cell. What stands between the answers is found: a semicolon, a vertical bar, a line break or a comma. The model form asks when a column looks like this. "Automatic" splits by itself, but never at a comma, because "Oslo, Norway" is one answer.
+
+**Pieces of letters.** In a column of names or product codes, nearly every spelling is a label of its own, and "Jonson" has nothing to do with "Johnson". With `text="pieces"` the model compares pieces of three and four letters instead, so texts written almost alike get almost the same numbers. The pieces are reduced to 30 columns. The model form asks when most spellings occur only once. Results are better for some models and worse for others, so compare with a run without; "Automatic" never chooses it. Reasons and importance speak of the text as a whole. The model file holds the pieces, which can be parts of real names, and the model card says so. If the wrong spellings are few, joining them on the Clean page is better.
+
+```python
+p.train("lightgbm", prep={"columns": {"name": {"text": "pieces", "piece_columns": 50}}})
+```
+
+`piece_from` and `piece_to` set the letters of a piece, `max_pieces` how many are known (5,000). On the command line: `--prep name:text=pieces`.
+
+**Parts of a date.** A model sees a date as one long number and cannot tell morning from evening. With `dates="parts"` it also gets the hour and the weekday, and the month when the rows to learn from cover twelve months or more. With a split by time the date itself is left out, since every later date is one the model has never seen. Times with a zone are turned into UTC when a file is read, so hours are UTC then, not local time.
+
+```python
+p.suggest_prep()  # which columns look like this, and the settings that help
+p.train("logistic", prep={"dates": "parts", "columns": {"conditions": {"text": "answers"}}})
+```
+
+On the command line: `--prep conditions:text=answers --prep dates=parts`.
+
 **Prepare the columns.** Missing numbers are filled, labels are encoded and numbers are scaled without asking. For more, let the training rows decide, or set it yourself. Look first:
 
 ```python
@@ -453,20 +481,23 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | Setting | Values | What it does |
 | --- | --- | --- |
 | `outliers` | `keep`, `iqr`, `far`, `percentile` | pulls extreme numbers in to a limit: 1.5 or 3 times the middle range, or the outer 1%. The limit also holds for new rows |
+| `scale` | `standard`, `robust`, `minmax`, `off` | what models other than trees see: distance from the average in standard deviations, from the middle in quartile distances (a few extreme values then do not change the unit, but stay extreme; `outliers` tames them), or 0 for the lowest and 1 for the highest value |
 | `transform` | `none`, `auto`, `power` | pulls in a long tail (Yeo-Johnson); `auto` only for skewed columns; trees ignore it |
 | `bins` | 0, or 2 to 20 | puts a number in groups of about equal size |
 | `categories` | `labels`, `target`, `auto` | one column per label, or the average target per label; `auto` averages above 20 labels |
-| `text` | `auto`, `words`, `labels` | counts words (TF-IDF); `auto` for columns that hold sentences |
+| `text` | `auto`, `words`, `labels`, `answers`, `pieces` | counts words (TF-IDF); `auto` for columns that hold sentences; `answers` and `pieces` are explained above |
 | `interactions` | 0 to 50 | adds up to this many products of two numbers, if they add something |
 | `select` | `all`, `auto`, a number | drops constants, near copies and columns that do no better than a shuffled copy; or keeps the best few |
+| `copies`, `alike` | `keep`, `drop`; 0.8 to 1 | of columns that say the same, such as a country and its code, `drop` keeps the one with fewer blanks. They say the same when, in 98% of the rows, each label of one goes with one label of the other, in both directions; for numbers it is the correlation. The target is not looked at |
 | `groups` | 0, or 2 to 50 | puts similar rows together and tells the model which group a row is in |
 | `unusual` | yes or no | tells the model how unusual the whole row is compared with the training rows |
 | `pca` | a share or a number | mixes the numbers into fewer components |
+| `squeeze` | 0 to 100 | adds this many columns that sum up the whole row: the narrow middle of a network that learns to rebuild each row (autoencoder), so relations in curves count too. Needs PyTorch for training. `squeeze_layers`, `squeeze_noise` and `squeeze_rounds` change the network. Try `pca` first |
 | `numeric_missing` | `median`, `mean`, `common`, `zero`, `estimate`, `auto`, `keep` | fills blank numbers. `estimate` works out a likely value from up to 10 other columns. `auto` decides per column, see below. `keep` leaves them, for tree models only |
 | `label_missing` | `own`, `common` | a blank label counts as an answer of its own, or as the most common label |
-| `missing_flag`, `scale`, `max_categories`, `max_words` | | marking blanks, scaling, and how many labels and words to keep |
+| `missing_flag`, `max_categories`, `max_words` | | marking blanks, and how many labels and words to keep |
 
-`outliers`, `transform`, `bins`, `categories`, `text`, `numeric_missing` and `label_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+`outliers`, `transform`, `scale`, `bins`, `categories`, `text`, `numeric_missing` and `label_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
 
 **Keep the preparation with the table.** `p.prep("passengers", "auto")` stores the settings, and every new run that brings none of its own uses them. In the browser: Data page, "4 Prepare for models". `p.prep("passengers", None)` goes back to the standard ones, and `prep={}` uses the standard ones for one run.
 
@@ -490,7 +521,7 @@ p.usual_space("lightgbm")  # where each setting is looked for
 p.tune("lightgbm", space={"num_leaves": {"from": 8, "to": 64}, "prep.outliers": ["keep", "iqr"]})
 ```
 
-`space` names the only settings to try, each with a range or a list of values. The search ends at the first limit it reaches: at most 200 trials, 40 if you say nothing. The number of cores does not change what is found, unless `minutes` ended the search. The minutes include training the best model on all rows: trials that are not finished by then are dropped. Only the first model is finished however long it takes.
+`space` names the only settings to try, each with a range or a list of values. The search ends at the first limit it reaches: at most 200 trials, 40 if you say nothing. The number of cores does not change what is found, unless `minutes` ended the search. The minutes include training the best model on all rows: trials that still run when the time is up are stopped, and the run says how many. Only the first trial and the last training are finished however long they take, and the run says so when that took longer than the limit. `trial_seconds=60` stops any trial whose folds together take longer than that; the search then looks elsewhere. To be able to stop a trial, the app trains in processes of its own, which takes a few seconds to start. When the memory has no room for them, the run calls the limit approximate. Forecasts only start no new trial after the time.
 
 **A tuning that was stopped** keeps its finished trials. In the browser, the message and "Jobs" in the menu say how many there were, and "Use its settings" fills in the form with the best one. After Ctrl+C or a crash on the command line, `ithax-ml runs` names the file in the folder `searches` of the project with all finished trials. Delete it when you do not need it.
 
@@ -600,7 +631,24 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 
 `accuracy` hides rare classes. `balanced_accuracy`, `f1_macro` and `roc_auc_macro` count every class the same. `brier` adds up the squared errors of all classes, so it goes up to 2. The usual split needs enough rows of each class for every fold; it names the classes that are too rare.
 
-**Regression options.** `log_target=True` trains on the logarithm and reports scores in the original units. Use the metric `rmsle` or `mape` for relative errors.
+**Learn a target of numbers on another scale.** Prices, sales and views often have a long tail: many small values and a few very large ones. The Model page says so, and "Try both" trains with and without the logarithm. Scores, predictions and explanations stay in the units of the target.
+
+| Scale | For | Command |
+| --- | --- | --- |
+| `log` | Values above 0 with errors that grow with the value | `--target-scale log` |
+| `both_sides` | Zeros and values below 0, such as profits and losses | `--target-scale both_sides` |
+| `share` | Values between 0 and 1 | `--target-scale share` |
+
+The answers stand for the average or for the middle (`--answer average` or `middle`). On a logarithm a model finds the middle, and sums of its answers come out a quarter or more too low. For the average, Ithax-ML adds a correction that it learns from training rows the model had not seen. That is the usual choice when you choose by RMSE or R²; for other scores it is the middle, which has the smaller typical error. Learning the correction takes up to six times as long. It is uncertain with fewer than 100 rows, or when a few values hold most of the sum, and the run then says so.
+
+```python
+p.look_at_target()                                            # is there a long tail, and which scales fit?
+p.train("ridge", target_scale="log")                          # average for RMSE
+p.train("ridge", target_scale={"scale": "log", "answer": "middle"})
+p.train("lightgbm", grid={"target.scale": ["none", "log"]})   # try both
+```
+
+Counts and amounts with many zeros do better with the goals `poisson` and `tweedie`, which work with ratios already. A support vector machine aims near the middle by itself, so for RMSE and R² its answers get the same kind of correction. `log_target=True` is the older setting: the logarithm of 1 + the value, answering with the middle. Forecasts still use it. The metrics `rmsle` and `mape` measure relative errors.
 
 ## Draw a neural network
 
@@ -716,6 +764,35 @@ p.train("logistic", metric="recall", params={"class_weight": "balanced"})  # a r
 
 **Chances after weights.** With `class_weight`, a model learns as if the rare outcome were common, and its chances come out far too high. They are corrected afterwards, so 30% again means 30 of 100 cases. The answer is then yes from where the weights balance: with 6% yes and balanced weights, from 6%. The run says from which chance. `calibrate="no"` leaves the chances as they are, and `"yes"` also corrects models without weights and those with three or more outcomes. Training takes up to six times as long. In the browser it is "Correct the chances" under More.
 
+With a column of weights, such as survey weights, trees and networks follow the weights only in part. When the rows of one outcome weigh more than those of another, their chances are corrected in the same way. Before, a random forest said 7% on average where 3.6% was right.
+
+**Made-up rows (SMOTE).** Instead of weights, a model can learn from invented rows of the rare outcome, each between a real one and one of its nearest neighbours:
+
+```python
+p.train("lightgbm", smote=True, beside=["weights"])  # as many as of the most common outcome, and once with weights
+p.train("lightgbm", smote={"neighbours": 5, "share": 0.5})  # half as many
+```
+
+It is off, and weights stay the advice: in studies made-up rows seldom ranked cases better, and they bend the chances, which are then corrected as above. The rows are made from the training part of each fold alone. Validation and test rows are always real, and so are the rows that say when to stop and how to correct the chances. Whole numbers stay whole, labels take the most frequent one among the neighbours, and with the use Group a neighbour is always somebody else. The run says how many rows were made up. It cannot be combined with `class_weight` or with a stack. In the browser it is an answer to "How much outcomes count", and on the command line `ithax-ml train lightgbm --smote 50% --beside weights`.
+
+**Average of several models.** One LightGBM or XGBoost model depends a little on luck, because each tree draws its own rows and columns. An average of several, each with another seed, depends on it less:
+
+```python
+p.train("lightgbm", params={"subsample": 0.8, "colsample_bytree": 0.8}, seeds=10)
+```
+
+This helps most with a rare outcome, and takes ten times as long. The models are averaged on the scale on which their trees add up, so the reasons for an answer still add up too. All of them are saved in the run, and scoring, HTTP, streams and the export use them together. Each one finds its own number of trees, and the chances of the average are corrected, not those of each model. A search or a grid tries its trials with one seed each and averages only the best one. Models only differ when each tree gets a part of the rows or columns, so set `subsample` and `colsample_bytree` to 0.8. Otherwise all models are the same: only one is kept, and the run says so. The browser fills in both when they are 1. Other kinds of models, stacks, survival and forecasts refuse it. In the browser it is "Average several models" on the Model page, and on the command line `ithax-ml train lightgbm --seeds 10`.
+
+**One direction per column.** When you know that a higher price never sells more, say so, and the model cannot learn the opposite from chance:
+
+```python
+p.train("lightgbm", directions={"price": "down", "stock": "up"})
+```
+
+While all other inputs stay the same, the answer then never moves the other way as the column grows. A blank is not part of that promise. It works with LightGBM, XGBoost and the random forest, for numbers and for two outcomes. With LightGBM it does not work when the model aims for the middle, for errors in percent or for a level; XGBoost can do that. A column with a direction cannot be put in groups or become part of a product, a component or a group of rows. In the browser it is "One direction per column" on the Model page, and on the command line `--direction price=down`.
+
+A column cannot be given a weight: trees only ask "above or below", so it would change almost nothing. Leave a column out, give it a direction, or weigh rows.
+
 **Choose where yes begins.** With `threshold="best"`, the model says yes from the chance where the chosen score is best on validation rows. The run shows the score for every threshold.
 
 **When yes is rare.** Below 5% yes, the app says so, because a model that always says no then looks good by accuracy. Say how many rows you can handle, such as 20 calls for every 1,000 customers:
@@ -737,6 +814,14 @@ p.train("logistic", learn_weight=False)  # learn without, to compare: the scores
 ```
 
 The model then answers for the population and not for the sample, and the run says what the weights change: "Log loss 0.12 with the weights in 'survey_weight'; 1.08 if every row counts the same. 2,009 rows, about as precise as 1,259 equal ones." Only proportions matter, so 1 and 20 are the same as 0.1 and 2. New rows need no weight; if a file has the column, drift and live use count by it. Weights are for how many cases a row stands for, not for how important it is. Trees and above all random forests hold on to uneven weights less well than a logistic regression, so compare the average chance with what you know. An own score in Python gets the weights as an argument `weight`; without one it cannot decide. Weights do not say how a survey chose its areas: give rows of one household or area the role `group`. Forecasts and time until something happens refuse weights, and tests on Explore ignore them and say so. On the command line: `ithax-ml roles people survey_weight=weight` and `ithax-ml train logistic --no-weight`.
+
+**Each ID counts once.** One patient with 500 rows would count as much as 100 patients with 5. When the table has a column with the use Group, a ready choice stands beside the weight columns: each ID counts once, so a row weighs 1 divided by the rows of its ID. The app offers it when a few IDs have most of the rows. The model and its scores then tell about patients, and not about rows. The share set aside for the test is then a share of the patients too. A row without an ID counts as one of its own.
+
+```python
+p.roles("visits", sick="target", patient="group", each_id_once=True)
+```
+
+On the command line: `ithax-ml roles visits patient=group --each-id-once`, and `--no-each-id-once` to take it back. Rows to be predicted need no ID; if a file has one, drift counts each ID once too.
 
 **Make your own score.** There are three ways, and you pick one. In the browser: "Make your own score…" on the Model page. It shows what your latest run would get before you keep it.
 

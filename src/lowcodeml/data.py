@@ -474,7 +474,7 @@ def _name_table(
     if old:
         entry["types"] = {c: t for c, t in _taken_over(store, old, meta["types"]).items() if c not in own}
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
-        for kept in ("prep", "known_before"):
+        for kept in ("prep", "known_before", "outcomes", "once"):
             if old.get(kept):
                 entry[kept] = old[kept]
     elif defaults:
@@ -1856,12 +1856,62 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         current.update(roles)
         for column in [c for c, r in current.items() if not r]:
             del current[column]
+        if "weight" in current.values() or "group" not in current.values():  # one way to weigh rows at a time
+            manifest["tables"][table].pop("once", None)
         steps = manifest["tables"][table]["steps"]
         check_steps(steps, current, manifest["task"], kept=steps)
 
     store.update(change, revision)
     if unsure:
         store.audit(NOT_KNOWN, table=table, columns=unsure)
+
+
+def counts_once(store: Store, table: str) -> str | None:
+    """The column whose IDs each count once in models of this table, however many rows they have."""
+    entry = store.table_entry(table)
+    return next((c for c, r in entry["roles"].items() if r == "group"), None) if entry.get("once") else None
+
+
+def set_counts_once(store: Store, table: str, on: bool = True, revision: int | None = None) -> dict:
+    """Let each ID count once: a row weighs 1 divided by the rows of its ID. Takes the place of a weight column."""
+    roles = store.table_entry(table)["roles"]
+    if on and "group" not in roles.values():
+        raise PipelineError(
+            "Give the column with the IDs the use Group first. Then each of them can count once.", "usage"
+        )
+
+    def change(manifest: dict) -> None:
+        entry = manifest["tables"][table]
+        entry.pop("once", None)
+        if on:
+            entry["once"] = True
+            entry["roles"] = {c: "ignore" if r == "weight" else r for c, r in entry["roles"].items()}
+
+    if bool(store.table_entry(table).get("once")) != on:
+        store.update(change, revision)
+        store.audit("each ID counts once" if on else "each row counts the same", table=table)
+    return {"once": counts_once(store, table)}
+
+
+def rows_per_id(store: Store, table: str) -> dict | None:
+    """How unevenly the rows are spread over the IDs of the group column. `uneven`: a few IDs have so many rows that
+    all together tell about as much as less than half of them would with equal numbers."""
+    group = next((c for c, r in store.table_entry(table)["roles"].items() if r == "group"), None)
+    if group is None:
+        return None
+    lf = pl.scan_parquet(view_path(store, table), glob=False).select(group).drop_nulls()
+    counts = lf.group_by(group).len("rows").select(pl.col("rows").cast(pl.Float64)).collect()["rows"]
+    if not len(counts):
+        return None
+    like = float(counts.sum() ** 2 / (counts**2).sum())
+    return {
+        "column": group,
+        "ids": len(counts),
+        "rows": int(counts.sum()),
+        "usual": int(counts.median()),
+        "most": int(counts.max()),
+        "uneven": like < len(counts) / 2,
+    }
 
 
 def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> list[dict]:
@@ -2130,7 +2180,7 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -
         settings["columns"],
         {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")},
     )
-    changed = {k: v for k, v in settings.items() if v != core.DEFAULT_PREP[k]}
+    changed = {k: v for k, v in settings.items() if v != core.DEFAULT_PREP.get(k)}
 
     def change(manifest: dict) -> None:
         entry = manifest["tables"][table]

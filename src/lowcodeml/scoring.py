@@ -126,7 +126,15 @@ class Scorer:
 
     def _beyond(self, frame: pl.DataFrame) -> list[str]:
         """Notes on values that no range of a network has seen, see `networks.ranges_read`."""
-        notes = []
+        notes = [
+            f"{name}: {count:,} value(s) lie outside of the lowest to highest in training, so they are scaled below 0 or "
+            "above 1."
+            for name, count in core.beyond_the_scale(self.fitted, frame).items()
+        ]
+        notes += [
+            f"{name}: {count:,} date(s) lie outside of the first to last in training. The model has not seen that time."
+            for name, count in core.dates_out_of_range(self.fitted, frame).items()
+        ]
         for name, edges in (self.fitted["model"].get("ranges") or {}).items():
             values = frame[name].cast(pl.Float64).fill_nan(None)
             if count := int(((values < edges[0]) | (values > edges[-1])).sum()):
@@ -155,7 +163,7 @@ class Scorer:
         return tables.json_rows(result), notes + more
 
     def read_records(self, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
-        return records_to_frame(rows, self.spec["inputs"], self._truth_words)
+        return records_to_frame(rows, core.read_inputs(self.spec), self._truth_words)
 
     @cached_property
     def _truth_words(self) -> dict[str, dict[bool, str]]:
@@ -187,18 +195,44 @@ def check_fitted(fitted: dict) -> None:
             for entry in part.get("prep") or []:
                 if entry["kind"] in ("group", "unusual"):  # they hold a small model of their own
                     _check_model(entry["model"], len(core.prep_names(entry["inner"])))
+                if entry["kind"] == "squeezed":
+                    size = len(core.prep_names(entry["inner"]))
+                    for layer in entry["layers"]:
+                        size = _finite(layer["weights"], (size, None)).shape[1]
+                        _finite(layer["shift"], (size,))
+                    for name in ("center", "spread"):
+                        _finite(entry[name], (size,))
+                    if size != entry["columns"]:
+                        raise ValueError("the squeezed columns do not fit")
+                if entry["kind"] == "pieces":
+                    _finite(core._unpack(entry["matrix"]), (len(entry["pieces"]), entry["columns"]))
+                    _finite(entry["idf"], (len(entry["pieces"]),))
             _check_model(part["model"], width)
             if spec["task"] == "survival":
                 _check_curve(part["model"]["curve"])
             if chances := part["model"].get("chances"):
                 _check_chances(chances, max(2, len(part["model"].get("seen", []))))
-        if (fitted.get("format") == core.CORRECTED) != ("slope" in (fitted["model"].get("chances") or {})):
-            raise ValueError("the correction of its answers does not fit its format")
+        if target := fitted["model"].get("target"):
+            _check_target(target)
+        if fitted.get("format") != core.format_of(fitted):
+            raise ValueError("its steps do not fit its format")
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         if isinstance(error, PipelineError):
             raise
         problem = f"{error} is missing" if isinstance(error, KeyError) else str(error)
         raise PipelineError(f"The model file is damaged: {problem}.", "integrity") from error
+
+
+def _check_target(target: dict) -> None:
+    """The scale that a target was learned on, see `portable.from_scale`."""
+    if target["scale"] not in core.SCALES or target["answer"] not in core.ANSWERS:
+        raise ValueError("the scale of the target is unknown")
+    _finite([target["shift"]], (1,))
+    if target["scale"] == "both_sides":
+        if _finite([target["unit"]], (1,))[0] <= 0:
+            raise ValueError("the unit of the target is not above 0")
+        if target["least"] is not None:
+            _finite([target["least"]], (1,))
 
 
 def _check_curve(curve: dict) -> None:
@@ -264,6 +298,12 @@ def _check_model(model: dict, width: int | None) -> None:
     elif kind == "rebuilt":
         portable_network.check(model["network"], width, width)
         _finite(model["usual"], (width,))
+    elif kind == "seeds":
+        if model["of"] not in core.AVERAGED or model["link"] not in ("identity", "log", "logit", "softmax"):
+            raise ValueError("the kind of the averaged models is unknown")
+        texts = [m["text"] for m in model["models"]]
+        if not texts or len(texts) != len(model["seeds"]) or not all(isinstance(t, str) for t in texts):
+            raise ValueError("some of the averaged models are missing")
     elif kind == "distance":
         _finite(model["center"], (width,))
         _finite(model["whiten"], (width, width))
@@ -424,7 +464,7 @@ def score_file(
         if recorder:
             both = result if output == "both" else scorer.table(frame, "both")[0]
             rows, weight = (
-                core.cast_table(lf, scorer.spec["inputs"]).collect(),
+                core.cast_table(lf, core.read_inputs(scorer.spec)).collect(),
                 core.weights_of(lf, scorer.spec),
             )
             live = rows if weight is None else rows.with_columns(weight), both

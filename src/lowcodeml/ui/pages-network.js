@@ -879,7 +879,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
           solve(p.fix.prep);
           toast(`Set under Preparation: ${p.fix.words.toLowerCase()}.`);
         })))),
-        tail && h("small", null, `${answer.table.target} has a long tail. Learning its logarithm often helps. You find that under More.`),
+        tail && h("small", null, `${answer.table.target} has a long tail. Learning its logarithm often helps. You find that under "Learn the target on another scale".`),
         !answer.ready && link({ name: which.value }, "Open it in the builder"),
       ].filter(Boolean));
       if (answer.ready && !same(latest, [ref(), answer.ranges, answer.settings])) {
