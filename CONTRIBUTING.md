@@ -72,6 +72,9 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ranks.py` | the numbers of the rank tests: p-values and ranges from one source, shuffling, typical difference |
 | `survival.py` | time until something happens without a model: curves, tests, hazard ratios. The models are in `portable.py` |
 | `tryrow.py` | a row that is changed by hand, beside its first answer |
+| `side_by_side.py` | two runs: what was set otherwise, scores per fold, errors in common |
+| `weak.py` | groups for which the answers of a run could be put right |
+| `card.py` | what people say about a registered model: its use, its limits, whom to ask |
 | `notes.py` | names, notes, tags and stars of runs |
 | `summary.py` | what a run is worth in words, its cautions by weight, and the whole result for the report |
 | `report.py` | the results kept for the report, from every door: their order, comments and requests, what they were made from, and whether that has changed |
