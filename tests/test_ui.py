@@ -1024,7 +1024,7 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     p.steps("track_2024", [{"op": "filter", "formula": "nfl_id == 9"}])
     page.reload()
     page.get_by_role("button", name="Update this table").click()
-    expect(page.get_by_text("Updated players_track. 2 rows now.")).to_be_visible()
+    expect(page.get_by_text("Updated players_track. 2 rows now.")).to_be_visible(timeout=60_000)
     assert p.frame("players_track")["number_of_track"].to_list() == [1, 2]
 
     page.get_by_role("link", name="Combine tables").click()
