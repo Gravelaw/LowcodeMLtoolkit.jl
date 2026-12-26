@@ -243,7 +243,7 @@ function bar() {
   if (id && app.query.table) app.looked = { id, name: app.query.table };
   top.replaceChildren(...[
     h("div", { class: "first" }, h("a", { class: "brand", href: "#/", "aria-label": "Ithax-ML, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "Ithax-ML")),
-      button(icon("menu"), foldMenu, "side", { id: "fold-menu", "aria-label": shut ? "Open the menu" : "Fold the menu", "aria-expanded": String(!shut), "aria-keyshortcuts": "Control+B", title: `${shut ? "Open" : "Fold"} the menu (Ctrl+B)` })),
+      button(icon(shut ? "unfold" : "menu"), foldMenu, "side", { id: "fold-menu", "aria-label": shut ? "Open the menu" : "Fold the menu", "aria-expanded": String(!shut), "aria-keyshortcuts": "Control+B", title: `${shut ? "Open" : "Fold"} the menu (Ctrl+B)` })),
     id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), " ▾"], `Project ${id}`, "side",
       link(app.address("project"), "Project settings and log", app.page === "project"),
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),

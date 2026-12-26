@@ -1110,10 +1110,7 @@ summary::marker {
 .panel-edge {
   position: absolute;
   inset: 0 auto 0 var(--settings);
-  width: 24px;
-}
-.pane-line[aria-expanded="false"] + .edge {
-  display: none;
+  width: 20px;
 }
 [data-sizing] {
   cursor: col-resize;
@@ -1299,11 +1296,54 @@ section,
 .split {
   display: grid;
   position: relative;
-  grid-template-columns: var(--settings) 24px minmax(0, 1fr);
+  grid-template-columns: var(--settings) minmax(0, 1fr);
+  column-gap: 20px;
   align-items: start;
 }
-/* The line between the panel and the answer. It folds the panel, and is all that is left of it then. */
-.pane-line,
+/* The heading of the panel, with the button that folds it. Folded, a narrow strip with the same icon is left. */
+.pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: -8px -8px -8px 0;
+  color: var(--soft);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.pane-fold {
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--soft);
+}
+.pane-fold:hover {
+  color: var(--ink);
+}
+.pane-open {
+  position: sticky;
+  top: 16px;
+  display: none;
+  gap: 12px;
+  justify-items: center;
+  width: 44px;
+  padding: 12px 0 16px;
+  border-color: var(--line);
+  border-radius: 12px;
+}
+.pane-open > span {
+  writing-mode: vertical-rl;
+}
+.split.shut {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.split.shut > .pane-open {
+  display: grid;
+}
+.split.shut > :is(.panel, .edge) {
+  display: none;
+}
 .folder {
   display: grid;
   place-items: center;
@@ -1313,50 +1353,12 @@ section,
   border: 0;
   color: var(--soft);
 }
-.pane-line {
-  position: sticky;
-  z-index: 1; /* above the edge that changes the width */
-  top: 16px;
-  gap: 10px;
-  align-content: center;
-  width: 16px;
-  height: 56px;
-  margin-inline: 4px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-.pane-line:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.pane-line::before,
 .folder::before {
   width: 7px;
   height: 7px;
   border: solid currentcolor;
   border-width: 0 2px 2px 0;
   content: "";
-  rotate: 135deg;
-}
-.pane-line[aria-expanded="false"] {
-  width: 40px;
-  height: 160px;
-  margin: 0 16px 0 0;
-  border-radius: 12px;
-  color: var(--ink);
-}
-.pane-line[aria-expanded="false"]::before {
-  rotate: -45deg;
-}
-.pane-line > span {
-  writing-mode: vertical-rl;
-}
-.split:has(> .pane-line[aria-expanded="false"]) {
-  grid-template-columns: auto minmax(0, 1fr);
-}
-.split:has(> .pane-line[aria-expanded="false"]) > .panel {
-  display: none;
 }
 /* A part of a page folds to its heading. The button carries the state, so a part that is drawn again stays folded. */
 .folder {
@@ -2418,15 +2420,16 @@ dialog.large {
   .rail,
   #fold-menu,
   .edge,
-  .pane-line {
+  .pane-head,
+  .split.shut > .pane-open {
     display: none;
   }
   .split,
-  .split:has(> .pane-line[aria-expanded="false"]) {
+  .split.shut {
     grid-template-columns: minmax(0, 1fr);
     gap: 20px;
   }
-  .split:has(> .pane-line[aria-expanded="false"]) > .panel {
+  .split.shut > .panel {
     display: grid;
   }
   .step-row {

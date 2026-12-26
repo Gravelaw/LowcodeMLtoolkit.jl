@@ -1,5 +1,6 @@
 // Building blocks shared by every page: elements, requests, background jobs, tables and dialogs.
 // Text always goes in through textContent, so data can never become markup.
+import { icon } from "./icons.js";
 
 export function h(tag, props, ...children) {
   return fill(document.createElement(tag), props, children);
@@ -419,25 +420,21 @@ export const modelPick = ([key, { label }], hints) => {
 /**
  * Left: what you decide. Right: what the data says. The panel stays in sight while the answer moves, and scrolls by
  * itself when it is longer than the screen. Its button, or a part with the class "stay", stays at the lower edge of
- * what can be seen of it. The line between the two folds the panel, which gives its room to the answer.
+ * what can be seen of it. The button in its heading folds the panel, which gives its room to the answer.
  */
 export function split(left, right) {
-  const panel = h("aside", { class: "panel" }, left);
-  heights.observe(panel);
-  const words = h("span"), say = () => {
-    const shut = isFolded(PANEL);
-    line.setAttribute("aria-expanded", String(!shut));
-    line.title = shut ? "Open the settings" : "Fold the settings";
-    line.setAttribute("aria-label", line.title);
-    words.textContent = shut ? "Settings" : "";
-  };
-  const line = h("button", { type: "button", class: "pane-line", onclick: () => {
-    setFolded(PANEL, !isFolded(PANEL));
+  const turn = (words, kind, name, ...more) => h("button", { type: "button", class: kind, title: words, "aria-label": words, "aria-expanded": String(kind === "pane-fold"), onclick: () => {
+    setFolded(PANEL, kind === "pane-fold");
     say();
-  } }, words);
-  say();
+    (kind === "pane-fold" ? open : shut).focus({ preventScroll: true });
+  } }, icon(name), more);
+  const shut = turn("Fold the settings", "pane-fold", "menu"), open = turn("Open the settings", "pane-open", "unfold", h("span", null, "Settings"));
+  const panel = h("aside", { class: "panel" }, h("div", { class: "pane-head" }, "Settings", shut), left);
+  heights.observe(panel);
   const size = edge("Width of the settings", "panel", { pane: () => panel, least: 260, usual: 300, most: () => Math.min(600, Math.round(panel.parentElement.clientWidth / 2)) });
-  return h("div", { class: "split" }, panel, line, size, h("div", { class: "says" }, right));
+  const node = h("div", { class: "split" }, panel, open, size, h("div", { class: "says" }, right)), say = () => node.classList.toggle("shut", isFolded(PANEL));
+  say();
+  return node;
 }
 /** For a link that fills in the panel: it must not lead to a folded one. */
 export const openPanel = () => setFolded(PANEL, false);
