@@ -2442,7 +2442,7 @@ def test_a_column_that_may_give_the_answer_away_holds_up_the_test_rows(page, wor
     page.get_by_text("Settings of this model", exact=True).click()
     page.get_by_label("Freedom to fit the rows").fill("0.1, 1")
     expect(
-        page.get_by_text("2 combinations, 10 trainings. Cancelling loses the finished ones.")
+        page.get_by_text("2 combinations, 10 trainings. You can finish early and keep the best.")
     ).to_be_visible()
     train.click()
     expect(page.locator('[data-run="0002"]')).to_be_visible(timeout=60_000)
@@ -2900,3 +2900,81 @@ def test_only_the_step_that_is_still_to_do_is_open(page, workbench, tmp_path):
     page.reload()
     expect(heads.nth(2)).to_contain_text("left, 40 aside")
     expect(bodies).to_have_count(0)  # everything is done, so the table has the room
+
+
+def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
+    """Several kinds of models, one kind with ranges, and an early end. Each result says how it was found."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    people(500).write_csv(tmp_path / "people.csv")
+    p = lc.create(tmp_path / "projects" / "hr", task="classification")
+    p.add(tmp_path / "people.csv")
+    p.roles("people", left="target", id="id")
+    p.split("people")
+    page.goto(workbench)
+    page.get_by_role("link", name="hr").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+
+    take(page, "Model", "Find the best model")
+    page.get_by_label("Trials, at most").fill("14")
+    expect(page.get_by_text("Up to 14 trials with 5 trainings each.")).to_be_visible()
+    page.get_by_text("Kinds of models", exact=True).click()
+    for kind in ("XGBoost", "Random forest", "Support vector machine", "Neural network"):
+        page.get_by_role("checkbox", name=re.compile(kind)).uncheck()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="What the search found in 14 trials")).to_be_visible()
+    for name in ("How the search went", "Score by kind of model"):
+        expect(page.get_by_role("figure", name=name)).to_be_visible()
+    page.get_by_text("All 14 trials, best first").click()
+    trials = page.get_by_role("region", name="All trials")
+    expect(trials.locator("tbody tr")).to_have_count(14)
+    kinds = page.locator(".form", has=page.get_by_role("figure", name="Score by kind of model")).last
+    kinds.get_by_role("button", name="Add to report").click()
+
+    take(page, "Model", "LightGBM")
+    page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
+    page.get_by_label("Trials, at most").fill("10")
+    page.get_by_text("Where to look").click()
+    page.get_by_role("textbox", name="Trees: to").fill("150")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    run = p.runs()[-1]
+    assert run["tuning"]["space"]["lightgbm"]["n_estimators"] == {"from": 50, "to": 150}
+    expect(page.get_by_role("figure", name="Which settings mattered")).to_be_visible()
+
+    page.get_by_label("Trials, at most").fill("200")
+    page.get_by_role("button", name="Train", exact=True).click()
+    page.get_by_role("button", name="Finish now, keep the best").first.click()
+    expect(page.get_by_role("heading", name="Run 0003")).to_be_visible(timeout=60_000)
+    assert p.runs()[-1]["tuning"]["ended"] == "stopped"
+    expect(page.get_by_text("The search was ended by hand").first).to_be_visible()
+    assert not problems, problems
+
+
+def test_a_forecast_finds_its_model(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = start_forecast(tmp_path / "projects", shops())
+    p.split("sales", horizon=4, folds=3)
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", "Find the best model")
+    page.get_by_label("Trials, at most").fill("8")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="What the search found in 8 trials")).to_be_visible()
+    expect(page.get_by_role("figure", name="Score by kind of model")).to_be_visible()
+    take(page, "Model", "LightGBM")
+    trees = page.locator('label.field:has(> span:text-is("Trees"))')
+    expect(trees).to_be_visible()
+    page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
+    expect(trees).to_be_hidden()  # the search looks after them now
+    page.get_by_label("Trials, at most").fill("4")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    assert not problems, problems

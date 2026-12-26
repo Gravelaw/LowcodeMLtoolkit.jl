@@ -50,6 +50,20 @@ def _value(text: str) -> Any:
         return text
 
 
+def _search(args: argparse.Namespace) -> dict | None:
+    """What `train` was asked to search, or None when it is about one setting or a grid."""
+    space = {}
+    for name, text in args.range:
+        low, dots, high = text.partition("..")
+        space[name] = (
+            {"from": _value(low), "to": _value(high)} if dots else [_value(v) for v in text.split(",")]
+        )
+    wanted = {"trials": args.trials, "minutes": args.minutes, "models": args.models}
+    wanted |= {"space": space or None, "stack": args.stack or None}
+    wanted = {k: v for k, v in wanted.items() if v is not None}
+    return wanted if wanted or args.search or args.model == "auto" else None
+
+
 def _prep(args: argparse.Namespace) -> dict | None:
     """`--prep bins=5` for every column, `--prep age:bins=5` for one, on top of `--auto-prep`. None of them:
     the settings kept with the table."""
@@ -237,8 +251,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--feature", action="append", default=None, dest="features")
 
-    p = command("train", "Train a model, or search a grid with --grid")
-    p.add_argument("model", choices=list(dict.fromkeys([*MODELS, *FORECASTERS])))
+    p = command("train", "Train a model, or find good settings with --search or --grid")
+    p.add_argument("model", choices=list(dict.fromkeys([*MODELS, *FORECASTERS, "auto"])))
     p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
     p.add_argument(
         "--grid",
@@ -251,8 +265,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--stop-weak",
         action="store_true",
-        help="with --grid: only the best third of the combinations goes on after the first fold",
+        default=None,
+        help="stop weak trials after the first fold; a search does so by itself from 10,000 rows",
     )
+    hunt = p.add_argument_group("search", "try settings that the app picks, and learn from each trial")
+    hunt.add_argument("--search", action="store_true", help="search; the options below and `auto` do so too")
+    hunt.add_argument("--trials", type=int, help="at most this many (default: 40, or 60 with auto)")
+    hunt.add_argument("--minutes", type=float, help="start no new trial after this time")
+    hunt.add_argument(
+        "--range",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="name=low..high",
+        help="try only the settings named like this; name=a,b,c tries just these values",
+    )
+    hunt.add_argument(
+        "--models", type=lambda text: text.split(","), help="with auto: the kinds to try, a,b,c"
+    )
+    hunt.add_argument("--stack", action="store_true", help="with auto: also try the best ones together")
     p.add_argument(
         "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
     )
@@ -674,6 +705,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             threads=args.threads,
             label=args.label,
             stop_weak=args.stop_weak,
+            search=_search(args),
             progress=lambda stage, share=None: print(stage, file=sys.stderr),
         )
         return result, 0

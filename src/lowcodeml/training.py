@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from importlib import metadata
 from pathlib import Path
@@ -16,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, own_code, scores
+from . import cluster, folds, forecasting, own_code, scores, tuning
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -27,9 +28,9 @@ from .portable import FOLD, ROW, TEST, PipelineError
 from .profile import suspects
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
+from .tuning import MAX_TRIALS
 
 RULES = ("best", "best_f1")  # ways to choose the threshold from validation rows
-MAX_TRIALS = 200
 SMALL_TABLE = 10_000  # rows
 
 
@@ -444,12 +445,21 @@ def train(
     threads: int | None = None,
     split_id: str | None = None,
     label: str = "",
-    stop_weak: bool = False,
+    stop_weak: bool | None = None,
+    search: dict | bool | None = None,
     progress: Progress = silent,
 ) -> dict:
-    """Cross-validate one setting, or every combination in `grid`, then refit the best on all development rows.
+    """Cross-validate one setting, every combination in `grid`, or the trials of a `search`, then refit the best on
+    all development rows.
 
-    With `stop_weak`, only the best third of the combinations goes on after the first fold.
+    `search` finds good settings by itself. It is true or a dictionary: `trials` and `minutes` limit it, `space`
+    says which settings to try and where, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
+    The model "auto" searches over several kinds of models, `models` names them, and `stack` also tries the best ones
+    together. Settings in `params` stay as they are.
+
+    With `stop_weak`, only the best third of a grid goes on after the first fold. In a search, a trial stops when its
+    first fold is worse than the worst fold of the best trial so far. Left out, that is on in a search over
+    10,000 rows or more.
 
     `metric` is one of `scores.METRICS` or a score of the user's own, see `scores.add_metric`. `threshold` is a
     number, or "best" for the one with the best score on out-of-fold predictions ("best_f1": always the best
@@ -471,18 +481,28 @@ def train(
     multiclass = core.is_multiclass(split)
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
         raise PipelineError("seed must be a whole number from 0 to 4,294,967,295.")
+    plan = None
+    if search not in (None, False) or model == "auto":
+        if grid:
+            raise PipelineError(
+                "Use a grid or a search, not both. A search takes lists of values too.", "usage"
+            )
+        plan = tuning.plan(model, task, params, search, split["rows"]["dev"])
+        params = plan.fixed
+    kinds = plan.models if plan else [model]
     grid, prep_grid = split_grid(grid)
     trials_params = _combinations({**(params or {})}, grid)
     if model == "stack" and "models" in (grid or {}):
         trials_params = _own_settings(trials_params)
-    if threads is None:
+    cores, asked_threads = threads or folds.usable_cores(), threads
+
+    def threads_for(name: str) -> int:
         # Small tables gain nothing from more threads, and idle threads fight with other programs.
-        cores = folds.usable_cores()
         # A random forest uses each thread for its own trees, so it gains on small tables too.
-        small = split["rows"]["dev"] < SMALL_TABLE and model != "random_forest"
-        threads = 1 if small else folds.fitting_threads(model)
-    else:
-        cores = threads
+        small = split["rows"]["dev"] < SMALL_TABLE and name != "random_forest"
+        return asked_threads or (1 if small else folds.fitting_threads(name))
+
+    threads = threads_for(kinds[0])
     if split["settings"]["strategy"] == "horizon":
         if features or prep or prep_grid or threshold != 0.5:
             raise PipelineError(
@@ -493,11 +513,11 @@ def train(
                 "Forecasts test every setting on every window. Stopping early does not apply."
             )
         options = {"metric": metric, "log_target": log_target, "seed": seed, "threads": threads}
-        return forecasting.train(
-            store, split, model, trials=trials_params, label=label, progress=progress, **options
-        )
-    for one in trials_params:
-        core.check_model(model, task, one)
+        options |= {"plan": plan, "label": label, "progress": progress}
+        return forecasting.train(store, split, kinds[0], trials=trials_params, **options)
+    for name in kinds:
+        for one in trials_params:
+            core.check_model(name, task, one)
     if log_target and task != "regression":
         raise PipelineError("A log target only makes sense for regression.")
     for one in trials_params if log_target else ():
@@ -526,6 +546,9 @@ def train(
     if prep_grid and model == "baseline":
         raise PipelineError("The average uses no columns, so there is no preparation to try.")
     preps = [core.check_prep(one, chosen) for one in _combinations(prep, prep_grid)]
+    for name in plan.prep if plan else ():
+        for value in plan.space[kinds[0]][f"prep.{name}"]:
+            core.check_prep({**prep, name: value}, chosen)
     if len(preps) * len(trials_params) > MAX_TRIALS:
         raise PipelineError(
             f"The grid has {len(preps) * len(trials_params)} combinations; the limit is {MAX_TRIALS}."
@@ -546,7 +569,7 @@ def train(
         "inputs": inputs,
         "steps": steps,
         "prep": prep,
-        "model": model,
+        "model": kinds[0],
         "log_target": log_target,
         "threshold": None if multiclass else threshold if isinstance(threshold, int | float) else 0.5,
         "metric": metric,
@@ -567,7 +590,8 @@ def train(
     score_code = scores.code_bytes(store, spec)
     progress("Loading rows", None)
     # Models that split their training rows again also need the column that puts rows in order of time.
-    moment = [split["settings"]["time"]] if "time" in split["settings"] and core.checks_itself(model) else []
+    again = (plan and plan.stack) or any(core.checks_itself(name) for name in kinds)
+    moment = [split["settings"]["time"]] if "time" in split["settings"] and again else []
     wanted = dict.fromkeys([ROW, FOLD, target, *_group_column(split), *moment, *chosen])
     rows = tables.split_file(store, split["id"], "dev")
     df = pl.read_parquet(rows, columns=list(wanted), glob=False)
@@ -578,86 +602,63 @@ def train(
     with PeakMemory() as memory:
         # The preparation of a fold does not depend on the settings of the model, so trials with the same one share
         # it. They stand next to each other.
-        trials, best, learned = [], None, {folds.prep_key(p): {} for p in preps}
+        trials, learned = [], defaultdict(dict)
         specs = [
             {**spec, "prep": p, "params": core.check_model(model, task, one)}
-            for p in preps
+            for p in (() if plan else preps)
             for one in trials_params
         ]
         took: list[float] = []
-        race = _Race(df, specs, metric, k, learned, own, pick) if stop_weak and total > 1 else None
-        if race and race.pointless:
-            notes.append(race.pointless)
-            race = None
-        going = race.going if race else [*range(total)]
-        results = folds.run_folds(rows, df, specs, k, cores, learned, took, race and race.choose)
-        with contextlib.closing(results):  # ends the workers, also when a fold fails
-            if race:
-                race.start(results, progress)
-                notes.append(
-                    f"Stopped {total - len(going)} of {total} trials after their first fold, because others did better there."
-                )
-            for place, number in enumerate(going):
-                trial_spec = specs[number]
-                before = len(took)
-
-                def on_fold(done: int, of: int, number: int = number, place: int = place) -> None:
-                    now_in = min(done + 1, of)  # this is called when a fold is finished
-                    stage = (
-                        f"Trial {number + 1} of {total}, fold {now_in} of {of}"
-                        if total > 1
-                        else f"Fold {now_in} of {of}"
+        judge = _Judge(df, spec, learned, own, pick, took)
+        if plan:
+            wants = stop_weak if stop_weak is not None else df.height >= SMALL_TABLE
+            hunt = _Hunt(judge, plan, spec, threads_for, k, wants, stop_weak, seed)
+            trials = hunt.run(rows, specs, cores, progress)
+            notes += hunt.notes
+        else:
+            race = _Race(judge, specs, k) if stop_weak and total > 1 else None
+            if race and race.pointless:
+                notes.append(race.pointless)
+                race = None
+            going = race.going if race else [*range(total)]
+            results = folds.run_folds(
+                rows, df, specs, k, cores, learned, took, race and race.feed, race and race.ahead
+            )
+            enough, by_hand = _enough(progress), 0
+            with contextlib.closing(results):  # ends the workers, also when a fold fails
+                if race:
+                    race.start(results, progress)
+                    notes.append(
+                        f"Stopped {total - len(going)} of {total} trials after their first fold, because others did better there."
                     )
-                    ready = total + place * (k - 1) + max(done - 1, 0) if race else place * k + done
-                    progress(stage, ready / (race.units if race else total * k + 1))
+                for place, number in enumerate(going):
 
-                on_fold(0, k)
+                    def on_fold(done: int, of: int, number: int = number, place: int = place) -> None:
+                        now_in = min(done + 1, of)  # this is called when a fold is finished
+                        stage = (
+                            f"Trial {number + 1} of {total}, fold {now_in} of {of}"
+                            if total > 1
+                            else f"Fold {now_in} of {of}"
+                        )
+                        ready = total + place * (k - 1) + max(done - 1, 0) if race else place * k + done
+                        progress(stage, ready / (race.units if race else total * k + 1))
 
-                members = _Members(df, trial_spec)
-                found, oof, actual, last = core.cross_validate(
-                    df,
-                    trial_spec,
-                    on_fold,
-                    learned[folds.prep_key(trial_spec["prep"])],
-                    members.add,
-                    race.folds(number, results) if race else results,
-                    own,
-                )
-                used = ~np.isnan(
-                    oof[:, 0] if multiclass else oof
-                )  # a time split never validates its first block
-                if pick:
-                    trial_spec = {**trial_spec, "threshold": pick(actual[used], oof[used])}
-                    found = _rescore(df, trial_spec, actual, oof, own)
-                summary = core.summarize(found)
-                if metric not in summary:
-                    raise PipelineError(scores.missing_words(metric, spec))
-                seconds = sum(took[before:]) + (took[number] if race else 0)
-                trials.append(
-                    {
-                        "trial": number + 1,
-                        "params": trial_spec["params"],
-                        "prep": {name: trial_spec["prep"][name] for name in prep_grid},
-                        "mean": summary[metric]["mean"],
-                        "sd": summary[metric]["sd"],
-                        "seconds": round(seconds, 3),
-                    }
-                )
-                rank = core.mean_loss(metric, summary, spec)
-                if best is None or rank < best["rank"]:
-                    best = {
-                        "rank": rank,
-                        "number": number + 1,
-                        "spec": trial_spec,
-                        "scores": found,
-                        "used": used,
-                        "oof": oof,
-                        "actual": actual,
-                        "last": last,
-                        "members": members,
-                    }
-        if race:
-            trials = race.with_stopped(trials, prep_grid, took)
+                    on_fold(0, k)
+                    entry = judge.score(
+                        number, specs[number], race.folds(number, results) if race else results, on_fold
+                    )
+                    if race:
+                        entry["seconds"] = round(entry["seconds"] + took[number], 3)
+                    trials.append({**entry, "prep": {name: entry["prep"][name] for name in prep_grid}})
+                    if enough() and place + 1 < len(going):
+                        by_hand = place + 1
+                        break
+            if race:
+                trials = race.with_stopped(trials, prep_grid, took)
+            if by_hand:
+                notes.append(f"Ended by hand after {by_hand} of {len(going)} trials.")
+        best = judge.best
+        model, total = best["spec"]["model"], len(trials)
         spec, used = best["spec"], best["used"]
         two = task == "classification" and not multiclass
         suggestion = _best_f1(best["actual"][used], best["oof"][used]) if two else None
@@ -674,7 +675,7 @@ def train(
         preparation = (
             None
             if model == "baseline" or parts
-            else features_used(df, fitted, list(learned[folds.prep_key(spec["prep"])].values()))
+            else features_used(df, fitted, list(learned[folds.prep_key(spec)].values()))
         )
     if spec["steps"]:
         progress("Checking that raw rows can be scored", None)
@@ -718,6 +719,11 @@ def train(
                 "baseline": baseline,
                 "trials": trials,
                 "best_trial": best["number"],
+                "tuning": against(
+                    hunt.search, best["number"], hunt.tests, spec, split["settings"]["strategy"]
+                )
+                if plan
+                else None,
                 "suggested_threshold": suggestion,
                 "threshold_rule": rule,
                 "explanation": explanation,
@@ -749,52 +755,331 @@ def trained(store: Store, event: str) -> dict:
     return run
 
 
+def _enough(progress: Progress) -> Callable[[], bool]:
+    """Whether somebody asked to end the tuning and keep the best so far. Only a job can be asked."""
+    return getattr(progress, "enough", lambda: False)
+
+
+class _Judge:
+    """Scores trials on the folds and remembers the best one."""
+
+    def __init__(
+        self, df: pl.DataFrame, spec: dict, learned: dict, own: dict, pick: Callable | None, took: list
+    ):
+        self.df, self.spec, self.metric, self.learned = df, spec, spec["metric"], learned
+        self.own, self.pick, self.took = own, pick, took
+        self.best: dict | None = None
+        self.last: tuple[float, list[dict]] = (0.0, [])  # the loss and the fold scores of the latest trial
+        self.truth: np.ndarray | None = None
+
+    def score(self, number: int, spec: dict, results: Iterator[dict], on_fold: Callable) -> dict:
+        """Score all folds of one trial. `results` gives what `portable.fit_fold` found for each."""
+        before, members = len(self.took), _Members(self.df, spec)
+        found, oof, actual, last = core.cross_validate(
+            self.df, spec, on_fold, self.learned[folds.prep_key(spec)], members.add, results, self.own
+        )
+        # A time split never validates its first block.
+        used = ~np.isnan(oof[:, 0] if core.is_multiclass(spec) else oof)
+        if self.pick:
+            spec = {**spec, "threshold": self.pick(actual[used], oof[used])}
+            found = _rescore(self.df, spec, actual, oof, self.own)
+        summary = core.summarize(found)
+        if self.metric not in summary:
+            raise PipelineError(scores.missing_words(self.metric, spec))
+        rank = core.mean_loss(self.metric, summary, spec)
+        self.last = rank, found
+        if self.best is None or rank < self.best["rank"]:
+            self.best = {"rank": rank, "number": number + 1, "spec": spec, "scores": found, "used": used}
+            self.best |= {"oof": oof, "actual": actual, "last": last, "members": members}
+        return {
+            "trial": number + 1,
+            "params": spec["params"],
+            "prep": spec["prep"],
+            "mean": summary[self.metric]["mean"],
+            "sd": summary[self.metric]["sd"],
+            **{k: summary[self.metric][k] for k in ("size",) if k in summary[self.metric]},
+            "seconds": round(sum(self.took[before:]), 3),
+        }
+
+    def first(self, spec: dict, found: dict) -> float | None:
+        """The score of a trial on the first fold alone, or None when that fold does not allow it."""
+        self.learned[folds.prep_key(spec)][0] = found["prep"]
+        if self.truth is None:
+            valid = core.fold_masks(self.df[core.FOLD].to_numpy(), spec["split"])[0][1]
+            target = self.df[spec["target"]].filter(pl.Series(valid))
+            self.truth = core.encode_target(target, {**spec, "log_target": False})
+        said = found["answers"]
+        at = self.pick(self.truth, said) if self.pick else spec["threshold"]
+        value = core.score_metrics(self.truth, said, spec["task"], at, only=self.metric, own=self.own)
+        return value.get(self.metric)
+
+    def loss(self, score: float) -> float:
+        return core.loss(self.metric, score, self.spec)
+
+
+class _Folds:
+    """The folds of one trial, in order. When one could not be computed, the others are passed over."""
+
+    def __init__(self, results: Iterator[dict], count: int):
+        self.results, self.left = results, count
+
+    def __iter__(self) -> _Folds:
+        return self
+
+    def __next__(self) -> dict:
+        if not self.left:
+            raise StopIteration
+        self.left -= 1
+        found = next(self.results)
+        if "problem" in found:
+            for _ in range(self.left):
+                next(self.results)
+            self.left = 0
+            raise found["problem"]
+        return found
+
+
+class _Hunt:
+    """Carries out a search: asks for trials, scores them round by round and tells how they did.
+
+    A round has the same trials on every computer, so the number of workers cannot change the result."""
+
+    def __init__(
+        self,
+        judge: _Judge,
+        plan: tuning.Plan,
+        spec: dict,
+        threads_for: Callable[[str], int],
+        count: int,
+        stop: bool,
+        asked_to_stop: bool | None,
+        seed: int,
+    ):
+        self.judge, self.plan, self.spec, self.threads_for, self.count = judge, plan, spec, threads_for, count
+        self.standards = {m: core.check_model(m, spec["task"], plan.fixed) for m in plan.models}
+        self.search = tuning.Search(plan, self.standards, spec["prep"], seed)
+        self.entries: dict[int, dict] = {}
+        self.tests: dict[int, list[dict]] = {}  # fold scores of each finished trial, by its number from 1
+        self.notes: list[str] = []
+        small = judge.df.height < SMALL_TABLE
+        self.stop = stop and not small and count >= 3
+        if asked_to_stop and not self.stop:
+            self.notes.append(
+                f"Weak trials were not stopped early: that needs {SMALL_TABLE:,} rows and 3 folds, or one fold says too "
+                "little."
+            )
+
+    def spec_of(self, trial: tuning.Trial) -> dict:
+        params = trial.params if trial.model == "stack" else self.standards[trial.model] | trial.params
+        return {
+            **self.spec,
+            "model": trial.model,
+            "prep": self.spec["prep"] | trial.prep,
+            "params": core.check_model(trial.model, self.spec["task"], params),
+            "threads": self.threads_for(trial.model),
+        }
+
+    def run(self, rows: Path, specs: list[dict], cores: int, progress: Progress) -> list[dict]:
+        k, search, judge = self.count, self.search, self.judge
+        queue: list[tuple[int, int]] = []
+
+        def feed() -> list[tuple[int, int]]:
+            out = queue[:]
+            queue.clear()
+            return out
+
+        largest = [self.spec_of(t) for t in search.largest()]
+        results = folds.run_folds(
+            rows,
+            judge.df,
+            specs,
+            k,
+            cores,
+            judge.learned,
+            judge.took,
+            feed,
+            lambda: (search.left() * k, largest),
+            True,
+        )
+        with contextlib.closing(results):
+            while trials := search.round(_enough(progress)):
+                specs += [self.spec_of(t) for t in trials]
+                if not (self.stop and judge.best):
+                    queue += [(t.number, n) for t in trials for n in range(k)]
+                    for trial in trials:
+                        self._score(trial, specs[trial.number], _Folds(results, k), progress)
+                    continue
+                queue += [(t.number, 0) for t in trials]
+                worst = max(judge.loss(s[judge.metric]) for s in judge.best["scores"] if judge.metric in s)
+                going = []
+                for trial in trials:
+                    self._say(progress, trial, 0)
+                    if (first := self._first(trial, specs[trial.number], next(results), worst)) is not None:
+                        going.append((trial, first))
+                queue += [(t.number, n) for t, _ in going for n in range(1, k)]
+                for trial, first in going:
+                    rest = itertools.chain([first], _Folds(results, k - 1))
+                    self._score(trial, specs[trial.number], rest, progress)
+            together = search.stack(lambda t: self.spec_of(t)["params"])
+            if together:
+                specs.append(self.spec_of(together))
+                queue += [(together.number, n) for n in range(k)]
+                self._score(together, specs[-1], _Folds(results, k), progress)
+        if judge.best is None:
+            raise next(e["error"] for e in self.entries.values() if "error" in e)
+        stopped = sum("first_fold" in e for e in self.entries.values())
+        failed = [e for e in self.entries.values() if "error" in e]
+        if said := search.words():
+            self.notes.append(said)
+        if stopped:
+            self.notes.append(
+                f"{stopped} of {len(self.entries)} trials stopped after their first fold, which was worse than any fold of the best trial then."
+            )
+        if failed:
+            self.notes.append(
+                f"{len(failed)} of {len(self.entries)} trials could not be trained. The first reason: {failed[0]['error']}"
+            )
+        out = []
+        for number in sorted(self.entries):
+            entry = {k: v for k, v in self.entries[number].items() if k != "error"}
+            out.append({**entry, "prep": {name: entry["prep"][name] for name in self.plan.prep}})
+        return out
+
+    def _say(self, progress: Progress, trial: tuning.Trial, share: float) -> None:
+        search, best = self.search, self.judge.best
+        done = min(1.0, (len(self.entries) + share) / self.plan.trials)
+        if self.plan.minutes:
+            done = min(1.0, max(done, search.seconds / 60 / self.plan.minutes))
+        of = "" if self.plan.minutes else f" of {self.plan.trials}"
+        stage = f"Trial {trial.number + 1}{of}: {core.MODELS[trial.model]['label'].partition(' (')[0]}"
+        if trial.model == "stack":
+            stage = "Trying the best models together"
+        if best:
+            mean = core.summarize(best["scores"])[self.judge.metric]["mean"]
+            stage += f". Best so far: {score_words(self.judge.metric, self.spec)} {mean:.4g}"
+        progress(stage, 0.95 * done)
+
+    def _first(self, trial: tuning.Trial, spec: dict, found: dict, worst: float) -> dict | None:
+        """What the first fold found when the trial may go on."""
+        entry = {
+            "trial": trial.number + 1,
+            "model": trial.model,
+            "params": spec["params"],
+            "prep": spec["prep"],
+        }
+        entry |= {"mean": None, "sd": None, "seconds": round(self.judge.took[-1], 3)}
+        if "problem" in found:
+            self._failed(trial, entry, found["problem"])
+            return None
+        score = self.judge.first(spec, found)
+        if score is None or (loss := self.judge.loss(score)) <= worst:
+            return found
+        self.entries[trial.number] = {**entry, "first_fold": score}
+        self.search.tell(trial, None, first=loss)
+        return None
+
+    def _failed(self, trial: tuning.Trial, entry: dict, error: Exception) -> None:
+        if trial.standard and not self.plan.auto:  # the user should hear at once that this model does not fit
+            raise error
+        self.entries[trial.number] = {**entry, "problem": str(error), "error": error}
+        if trial.model != "stack":
+            self.search.tell(trial, None, problem=str(error))
+
+    def _score(self, trial: tuning.Trial, spec: dict, results: Iterator[dict], progress: Progress) -> None:
+        self._say(progress, trial, 0)
+        try:
+            entry = self.judge.score(
+                trial.number, spec, results, lambda done, of: self._say(progress, trial, min(done / of, 0.99))
+            )
+        except PipelineError as error:
+            entry = {
+                "trial": trial.number + 1,
+                "model": trial.model,
+                "params": spec["params"],
+                "prep": spec["prep"],
+            }
+            self._failed(trial, {**entry, "mean": None, "sd": None, "seconds": 0.0}, error)
+            return
+        self.entries[trial.number] = {**entry, "model": trial.model}
+        loss, self.tests[trial.number + 1] = self.judge.last
+        if trial.model != "stack":
+            self.search.tell(trial, loss)
+
+
+def against(
+    search: tuning.Search, best: int, tests: dict[int, list[dict]], spec: dict, strategy: str
+) -> dict:
+    """How a search went, and what it was worth: the best trial against the usual settings of its kind, or a stack
+    against the best single model. `tests` holds the scores of each trial per fold, by its number from 1."""
+    metric, words = spec["metric"], score_words(spec["metric"], spec)
+    winner = next((k.model for k in search.kinds for t in k.trials if t.number == best - 1), "stack")
+    out = search.record(winner)
+    if winner == "stack":
+        single = search.ranked()[0].best
+        other, name = single.number + 1, core.MODELS[single.model]["label"].partition(" (")[0]
+    else:
+        usual = next(k for k in search.kinds if k.model == winner).trials[0]
+        other, name = usual.number + 1, "the usual settings"
+    if other == best:
+        return out | {"against": None, "said": "No trial was better than the usual settings."}
+    if other not in tests:
+        return out | {
+            "against": None,
+            "said": "The usual settings could not be scored, so there is nothing to compare with.",
+        }
+    before, after = (core.summarize(tests[n])[metric]["mean"] for n in (other, best))
+    found = {"trial": other, "name": name, "mean": before}
+    found |= _apart(tests[best], tests[other], metric, spec, strategy)
+    parts = "windows" if strategy == "horizon" else "folds"
+    said = f"The search brought {words} from {before:.4g} ({name}) to {after:.4g}, better in {found['better_folds']} {parts}."
+    if found.get("clear") is False:
+        said += " A difference of this size can be chance."
+    return out | {"against": found, "said": said}
+
+
 class _Race:
-    """The first fold of every trial, and which trials go on after it.
+    """The first fold of every trial of a grid, and which trials go on after it.
 
     There is one choice, after all first folds, so the number of workers cannot change the result."""
 
-    def __init__(
-        self, df: pl.DataFrame, specs: list[dict], metric: str, count: int, learned: dict, own: dict, pick
-    ):
-        self.df, self.specs, self.metric, self.count, self.learned = df, specs, metric, count, learned
-        self.own, self.pick = own, pick
+    def __init__(self, judge: _Judge, specs: list[dict], count: int):
+        self.judge, self.specs, self.count = judge, specs, count
         self.first: list[dict] = []
         self.scores: list[float | None] = []
         self.going: list[int] = []
+        self.rounds = 0
         self.units = len(specs) + folds.stay(len(specs)) * (count - 1) + 1  # folds in all, and the last fit
         self.pointless = None
-        if df.height < SMALL_TABLE:
+        if judge.df.height < SMALL_TABLE:
             self.pointless = f"Weak trials were not stopped early: with fewer than {SMALL_TABLE:,} rows, one fold says too little."
         elif count < 3 or folds.stay(len(specs)) >= len(specs):
             self.pointless = "Weak trials were not stopped early: that needs at least 4 trials and 3 folds."
 
     def start(self, results: Iterator[dict], progress: Progress) -> None:
-        total, spec = len(self.specs), self.specs[0]
-        valid = core.fold_masks(self.df[core.FOLD].to_numpy(), spec["split"])[0][1]
-        truth = core.encode_target(
-            self.df[spec["target"]].filter(pl.Series(valid)), {**spec, "log_target": False}
-        )
-        for number in range(total):
+        total = len(self.specs)
+        for number, spec in enumerate(self.specs):
             progress(f"Trial {number + 1} of {total}, first fold", number / self.units)
             found = next(results)
-            self.learned[folds.prep_key(self.specs[number]["prep"])][0] = found["prep"]
+            self.scores.append(self.judge.first(spec, found))
             self.first.append({**found, "fitted": None})  # only the last fold is explained
-            said = found["answers"]
-            at = self.pick(truth, said) if self.pick else spec["threshold"]
-            value = core.score_metrics(truth, said, spec["task"], at, only=self.metric, own=self.own)
-            self.scores.append(value.get(self.metric))
         self.going += self._best()
 
     def _best(self) -> list[int]:
         if None in self.scores:  # the score cannot be computed on this fold; training will say so
             return [*range(len(self.specs))]
-        losses = [core.loss(self.metric, score, self.specs[0]) for score in self.scores]
+        losses = [self.judge.loss(score) for score in self.scores]
         ranked = sorted(range(len(self.specs)), key=lambda i: (losses[i], i))
         return sorted(ranked[: folds.stay(len(self.specs))])
 
-    def choose(self) -> list[int]:
-        return self.going
+    def feed(self) -> list[tuple[int, int]]:
+        self.rounds += 1
+        if self.rounds == 1:
+            return [(t, 0) for t in range(len(self.specs))]
+        return [(t, n) for t in self.going for n in range(1, self.count)] if self.rounds == 2 else []
+
+    def ahead(self) -> tuple[int, list[dict]]:
+        """For `folds.run_folds`: how many folds `feed` will still give, and which trials may be among them."""
+        return (folds.stay(len(self.specs)) * (self.count - 1) if self.rounds < 2 else 0), self.specs
 
     def folds(self, number: int, others: Iterator[dict]) -> Iterator[dict]:
         """All folds of one trial, in order."""
@@ -1246,13 +1531,27 @@ def list_runs(store: Store) -> list[dict]:
     return [get_run(store, name) for name in folders]
 
 
+def _apart(mine: list[dict], other: list[dict], metric: str, spec: dict, strategy: str) -> dict:
+    """How far two sets of fold scores are apart, with a range when the folds allow one."""
+    from scipy import stats
+
+    k, size = len(mine), abs if metric == "bias" else float  # a bias of -5 is as wrong as one of 5
+    diffs = np.array([size(a[metric]) - size(b[metric]) for a, b in zip(mine, other, strict=True)])
+    better = diffs > 0 if core.higher_is_better(metric, spec) else diffs < 0
+    out: dict = {"difference": float(diffs.mean()), "better_folds": f"{int(better.sum())} of {k}"}
+    if k > 1 and diffs.std(ddof=1) > 0 and strategy not in ("time", "horizon"):
+        error = float(np.sqrt(diffs.var(ddof=1) * (1 / k + 1 / (k - 1))))
+        margin = float(stats.t.ppf(0.975, k - 1)) * error
+        out["interval"] = [out["difference"] - margin, out["difference"] + margin]
+        out["clear"] = abs(out["difference"]) > margin
+    return out
+
+
 def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -> dict:
     """Compare runs fold by fold. Runs on different splits are refused a ranking.
 
     The interval uses the Nadeau-Bengio correction, because folds share training rows and are not independent.
     """
-    from scipy import stats
-
     runs = [get_model_run(store, r) for r in run_ids]
     if len(runs) < 2:
         raise PipelineError("Choose at least two runs to compare.")
@@ -1278,7 +1577,6 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
         )
     comparable = len({r["split_checksum"] for r in runs}) == 1 and len({r["split"] for r in runs}) == 1
     split = get_split(store, first["split"])
-    k = len(first["folds"])
     for run in runs:
         same = run["split"] == first["split"]
         row = {
@@ -1291,18 +1589,7 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
             "comparable": same,
         }
         if run is not first and same and metric in run["summary"] and metric in first["summary"]:
-            size = abs if metric == "bias" else float  # a bias of -5 is as wrong as one of 5
-            diffs = np.array(
-                [size(a[metric]) - size(b[metric]) for a, b in zip(run["folds"], first["folds"], strict=True)]
-            )
-            row["difference"] = float(diffs.mean())
-            better = diffs > 0 if core.higher_is_better(metric, first["spec"]) else diffs < 0
-            row["better_folds"] = f"{int(better.sum())} of {k}"
-            if diffs.std(ddof=1) > 0 and split["settings"]["strategy"] not in ("time", "horizon"):
-                error = float(np.sqrt(diffs.var(ddof=1) * (1 / k + 1 / (k - 1))))
-                margin = float(stats.t.ppf(0.975, k - 1)) * error
-                row["interval"] = [row["difference"] - margin, row["difference"] + margin]
-                row["clear"] = abs(row["difference"]) > margin
+            row |= _apart(run["folds"], first["folds"], metric, first["spec"], split["settings"]["strategy"])
         rows.append(row)
     message = None if comparable else "Not comparable: these runs were validated on different rows."
     return {
@@ -1428,7 +1715,17 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
 
 
 def environment() -> dict:
-    names = ["lowcodeml", "polars", "numpy", "scikit-learn", "lightgbm", "xgboost", "scipy", "threadpoolctl"]
+    names = [
+        "lowcodeml",
+        "polars",
+        "numpy",
+        "scikit-learn",
+        "lightgbm",
+        "xgboost",
+        "optuna",
+        "scipy",
+        "threadpoolctl",
+    ]
     versions = {}
     for name in names:
         try:

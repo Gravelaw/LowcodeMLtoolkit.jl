@@ -45,6 +45,8 @@ ithax-ml compare 1 2
 
 The models are linear, ridge and logistic regression, random forest, support vector machine, neural network, boosted trees (LightGBM, XGBoost), and a stack that combines the ones you pick.
 
+Not sure which model or settings to take? `ithax-ml train auto --minutes 10` searches over the kinds of models and their settings, and says what it gained.
+
 `split` sets 20% of the rows aside. Training and tuning never open them. `compare` tells you if the difference between two models is larger than the noise:
 
 ```

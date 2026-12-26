@@ -107,6 +107,11 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         second = await call(
             "train_model", project="demo", model="lightgbm", params={"n_estimators": 20}, grid=grid
         )
+        search = {"trials": 24, "space": {"C": {"from": 0.01, "to": 10}}}
+        third = await call("train_model", project="demo", model="logistic", search=search)
+        assert "usual settings" in third["tuning"]["said"]
+        assert third["trials"]["all"] == 24
+        assert len(third["trials"]["closest_to_the_best"]) == 10  # to keep the answer short
         compared = await call("compare_runs", project="demo", runs=[first["id"], second["id"]])
         assert len(compared["runs"]) == 2
         why = await call("explain_model", project="demo", run=first["id"])
@@ -144,7 +149,7 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         assert (await call("model_in_use", project="demo", model="churn@1"))["accuracy"]["known"] == 400
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
-        assert len(seen["runs"]) == 2
+        assert len(seen["runs"]) == 3
     log = lc.open(home / "work" / "demo").store.audit_log()
     assert [e["by"] for e in log if "by" in e] == ["Ada (asked by an assistant)"] * 2
 

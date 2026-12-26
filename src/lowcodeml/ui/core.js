@@ -564,16 +564,19 @@ export function checks(legend, options, chosen, hint) {
 }
 /**
  * Shows that work is going on. say(text, cancel, share) updates it, and an empty text hides it. Without a share
- * (0 to 1) the bar only moves, because nobody knows how long that step takes.
+ * (0 to 1) the bar only moves, because nobody knows how long that step takes. `enough` ends a tuning with the best so far.
  */
 export function progress() {
-  let stop;
+  let stop, finish;
   const words = h("span", { role: "status" }), part = h("span", { class: "part" }), bar = h("progress", { max: 1, "aria-label": "Progress" });
   // One button for the whole time: a new one at every update would lose clicks and the keyboard focus.
   const cancelling = button("Cancel", () => stop(), "text");
-  const node = h("div", { class: "stage", hidden: true }, words, bar, part, cancelling);
-  const say = (text, cancel, share) => {
+  const finishing = button("Finish now, keep the best", () => finish(), "text");
+  const node = h("div", { class: "stage", hidden: true }, words, bar, part, finishing, cancelling);
+  const say = (text, cancel, share, enough) => {
     stop = cancel;
+    finish = enough;
+    finishing.hidden = !enough;
     node.hidden = !text;
     cancelling.hidden = !cancel;
     if (words.textContent !== text) words.textContent = text;
@@ -799,6 +802,8 @@ export function save(content, name) {
 /** Jobs that a page starts by itself. */
 export const QUIET = new Set(["profile", "suggest_cleaning"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
+/** Whether a job tries several settings, so that it can end early with the best so far. */
+const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.model === "auto");
 /** Jobs that are still going, by id. The top bar draws them; `changed` and `words`, the name of a kind of job, are set by app.js. */
 export const jobs = { going: new Map(), changed: () => {}, words: (kind) => kind };
 /** One job runs at a time. The title of the one that `job` waits for, which may have been started in another tab. */
@@ -816,7 +821,13 @@ async function ahead(project, job) {
 export async function follow(project, job, title, say = () => {}) {
   const home = `projects/${url(project)}/jobs/${job.id}`;
   const cancel = () => post(`${home}/cancel`);
-  const entry = { title, stage: "Waiting", share: null, cancel, kind: job.kind, quiet: QUIET.has(job.kind), project, queued: Date.parse(job.created) };
+  let ending = false;
+  const enough = !triesMany(job) ? null : async () => {
+    await post(`${home}/finish`);
+    ending = true;
+    toast("Ending after the models that are being trained now. The best one is kept.");
+  };
+  const entry = { title, stage: "Waiting", share: null, cancel, enough, kind: job.kind, quiet: QUIET.has(job.kind), project, queued: Date.parse(job.created) };
   jobs.going.set(job.id, entry);
   let state = job, missed = 0;
   try {
@@ -824,7 +835,8 @@ export async function follow(project, job, title, say = () => {}) {
       const first = state.state === "queued" && await ahead(project, job).catch(() => null);
       const words = first ? `Waits for: ${first}` : state.stage ?? "Waiting";
       Object.assign(entry, { stage: words, share: state.share });
-      say(words, cancel, state.share);
+      entry.enough = ending || state.state !== "running" ? null : enough;
+      say(words, cancel, state.share, entry.enough);
       jobs.changed();
       await new Promise((done) => setTimeout(done, 300));
       try {

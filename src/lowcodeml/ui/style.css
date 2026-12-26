@@ -525,6 +525,18 @@ form,
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
+.search-range {
+  display: grid;
+  gap: 4px;
+}
+.search-range > .row {
+  padding-left: 25px;
+  flex-wrap: nowrap;
+}
+.search-range input:not([type="checkbox"]) {
+  min-width: 0;
+  width: 100%;
+}
 .row,
 .tools {
   display: flex;
