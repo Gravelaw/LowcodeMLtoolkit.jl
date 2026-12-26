@@ -440,6 +440,7 @@ def test_the_command_line_matches_by_time(line, monkeypatch, capsys):
     assert main(["combine", "log", "lab", "--like", "wide", "--save", "next"]) == 0
     assert read(line, "next").equals(read(line, "wide"))
     assert main(["combine", "lab", "log", "--in-time", "before", "--back", "a while"]) == 3
+    capsys.readouterr()
     assert main(["combine", "log", "lab", "--time-only"]) == 0
     assert "with the same sku" not in capsys.readouterr().out
     assert main(["combine", "log", "lab", "--like", "wide", "--back", "1 day"]) == 2
@@ -470,3 +471,146 @@ def test_one_result_per_product_is_not_given_to_the_time_before_it(tmp_path):
     assert text in " ".join(found["warnings"])
     p.roles("t", y="target", sku="group")
     assert text in " ".join(p.split("t", folds=2)["warnings"])
+
+
+def fits(then, now, how, back):
+    """Whether a row at `now` can use what was known `then`."""
+    if then > now or back is None:
+        return then <= now
+    return now - then < back if how == "summary" else now - then <= back
+
+
+def test_rows_that_no_row_can_use_are_counted(tmp_path):
+    """Against plain loops, for the last one known by then and for the time before, with and without a limit."""
+    rng = random.Random(4)
+    visits = [(f"P{rng.randrange(7)}", rng.randrange(60)) for _ in range(150)] + [("P0", None)]
+    rows = [(f"P{rng.randrange(6)}", rng.randrange(40)) for _ in range(12)]
+    vis = {"patient": [k for k, _ in visits], "seen_at": [None if t is None else at(t) for _, t in visits]}
+    vis["pulse"] = [float(i) for i in range(len(visits))]
+    pat = {
+        "patient": [k for k, _ in rows],
+        "admitted_at": [at(t) for _, t in rows],
+        "row": list(range(len(rows))),
+    }
+    p = project(tmp_path, pat=pat, vis=vis)
+    own = {k for k, _ in rows}
+    for how, back in (("summary", None), ("summary", 6), ("latest", None), ("latest", 6)):
+        found = p.combine(
+            "pat", "vis", repeats=how, on=["patient"], known_by="admitted_at", dated="seen_at",
+            back=back and f"{back} hours",
+        )  # fmt: skip
+        lost = sum(
+            k in own and t is not None and not any(k == a and fits(t, now, how, back) for a, now in rows)
+            for k, t in visits
+        )
+        right = found["right"]
+        assert (right["early"], right["undated"]) == (lost, 1), (how, back)
+        assert sum(right[k] for k in ("matched", "early", "undated", "alone", "blank")) == right["rows"]
+        assert f"{lost} of the {len(visits)} rows of vis are not used" in found["sentence"]
+    saved = p.combine("pat", "vis", repeats="summary", known_by="admitted_at", dated="seen_at", save="wide")
+    assert "are not used, because they come after the rows of pat with the same patient" in saved["sentence"]
+    assert data.table_meta(p.store, "wide")["options"]["in_time"] == saved["sentence"]
+
+
+@pytest.mark.parametrize("how", ["latest", "nearest"])
+@pytest.mark.parametrize("days", [False, True])
+def test_the_answer_never_comes_from_the_same_moment(tmp_path, how, days):
+    """The other table holds the target too. Its value of the same moment is the answer itself."""
+    chance, rows = random.Random(5), []
+    for who in range(12):
+        moment = 0.0
+        for _ in range(20):
+            moment += chance.choice([1, 5, 26, 60])
+            rows.append((who, at(moment), chance.random(), chance.randint(0, 1)))
+    visits = pl.DataFrame(rows, schema=["who", "at", "x", "y"], orient="row")
+    if days:
+        visits = visits.with_columns(pl.col("at").dt.date())
+    p = project(tmp_path, task="classification", v=visits, w=visits)
+    asked = {"on": "who", "repeats": how, "known_by": "at", "dated": "at", "columns": ["x", "y"]}
+    if days and how == "latest":
+        asked["same_day"] = True
+    # Without a target in v, y may be fetched to become the target, so its own moment is right.
+    p.combine("v", "w", **asked, save="before")
+    assert (read(p, "before")["y_w"] == read(p, "before")["y"]).any()
+    p.roles("v", y="target")
+    p.combine("v", "w", **asked, save="t")
+    found, t = p.combine("v", "w", **asked), read(p, "t")
+
+    def when(row):
+        return row[1].date() if days else row[1]
+
+    wanted = []
+    for row in rows:
+        others = [r for r in rows if r[0] == row[0] and when(r) != when(row)]
+        before = [r for r in others if when(r) < when(row)][-1:]
+        after = [r for r in others if when(r) > when(row)]
+        after = [r for r in after if when(r) == when(after[0])][-1:] if how == "nearest" else []
+        near = sorted(before + after, key=lambda r: abs(when(r) - when(row)))
+        wanted.append(near[0][3] if near else None)
+    assert t["y_w"].to_list() == wanted
+    assert t["x_w"].equals(read(p, "before")["x_w"])  # the other columns stay as they are
+    unit = "day" if days else "moment"
+    assert f"a value of the same {unit} is not used" in " ".join(found["warnings"])
+    assert found["rules"]["y_w"].endswith(f"never from the same {unit}")
+    if how == "latest":
+        assert "same" not in " ".join(p.combine("v", "w", **asked | {"columns": ["x"]})["warnings"])
+
+
+@pytest.mark.parametrize("days", [False, True])
+def test_a_period_that_starts_at_the_same_moment_does_not_give_the_answer(tmp_path, days):
+    chance, rows = random.Random(7), []
+    for who in range(12):
+        moment = 0.0
+        for _ in range(20):
+            moment += chance.choice([1, 5, 26, 60])
+            until = None if chance.random() < 0.2 else at(moment + chance.choice([2, 30, 90]))
+            rows.append((who, at(moment), until, chance.random(), chance.randint(0, 1)))
+    stays = pl.DataFrame(
+        rows,
+        schema={"who": pl.Int64, "at": pl.Datetime, "until": pl.Datetime, "x": pl.Float64, "y": pl.Int64},
+        orient="row",
+    )
+    if days:
+        stays = stays.with_columns(pl.col("at", "until").dt.date())
+    p = project(tmp_path, task="classification", v=stays.drop("until"), w=stays)
+    p.roles("v", y="target")
+    asked = {"on": "who", "repeats": "period", "known_by": "at", "dated": "at", "until": "until"}
+    p.combine("v", "w", **asked, columns=["x", "y"], save="t")
+
+    def day(moment):
+        return moment.date() if days and moment else moment
+
+    def last(row, same):
+        """The period that started last, if it has not ended."""
+        begun = [
+            r
+            for r in rows
+            if r[0] == row[0] and (day(r[1]) < day(row[1]) or (same and day(r[1]) == day(row[1])))
+        ][-1:]
+        return begun[0] if begun and (begun[0][2] is None or day(row[1]) <= day(begun[0][2])) else None
+
+    t = read(p, "t")
+    assert t["x_w"].to_list() == [(r := last(row, True)) and r[3] for row in rows]
+    assert t["y_w"].to_list() == [(r := last(row, False)) and r[4] for row in rows]
+
+
+@pytest.mark.parametrize("how", ["latest", "nearest"])
+def test_the_answer_under_another_name_is_found(tmp_path, how):
+    chance = random.Random(3)
+    rows = [(w, at(26 * i), chance.random(), chance.randint(0, 1)) for w in range(20) for i in range(10)]
+    v = pl.DataFrame(rows, schema=["who", "at", "x", "y"], orient="row")
+    w = v.select(
+        "who",
+        "at",
+        "x",
+        pl.when(pl.col("y") == 1).then(pl.lit("ill")).otherwise(pl.lit("well")).alias("state"),
+    )
+    p = project(tmp_path, task="classification", v=v, w=w)
+    p.roles("v", y="target")
+    asked = {"on": "who", "repeats": how, "known_by": "at", "dated": "at", "columns": ["x", "state"]}
+    p.combine("v", "w", **asked, save="t")
+    t = read(p, "t")
+    assert t["x_w"].equals(t["x"])
+    assert t["state"][0] == (None if how == "latest" else w["state"][1])
+    assert t["state"][1] == w["state"][0]
+    assert p.combine("v", "w", **asked)["rules"]["state"].endswith("never from the same moment")
