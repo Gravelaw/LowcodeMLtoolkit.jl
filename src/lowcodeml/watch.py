@@ -108,7 +108,8 @@ def _seal(folder: Path) -> bool:
             continue
         lines = lines.with_columns(record_keys.sealed(lines["k"], secret))
         part = path.with_name(f".{path.name}.part")
-        part.write_bytes((lines if lines["w"].count() else lines.drop("w")).write_ndjson().encode())
+        said = [c for c in lines.columns if c in ("k", "at", "t", "a") or lines[c].count()]
+        part.write_bytes(lines.select(said).write_ndjson().encode())
         replace(part, path)
     return done
 
