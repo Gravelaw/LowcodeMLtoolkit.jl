@@ -120,13 +120,8 @@ p.profile("passengers")
 **Rules.** "Keep or remove rows…" can also keep all rows and only warn. Choose "Only warn: set a rule" and say what must be true: conditions such as "discharged is at least admitted", limits, allowed labels, the form of a text, or values that are not repeated. The page shows how many rows break it, and which. Under "More" you can let a rule stop: then a check fails, and a model gives no answer for such a row. A blank breaks no rule. Broken rules appear under "Found", and "Changes" lists all of them.
 
 ```python
-p.rules(
-    "stays",
-    [
-        {"formula": "discharged >= admitted", "level": "stop"},
-        {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1},
-    ],
-)
+p.rules("stays", [{"formula": "discharged >= admitted", "level": "stop"},
+                  {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1}])
 p.check("stays")
 ```
 
@@ -494,7 +489,7 @@ Yes gives the column the use Group or Time. No is remembered, also for next mont
 
 ```python
 p.related_rows("visits")["questions"]
-p.roles("visits", customer_id="group")  # yes
+p.roles("visits", customer_id="group")   # yes
 p.independent("visits", ["customer_id"])  # no
 ```
 
@@ -702,10 +697,10 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 The answers stand for the average or for the middle (`--answer average` or `middle`). On a logarithm a model finds the middle, and sums of its answers come out a quarter or more too low. For the average, Ithax-ML adds a correction that it learns from training rows the model had not seen. That is the usual choice when you choose by RMSE or R²; for other scores it is the middle, which has the smaller typical error. Learning the correction takes up to six times as long. It is uncertain with fewer than 100 rows, or when a few values hold most of the sum, and the run then says so.
 
 ```python
-p.look_at_target()  # is there a long tail, and which scales fit?
-p.train("ridge", target_scale="log")  # average for RMSE
+p.look_at_target()                                            # is there a long tail, and which scales fit?
+p.train("ridge", target_scale="log")                          # average for RMSE
 p.train("ridge", target_scale={"scale": "log", "answer": "middle"})
-p.train("lightgbm", grid={"target.scale": ["none", "log"]})  # try both
+p.train("lightgbm", grid={"target.scale": ["none", "log"]})   # try both
 ```
 
 Counts and amounts with many zeros do better with the goals `poisson` and `tweedie`, which work with ratios already. A support vector machine aims near the middle by itself, so for RMSE and R² its answers get the same kind of correction. `log_target=True` is the older setting: the logarithm of 1 + the value, answering with the middle. Forecasts still use it. The metrics `rmsle` and `mape` measure relative errors.
@@ -819,9 +814,7 @@ With a column of weights, such as survey weights, trees and networks follow the 
 **Made-up rows (SMOTE).** Instead of weights, a model can learn from invented rows of the rare outcome, each between a real one and one of its nearest neighbours:
 
 ```python
-p.train(
-    "lightgbm", smote=True, beside=["weights"]
-)  # as many as of the most common outcome, and once with weights
+p.train("lightgbm", smote=True, beside=["weights"])  # as many as of the most common outcome, and once with weights
 p.train("lightgbm", smote={"neighbours": 5, "share": 0.5})  # half as many
 ```
 
@@ -1146,9 +1139,7 @@ Blanks stay as rows, unless you tick "Leave out rows where all of them are blank
 ```python
 p.reshape("study")  # lists the numbered columns
 p.reshape("study", save="visits", families=["weight", "pain"], counter="visit")
-p.reshape(
-    "visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"]
-)
+p.reshape("visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"])
 ```
 
 ```
