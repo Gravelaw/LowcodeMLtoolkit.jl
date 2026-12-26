@@ -379,6 +379,7 @@ def score_table_file(
     plan=None,
     since=None,
     ahead=None,
+    rejects=None,
     rename=None,
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
@@ -395,6 +396,7 @@ def score_table_file(
         "plan": plan,
         "since": since,
         "ahead": ahead,
+        "rejects": rejects,
         "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
         "rename": renames.for_model(store, table, core.read_inputs(scorer.spec), rename),
     }

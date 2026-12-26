@@ -20,7 +20,7 @@ import { learnNames } from "./scores.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
 const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months", survival: "Predict how long until something happens" };
-const app = { info: null, id: null, view: null, query: {}, page: null };
+const app = { info: null, id: null, view: null, query: {}, page: null, alerts: [] };
 
 // ---- moving around
 
@@ -48,6 +48,15 @@ app.refresh = async () => {
   Object.assign(app.view, { tables, revision });
   bar();
   return true;
+};
+/** How many models have an alert, in words for the menu and the tab. It is looked up after the page, because a long record takes a while. */
+const alertWords = () => (app.alerts.length ? ` (${plural(app.alerts.length, "alert")})` : "");
+app.alertCount = () => h("span", { "data-alerts": "" }, alertWords());
+app.lookForAlerts = async () => {
+  const { id } = app, found = id && app.view.models.length ? await get(`${app.home()}/alerts`).catch(() => []) : [];
+  if (app.id !== id) return;
+  app.alerts = found;
+  for (const place of document.querySelectorAll("[data-alerts]")) place.textContent = alertWords();
 };
 /** Show new tables in the menu and leave the page alone, because somebody may be typing there. */
 app.menu = async () => {
@@ -239,8 +248,10 @@ async function show(moveFocus = true) {
     const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
     learnNames(info.score_names);
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
+    if (id !== app.alertsOf) Object.assign(app, { alerts: [], alertsOf: id });
     known = now;
     bar();
+    app.lookForAlerts();
     acted = false;
     if (id) resume(id);
     const draw = !id ? projectsPage : page === "project" ? projectPage : PAGES[page]?.[1];
@@ -248,7 +259,7 @@ async function show(moveFocus = true) {
     const shown = await draw(app);
     if (mine !== turn) return;
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
-    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about)), shown.actions && h("div", { class: "acts" }, shown.actions));
+    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about), app.id && app.view?.practice && h("small", { class: "tag" }, "Made-up data for practice")), shown.actions && h("div", { class: "acts" }, shown.actions));
     const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
@@ -320,6 +331,7 @@ document.getElementById("top").after(edge("Width of the menu", "menu", { pane: (
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
+  const typing = document.activeElement?.matches(".tables .table-search input") ? document.activeElement.selectionStart : null;
   const dark = document.documentElement.dataset.theme === "dark", { id, view } = app, shut = document.documentElement.dataset.menu === "folded";
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
@@ -333,7 +345,7 @@ function bar() {
     id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), h("span", { class: "arrow", "aria-hidden": "true" })], `Project ${id}`, "side",
       link(app.address("project"), "Project settings and log", app.page === "project"),
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
-    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(app.place(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
+    h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(key === "deploy" && app.alerts.length ? app.place(key, { tab: "watch" }) : app.place(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text, key === "deploy" && app.alertCount()), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
       : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
     id && shut && h("div", { class: "rail" }, menu("tables", icon("table", 19), "Tables", "side", h("b", null, "Tables"),
       tableLinks(app), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
@@ -354,6 +366,11 @@ function bar() {
   ].filter(Boolean));
   const list = top.querySelector(".tables ul");
   if (list) list.scrollTop = scrolled;
+  if (typing !== null) {
+    const search = top.querySelector(".tables .table-search input");
+    search?.focus();
+    search?.setSelectionRange(typing, typing);
+  }
   working(); // first, because its line takes room from the list
   showTable();
 }
@@ -437,7 +454,7 @@ async function resume(id) {
 const FEATURES = [
   ["Clean a table (blanks, wrong values, spellings)", "data", { view: "clean" }], ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
   ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }], ["Survival curves (Kaplan-Meier, log-rank test)", "explore", { q: "howlong" }], ["Lifetime curves (Weibull, log-normal)", "explore", { q: "howlong" }], ["Survival table for a paper", "explore", { q: "paper" }], ["Hazard ratios (Cox)", "explore", { q: "sooner" }],
-  ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Find the best model and settings (tuning, AutoML)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Survival model (Cox, boosted trees)", "model", {}, "survival"], ["Drift", "deploy", {}],
+  ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Find the best model and settings (tuning, AutoML)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Survival model (Cox, boosted trees)", "model", {}, "survival"], ["Drift", "deploy", { tab: "watch" }], ["Accuracy of a model in use, alerts, outcomes", "deploy", { tab: "watch" }], ["Promote or roll back a model", "deploy", { tab: "versions" }],
 ];
 function jump() {
   if (!app.id || document.querySelector("dialog")) return;
@@ -467,16 +484,20 @@ function jump() {
 // ---- projects
 
 function projectsPage() {
-  const rows = app.info.projects, begin = button([icon("plus"), "New project…"], newProject, "main");
+  const rows = app.info.projects;
+  get("alerts").then((counts) => {
+    for (const place of document.querySelectorAll("#main [data-project]")) if (counts[place.dataset.project]) place.textContent = `${plural(counts[place.dataset.project], "alert")}, `;
+  }).catch(() => {}); // the list is of use without it
+  const begin = button([icon("plus"), "New project…"], newProject, "main");
   return {
     title: "Projects",
     about: `Each project is a folder in ${app.info.workspace}. Nothing leaves this computer.`,
     actions: rows.length > 0 && begin,
-    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file."), begin)
+    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file. Without a file at hand, practice data shows how it works: made-up customers of a shop, some of whom leave, and their orders."), h("div", { class: "row" }, begin, button("Try it with practice data", async () => (location.hash = `#/${url((await post("practice", {})).project)}/data`))))
       : h("ul", { class: "cards" }, rows.map((p) => h("li", null,
         h("h2", null, icon("folder", 20), p.error ? p.id : h("a", { href: `#/${url(p.id)}/data` }, p.id)),
         h("p", { class: p.error ? "bad" : "" }, p.error ?? TASK_WORDS[p.task]),
-        !p.error && h("small", null, [plural(p.tables, "table"), p.created && `made ${when(p.created)}`].filter(Boolean).join(", ")))))],
+        !p.error && h("small", null, h("b", { class: "bad", "data-project": p.id }), [plural(p.tables, "table"), p.created && `made ${when(p.created)}`].filter(Boolean).join(", ")))))],
   };
 }
 function newProject() {

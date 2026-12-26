@@ -16,15 +16,26 @@ Three ideas apply everywhere:
 | Deploy | Predict, check drift, watch a model in use, promote, roll back, copy commands |
 | Report | Collect findings and save them as one HTML file |
 
+**No file at hand?** On the page of an empty workspace, press "Try it with practice data". It opens a project with 3,000 made-up customers of a shop and their 9,000 orders, the same on every computer. Nothing is downloaded. About one in seven customers has left, and the question is who will be next. Two columns help with that, others do not, some ages are blank, and `closing_fee` is only known once a customer has left: the app asks you about it when you choose what to predict. `ithax-ml practice` and `lc.practice()` make the same project, or open it if it is there. To remove it, delete its folder `practice`.
+
+```
+ithax-ml practice
+cd practice
+ithax-ml overview customers                       # what stands out
+ithax-ml roles customers left=target closing_fee=ignore
+ithax-ml split customers
+ithax-ml train lightgbm
+```
+
 **Before a model can learn**, press "Choose what to predict…" on the Data page, in step 3. Three short steps follow: the column to predict, the columns to learn from, and the test rows. The second step names columns that may give the answer away or hold nothing, and asks which whole numbers are codes, such as 1 = north, 2 = east. You can come back and change each step.
 
 The strip on top shows the rows to learn from and the locked test rows. Its "Next" link names the next step.
 
 Add `--json` to any command to get the full result for a script.
 
-**Which table is which.** The menu lists the tables of the project. The table that the page is about is highlighted, on Data, Explore and Model. Below a name stands what uses the table: "Explore" opens it, "model" and "test rows" mean that new models learn from it, and "live model" that a model in use has learned from it. Press these words for the details and links. A table made from another one stands below it, and "from" names the source where the place in the list does not show it. While a job works on a table, a word such as "Training" takes the place of its number of rows.
+**Which table is which.** The menu lists the tables of the project. The table that the page is about is highlighted, on Data, Explore and Model. Below a name stands what uses the table: "Explore" opens it, "model" and "test rows" mean that new models learn from it, and "live model" that a model in use has learned from it. Press these words for the details and links. A table made from another one stands below it, and "from" names the source where the place in the list does not show it. While a job works on a table, a word such as "Training" takes the place of its number of rows. With 15 tables or more, a field above the list searches their names.
 
-**Room for what you look at.** Drag the edge of the menu, of the settings, or of the side panes of the network builder to make them wider or narrower. Large tables, diagrams, charts and the query have a short bar at their lower edge: drag it to make them higher or lower. With the Tab key on an edge, the arrow keys do the same. A double click, or Enter, brings back the usual size, and this browser remembers yours. "Full screen" gives the whole screen to one table, diagram, chart or network, and Escape leads back.
+**Room for what you look at.** Drag the edge of the menu, of the settings, or of the side panes of the network builder to make them wider or narrower. Large tables, diagrams, charts and the query have a short bar at their lower edge: drag it to make them higher or lower. With the Tab key on an edge, the arrow keys do the same. A double click, or Enter, brings back the usual size, and this browser remembers yours. "Full screen" gives the whole screen to one table, diagram, chart or network, with the sentence about a chart, and Escape leads back.
 
 **What stays and what is saved.** Changes in the list of columns are saved with "Save" or Ctrl+S. Until then they stay while you visit other pages, and Data has a dot in the menu. A form for a new model, a chart, a query or a combination of tables also stays as you left it until you reload the page. The browser asks before you close or reload the tab if changes, a query you have not run, a combination you have begun or a comment you are typing would be lost. Every query you run is listed under "Saved and recent". Escape closes a dialog, and going back leaves its page; if you filled something in, do it twice.
 
@@ -1173,7 +1184,7 @@ A name stands for one question: a run that predicts something else needs a new n
 ithax-ml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
 ```
 
-A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. `--with-ids` puts columns that name the rows, such as `customer_id`, in front; the workbench always does. A note says when the model has learned from these very rows, and when a column is blank that never was in training: the answer there is a guess. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
+A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. `--with-ids` puts columns that name the rows, such as `customer_id`, in front; the workbench always does. A note says when the model has learned from these very rows, and when a column is blank that never was in training: the answer there is a guess. Repeating the same `--run-key` does no work twice. One value that does not fit its type refuses the file. With `--rejects rejected.csv` such rows go there with their number and the reason, and the others are scored. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
 
 **A column with another name.** When the new rows have `Income` and the model needs `income`, Deploy shows the column that may be the same one, and says whether its values look like those in training. "Yes, use it as income" is one press, and "Change" takes it back. Nothing is matched without your answer, and a column with values that cannot fit is refused. The answer is kept with the version of the model, for files with the same columns. Elsewhere, name it: `ithax-ml score ... --rename Income=income`, the same with `drift`, or `p.predict(run, "new.csv", "out.csv", rename={"Income": "income"})`. Over HTTP and in streams, send the names that the model learned.
 
@@ -1187,11 +1198,15 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 
 `/v1/explain` takes the same rows and returns the push of every column, up to 1,000 rows at a time. Add `"outcome": "gold"` to choose a class. A model for unusual rows returns its reasons here; groups have none, because their profile is the explanation. A linear model registered before explanations existed must be registered again.
 
+**One bad row.** Without more, one row that cannot be scored refuses the request, and the errors name each row and column. Send `"on_error": "skip"` with the rows, and the good ones get their answers: `rows` says which row each prediction belongs to, and `errors` what was wrong with the others. With `"strict": true`, rows with unknown columns, labels the model never met or numbers far outside the training rows count as bad too.
+
+**A description for programs.** `/openapi.json` lists every column with its type and whether it was ever blank, the shape of the answers and errors, and made-up rows that can be sent as they are. Tools such as openapi-python-client make a client from it. `ithax-ml model describe survival@3` prints the same without a service.
+
 There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `ITHAX_ML_API_KEY`. `ithax-ml model dockerfile --model churn.lcml` prints a Dockerfile that installs what this model needs, such as XGBoost.
 
 **Check drift.** `ithax-ml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
 
-**Watch a model in use.** Add `--watch` to `serve`, `stream` or `score`. The model then keeps a record in its project, and Deploy shows it under "Record of use":
+**Watch a model in use.** Add `--watch` to `serve`, `stream` or `score`. The model then keeps a record in its project, and Deploy shows it on the tab Watch:
 
 ```
 ithax-ml serve --model survival@production --watch
@@ -1200,6 +1215,9 @@ ithax-ml live --model survival@production --outcomes what_happened.csv
 
 - *Drift.* Each day, week or month with 1,000 rows is compared with the training rows: the answers and every column.
 - *Accuracy.* Add what really happened when you know it: a table with the id of each row and the outcome, on Deploy, with `--outcomes`, or over HTTP as `{"outcomes": [{"id": 1, "actual": 1}]}` to `/v1/outcomes`. From 30 outcomes in a period you see the score with the range that chance allows, next to validation. One period clearly worse is a warning, two in a row are an alert.
+- *Outcomes that arrive late.* The first outcomes are often not like the rest: a customer who leaves is known at once, one who stays only later. So there is no verdict until 95% of the outcomes of a period are known, unless the missing ones cannot change it. Until then the page says how many are known, and the chart draws a ring. Under "How do outcomes arrive?" you can say that only rows picked at random are checked (then 30 are enough), or only some rows (then there is a score but no verdict). On the command line: `ithax-ml live --model survival --arrive random`.
+- *Silence.* Often nobody reports that nothing happened. When some outcomes came and nothing more for 30 days, the page asks once whether it did not happen for the others or whether you do not know. `--silence no --after 30` says it on the command line.
+- *Alerts.* The menu shows "Deploy (1 alert)", and so does the list of projects. For a message, run `ithax-ml live --model survival@production --on-alert "python tell.py"` every night. It starts your command with the verdict as JSON on its standard input, once per alert. An alert is told again only after it was over. A command that fails is started again the next time. With `--quiet-days 2` you also hear when nobody has asked the model for two days. The app itself sends nothing.
 - *No id column?* Each answer of the service and the stream comes with a prediction id. Send it back with the outcome, and name the columns with `--key` and `--actual`. A scored file needs an id column.
 - *Forecasts.* Add the history again once it holds the new periods. Each forecast is compared with what happened. There is no drift.
 - *After a change of version.* Each version has its own record, also when a running service changed. Outcomes sent to the service count for the version that gave the answer. With `--watch use/`, each further version writes to a folder inside, such as `use/0004`.
@@ -1212,6 +1230,7 @@ The record holds counts, the answers, the outcomes and checksums of ids, not the
 **Rows unlike the training rows.** The model still answers, and a note tells you how many there are, in every way of scoring:
 
 - A label the model never saw, or a blank where training had none, counts as the average row. Tree models give what their trees say.
+- A number far outside the training rows is named: "income: 1 value is far outside the training rows (7000, they reached 160)". Far means more than half the width of the training values beyond them. A tree answers as for its highest value; a network or a line goes on, so its answer can run away. Versions registered before the app kept these limits say that it is not known.
 - A predicted number too large to write stays blank. This happens with a logarithm of the target and inputs far from the training rows. An answer more than 10 times the largest value in training is kept, but look at its inputs first.
 
 **Trace a prediction file.** `ithax-ml lineage scored.csv` goes back to the model, the approval, the split and the training file.
@@ -1316,7 +1335,7 @@ A machine logs its speed every second, and the laboratory measures one sample of
 | two records of the same moment whose clocks differ a little, or visits planned for a certain day | The nearest in time | yes |
 | the other table has a start and an end: batches, shifts, treatments | The period around the row | if the values were only known at the end |
 The app suggests one of the first two if both tables have dates and several rows for an ID. If each product has one result that came in the middle of its log, the app suggests the first, so the time before it stays blank. If you keep the result on all rows, the app says how many got it too early. It does not matter if the records are seconds, weeks or uneven times apart.
-- **Values never come from another ID.** A product without a sample stays blank, and so does the time before its first result. The page counts both, and draws them.
+- **Values never come from another ID.** A product without a sample stays blank, and so does the time before its first result. The page counts both, and draws them. It also says how many rows of the other table are not used because they came too late, and the saved table keeps that sentence.
 - **When.** Choose the date on which the result was there, not the one on which the sample was taken. If only the time of the sample is known, type how much later the result came under "More about the time". For days without a time, the same day is the same moment: they count from the next day, unless you tick "The same day counts too".
 - **How old a value may be.** Without a limit, a result from last year still counts. The page says how far apart results usually are and suggests a limit. Columns that change at different speeds can have limits of their own. "Add a column with its age" shows a model, and you, how old each value is.
 - **Only the time in common.** Tick "They only share the time" if the other table has no ID, such as the weather or one sensor for the whole hall.
@@ -1340,6 +1359,7 @@ All of these take seconds for a million rows and a million visits, except the mo
 **Fill blanks from the other table.** If both tables have the column, tick it under "Fill their blanks, and add no second column". Only blanks get a value, from the same ID. A value that is there is never changed, and the page says how many differ. In Python: `fill=["sex", "birth_year"]`. If the value is in another row of the same table, fill it there with the cleaning step "Fill blanks from other rows". An average over all patients or products is a guess about somebody else, so use it last.
 **If a model learns from the result:**
 - **To predict from laboratory values**, start from the log and take the last result known by then. At the moment of a prediction, the model has the same.
+- **The answer itself never comes from the same moment.** A value of the same moment may be used, because a measurement is often entered together with the row. But if the other table also holds the target of your first table, or a column made from it, only another moment counts for that column. Where dates have no time of day, a day is one moment. The page says so.
 - **To predict the laboratory value itself**, start from the laboratory table, one row per result, and add a summary of the log before the *sample* was taken. If you start from the log, one result stands on thousands of rows. The app warns you, because the model then finds its answers again among the test rows.
 - **Give the ID the use "Group"** when you set test rows aside, so all rows of one product or patient are on one side. If tables only share the time, use "Time". The app says so if you forget it. An ID with many rows still counts more in the training and in the scores than one with few.
 - **New rows** have to be combined in the same way: `p.combine("log_may", "lab_may", like="log_with_lab", save="may")`, or `--like log_with_lab`. A saved model names the rule for each such column in its card, in its manifest and under `/v1/schema`. A single row that is sent over HTTP or a stream must already hold the last known value.

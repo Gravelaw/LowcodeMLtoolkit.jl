@@ -159,12 +159,14 @@ def score(
     plan: dict | None = None,
     since: str | None = None,
     ahead: float | None = None,
+    skip_bad: bool = False,
     rename: dict[str, str] | None = None,
 ) -> dict:
     """Score a table of the project into its exports folder. `live` counts its rows as use of the model, and `plan` gives
     columns that a forecast knows in advance another value. `since` and `ahead` are for rows already under way, see
-    `scoring.score_file`. `rename` says which columns the model knows under another name: {column of the table: input of
-    the model}."""
+    `scoring.score_file`. With `skip_bad` rows with a value that does not fit go to a file beside it, instead of stopping
+    the others. `rename` says which columns the model knows under another name: {column of the table: input of the
+    model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -178,6 +180,7 @@ def score(
     if run:
         run_id = training.get_run(store, run)["id"]
         scorer = Scorer(store.path / "runs" / run_id, f"run {run_id}")
+        scorer.learned = training.learned(store, training.get_run(store, run_id), scorer)
     elif model:
         folder = registry.resolve(store, model)
         registry.verify(folder)
@@ -201,6 +204,7 @@ def score(
             plan=plan,
             since=since,
             ahead=ahead,
+            rejects=out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None,
             rename=rename or (None if run else renames.remembered(store, renames.key_of(folder), columns)),
         )
         if rename and not run:  # files with the same columns are read the same way from now on
@@ -210,6 +214,13 @@ def score(
     finally:
         if recorder:
             recorder.close()
+
+
+def describe_model(store: Store, model: str) -> dict:
+    """The description for programmers (OpenAPI) that a service with this version shows."""
+    from .serve import create_app
+
+    return create_app(registry.resolve(store, model)).openapi()
 
 
 def missing_columns(store: Store, table: str, model: str | None = None, run: str | None = None) -> dict:
@@ -474,6 +485,8 @@ IMMEDIATE: dict[str, Callable] = {
     ),
     "delete_forecast": corrections.delete,
     "live_use": watch.live_use,
+    "outcomes_arrive": watch.set_arrival,
+    "describe_model": describe_model,
     "gates": registry.gates,
     "promote": registry.promote,
     "rollback": registry.rollback,
