@@ -77,7 +77,8 @@ class Scorer:
     def table(
         self, frame: pl.DataFrame, output: str = "label", unseen_total: Counter | None = None
     ) -> tuple[pl.DataFrame, list[str]]:
-        """Predictions and notes. `unseen_total` adds up values that were never seen in training, by column."""
+        """Predictions and notes. `unseen_total` adds up values that were never seen in training, by column, and
+        blanks where there were none, as "column, blank"."""
         if output not in ("label", "probability", "both"):
             raise PipelineError("output must be label, probability or both.")
         if self.forecasts:
@@ -95,7 +96,10 @@ class Scorer:
             )
             for c, n in unseen.items()
         ]
-        return result, notes
+        blanks = core.new_blanks(self.fitted, frame)
+        if unseen_total is not None:
+            unseen_total.update({f"{c}, blank": n for c, n in blanks.items()})
+        return result, notes + blank_notes(blanks, frame.height)
 
     def records(
         self,
@@ -222,6 +226,15 @@ def _check_model(model: dict, width: int | None) -> None:
             raise ValueError("there are no trees")
     elif width is not None:
         raise ValueError(f"unknown kind of model '{kind}'")
+
+
+def blank_notes(blanks: dict[str, int], rows: int) -> list[str]:
+    """Said beside predictions and explanations when a column is blank that never was in training."""
+    return [
+        f"{c}: {'blank' if rows == 1 else f'{n:,} blank value' + ('s' if n > 1 else '')}, but it was never blank in "
+        "training. The model has not learned what that means, so its answer there is a guess."
+        for c, n in blanks.items()
+    ]
 
 
 def records_to_frame(

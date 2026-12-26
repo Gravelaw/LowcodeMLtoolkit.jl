@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, networks, own_code, portable_network, scores, tuning
+from . import cluster, folds, forecasting, kept, networks, own_code, portable_network, scores, tuning
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -106,6 +106,7 @@ def make_split(
         raise PipelineError("A stratified split needs a classification target.")
 
     warnings += tables.outdated_note(store, table)
+    warnings += [n for n in tables.table_meta(store, table)["notes"] if tables.NOT_KNOWN_YET in n]
     if strategy != "horizon":
         warnings += _repeated_ids(store, table, by_role, strategy)
     settings = {"strategy": strategy, "folds": 5 if folds is None else folds}
@@ -333,6 +334,7 @@ def feature_choice(
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
     unusual = tables.left_out(store, split["table"], split["target"])
+    few = tables.table_meta(store, split["table"]).get("few_values", {})
     answers = [split["target"], *([split["event"]["column"]] if split.get("event") else [])]
     found = tables.found_columns(tables.table_meta(store, split["table"]))
     if features:
@@ -358,11 +360,16 @@ def feature_choice(
             continue
         if why := unusual.get(column):
             words = {
+                "few values": "its name says that it tells things apart, such as customers, but it has only "
+                f"{few.get(column)} values",
                 "names rows": "it only names the rows, and new rows have other names",
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]
-            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
+            how = "Give it the role 'feature' to use it."
+            if why == "few values":
+                how = "If they are labels, such as kinds or places, give it the type category to use it."
+            notes.append(f"'{column}' was left out: {words}. {how}")
             continue
         if role is None and split["types"].get(column) == "text":
             notes.append(
@@ -699,6 +706,9 @@ def train(
     if task == "regression":
         scores.check_target(metric, df[target].to_numpy())
     k, total = split["settings"]["folds"], len(trials_params) * len(preps)
+    keep = None
+    if plan or total > 1:
+        keep = kept.Kept(store, getattr(progress, "trials", None), metric, score_words(metric, spec))
     if graphs:
         progress = _Rounds(progress)
 
@@ -713,6 +723,7 @@ def train(
         ]
         took: list[float] = []
         judge = _Judge(df, spec, learned, own, pick, took)
+        judge.keep = keep
         if plan:
             wants = stop_weak if stop_weak is not None else df.height >= SMALL_TABLE
             hunt = _Hunt(judge, plan, spec, threads_for, k, wants, stop_weak, seed)
@@ -783,6 +794,8 @@ def train(
             if model == "baseline" or parts
             else features_used(df, fitted, list(learned[folds.prep_key(spec)].values()))
         )
+    if plan and (said := tuning.over_time(plan, time.perf_counter() - clock)):
+        notes.append(said)
     if spec["steps"]:
         progress("Checking that raw rows can be scored", None)
         _check_scoring(store, split, df, fitted, code)
@@ -856,6 +869,8 @@ def train(
                 "notes": notes,
             },
         )
+    if keep:
+        keep.done()
     return trained(store, "model trained")
 
 
@@ -975,6 +990,7 @@ class _Judge:
         self.df, self.spec, self.metric, self.learned = df, spec, spec["metric"], learned
         self.own, self.pick, self.took = own, pick, took
         self.best: dict | None = None
+        self.keep: kept.Kept | None = None  # writes finished trials down, when there are several
         self.last: tuple[float, list[dict]] = (0.0, [])  # the loss and the fold scores of the latest trial
         self.truth: np.ndarray | None = None
 
@@ -997,7 +1013,7 @@ class _Judge:
         if self.best is None or rank < self.best["rank"]:
             self.best = {"rank": rank, "number": number + 1, "spec": spec, "scores": found, "used": used}
             self.best |= {"oof": oof, "actual": actual, "last": last, "members": members}
-        return {
+        entry = {
             "trial": number + 1,
             "params": spec["params"],
             "prep": spec["prep"],
@@ -1006,6 +1022,9 @@ class _Judge:
             **{k: summary[self.metric][k] for k in ("size",) if k in summary[self.metric]},
             "seconds": round(sum(self.took[before:]), 3),
         }
+        if self.keep:
+            self.keep.add(entry, spec["model"], rank)
+        return entry
 
     def first(self, spec: dict, found: dict) -> float | None:
         """The score of a trial on the first fold alone, or None when that fold does not allow it."""
@@ -1100,19 +1119,26 @@ class _Hunt:
             return out
 
         largest = [self.spec_of(t) for t in search.largest()]
-        results = folds.run_folds(
-            rows,
-            judge.df,
-            specs,
-            k,
-            cores,
-            judge.learned,
-            judge.took,
-            feed,
-            lambda: (search.left() * k, largest),
-            True,
-        )
-        with contextlib.closing(results):
+
+        def work() -> Iterator[dict]:
+            return folds.run_folds(
+                rows,
+                judge.df,
+                specs,
+                k,
+                cores,
+                judge.learned,
+                judge.took,
+                feed,
+                lambda: (search.left() * k, largest),
+                True,
+                # One model has to be finished, or there would be nothing to show for the time.
+                lambda: judge.best is not None and search.time_left() <= 0,
+            )
+
+        trials: list[tuning.Trial] = []
+        results = work()
+        try:
             while trials := search.round(_enough(progress)):
                 specs += [self.spec_of(t) for t in trials]
                 if not (self.stop and judge.best):
@@ -1131,17 +1157,20 @@ class _Hunt:
                 for trial, first in going:
                     rest = itertools.chain([first], _Folds(results, k - 1))
                     self._score(trial, specs[trial.number], rest, progress)
-            together = search.stack(lambda t: self.spec_of(t)["params"])
-            if together:
-                specs.append(self.spec_of(together))
-                queue += [(together.number, n) for n in range(k)]
-                self._score(together, specs[-1], _Folds(results, k), progress)
+        except folds.TimeUpError:
+            queue.clear()
+            search.cut([t for t in trials if t.number not in self.entries])
+        finally:
+            results.close()
+        self._stack(work, queue, specs, progress)
         if judge.best is None:
             raise next(e["error"] for e in self.entries.values() if "error" in e)
         stopped = sum("first_fold" in e for e in self.entries.values())
         failed = [e for e in self.entries.values() if "error" in e]
         if said := search.words():
             self.notes.append(said)
+        if never := [core.MODELS[t.model]["label"].partition(" (")[0] for t in search.never()]:
+            self.notes.append(f"Not tried, because the time was up: {', '.join(never)}. Allow more minutes.")
         if stopped:
             self.notes.append(
                 f"{stopped} of {len(self.entries)} trials stopped after their first fold, which was worse than any fold of the best trial then."
@@ -1155,6 +1184,45 @@ class _Hunt:
             entry = {k: v for k, v in self.entries[number].items() if k != "error"}
             out.append({**entry, "prep": {name: entry["prep"][name] for name in self.plan.prep}})
         return out
+
+    def _stack(self, work: Callable, queue: list, specs: list[dict], progress: Progress) -> None:
+        """Try the best models together, if that was asked for and there is time."""
+        search, k = self.search, self.count
+        together = search.stack(lambda t: self.spec_of(t)["params"])
+        if not together:
+            return
+        search.aside = self._refit(True)
+        together.number = len(specs)  # some numbers may belong to trials that were cut off
+        specs.append(self.spec_of(together))
+        queue += [(together.number, n) for n in range(k)]
+        with contextlib.closing(work()) as results:
+            try:
+                self._score(together, specs[-1], _Folds(results, k), progress)
+            except folds.TimeUpError:
+                self.notes.append(
+                    "The time was up before the best models could be tried together. Allow more minutes for a stack."
+                )
+
+    def _refit(self, stack: bool) -> float:
+        """About how many seconds it takes to train the best model on all rows, at most half of the time limit."""
+        if not self.plan.minutes:
+            return 0.0
+        one = {t.number: self.entries[t.number]["seconds"] / self.count for t in self.search.leading()}
+        # A stack trains each of its models six times. All rows are a little more than those of one fold.
+        fits = (
+            6 * sum(one.values())
+            if stack
+            else self.entries[self.judge.best["number"] - 1]["seconds"] / self.count
+        )
+        return min(1.25 * fits, self.plan.minutes * 30)
+
+    def _reserve(self) -> None:
+        """Keep some of the time for the last fit, and for the stack before it."""
+        if self.plan.minutes and self.judge.best:
+            aside = self._refit(self.plan.stack)
+            if self.plan.stack:  # its folds run side by side
+                aside += 2 * sum(self.entries[t.number]["seconds"] for t in self.search.leading())
+            self.search.aside = min(aside, self.plan.minutes * 30)
 
     def _say(self, progress: Progress, trial: tuning.Trial, share: float) -> None:
         search, best = self.search, self.judge.best
@@ -1215,6 +1283,7 @@ class _Hunt:
         loss, self.tests[trial.number + 1] = self.judge.last
         if trial.model != "stack":
             self.search.tell(trial, loss)
+            self._reserve()
 
 
 def against(
@@ -1979,6 +2048,8 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         "scores": result,
         "validation": {m: v["mean"] for m, v in run["summary"].items()},
     }
+    with contextlib.suppress(PipelineError):  # the score itself must not get lost for it
+        entry["simple"] = simple_on_test(store, run, split, own)
     if earlier:
         entry["warning"] = (
             f"Test rows from this file were already used {len(earlier)} time(s) in this project. "
@@ -1987,6 +2058,23 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     with file_lock(lock):
         write_json(path, [entry if e == opened else e for e in _evaluations(store)])
     return entry
+
+
+def simple_on_test(store: Store, run: dict, split: dict, own: dict | None = None) -> dict[str, float]:
+    """What the simple guess scores on the same test rows: the average, one curve for all or the last season, learned
+    from the rows to learn from. Only for a run that has already been scored on them, so it opens nothing new."""
+    own = scores.scorers(store, run["spec"], run["id"]) if own is None else own
+    spec = {**run["spec"], "features": [], "model": "baseline", "params": {}, "prep": {}, "log_target": False}
+    if spec["task"] == "forecasting":
+        return forecasting.test_simple(store, split, spec, own)
+    wanted = [FOLD, *core.answer_columns(spec)]
+    dev = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=wanted, glob=False)
+    test = pl.read_parquet(tables.split_file(store, split["id"], "test"), columns=wanted[1:], glob=False)
+    fitted = core.fit_pipeline(dev, spec)
+    if pick := chooser(run.get("threshold_rule"), run["metric"], spec, own):
+        spec["threshold"] = pick(core.real_values(dev, spec), core.predict_pipeline(fitted, dev)[0])
+    said, actual = core.predict_pipeline(fitted, test)[0], core.real_values(test, spec)
+    return core.score_metrics(actual, said, spec["task"], spec["threshold"], own=own, times=spec.get("times"))
 
 
 # ---- evidence

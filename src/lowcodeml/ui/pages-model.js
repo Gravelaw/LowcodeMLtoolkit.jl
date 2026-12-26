@@ -1,5 +1,5 @@
 // Model: a new run on the left; every run ranked on the same rows, and the chosen one in detail, on the right.
-import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, facts, field, fold, forget, form, get, h, input, jumps, kept, list, modelPick, namesRows, notice, num, openPanel, pct, plural, problem, range, rowsGone, section, select, split, table, tell, tick, toast, when } from "./core.js";
+import { button, checkbox, checks, choice, closer, copyTable, dialog, empty, facts, field, fold, forget, form, get, h, input, jumps, kept, list, modelPick, namesRows, notice, num, openPanel, pct, plural, problem, range, rowsGone, section, select, split, table, tell, tick, toast, url, when } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
@@ -53,12 +53,20 @@ export async function modelPage(app) {
   if (!name) return { ...page, body: [names.length ? empty("What do you want to predict?", h("p", null, names.length > 1 ? "Choose the table that holds the answer. Then you pick the column to predict, the columns to learn from and the test rows." : "Pick the column to predict, the columns to learn from and the test rows."), h("div", { class: "acts" }, names.map((n) => h("a", { href: app.address("data", { table: n, choose: "target" }) }, names.length > 1 ? n : "Choose what to predict…")))) : empty("Add a table first", h("p", null, "First add a data file on the ", h("a", { href: app.address("data") }, "Data page"), ".")), ...(runs.length ? await ranking(app, runs, now, chosen) : [])] };
   const left = !now || now.stale || !view.tables[now.table]
     ? [h("h2", null, now ? "Make a new split" : "Set test rows aside"), now && h("p", null, "The table changed after the split was made. Runs below stay valid for the rows they used."), splitForm(app, name, view.tables[name], async () => { await app.reload(); tell("The test rows are set aside."); })]
-    : [settingsForm(app, now, app.query.reuse ? chosen : null)];
+    : [settingsForm(app, now, !app.query.reuse ? null : app.query.job ? bestBefore(await get(`${app.home()}/jobs/${url(app.query.job)}`), view.tables[now.table]) : chosen)];
   const open = waiting(app, name);
   if (open) left.unshift(notice("warn", `${plural(open, "change")} in ${name} ${open === 1 ? "is" : "are"} not saved, so models do not use ${open === 1 ? "it" : "them"} yet. `, h("a", { href: app.address("data", { table: name }) }, "Go to the columns")));
   const about = `${{ forecasting: "Forecasting", survival: "Predicting how long until" }[view.task] ?? "Predicting"} ${(now?.event?.column ?? (view.task === "survival" && Object.keys(view.tables[name].roles).find((c) => view.tables[name].roles[c] === "event"))) || (now?.target ?? target(name))} in ${name}`;
   if (["classification", "regression"].includes(view.task)) page.actions = [h("a", { href: app.address("model", { view: "network" }) }, "Build a neural network")];
   return { ...page, about, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : empty(now ? "Train your first model" : "First, set test rows aside", h("p", null, now ? `No runs yet. Start with the simplest model; ${{ forecasting: "repeating the last season", survival: "one curve for all rows" }[view.task] ?? "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`))) };
+}
+
+/** A tuning that was stopped or cut off made no run. Its best trial, in the form that settings are copied from. */
+function bestBefore({ id, kept: found, params: asked }, info) {
+  if (!found) return null;
+  const { best, metric } = found, number = typeof asked.threshold === "number";
+  return { id, stopped: true, metric, threshold_rule: number ? null : asked.threshold ?? null, suspects: [], trials: [],
+    spec: { model: best.model, params: best.params, prep: { ...asked.prep, ...best.prep }, features: asked.features ?? inputsOf(info), seed: asked.seed ?? 42, log_target: Boolean(asked.log_target), threshold: number ? asked.threshold : 0.5, times: [asked.at ?? ""], within: asked.within } };
 }
 
 /** The settings of a new run stay as they were left while somebody looks at other runs or pages. `old`: a run to copy them from. */
@@ -333,7 +341,7 @@ function trainForm(app, now, info, old, calmer, done) {
   };
   for (const part of [features, prep.node, logTarget]) part.addEventListener("change", later);
   recount = countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : tries.grid(prep.read())) }), () => read().search?.trials);
-  return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`), asForm];
+  return [h("h2", null, "New run"), old && h("small", null, `${old.stopped ? "The best settings from before the tuning was stopped" : `Settings copied from run ${old.id}`}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`), asForm];
 }
 
 /** Say beside the button how often a model will be trained, before it starts. `grid` reads the lists of values, `search` the trials of a search. */
@@ -476,7 +484,7 @@ function detail(app, run) {
     rowsGone(run),
     notesOf(run),
     mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
-      table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
+      table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     allScores(run, run.task === "survival" ? "The same curve for all" : "Always the average"),
     jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
     found, net, figures, fair,

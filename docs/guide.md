@@ -79,6 +79,8 @@ p.profile("passengers")
 | Several lists in one JSON file | `sheet="items"` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps |
 
+With `like`, or when a file replaces a table, values that do not fit the types of that table become blanks. The import names them. A column with several currencies, such as $5 and €5, stays text; choose `amount` if the signs do not matter.
+
 "Clean this table" finds such dates and offers the step. A file with a few letters cut in half is still read: those places show as � and are counted in a note. In JSON, a field inside a field becomes a column such as `snippet.title`.
 
 **Add several files.** "Add data…" in the browser takes any number of files, by choosing, dropping or ticking them in an approved folder. You can change each table name before you import. A file that cannot be read says why in its own line, and the others still go in. The folders say how many data files they hold. Those without any are put away until you ask for them. On the command line, name the files after each other: `ithax-ml add a.csv b.csv`. There the first file that cannot be read stops the rest.
@@ -253,7 +255,7 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.
-- **Repeated ids are refused**, because the rows are not independent. When the number is the same in all rows that share a value, such as one discount for all lines of an order, the checks say so.
+- **Repeated ids are refused**, because the rows are not independent. When a column such as `video_id` has several rows per value, the checks say so, because the p-value can then be far too small. Test a table with one row per value, or use `cluster` in a regression.
 - **Every test is logged.** `p.test_log()` shows all of them with Holm-adjusted p-values. Use `family="fares"` to group the tests that belong together.
 
 ## Data scientist
@@ -325,7 +327,9 @@ p.usual_space("lightgbm")  # where each setting is looked for
 p.tune("lightgbm", space={"num_leaves": {"from": 8, "to": 64}, "prep.outliers": ["keep", "iqr"]})
 ```
 
-`space` names the only settings to try, each with a range or a list of values. The search ends at the first limit it reaches: at most 200 trials, 40 if you say nothing. The number of cores does not change what is found, unless `minutes` ended the search.
+`space` names the only settings to try, each with a range or a list of values. The search ends at the first limit it reaches: at most 200 trials, 40 if you say nothing. The number of cores does not change what is found, unless `minutes` ended the search. The minutes include training the best model on all rows: trials that are not finished by then are dropped. Only the first model is finished however long it takes.
+
+**A tuning that was stopped** keeps its finished trials. In the browser, the message and "Jobs" in the menu say how many there were, and "Use its settings" fills in the form with the best one. After Ctrl+C or a crash on the command line, `ithax-ml runs` names the file in the folder `searches` of the project with all finished trials. Delete it when you do not need it.
 
 **Let the app find the model.** `p.tune()` tries several kinds of models. All start with their usual settings, and the weaker half drops out after each stage. `models=["logistic", "lightgbm"]` limits the kinds, and `stack=True` tries the best three together at the end. The curved support vector machine is left out above 5,000 rows and the neural network above 100,000 rows, unless you name them.
 
@@ -619,7 +623,7 @@ ithax-ml model check survival@1
 ithax-ml model promote survival@1 --by you --reason "first release"
 ```
 
-`check` shows what must hold: files intact, one final evaluation on untouched rows, no input that may give the answer away, better than the average, and not worse than production. A failed check stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
+`check` shows what must hold: files intact, one final evaluation on untouched rows, no input that may give the answer away, better than the average in validation and on the test rows, and not worse than production. A failed check stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
 
 A name stands for one question: a run that predicts something else needs a new name.
 
@@ -635,7 +639,7 @@ A name stands for one question: a run that predicts something else needs a new n
 ithax-ml score --model survival@production --in new.csv --out scored.csv --run-key 2026-12-24
 ```
 
-A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. `--with-ids` puts columns that name the rows, such as `customer_id`, in front; the workbench always does. A note says when the model has learned from these very rows. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
+A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. `--with-ids` puts columns that name the rows, such as `customer_id`, in front; the workbench always does. A note says when the model has learned from these very rows, and when a column is blank that never was in training: the answer there is a guess. Repeating the same `--run-key` does no work twice. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
 
 **Serve over HTTP.**
 
@@ -711,6 +715,8 @@ p.combine("players", "tracking_2024", sample={"column": "name", "values": ["Ann"
 On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
 **Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. A total or a number of rows that comes from a table further away is added up again, so the total of the order lines arrives as the total of the customer. Averages and most common values are not summarized a second time, because an average of averages is not the average of all lines. The page names what is left out and the way to get it: combine the order lines with the orders first, starting from the lines, then add that table to the customers. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
+
+**Rows from later.** When the first table has a date and a summary counts rows dated after it, the page says so. A model that has to answer on that date cannot know them. Leave them out with a query, one that only joins earlier rows.
 
 **Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added.
 

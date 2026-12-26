@@ -20,8 +20,12 @@ function fill(node, props, children) {
   return node;
 }
 
+/** The import says when values did not fit the type of the table whose layout a file follows. They are blank until the type changes. */
+export const lostNotes = (notes, types = null) => notes.filter((n) => ((found) => found && (!types || types[found[1]] === found[2]))(n.match(/^'(.+)': [\d,]+ values? do(?:es)? not fit the type (\w+), which /)));
 /** Whether a column called this, such as customer_id, only tells rows apart, unlike an amount such as different_customer_id. `names_rows` in data.py asks the same. */
-export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) && !/^(number_of|different|average|total|median|spread)_/.test(column);
+const WORDS_IN_ID = /(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|rapid|hybrid|android|steroid|centroid|thyroid)$|^(aid|bid|did|hid|kid|lid|mid|rid|arid|avid|laid|maid|raid|said|skid|braid|plaid|rigid|vivid|lipid|timid|squid|orchid|pyramid|plasmid|sigmoid|opioid|asteroid|medicaid)$/;
+const inSmall = (column) => ((word) => Boolean(word) && !WORDS_IN_ID.test(word))(column.match(/(?:^|[^A-Za-z])([a-z]+id)$/)?.[1]);
+export const namesRows = (column) => (/(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) || inSmall(column)) && !/^(number_of|different|average|total|median|spread)_/.test(column);
 
 /** Columns that a fix made as dates. The other new columns do not say what they hold. */
 export const madeDates = (info) => info.steps.filter((s) => s.op === "derive" && /^\s*(with_time|read_date|from_unix)\(/.test(s.formula) && info.derived.includes(s.name)).map((s) => s.name);
@@ -809,7 +813,7 @@ const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 /** Whether a job tries several settings, so that it can end early with the best so far. */
 const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.model === "auto");
 /** Jobs that are still going, by id. The top bar draws them; `changed` and `words`, the name of a kind of job, are set by app.js. */
-export const jobs = { going: new Map(), changed: () => {}, words: (kind) => kind };
+export const jobs = { going: new Map(), changed: () => {}, again: () => null, words: (kind) => kind };
 /** One job runs at a time. The title of the one that `job` waits for, which may have been started in another tab. */
 async function ahead(project, job) {
   const before = Date.parse(job.created), here = [...jobs.going.values()].find((j) => j.queued < before);
@@ -858,8 +862,11 @@ export async function follow(project, job, title, say = () => {}) {
     jobs.changed();
   }
   if (state.state === "succeeded") return { result: state.result };
-  if (state.state === "cancelled") return {};
-  throw new ApiError({ title: state.error?.message ?? "The job stopped before it was done.", code: state.error?.code, details: state.error?.details });
+  if (state.state === "cancelled") {
+    if (state.kept) toast(`Cancelled: ${title}. ${state.kept.said}`, false, jobs.again(project, state));
+    return {};
+  }
+  throw new ApiError({ title: [state.error?.message ?? "The job stopped before it was done.", state.kept?.said].filter(Boolean).join(" "), code: state.error?.code, details: state.error?.details });
 }
 /** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. */
 export async function upload(project, file, say) {

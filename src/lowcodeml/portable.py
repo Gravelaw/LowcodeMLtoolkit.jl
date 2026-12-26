@@ -1370,6 +1370,9 @@ def fit_prep(
                 }
             )
 
+    for s in state:  # a blank in a new row is a guess when the model has never met one
+        told = s["how"] is not None if s["kind"] == "number" else s.get("missing", False)
+        s["had_blanks"] = bool(told or (s["kind"] != "number" and rows_of(s["name"]).null_count()))
     if prep["select"] == "all" and not any(prep[k] for k in ("interactions", "pca", "groups", "unusual")):
         return state
     # The rest looks at several columns at once. A sample of the training rows is enough for that.
@@ -1861,6 +1864,15 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
                 x[:, j] = code == value
                 j += 1
     return x, unseen
+
+
+def new_blanks(fitted: dict, df: pl.DataFrame) -> dict[str, int]:
+    """Blanks in columns that had none in training, by column. The model answers all the same, but it has never
+    learned what a blank there means. A model from before this was kept says nothing."""
+    parts = members_of(fitted) or [fitted]
+    states = [s for p in parts for s in p.get("prep") or [] if s["kind"] not in ("empty", "dropped")]
+    full = dict.fromkeys(s["name"] for s in states if s.get("had_blanks") is False)
+    return {c: n for c in full if c in df.columns and (n := df[c].null_count())}
 
 
 def _blurred(values: np.ndarray) -> bool:

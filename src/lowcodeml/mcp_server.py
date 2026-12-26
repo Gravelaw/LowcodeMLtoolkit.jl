@@ -488,6 +488,9 @@ class Server:
                 return view(now_["kind"], now_["result"])
             if now_["state"] in FINISHED:
                 error = now_.get("error") or {"message": f"The work was {now_['state']}."}
+                if found := now_.get("kept"):
+                    best = json.dumps({k: found["best"][k] for k in ("model", "params", "prep")})
+                    error["message"] += f" {found['said']} Its settings: {best}"
                 raise PipelineError(error["message"], error.get("code", "failed"), error.get("details", []))
             if passed >= WAIT:
                 share = now_.get("share")
