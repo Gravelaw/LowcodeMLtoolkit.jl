@@ -23,6 +23,7 @@ SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay"
 ORIGINAL = dict.fromkeys(SETTINGS) | {"same_day": False, "age": True}
 NR = '"__nr"'  # no column of a table can start with two underscores
 THEN, _AT, _ONE = '"__then"', '"__at"', '"__one"'
+MOST_COMPARED = 50_000  # moments at which a column is compared with the target
 MOST_PAIRS = 100_000_000  # for what cannot be worked out in the order of time
 # Of several dates, the one that says when a result was there, not when the sample was taken.
 _REPORTED = re.compile(
@@ -190,8 +191,59 @@ class InTime:
     def settle(self) -> None:
         """A row never gets the answer of its own moment, whatever was asked for."""
         if self.how == "summary" and self.recipe["same_day"]:
+            asked = [c for c in self.recipe["measures"] or {} if c not in self.link.answers]
+            self.link.other.answers |= self.in_disguise(asked)
             self.held = [c for c in self.recipe["measures"] or {} if c in self.link.answers]
             self.recipe["same_day"] = not self.held
+
+    def in_disguise(self, columns: list[str]) -> set[str]:
+        """Those of these columns that say what the target says at the same moment, whatever they are called: a query, a
+        fix or another file can hold the answer under a name of its own.
+
+        Rows with the same match and the same moment are compared as one, by their average or by all their labels."""
+        link, found = self.link, set()
+        if self.delay or not columns or not link.targets:
+            return found
+        names = [f"k{i}" for i in range(len(link.pairs))]
+        same = ", ".join(names)
+        number = "CASE WHEN isfinite(TRY_CAST(__v AS DOUBLE)) THEN TRY_CAST(__v AS DOUBLE) END"
+        sides = [
+            ", ".join(f"{k} AS {n}" for k, n in zip(keys, names, strict=True)) + f", {at} AS __at"
+            for keys, at in (
+                (link.keys(0, "l."), self._now("l")),
+                (link.keys(1, "l."), self._known(f"l.{quoted(self.recipe['dated'])}")),
+            )
+        ]
+        sources = (link.table.source, link.from_other())
+        for target in sorted(link.targets & link.left.keys()):
+            for column in columns:
+                rows = [
+                    f"(SELECT {side}, l.{quoted(c)} AS __v FROM {source} l WHERE __v IS NOT NULL AND __at IS NOT NULL)"
+                    for side, source, c in zip(sides, sources, (target, column), strict=True)
+                ]
+                each = [
+                    f"(SELECT {same}, __at, avg({number}) AS n, count(*) = count({number}) AS is_n, "
+                    f"string_agg(DISTINCT CAST(__v AS VARCHAR), chr(31) ORDER BY CAST(__v AS VARCHAR)) AS t FROM {r} GROUP BY ALL)"
+                    for r in rows
+                ]
+                count, numbers, straight, ranks, mine, theirs, both, equal = link.db.execute(
+                    f"WITH p AS (SELECT a.n AS a, b.n AS b, a.t AS s, b.t AS t, a.is_n AND b.is_n AS is_n FROM {each[0]} a "
+                    f"JOIN {each[1]} b USING ({same}, __at) LIMIT {MOST_COMPARED}), "
+                    "q AS (SELECT *, rank() OVER (ORDER BY a) AS ra, rank() OVER (ORDER BY b) AS rb FROM p) "
+                    "SELECT count(*), bool_and(is_n), abs(corr(a, b)), abs(corr(ra, rb)), count(DISTINCT s), count(DISTINCT t), "
+                    "count(DISTINCT (s, t)), bool_and(s = t) FROM q"
+                ).fetchall()[0]
+                if count < 10 or mine < 2:
+                    continue
+                if numbers:
+                    known = (
+                        max((r for r in (straight, ranks) if r is not None and r == r), default=0) > 0.99999
+                    )
+                else:  # each label goes with one other label, and often enough
+                    known = equal or (mine == theirs == both and 2 * both <= count)
+                if known:
+                    found.add(column)
+        return found
 
     @property
     def strict(self) -> bool:

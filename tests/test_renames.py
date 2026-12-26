@@ -434,3 +434,60 @@ def test_rows_without_an_id_are_told_when_they_become_one(project, tmp_path):
     p.add(tmp_path / "b.csv")
     found = p.reshape("b", way="columns", row=["who"], names="visit", values=["x"])
     assert any(w.startswith("2 rows have no who. They become one row together") for w in found["warnings"])
+
+
+def test_a_reshaped_table_stays_right_however_often_it_is_updated(project, tmp_path):
+    p = project
+    visits(p, tmp_path)
+    shape = {"way": "columns", "row": ["who"], "names": "visit"}
+    p.reshape("v", **shape, values=["value", "value_new"], save="s")
+    p.combine("f", "s", on="who", columns=["value_1"], save="cs")
+    p.reshape("v", **shape, values=["value"], save="plain")
+    first = p.frame("cs").sort("who")["value_1"].to_list()
+    p.rename("v", {"value": "value_new", "value_new": "value"})
+    for _ in range(3):
+        reshape.save(p.store, "s", **as_update(p, "s")["reshape"])
+        combine.save(p.store, "cs", **as_update(p, "cs")["combine"])
+        now = p.frame("cs").sort("who")
+        assert [now[c].to_list() for c in now.columns if c.startswith("value")] == [first]
+    # A column that is called like a table of the project.
+    p.rename("v", {"value_new": "f"})
+    for _ in range(3):
+        reshape.save(p.store, "plain", **as_update(p, "plain")["reshape"])
+        assert p.frame("plain").sort("who")["f_1"].to_list() == [11.0, 21.0, 31.0]
+    assert data.table_meta(p.store, "plain")["options"]["reshape"]["named"]["v"]["f"] == ["file", "value"]
+
+
+def test_a_table_from_before_names_were_kept_takes_the_names_of_today(project, tmp_path):
+    """Nobody knows if its settings are older than the new names, so nothing is translated by guess."""
+    p = project
+    visits(p, tmp_path)
+    p.rename("v", SWAPPED)
+    p.combine("f", "v", on="who", repeats="summary", measures={"value": ["average"]}, save="c")
+    p.reshape("v", way="columns", row=["who"], names="visit", values=["value"], save="s")
+    for name, kind in (("c", "combine"), ("s", "reshape")):
+        path = p.store.path / "data" / p.store.table_entry(name)["snapshot"] / "meta.json"
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        del meta["options"][kind]["named"]
+        path.write_text(json.dumps(meta), encoding="utf-8")
+    before = p.frame("c")["average_value"].to_list()
+    said = combine.save(p.store, "c", **as_update(p, "c")["combine"])["notes"]
+    assert p.frame("c")["average_value"].to_list() == before == pytest.approx([1.15, 2.15, 3.15])
+    assert any(n.startswith("value of v: this name belonged to another column before") for n in said)
+    reshape.save(p.store, "s", **as_update(p, "s")["reshape"])
+    assert p.frame("s").sort("who")["value_1"].to_list() == [1.1, 2.1, 3.1]
+    # From now on it is known, also after yet another name.
+    p.rename("v", {"value": "x", "value_old": "value"})
+    said = combine.save(p.store, "c", **as_update(p, "c")["combine"])["notes"]
+    assert p.frame("c")["average_x"].to_list() == pytest.approx(before)
+    assert not any("belonged to another column" in n for n in said)
+
+
+def test_rows_with_one_blank_id_beside_another_are_told_too(project, tmp_path):
+    p = project
+    rows = {"who": [1, 1, None, None], "g": ["a"] * 4, "visit": [1, 2, 1, 2], "x": [1.0, 2, 3, 4]}
+    pl.DataFrame(rows).write_csv(tmp_path / "b.csv")
+    p.add(tmp_path / "b.csv")
+    said = p.reshape("b", way="columns", row=["who", "g"], names="visit", values=["x"])["warnings"]
+    assert any(w.startswith("2 rows have no who. Those with the same g become one row") for w in said)
+    assert not any("no g" in w or "as if they belonged to nobody" in w for w in said)
