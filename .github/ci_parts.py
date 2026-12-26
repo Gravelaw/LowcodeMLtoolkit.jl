@@ -1,4 +1,4 @@
-"""Share the tests out over several machines: `PYTHONPATH=.github pytest -p ci_parts --part 2/3`.
+"""Share the tests out over several machines: `PYTHONPATH=.github pytest -p ci_parts --part 2/4`.
 
 Every test is in exactly one part. The parts are taken in turn from the sorted names, so that the slow browser
 tests, which stand together in one file, are spread over all of them.
