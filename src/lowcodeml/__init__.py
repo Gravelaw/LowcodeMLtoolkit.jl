@@ -48,9 +48,10 @@ class Project:
 
     def add(
         self,
-        path: str | Path | list[str | Path],
+        path: str | Path | list[str | Path] | Any,
         name: str | None = None,
         *,
+        origin: str | None = None,
         parts: bool | list[str] | None = None,
         as_one: bool = False,
         files: str | None = None,
@@ -65,13 +66,28 @@ class Project:
         the part of each row; then `path` can also be a folder, or a list of files. `files` is a pattern such as "*.csv"
         for a folder. Parts that differ are refused until differ="keep", or `same` such as {"Quantity": "Qty"}.
 
+        Rows that your script made or fetched go in as they are: a Polars, pandas or Arrow table instead of a path, with
+        a name, and `origin` in your words, such as "orders of June, from the shop database". A password does not belong
+        there.
+
         With like="sales", or under the name of a table there is, the file is compared with that table. Values that
         do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
         the type of the new file. True stands for all columns.
         """
         from . import parts as several
-        from .data import import_table, table_name
+        from .data import add_rows, import_table, table_name
 
+        paths_ = isinstance(path, (str, Path)) or (
+            isinstance(path, list) and all(isinstance(p, (str, Path)) for p in path)
+        )
+        if not paths_:
+            if not name:
+                raise PipelineError('Give these rows a name: p.add(rows, "orders").', "usage")
+            if parts is not None or as_one or files:
+                raise PipelineError("parts, as_one and files are for files.", "usage")
+            return add_rows(self.store, path, name, origin=origin, **options)
+        if origin is not None:
+            raise PipelineError("A file has its own name as origin. Leave out origin.", "usage")
         if not as_one and parts is None:
             if isinstance(path, list):
                 raise PipelineError(

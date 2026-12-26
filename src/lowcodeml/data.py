@@ -20,6 +20,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -136,6 +137,80 @@ def import_table(
         progress=progress,
         ask="header_row" not in settings,
     )
+
+
+def add_rows(
+    store: Store,
+    rows: Any,
+    name: str,
+    *,
+    origin: str | None = None,
+    like: str | None = None,
+    types: dict[str, str] | None = None,
+    accept_blanks: bool | list[str] = False,
+    own_types: bool | list[str] = False,
+    progress: Progress = silent,
+) -> dict:
+    """Keep rows that a Python script made or fetched: a Polars, pandas or Arrow table.
+
+    `origin` says in your words where they come from, and stands wherever the name of a file would. How to connect and
+    with which password stays in the script, so words that look like a sign-in are refused."""
+    words = " ".join((origin or "rows from Python").split())
+    if len(words) > 200:
+        raise PipelineError("Keep origin within 200 letters.", "usage")
+    if _SECRET.search(words):
+        raise PipelineError(
+            "origin looks like it holds a password. It is kept in the project and shown in reports, so say only where "
+            "the rows come from, such as 'orders of June, from the shop database'.",
+            "secret",
+        )
+    frame = _as_polars(rows)
+
+    def fetch(work: Path) -> tuple[Path, dict]:
+        progress("Writing the rows")
+        target = work / "source.parquet"
+        frame.lazy().sink_parquet(target) if isinstance(frame, pl.LazyFrame) else frame.write_parquet(target)
+        sha, size = core.sha256_file(target), target.stat().st_size
+        return target, new_meta(words, sha, size, {}, [])
+
+    return add_table(
+        store,
+        name,
+        fetch,
+        like=like,
+        options={},
+        types=types,
+        accept_blanks=accept_blanks,
+        own_types=own_types,
+        progress=progress,
+    )
+
+
+_SECRET = re.compile(
+    r"[^\s/@]+:[^\s@]+@\S+|\b(password|passwd|pwd|secret|token|api[_-]?key)\s*[=:]\s*\S", re.I
+)
+
+
+def _as_polars(rows: Any) -> pl.DataFrame | pl.LazyFrame:
+    if isinstance(rows, pl.LazyFrame):
+        return rows
+    if isinstance(rows, pl.DataFrame):
+        return rows.rechunk()
+    kind = type(rows).__module__.split(".")[0]
+    try:
+        if kind == "pandas":  # an index with a name is a column that somebody set aside
+            index = getattr(rows, "index", None)
+            named = index is not None and any(n is not None for n in index.names)
+            out = pl.from_pandas(rows, include_index=named)
+        elif hasattr(rows, "__arrow_c_stream__"):
+            out = pl.DataFrame(rows)
+        else:
+            raise PipelineError(
+                f"add takes a path, or a Polars, pandas or Arrow table, not {type(rows).__name__}.", "usage"
+            )
+    except (ImportError, pl.exceptions.PolarsError, TypeError, ValueError) as error:
+        raise PipelineError(f"These rows cannot be read: {_first_line(error)}.", "unreadable") from error
+    return (out if isinstance(out, pl.DataFrame) else out.to_frame()).rechunk()
 
 
 def _said(options: dict) -> dict:
