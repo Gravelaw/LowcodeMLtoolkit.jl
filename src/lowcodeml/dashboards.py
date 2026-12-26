@@ -89,7 +89,9 @@ def _checked_filters(filters: list[dict]) -> list[dict]:
 def _checked_chart(store: Store, chart: dict, settle: bool) -> dict:
     settings = {k: v for k, v in chart["settings"].items() if v is not None}
     if unknown := set(settings) - {"rules", *chartmaker.SETTINGS}:
-        raise PipelineError(f"Unknown settings: {', '.join(sorted(unknown))}. A dashboard holds no numbers.")
+        raise PipelineError(
+            f"Unknown settings: {', '.join(sorted(unknown))}. A dashboard holds no numbers. Settings: {', '.join(chartmaker.SETTINGS)}."
+        )
     if chart.get("width", "half") not in WIDTHS:
         raise PipelineError("A chart is half or full width.")
     if settle:  # a new chart has to draw, and what the rules decided is saved with it

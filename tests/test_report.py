@@ -72,7 +72,7 @@ def test_a_result_remembers_its_request(kept):
 
 def test_the_file_is_the_same_from_every_door(kept, tmp_path, capsys):
     out = tmp_path / "march.html"
-    said = kept.report(out, title="March", summary="All is well")
+    said = kept.report(out, title="March", summary="All is well", single_rows="keep", small_groups="keep")
     python = out.read_text("utf-8")
     assert said["file"] == str(out) and len(said["results"]) == 3
     assert main(["report", "-p", str(kept.store.path), "--out", str(tmp_path / "again.html")]) == 0
@@ -90,7 +90,7 @@ def test_the_file_is_the_same_from_every_door(kept, tmp_path, capsys):
         assert text in python
     capsys.readouterr()
     assert main(["report", "-p", str(kept.store.path), "--order", "2,1,3"]) == 0
-    assert re.search(r"1  Cities\n +2  Income by left", capsys.readouterr().out)
+    assert re.search(r"1  Cities\n(?: {5}.*\n)+ +2  Income by left", capsys.readouterr().out)
     with pytest.raises(PipelineError, match=r"\.html"):
         kept.report(tmp_path / "march.pdf")
     with pytest.raises(PipelineError, match="every number"):
@@ -142,7 +142,7 @@ def test_only_shapes_of_a_drawing_get_into_the_file():
     )
     svg = report_page.drawing(bad, 'Say "hi"')
     assert svg == (
-        '<svg viewBox="0 0 9 9" role="img" aria-label="Chart: Say &quot;hi&quot;" class="kept">'
+        '<svg viewBox="0 0 9 9" role="img" aria-label="Say &quot;hi&quot;" class="kept">'
         '<rect width="3"></rect><text>a &lt; b</text></svg>'
     )
     for wrong in (None, "no xml", "<g/>", '<!DOCTYPE svg [<!ENTITY a "b">]><svg>&a;</svg>'):
@@ -181,7 +181,7 @@ def test_folded_tables_and_code_are_printed(tmp_path, page):
     (tmp_path / "t.csv").write_text("name,age\n" + "\n".join(f"person{i},{i}" for i in range(84)))
     p.add(tmp_path / "t.csv")
     p.add_to_report("All", "query", sql="SELECT name, age FROM t ORDER BY age")
-    p.report(tmp_path / "r.html")
+    p.report(tmp_path / "r.html", single_rows="keep")
     page.goto((tmp_path / "r.html").as_uri())
     last, code = page.get_by_text("person83"), page.locator("pre")
     seen = "e => e.checkVisibility()"

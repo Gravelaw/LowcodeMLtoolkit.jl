@@ -12,7 +12,13 @@ from typing import Any
 _YEAR = re.compile(r"(^|[^A-Za-z])(year|yr)$|[a-z]Year$", re.I)
 
 
-def _rounded(value: float, places: int, least: int = 0) -> str:
+def _short(value: float) -> Decimal:
+    """The number as it is written, 1294.05, and not as the computer holds it, a little below. Browsers round the
+    written one in `toLocaleString`, but the held one in `toFixed`."""
+    return Decimal(str(float(value)))
+
+
+def _rounded(value: float | Decimal, places: int, least: int = 0) -> str:
     """At most `places` digits behind the point, at least `least`, with commas. A half is rounded up, as in browsers."""
     # `quantize` needs room for every digit in front of the point as well.
     text = f"{Decimal(value).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP):,f}"
@@ -27,9 +33,9 @@ def num(value: Any, digits: int = 4) -> str:
     if value is None or value == "" or (isinstance(value, float) and not math.isfinite(value)):
         return "–"
     if isinstance(value, bool) or not isinstance(value, int | float):
-        return str(value)
+        return str(value).lower() if isinstance(value, bool) else str(value)
     size = abs(value)
-    if size < 1e9 and float(value).is_integer():
+    if size < 1e15 and float(value).is_integer():
         return f"{int(value):,}"
     if size < 1e-4 or size >= 1e9:
         if isinstance(value, int):
@@ -37,8 +43,8 @@ def num(value: Any, digits: int = 4) -> str:
         mantissa, _, power = f"{value:.2e}".partition("e")
         return f"{mantissa}e{int(power):+d}"
     if size >= 1000:
-        return _rounded(value, 0 if size >= 1e5 else 1)
-    return _rounded(value, max(0, digits - 1 - math.floor(math.log10(size))))
+        return _rounded(_short(value), 0 if size >= 1e5 else 1)
+    return _rounded(_short(value), max(0, digits - 1 - math.floor(math.log10(size))))
 
 
 def pct(share: float | None, digits: int = 1) -> str:
@@ -80,6 +86,6 @@ def precision(values: Iterable[Any], name: str) -> Callable[[Any], str]:
     def say(v: Any) -> str:
         if not isinstance(v, int | float) or largest >= 1e9 or (v != 0 and abs(v) < 0.5 * 10**-digits):
             return num(v)
-        return _rounded(v, digits, digits) if math.isfinite(v) else "–"
+        return _rounded(_short(v), digits, digits) if math.isfinite(v) else "–"
 
     return say

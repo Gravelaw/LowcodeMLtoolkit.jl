@@ -171,6 +171,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     go("Report")
     with page.expect_download() as saved:
         click("Save as HTML")
+        click("Save the file")
     assert "income" in saved.value.path().read_text("utf-8")
     assert not problems
 
@@ -3452,6 +3453,7 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
 
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "report.html")
     page.goto((tmp_path / "report.html").as_uri())
     for text in ("Zoomed in: only day from", "The table t has changed since this was made.", "Look at spring",
@@ -3495,6 +3497,7 @@ def test_the_report_draws_what_came_from_elsewhere_and_moves_results(page, workb
     assert report.findings(p.store)[0]["comment"] == "Mine"
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "browser.html")
     p.report(tmp_path / "python.html")
     assert (tmp_path / "browser.html").read_bytes() == (tmp_path / "python.html").read_bytes()
@@ -3516,6 +3519,7 @@ def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, w
     page.goto(f"{home}/report")
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "report.html")
     page.goto((tmp_path / "report.html").as_uri())
     care = page.locator(".care")
@@ -4437,7 +4441,7 @@ def test_the_first_table_of_a_study(page, workbench, tmp_path):
     assert "arm = a (20)" in got.value.path().read_text(encoding="utf-8")
     page.get_by_role("button", name="Add to report").first.click()
     page.goto(f"{page.url.split('#')[0]}#/study/report")
-    page.get_by_text("Numbers", exact=True).click()
+    page.get_by_text("Table 1", exact=True).click()
     expect(page.get_by_role("cell", name="score, median (quartiles)")).to_be_visible()
 
 
@@ -4830,6 +4834,7 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     page.locator(".head").get_by_role("button", name="More").click()
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as a page").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "trial.html")
     text = (tmp_path / "trial.html").read_text(encoding="utf-8")
     assert "Filters do not work in this file" in text and "Rows in Jun 2024" in text

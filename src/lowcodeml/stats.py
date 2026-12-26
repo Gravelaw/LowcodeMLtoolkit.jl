@@ -21,7 +21,7 @@ from . import portable as core
 from . import ranks, renames
 from .explore import doubts, filtered
 from .portable import PipelineError
-from .project import Store, file_lock, now
+from .project import ACTOR, Store, file_lock, now
 
 LEVEL = 0.95
 
@@ -1373,6 +1373,8 @@ def _record(store: Store, table: str, result: dict, variables: dict, family: str
             "interval": result["interval"],
             "rows": n["used"],
         }
+        if actor := ACTOR.get():
+            entry["by"] = actor
         if "terms" in result:
             entry["factor_p_values"] = sum(t["term"] != "(intercept)" for t in result["terms"])
         torn = path.exists() and not path.read_bytes().endswith(b"\n")

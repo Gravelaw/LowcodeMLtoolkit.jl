@@ -13,7 +13,7 @@ const wordsWide = (text, t) => String(text).length * LETTER * t;
  * Parts on top of each other over time. given: {places, series: [{name, values, tone}], share}. The part that changes
  * least lies at the bottom, because only its top line has a level base.
  */
-export const areas = (title, { places, series, share }, labels) => plot(title, (view) => {
+export const areas = (title, { places, series, share }, labels) => plot("Area", title, (view) => {
   const calm = ({ values }) => { const mean = values.reduce((a, b) => a + b, 0) / values.length || 1; return Math.sqrt(values.reduce((a, v) => a + (v - mean) ** 2, 0) / values.length) / mean; };
   const own = series.filter((one) => seen(view, one.tone)), rest = own.filter((one) => one.tone === "--c-rest"), kept = [...own.filter((one) => one.tone !== "--c-rest").sort((a, b) => calm(a) - calm(b)), ...rest];
   const totals = places.map((_, i) => kept.reduce((all, one) => all + one.values[i], 0)), part = (one, i) => (share ? (totals[i] ? one.values[i] / totals[i] : 0) : one.values[i]);
@@ -55,7 +55,7 @@ function spreadOut(wanted, gap, low, high) {
 }
 
 /** A line per label from one moment to another. lines: [{name, values: [a, b], rows, pick}], ends: the two moments. */
-export const slopes = (title, lines, ends, { by, measure }) => plot(title, (view) => {
+export const slopes = (title, lines, ends, { by, measure }) => plot("Slope", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, all = lines.flatMap((one) => one.values), [low, high] = padded(all, 0.05), little = (Math.max(...all) - Math.min(...all)) * 0.03;
   const toneOf = ({ values: [a, b] }) => (Math.abs(b - a) <= little ? "--c-rest" : b > a ? "--c1" : "--c2"), shown = lines.filter((one) => seen(view, toneOf(one)));
   const names = lines.map((one) => clip(one.name, 18)), room = Math.min(wide * 0.36, Math.max(...lines.map((one, i) => wordsWide(`${names[i]} ${brief(one.values[0])}`, t)), 40) + 18);
@@ -78,7 +78,7 @@ export const slopes = (title, lines, ends, { by, measure }) => plot(title, (view
  * One or two dots on a line for each label. groups: [{name, values, n, pick}], ends: what the dots are. The first of
  * two is a ring. One dot alone stands on a line from zero.
  */
-export const dots = (title, groups, ends, { by, measure }) => plot(title, (view) => {
+export const dots = (title, groups, ends, { by, measure }) => plot(groups[0]?.values?.length > 1 ? "Two dots with their distance" : "Dots on a line from zero", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, two = ends.length === 2, tones = two ? ["--c-rest", "--c1"] : ["--c1"], show = tones.map((tone) => seen(view, tone));
   const change = (g) => (g.values.every((v) => v != null) ? g.values.at(-1) - (two ? g.values[0] : 0) : null), list = ORDERS[view.order] ? groups.map((g) => ({ ...g, label: g.name, value: two ? change(g) : g.values[0] })).sort(ORDERS[view.order]) : groups;
   const known = groups.flatMap((g) => g.values).filter((v) => v != null), head = 20 * t, foot = 42 * t, line = 25 * t, step = Math.max(line, view.tall ? (view.tall - head - foot) / list.length : 0), bottom = head + list.length * step, height = bottom + foot;
@@ -104,7 +104,7 @@ export const dots = (title, groups, ends, { by, measure }) => plot(title, (view)
  * Shares of answers to the left and to the right of the middle one, which the zero line halves. given: {answers, middle,
  * groups: [{name, shares, rows, left, right, pick}]}.
  */
-export const leaning = (title, { answers, middle, groups }, { by, of }) => plot(title, (view) => {
+export const leaning = (title, { answers, middle, groups }, { by, of }) => plot("Answers around a middle", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, centre = middle == null ? -1 : answers.indexOf(middle), half = middle == null ? answers.length / 2 : centre, count = Math.max(half, answers.length - half - (middle == null ? 0 : 1));
   const look = answers.map((_, i) => (i === centre ? { tone: "--c-rest", strength: 0.55 } : i < half ? { tone: "--c2", strength: 1 - (i / count) * 0.6 } : { tone: "--c1", strength: 1 - ((answers.length - 1 - i) / count) * 0.6 }));
   // The key stands in the chart, because one colour in several strengths has one name for each strength.
@@ -141,7 +141,7 @@ export const leaning = (title, { answers, middle, groups }, { by, of }) => plot(
 });
 
 /** Circles whose area is a third number. points: [{x, y, size, tone, name, tip}], the largest first, so that small ones stay on top. */
-export const bubbleChart = (title, points, labels) => plot(title, (view) => {
+export const bubbleChart = (title, points, labels) => plot("Bubbles", title, (view) => {
   const shown = points.filter((p) => seen(view, p.tone)), { x, y, box, height, parts, within, most, t } = frame(view, padded(points.map((p) => p.x), 0.09), padded(points.map((p) => p.y), 0.12), 400, labels);
   const largest = Math.max(...points.map((p) => p.size)) || 1, targets = [], taken = [], names = [];
   const circles = shown.map((p) => {
@@ -162,7 +162,7 @@ export const bubbleChart = (title, points, labels) => plot(title, (view) => {
 
 const DAY = 864e5, MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** A field for each day, a column for each week, a block for each year. days: [[2024-05-03, value or null, rows]]. */
-export const calendar = (title, days, { measure, sunday, zero }) => plot(title, (view) => {
+export const calendar = (title, days, { measure, sunday, zero }) => plot("Calendar", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, found = new Map(days.map(([day, v, n]) => [day, [v, n]])), known = days.map((d) => d[1]).filter((v) => v != null), most = Math.max(...known, 0), least = Math.min(...known), under = least < 0, low = under || zero ? 0 : least, limit = under ? Math.max(most, -least) : most;
   const from = +days[0][0].slice(0, 4), to = +days.at(-1)[0].slice(0, 4), ends = [Date.parse(days[0][0]), Date.parse(days.at(-1)[0])], left = 38 * t, cell = Math.min(20, (wide - left - 4) / 54), head = 34 * t, block = head + 7 * cell + 12, height = (to - from + 1) * block + 34 * t, targets = [], empty = [];
   const strength = (v) => (0.14 + 0.86 * Math.min(1, limit === low ? 1 : (Math.abs(v) - low) / (limit - low))).toFixed(3), field = (v, more) => s("rect", { ...more, rx: Math.min(2, cell / 5), style: { ...color(v < 0 ? "--c2" : "--c1"), "fill-opacity": `calc(${strength(v)} * var(--heat))` } });
@@ -207,7 +207,7 @@ export function squares(values, [x, y, width, height]) {
 }
 
 /** Parts by their area. given: {fields: [{name, value, rows, group, upper, pick}], groups, total}. With groups, each has its own part of the chart. */
-export const treemap = (title, { fields, groups, total }, { by, split, rows }) => plot(title, (view) => {
+export const treemap = (title, { fields, groups, total }, { by, split, rows }) => plot("Treemap", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, height = view.tall ?? 380, TONES = ["--c1", "--c2", "--c3", "--c-rest"], targets = [];
   const parts = (groups.length ? groups : [null]).map((name, k) => ({ name, k, own: fields.filter((f) => f.group === k).sort((a, b) => b.value - a.value) })).filter((g) => g.own.length && seen(view, TONES[g.k])).map((g) => ({ ...g, sum: g.own.reduce((a, f) => a + f.value, 0) })).sort((a, b) => b.sum - a.sum);
   const room = squares(parts.map((g) => g.sum), [0, 0, wide, height]), fits = (text, w) => { const most = Math.floor((w - 10 * t) / (LETTER * t)); return text.length <= most || most >= 8 ? clip(text, most) : null; };
@@ -226,7 +226,7 @@ export const treemap = (title, { fields, groups, total }, { by, split, rows }) =
  * Every pair of a few numbers: rows below the diagonal, how each number is spread on it, and how strongly the pair goes
  * together above it. given: {columns, points: [[value of each column]], spread: [{edges, counts, rows}], pairs}.
  */
-export const matrix = (title, { columns, points, spread, pairs }) => plot(title, (view) => {
+export const matrix = (title, { columns, points, spread, pairs }) => plot("Every pair of numbers", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, k = columns.length, left = 46 * t, size = Math.min(210, (wide - left - 4) / k), gap = 6, side = size - gap, height = k * size + 24 * t, targets = [];
   const ends = spread.map(({ edges }) => padded([edges[0], edges.at(-1)], 0.03)), across = (c) => axis(...ends[c], left + c * size, left + c * size + side), up = (c) => axis(...ends[c], c * size + side, c * size);
   const xs = columns.map((_, c) => across(c)), ys = columns.map((_, c) => up(c)), words = (scale) => ticks(scale, 3).slice(0, 3);

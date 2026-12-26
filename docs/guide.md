@@ -42,6 +42,16 @@ p.add_to_report("Income by left", "compare_groups", table="people", value="incom
 p.report("march.html", title="March", summary="People who left earn less.")
 ```
 
+**What this file holds.** Before a report or a dashboard is saved, a window says what it gives away: "age against income: 600 single rows with 2 values each" or "By branch: 1 group with fewer than 5 rows (island: 3)". Beside each is one choice. If you change nothing, the values of single rows and the numbers of small groups are left out, together with those of other groups from which they could be worked out. A picture of single rows keeps its marks, so their place can still be read roughly. A picture of small groups is left out. Under "More choices" you set the smallest group (5, from 3 to 20) and can leave out the text of cleaning steps and SQL. Where a column of the table has the use Group, people are counted, not rows. The choices stay with the project, and the file states them at its end. Your own title, summary and comments are not checked, so nobody can call a file anonymous because of this list.
+
+```
+ithax-ml report --out march.html --single-rows hide --small-groups hide
+```
+
+The file is refused as long as a result has no choice, so a report that is made every night never gives away something new unseen. In Python: `p.report("march.html", single_rows="hide", small_groups="hide", smallest=5, steps="keep", sql="keep")`. An assistant is told what a file holds, and only you can choose.
+
+**Figures, tables and numbers.** Every picture and table of a report has a number and a caption. "Change" beside a caption puts your own sentence there, and "Use the program's caption" takes it back. For people who cannot see a picture, its description names the kind, the columns, the number of rows and the sentence about it. "Numbers in the file" is "Plain" or "As in a paper". A paper gets "12 of 48 (25%)", "mean (SD)", ranges in one column, and p-values with two digits, from "P < 0.001". Below 20 rows, both show the count beside a percentage. The command is `ithax-ml report --style paper`, and in Python `p.report(style="paper")`.
+
 **The whole result of a run.** Under the sentence that says what a run is worth, "Add to report…" takes everything along: that sentence, the cautions, how it was tested, its scores beside the simple guess, the other runs, the columns it relies on and those that new rows need. Untick what you leave out; the cautions always stay. A run that is no better than a simple guess says so first. The test rows are not opened for it.
 
 ```
@@ -120,8 +130,13 @@ p.profile("passengers")
 **Rules.** "Keep or remove rows…" can also keep all rows and only warn. Choose "Only warn: set a rule" and say what must be true: conditions such as "discharged is at least admitted", limits, allowed labels, the form of a text, or values that are not repeated. The page shows how many rows break it, and which. Under "More" you can let a rule stop: then a check fails, and a model gives no answer for such a row. A blank breaks no rule. Broken rules appear under "Found", and "Changes" lists all of them.
 
 ```python
-p.rules("stays", [{"formula": "discharged >= admitted", "level": "stop"},
-                  {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1}])
+p.rules(
+    "stays",
+    [
+        {"formula": "discharged >= admitted", "level": "stop"},
+        {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1},
+    ],
+)
 p.check("stays")
 ```
 
@@ -489,7 +504,7 @@ Yes gives the column the use Group or Time. No is remembered, also for next mont
 
 ```python
 p.related_rows("visits")["questions"]
-p.roles("visits", customer_id="group")   # yes
+p.roles("visits", customer_id="group")  # yes
 p.independent("visits", ["customer_id"])  # no
 ```
 
@@ -706,10 +721,10 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 The answers stand for the average or for the middle (`--answer average` or `middle`). On a logarithm a model finds the middle, and sums of its answers come out a quarter or more too low. For the average, Ithax-ML adds a correction that it learns from training rows the model had not seen. That is the usual choice when you choose by RMSE or R²; for other scores it is the middle, which has the smaller typical error. Learning the correction takes up to six times as long. It is uncertain with fewer than 100 rows, or when a few values hold most of the sum, and the run then says so.
 
 ```python
-p.look_at_target()                                            # is there a long tail, and which scales fit?
-p.train("ridge", target_scale="log")                          # average for RMSE
+p.look_at_target()  # is there a long tail, and which scales fit?
+p.train("ridge", target_scale="log")  # average for RMSE
 p.train("ridge", target_scale={"scale": "log", "answer": "middle"})
-p.train("lightgbm", grid={"target.scale": ["none", "log"]})   # try both
+p.train("lightgbm", grid={"target.scale": ["none", "log"]})  # try both
 ```
 
 Counts and amounts with many zeros do better with the goals `poisson` and `tweedie`, which work with ratios already. A support vector machine aims near the middle by itself, so for RMSE and R² its answers get the same kind of correction. `log_target=True` is the older setting: the logarithm of 1 + the value, answering with the middle. Forecasts still use it. The metrics `rmsle` and `mape` measure relative errors.
@@ -823,7 +838,9 @@ With a column of weights, such as survey weights, trees and networks follow the 
 **Made-up rows (SMOTE).** Instead of weights, a model can learn from invented rows of the rare outcome, each between a real one and one of its nearest neighbours:
 
 ```python
-p.train("lightgbm", smote=True, beside=["weights"])  # as many as of the most common outcome, and once with weights
+p.train(
+    "lightgbm", smote=True, beside=["weights"]
+)  # as many as of the most common outcome, and once with weights
 p.train("lightgbm", smote={"neighbours": 5, "share": 0.5})  # half as many
 ```
 
@@ -1158,7 +1175,9 @@ Blanks stay as rows, unless you tick "Leave out rows where all of them are blank
 ```python
 p.reshape("study")  # lists the numbered columns
 p.reshape("study", save="visits", families=["weight", "pain"], counter="visit")
-p.reshape("visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"])
+p.reshape(
+    "visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"]
+)
 ```
 
 ```
@@ -1278,7 +1297,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 
 `ithax-ml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
 
-**Connect it.** Install the extra with `uv tool install "./LowcodeMLtoolkit.jl[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. Then print the setup for your folder:
+**Connect it.** The page **Project settings and log** shows three steps for Claude Desktop and Claude Code, with the text to copy. Install the extra first with `uv tool install "./LowcodeMLtoolkit.jl[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. The same steps in the terminal:
 
 ```
 ithax-ml mcp my-projects --root path/to/data --setup
@@ -1298,7 +1317,16 @@ ithax-ml mcp my-projects --root path/to/data --setup
 - "Train three models on churn, compare them, and explain the best one."
 - "Forecast the next eight weeks for each shop and add the result to the report."
 
-**What it can do.** Projects, import, types and roles, table steps, SQL, summaries, changes, tests, clustermaps, groups, unusual rows, training, tuning, comparison, explanations, forecasts, scoring, export, model versions, drift, models in use and the report. Everything it makes is in the project folder, so the workbench shows it after a reload. Streaming, the HTTP service and your own `steps.py` stay with you.
+**What it can do.** Everything it makes is in the project folder, so the workbench shows it after a reload. A star marks tools that change something. Streaming, the HTTP service and your own `steps.py` stay with you.
+
+| About | Tools |
+| --- | --- |
+| Projects | `list_projects`, `create_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
+| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`*, `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `remove_table`* (asks), `month_filters` |
+| Explore | `overview`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `survival_curves`*, `survival_factors`*, `test_log`, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `save_result`* (asks) |
+| Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `network_options`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `backtest`, `final_evaluation`* (asks) |
+| Use a model | `forecast`, `score_table`*, `export_run`*, `register_model`*, `check_model`, `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `draft_contract` |
+| Report | `add_to_report`*, `save_report`* (asks) |
 
 **What it has to ask you.** These need your yes, in a form that the assistant cannot fill in:
 
@@ -1312,7 +1340,33 @@ ithax-ml mcp my-projects --root path/to/data --setup
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
 
-**What leaves your computer.** The assistant reads column names, results and the rows it asks for. The company that runs the assistant receives them. Leave out data that must stay with you. Locked test rows are only shown if you agree to unlock them.
+**What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it.
+
+| | Results only | Results and rows |
+| --- | --- | --- |
+| Totals, averages, tests, scores | Yes, for groups of at least 5 | Yes |
+| Names of tables and columns | Yes | Yes |
+| Labels, such as a city | If at least 5 rows or people share them | Yes |
+| Single rows, free text, ids, names of people | No | Yes |
+| Smallest and largest value | No. The 5% and 95% points stand in for them | Yes |
+| Why one row got its answer, the largest errors | No | Yes |
+| Locked test rows | No | No |
+
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one.
+- 5 is the smallest group of your report. If you change it there, it changes here too.
+- An answer that left something out says so under `not_sent`.
+- Some columns can be closed fully. For an assistant they do not exist, not even their names.
+- This cannot stop an assistant that may open files or run commands on your computer. And two totals that differ by one person can be subtracted.
+
+```
+ithax-ml assistants                      # what is sent, and who was here last
+ithax-ml assistants --send rows          # allow rows; --send results ends it
+ithax-ml assistants --never salary name  # close columns; --never alone opens them again
+```
+
+In Python: `p.assistants(send="results", never=["salary"])`.
+
+**What it did.** Each call is written into `assistant.jsonl` in the project: when, which app, which tool, the tables, columns and runs it named, how many rows it got from SQL, and whether it was refused. No values, formulas or SQL are kept. You see the list under **Project settings and log**, with `ithax-ml log --assistant`, or with `p.log(by="assistant")`. After 90 days a line is deleted; `--keep-days` changes that. If the line cannot be written, nothing is changed. In the audit log and the list of tests, whatever an assistant did is marked.
 
 **Long work.** Training runs in its own process. After 45 seconds the assistant gets a job number and checks again. Closing the app stops the work that it started.
 

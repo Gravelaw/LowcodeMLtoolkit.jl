@@ -21,6 +21,8 @@ from .project import Store
 if TYPE_CHECKING:
     import polars as pl
 
+    from .writer import Report
+
 __version__ = version("lowcodeml")
 __all__ = ["PipelineError", "Project", "create", "open"]
 
@@ -274,6 +276,26 @@ class Project:
         from .data import scoped_scan
 
         return scoped_scan(self.store, table, scope)[0].collect()
+
+    def assistants(
+        self, send: str | None = None, never: list[str] | None = None, keep_days: int | None = None
+    ) -> dict:
+        """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
+        "results" or "rows"; columns in `never` do not exist for them."""
+        from . import assistants
+
+        if any(v is not None for v in (send, never, keep_days)):
+            assistants.choose(self.store, send, never, keep_days)
+        return assistants.overview(self.store, self.store.path)
+
+    def log(self, by: str | None = None) -> list[dict]:
+        """The main events of the project, the oldest first. `by="assistant"`: every call that an AI assistant
+        made, also those that were refused."""
+        from . import assistants
+
+        if by not in (None, "assistant"):
+            raise PipelineError('by must be "assistant", or left out.', "usage")
+        return assistants.log(self.store) if by else self.store.audit_log()
 
     def disk_space(self) -> dict:
         """What the project takes up, and what no table uses any more."""
@@ -897,28 +919,47 @@ class Project:
         *,
         title: str | None = None,
         summary: str | None = None,
-        order: list[int] | None = None,
-    ) -> dict:
-        """What is in the report. With `out`, write it as one HTML file, the same as from the workbench.
+        order: list[int | str] | None = None,
+        single_rows: str | None = None,
+        small_groups: str | None = None,
+        smallest: int | None = None,
+        steps: str | None = None,
+        sql: str | None = None,
+        style: str | None = None,
+        former_numbers: str | None = None,
+    ) -> Report:
+        """What is in the report. With `out`, write it as one HTML file, the same as from the workbench. The answer
+        also has ways to write in it, such as `p.report().text("...")`, and to update it: see `lowcodeml.writer`.
+
+        `holds` in the answer says which single rows and small groups the file would give away. `single_rows` and
+        `small_groups` are "hide" or "keep", for results without a choice so far; the choice is saved. A group is
+        small with fewer than `smallest` rows, 5 if not chosen. `steps="hide"` leaves out the values typed in table
+        steps, and `sql="hide"` the text of queries. `style="paper"` writes numbers as journals do, such as "12 of 48 (25%)".
 
         `title` and `summary` are saved with the project. `order` lists the numbers of the results as they are now,
-        in the order they should get, such as [2, 1, 3].
+        in the order they should get, such as [2, 1, 3]. Headings and texts are called a, b, c.
+        `former_numbers="show"` lists the numbers from before an update in the file.
         """
+        from . import holds
         from . import report as kept
-        from .report_page import save_page, usual_title
+        from .report_page import save_page
+        from .writer import Report
 
-        if title is not None or summary is not None:
-            kept.save_words(self.store, title, summary)
+        said = (title, summary, style, former_numbers)
+        if any(v is not None for v in said):
+            kept.save_words(self.store, title, summary, style=style, former=former_numbers)
         if order is not None:
             kept.renumber(self.store, order)
-        file = save_page(self.store, out) if out is not None else None
-        words = kept.words(self.store)
-        results = [
-            {"number": i, "title": f.get("title"), "changed": f["changed"]}
-            for i, f in enumerate(kept.shown(self.store), 1)
-        ]
-        said = {"title": words.get("title") or usual_title(self.store), "summary": words.get("summary", "")}
-        return {**said, "results": results, "file": str(file) if file else None}
+        chosen = {
+            "rows": single_rows,
+            "groups": small_groups,
+            "smallest": smallest,
+            "steps": steps,
+            "sql": sql,
+        }
+        if any(v is not None for v in chosen.values()):
+            holds.choose(self.store, **chosen)
+        return Report(self.store, save_page(self.store, out) if out is not None else None)
 
     # ---- operations
 
