@@ -12,6 +12,7 @@ from conftest import PATIENCE
 from fastapi.testclient import TestClient
 
 import lowcodeml as lc
+from lowcodeml import forecasting, registry
 from lowcodeml import portable_forecast as pf
 from lowcodeml.actions import set_task
 from lowcodeml.cli import main
@@ -45,7 +46,7 @@ def start(folder, df: pl.DataFrame, name: str = "sales", **roles):
 @pytest.fixture
 def sales(tmp_path):
     p = start(tmp_path, shops())
-    p.split("sales", horizon=4, folds=3)
+    p.split("sales", horizon=4, folds=3, step=4)  # windows side by side
     return p
 
 
@@ -398,8 +399,12 @@ def test_accuracy_is_checked_on_newer_rows(sales, tmp_path):
     assert "already known" in sales.drift("demand@1", tmp_path / "older.csv")["notes"][0]
 
 
-def test_an_export_repeats_the_run_and_the_forecast(sales, tmp_path):
-    run = sales.train("lightgbm", params={"n_estimators": 20})
+@pytest.mark.parametrize("late", [{}, {"delay": 2, "step": 3, "level": 0.9}])
+@pytest.mark.parametrize("model", ["lightgbm", "season_average"])
+def test_an_export_repeats_the_run_and_the_forecast(sales, tmp_path, model, late):
+    if late:
+        sales.split("sales", horizon=4, **late)
+    run = sales.train(model, params={"n_estimators": 20} if model == "lightgbm" else {"seasons": 3})
     out = tmp_path / "export"
     made = sales.export(run, out, score_table="sales")
     assert "portable_forecast.py" in made["files"]
@@ -533,3 +538,210 @@ def test_a_few_gaps_stay_open_and_do_not_count_as_memory(tmp_path):
     empty = [point for point in r["points"] if point["value"] is None]
     assert empty and all(e["rest"] is None and e["trend"] is not None for e in empty)
     assert abs(r["autocorrelation"][0]["value"]) < 0.2  # a straight line through the gaps gives about 0.4
+
+
+# ---- simple guesses, starts and the verdict
+
+
+def hours(days: int = 90, seed: int = 0) -> pl.DataFrame:
+    """Hourly use of power. Every day has its peak, except at the quiet weekend."""
+    rng = np.random.default_rng(seed)
+    when = [datetime(2024, 1, 1) + timedelta(hours=i) for i in range(24 * days)]
+    busy = np.array([w.weekday() < 5 for w in when])
+    peak = np.array([np.exp(-(((w.hour - 13) / 4) ** 2)) for w in when])
+    return pl.DataFrame({"at": when, "power": 20 + 12 * peak * busy + rng.normal(0, 1.5, len(when))})
+
+
+def test_an_average_of_seasons_skips_blanks_and_needs_two_of_them():
+    y = np.array([[1.0, 2, 3, 4, 5, 9, 7, np.nan]])  # two places in a season
+    assert pf.repeat_season(y, 2, 3, 3).tolist() == [[(3 + 5 + 7) / 3, (4 + 9) / 2, (3 + 5 + 7) / 3]]
+    alone = np.array([[np.nan, np.nan, np.nan, 8, 5, np.nan]])
+    assert pf.repeat_season(alone, 2, 2, 3).tolist() == [[5, 5]]  # one value is no average: the last one
+    settings = pf.check_forecaster("season_average", {"seasons": 2, "periods": 3})
+    spec = {"split": {"horizon": 2, "season": 2}, "model": "season_average", "params": settings}
+    fitted = {"spec": {**spec, "log_target": False}, "model": {"kind": "history"}}
+    out, _ = pf.forecast(fitted, {"names": ["a"], "y": np.arange(6.0)[None]})
+    assert out.tolist() == [[1.5, 2.5]]
+    for wrong in ({"seasons": 13}, {"seasons": 2.5}, {"periods": -1}):
+        with pytest.raises(PipelineError, match="whole number"):
+            pf.check_forecaster("season_average", wrong)
+
+
+def test_the_average_of_four_weeks_is_the_guess_to_beat(tmp_path):
+    """Repeating yesterday is wrong on every Saturday and Monday, so it is no honest rival."""
+    p = start(tmp_path, hours(), "meter", power="target", at="time")
+    settings = p.split("meter", horizon=24)["settings"]
+    assert (settings["step"], settings["folds"], settings["delay"]) == (25, 10, 0)
+    run = p.train("baseline")
+    guess = run["guess"]
+    assert guess["label"] == "the average of the last 4 weeks" and not guess["too_short_for"]
+    said = {g["label"]: g["score"] for g in guess["all"]}
+    assert (
+        said["repeating the last day"]
+        == run["summary"]["mae"]["mean"]
+        == max(v for k, v in said.items() if "day" in k and "average" not in k)
+    )
+    assert (
+        guess["label"] == min(said, key=said.get)
+        and said["repeating the last week"] < said["repeating the last day"]
+    )
+    assert run["baseline"]["mae"]["mean"] == said[guess["label"]]
+    assert "not better than the average of the last 4 weeks" in " ".join(run["notes"])
+    assert run["tried"]["answer"] != "better" and "worse" in p.summary(run)["text"]
+    # The same guess counts on the test rows, and what is worse than it does not go into production unasked.
+    p.final_evaluation(run)
+    p.register(run, "power")
+    failed = {c["gate"] for c in registry.gates(p.store, "power", 1) if not c["passed"]}
+    assert "better than the average of the last 4 weeks" in failed
+    assert "better than the average of the last 4 weeks on the test rows" in failed
+    # As a model of its own it is the guess, which is not compared with itself.
+    same = p.train("season_average", params={"periods": 168})
+    assert same["summary"]["mae"] == run["baseline"]["mae"] and "answer" not in same["tried"]
+    assert "best of the simple guesses" in p.summary(same)["text"]
+
+
+@pytest.mark.parametrize(
+    ("latest", "horizon", "season", "found"),
+    [
+        (24 * 59 - 24, 24, 24, (10, 25)),  # hours: the starts move through the day
+        (96 - 12, 12, 12, (5, 12)),  # 13 would leave four
+        (84 - 12, 12, 12, (4, 12)),
+        (200, 14, 7, (10, 15)),
+        (400, 1, 12, (10, 5)),  # at least a tenth of a season, and no factor in common
+        (40, 3, 1, (10, 3)),
+    ],
+)  # fmt: skip
+def test_the_starts_are_found(latest, horizon, season, found):
+    assert forecasting._starts(latest, horizon, season, None, None) == found
+
+
+def test_a_history_too_short_for_a_verdict_says_so_before_training(tmp_path):
+    p = start(tmp_path, shops(96), "sales")
+    for more in ({}, {"step": 3}):
+        split = p.split("sales", horizon=12, **more)
+        assert "This history is too short for a verdict" in " ".join(split["warnings"])
+    run = p.train("ets")
+    assert run["tried"]["answer"] is None and "Too few separate starts" in p.summary(run)["text"]
+    assert "too short for a verdict" not in " ".join(p.split("sales", horizon=6)["warnings"])
+    assert "Use more windows" in " ".join(p.split("sales", horizon=6, folds=2)["warnings"])
+    with pytest.raises(PipelineError, match="at least one period"):
+        p.split("sales", horizon=6, step=0)
+
+
+def test_side_by_side_windows_are_those_of_before():
+    settings = {"horizon": 4, "folds": 5, "step": 4, "delay": 0, "last": 99, "test_size": 0.2}
+    old = {k: v for k, v in settings.items() if k not in ("step", "delay")}
+    assert pf.window_origins(settings) == pf.window_origins(old) == [95 - 4 * (5 - f) for f in range(5)]
+    df, period = pl.DataFrame({"t": np.arange(100)}), {"time": "t", "every": "number"}
+    folds = pf.assign_windows(df, {**settings, **period})
+    assert np.array_equal(folds, pf.assign_windows(df, {**old, **period}))
+    assert folds[-4:].tolist() == [-1] * 4 and folds[75:79].tolist() == [0, 1, 1, 1]
+    # Overlapping windows are cut by their starts, and share a block.
+    close = {**settings, "step": 1}
+    assert pf.window_origins(close) == [87, 88, 89, 90, 91] and pf.window_blocks(close) == [1, 0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("model", ["season_average", "ets", "ridge"])
+def test_data_that_arrives_late_is_not_used(sales, model):
+    """With a delay of two months, a forecast does not know the two months before its window."""
+    settings = sales.split("sales", horizon=4, delay=2)["settings"]
+    run = sales.train(model)
+    panel, spec = _panel(sales.store, get_split(sales.store)), run["spec"]
+    before = pf.backtest(panel, spec)
+    origins = np.array(before["origins"])
+    assert origins[-1] == settings["last"] - 4 - 4 - 2
+    for f, origin in enumerate(origins):
+        y = panel["y"].copy()
+        y[:, origin - panel["first"] + 1 :] = 1e6
+        after = pf.backtest({**panel, "y": y}, spec)
+        np.testing.assert_array_equal(after["predicted"][: f + 1], before["predicted"][: f + 1])
+    np.testing.assert_array_equal(
+        before["actual"][-1], panel["y"][:, -4:]
+    )  # compared with the last development periods
+    # The final test starts two months earlier too, and new forecasts begin two months after the last value.
+    fitted = json.loads((sales.store.path / "runs" / run["id"] / "model.json").read_text("utf-8"))
+    looked = forecasting.test_forecast(sales.store, get_split(sales.store), fitted)
+    known = pf.cut(panel, pf.last_period(panel) - 2)
+    np.testing.assert_array_equal(looked["predicted"], pf.forecast(fitted, known)[0])
+    assert sales.forecast(run, "sales")["month"].min() == date(2024, 3, 1)
+    view = forecast_view(sales.store, "sales", run=run["id"])
+    assert [r["time"] for r in view["not_shown"]][-2:] == ["2024-01-01", "2024-02-01"]
+
+
+def _errors(rng, repeats, series, periods):
+    """Errors of a forecast that carry over from one period to the next."""
+    noise, out = rng.normal(size=(repeats, series, periods)), np.empty((repeats, series, periods))
+    out[..., 0] = noise[..., 0]
+    for t in range(1, periods):
+        out[..., t] = 0.5 * out[..., t - 1] + np.sqrt(0.75) * noise[..., t]
+    return out
+
+
+@pytest.mark.parametrize(
+    ("latest", "horizon", "season", "folds", "step"),
+    [(84, 12, 12, None, None), (24 * 59, 24, 24, None, None), (128, 12, 12, 20, 3)],
+)  # fmt: skip
+@pytest.mark.parametrize("series", [1, 50])
+def test_equally_good_forecasts_are_rarely_called_better(latest, horizon, season, folds, step, series):
+    """2,000 made-up histories: two forecasts that are equally good, then one whose error is a fifth lower."""
+    rng, repeats = np.random.default_rng(1), 2000 if series == 1 else 1000
+    folds, step = forecasting._starts(latest, horizon, season, folds, step)
+    split = {"horizon": horizon, "folds": folds, "step": step, "last": latest + horizon, "test_size": 0}
+    spec = {"metric": "mae", "split": split}
+    at = np.array(pf.window_origins(split))
+    at = at - at[0]
+    assert len(set(pf.window_blocks(split))) >= 5
+    first, second = (np.abs(_errors(rng, repeats, series, at[-1] + horizon)) for _ in range(2))
+
+    def scores(errors, size=1.0):
+        return size * np.stack([errors[..., a : a + horizon].mean(axis=(1, 2)) for a in at], axis=1)
+
+    def called(mine, theirs):
+        found = [
+            forecasting.judge(spec, [{"mae": v} for v in a], [{"mae": v} for v in b])["answer"]
+            for a, b in zip(mine, theirs, strict=True)
+        ]
+        return found.count("better") / len(found)
+
+    assert called(scores(first), scores(second)) <= 0.045  # 2.5% by the rule, and what chance adds here
+    better = called(scores(first, 0.8), scores(second))
+    assert better == 1 if series == 50 else better > 0.1
+
+
+@pytest.mark.parametrize("blocks", [5, 10])
+def test_an_honest_range_is_rarely_called_wrong(blocks):
+    """The share inside one window of 12 values is often far from 80%, although the range is right."""
+    rng = np.random.default_rng(2)
+    inside = rng.random((1500, blocks, 12))
+    side = {"horizon": 12, "step": 12, "last": 500, "test_size": 0}
+    right = [
+        [forecasting._range_right((r < share).mean(axis=1), {**side, "folds": blocks}, 0.8) for r in inside]
+        for share in (0.8, 0.6)
+    ]
+    assert right[0].count(False) / len(right[0]) <= 0.10
+    assert right[1].count(False) / len(right[1]) > 0.3
+    assert forecasting._range_right(np.full(4, 0.2), {**side, "folds": 4}, 0.8) is None
+
+
+def test_a_range_can_hold_more_when_there_is_enough_to_measure_it(tmp_path):
+    p = start(tmp_path, hours(), "meter", power="target", at="time")
+    with pytest.raises(PipelineError, match="needs 20 separate starts"):
+        p.split("meter", horizon=24, level=0.95)
+    with pytest.raises(PipelineError, match="from 50% to 95%"):
+        p.split("meter", horizon=24, level=0.99)
+    usual = p.split("meter", horizon=24) and p.train("season_average", params={"periods": 168})
+    p.split("meter", horizon=24, level=0.9)
+    wide = p.train("season_average", params={"periods": 168})
+    assert wide["curves"]["range_level"] == 0.9 and usual["curves"]["range_level"] == 0.8
+    assert usual["curves"]["range_right"] and wide["curves"]["in_range"] > usual["curves"]["in_range"]
+
+
+def test_a_start_that_decides_is_named(tmp_path):
+    df = hours().with_columns(
+        power=pl.when(pl.col("at").dt.date() == date(2024, 3, 20)).then(200).otherwise("power")
+    )
+    p = start(tmp_path, df, "meter", power="target", at="time")
+    p.split("meter", horizon=24)
+    run = p.train("season_average")
+    assert run["tried"]["decides"]["share"] > 0.25
+    assert "makes up" in " ".join(run["notes"]) and "2024-03-" in run["tried"]["decides"]["from"]

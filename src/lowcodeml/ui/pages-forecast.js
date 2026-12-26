@@ -5,7 +5,7 @@ import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTe
 import { fillsNote } from "./pages-target.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, withAuto } from "./tuning.js";
-import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
+import { GOAL, allScores, chooseBy, metricName, scoreText, simplest } from "./scores.js";
 
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
 const GAPS = [["missing", "Unknown"], ["zero", "Zero: nothing happened"]];
@@ -24,19 +24,20 @@ export function forecastSplitForm(app, name, info, done) {
   if (!by.time) return h("p", null, "A forecast needs a date. Set the column with the date to Time on the ", h("a", { href: app.address("data", { table: name }) }, "Data page"), ".");
   const horizon = input(old.horizon ?? "", { type: "number", min: 1 }), every = select(periodChoices(app), old.every ?? ""), combine = select(COMBINE, old.combine ?? ""), gaps = select(GAPS, old.gaps ?? "missing");
   const folds = input("", { type: "number", min: 2, max: 50 }), season = input("", { type: "number", min: 1, max: 400 }), test = checkbox(true);
+  const step = input("", { type: "number", min: 1 }), delay = input(old.delay ?? 0, { type: "number", min: 0 }), level = select([0.5, 0.6, 0.7, 0.8, 0.9, 0.95].map((l) => [l, `${pct(l, 0)} of the values`]), old.level ?? 0.8);
   return form("Set aside", async (say) => {
-    const made = await app.run("split", { table: name, horizon: wholeOrNull(horizon), every: every.value || null, combine: combine.value || null, gaps: gaps.value, folds: wholeOrNull(folds), season: wholeOrNull(season), test_size: test.checked ? 0.2 : 0, move_fills: info.fills_ahead.length > 0 }, "Set the last periods aside", { say });
+    const made = await app.run("split", { table: name, horizon: wholeOrNull(horizon), every: every.value || null, combine: combine.value || null, gaps: gaps.value, folds: wholeOrNull(folds), season: wholeOrNull(season), step: wholeOrNull(step), delay: Number(delay.value || 0), level: Number(level.value) === 0.8 ? null : Number(level.value), test_size: test.checked ? 0.2 : 0, move_fills: info.fills_ahead.length > 0 }, "Set the last periods aside", { say });
     if (made) done();
   }, fillsNote(name, info, true), field("Periods to forecast", horizon, "How far ahead you need to know. Empty: a usual length for these dates."), field("One period is", every), field("Several rows in one period", combine, by.group ? `Per "${by.group}".` : "To forecast several series, give the column that names them the use Group."), field("Periods without rows are", gaps),
-  fold("More", field("Windows to check on", folds, "Each is as long as the forecast and comes before the test. Empty: up to 5."), field("Periods in a season", season, "Empty: 12 for months, 7 for days, 24 for hours. 1 for none."), tick("Lock the last periods as a test", test)),
-  h("small", null, "The test is the last periods. Every window is forecast only from what came before it."));
+  fold("More", field("How late does your data arrive?", delay, "Periods between the last known value and the first one you need. 0: at once."), field("Starts to try from", folds, "From each one, a forecast as long as yours is compared with what happened. Empty: as many as fit, up to 10."), field("Periods between two starts", step, "Empty: a little more than the forecast is long, so that not every start is at the same hour or month."), field("Periods in a season", season, "Empty: 12 for months, 7 for days, 24 for hours. 1 for none."), field("The range holds", level, "A high share needs many starts or series."), tick("Lock the last periods as a test", test)),
+  h("small", null, "The test is the last periods. Every forecast knows only what came before its start."));
 }
 
 // ---- training
 
 const WORDS = { cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", ...GOAL };
 const WHY = {
-  baseline: "The simplest forecast. Always scored next to the others.", last_value: "Tomorrow is like today.", ets: "Follows level, trend and season. A good first model.",
+  baseline: "The same day last week, or month last year.", last_value: "Tomorrow is like today.", season_average: "The usual value for this day or hour. Often hard to beat.", ets: "Follows level, trend and season. A good first model.",
   ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.",
 };
 
@@ -48,7 +49,7 @@ export function forecastTrainForm(app, now, old) {
     use: (aim) => { for (const [p, v] of Object.entries(aim)) { boxes[p].value = v; boxes[p].dispatchEvent(new Event("change", { bubbles: true })); } },
   }) });
   const name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" }), log = checkbox(spec?.log_target);
-  const words = { ...SETTINGS, trend: "Trend", season: "Season", lags: "Past values to use (0: automatic)", objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)" };
+  const words = { ...SETTINGS, trend: "Trend", season: "Season", lags: "Past values to use (0: automatic)", seasons: "Seasons to average", periods: "Periods in that season (0: as in the split)", objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)" };
   let read = () => ({}), recount = () => {};
   const show = (key) => {
     queueMicrotask(() => recount());
@@ -105,7 +106,7 @@ export function forecastTrainForm(app, now, old) {
   };
   const first = all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show), { settings } = now;
   show(first);
-  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, checked on ${settings.folds} windows.`)),
+  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, tried from ${settings.folds} starts.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
       const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
@@ -150,11 +151,11 @@ export function forecastDetail(app, run, metric) {
   const windows = h("div", { class: "form" });
   const draw = async (series) => windows.replaceChildren(...backtestChart(run, await app.act("backtest_view", { run_id: run.id, series }), draw, keep));
   draw(null).catch((error) => windows.replaceChildren(notice("bad", error.message)));
-  const steps = curves.steps, last = steps.at(-1), parts = [];
+  const steps = curves.steps, last = steps.at(-1), parts = [], simple = simplest(run), Simple = simple[0].toUpperCase() + simple.slice(1), tried = run.tried;
   if (steps.length > 1) {
     const at = (key) => steps.map((p, i) => [i, p[key]]), title = "Error by how far ahead";
-    parts.push([title, chart({ title, legend: legendOf([[run.label, "--c1"], ["Repeat the last season", "--c2"]]), svg: timeline(title, { times: steps.map((p) => String(p.step)), lines: [{ name: "Repeat the last season", tone: "--c2", points: at("baseline") }, { name: run.label, tone: "--c1", points: at("mae") }] }, { x: `${unit[0].toUpperCase()}${unit.slice(1)} ahead`, y: `Average error in ${run.spec.target}` }, { zero: true }),
-      keep: keep(title, "Average error in all windows, per step ahead."), data: { columns: [T("step", "Ahead"), T("mae", "Average error"), T("baseline", "Repeat the last season"), T("held", "In the range", { render: (r) => pct(r.held, 0) }), T("rows", "Values")], rows: steps }, note: "Forecasts usually get worse further ahead. Where the lines meet, the model adds nothing." })]);
+    parts.push([title, chart({ title, legend: legendOf([[run.label, "--c1"], [Simple, "--c2"]]), svg: timeline(title, { times: steps.map((p) => String(p.step)), lines: [{ name: Simple, tone: "--c2", points: at("baseline") }, { name: run.label, tone: "--c1", points: at("mae") }] }, { x: `${unit[0].toUpperCase()}${unit.slice(1)} ahead`, y: `Average error in ${run.spec.target}` }, { zero: true }),
+      keep: keep(title, "Average error in all windows, per step ahead."), data: { columns: [T("step", "Ahead"), T("mae", "Average error"), T("baseline", Simple), T("held", "In the range", { render: (r) => pct(r.held, 0) }), T("rows", "Values")], rows: steps }, note: "Forecasts usually get worse further ahead. Where the lines meet, the model adds nothing." })]);
   }
   if (why.permutation.length) {
     const title = "What it relies on";
@@ -178,17 +179,19 @@ export function forecastDetail(app, run, metric) {
     rowsGone(run),
     notesOf(run),
     mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),
-      table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), mine.simple && T("simple", "Last season again, test periods", { render: (r) => num(r.simple) }), T("validation", "Validation", { render: (r) => num(r.validation) })].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })))),
+      table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), mine.simple && T("simple", `${Simple}, test periods`, { render: (r) => num(r.simple) }), T("validation", "Validation", { render: (r) => num(r.validation) })].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })))),
     h("div", { class: "form" }, h("h3", null, "Forecast against what happened"), windows,
-      h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. `, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}. ` : "",
+      h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. ${curves.range_right === false ? "Chance does not explain that, so do not rely on the range. " : curves.range_right === null ? "There are too few separate starts to say if the range is right. " : ""}`, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}. ` : "",
         curves.level?.share != null && run.spec.params.objective === "quantile" && `The forecast aims for the value that ${pct(run.spec.params.quantile, 0)} of the real ones stay below. In validation it was ${pct(curves.level.share, 0)}.`)),
     h("div", { class: "pair" }, parts.map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), what))),
-    allScores(run, "Repeating the last season"),
+    tried && fold(`Tried from ${tried.starts.length} starts`, table([{ key: "from", label: "First period" }, T("score", `${metricName(run.metric)}, this run`, { render: (r) => scoreText(run.metric, r.score) }), T("guess", Simple, { render: (r) => scoreText(run.metric, r.guess) })], tried.starts, { label: "Scores per start" })),
+    run.guess && run.guess.all.length > 1 && fold("Simple guesses", table([{ key: "label", label: "Guess" }, T("score", metricName(run.metric), { render: (r) => (r.score == null ? "" : scoreText(run.metric, r.score)) })], run.guess.all, { label: "Simple guesses", picked: (r) => r.label === run.guess.label }), run.guess.too_short_for.length > 0 && h("small", null, `The history before the first start is too short for: ${run.guess.too_short_for.join(", ")}.`)),
+    allScores(run, Simple),
     why.gain && fold("Every past value and calendar column", table([{ key: "feature", label: "Column" }, T("share", "Share of the gain", { sort: true, render: (g) => pct(g.share) })], why.gain)),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, T("coefficient", "Coefficient", { sort: true })], why.coefficients)),
     searchFound(app, run, keep),
     run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, table([T("trial", "#"), ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), T("mean", metricName(run.metric), { sort: true }), T("sd", "±")], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
-    fold("Settings, time and memory", facts([["Table", run.table], ["Date", settings.time], settings.group && ["Series", settings.group], ["Windows", `${settings.folds} of ${settings.horizon} ${unit}, season of ${settings.season}`], ["Rows in one period", settings.combine ?? "one"], ["Periods without rows", settings.gaps], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, log: run.spec.log_target }, null, 1))));
+    fold("Settings, time and memory", facts([["Table", run.table], ["Date", settings.time], settings.group && ["Series", settings.group], ["Windows", `${settings.folds} of ${settings.horizon} ${unit}, ${settings.step ?? settings.horizon} apart, season of ${settings.season}`], settings.delay > 0 && ["Data arrives late by", `${settings.delay} ${periodWords(settings.every, settings.delay)}`], ["Rows in one period", settings.combine ?? "one"], ["Periods without rows", settings.gaps], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, log: run.spec.log_target }, null, 1))));
 }
 
 function backtestChart(run, r, draw, keep) {

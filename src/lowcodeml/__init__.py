@@ -451,7 +451,8 @@ class Project:
     # ---- models
 
     def split(self, table: str, strategy: str | None = None, **options: Any) -> dict:
-        """Set test rows aside. Forecasting projects: horizon, every, combine, gaps and season."""
+        """Set test rows aside. Forecasting projects: horizon, every, combine, gaps, season,
+        step, delay and level."""
         from .training import make_split
 
         return make_split(self.store, table, strategy, **options)

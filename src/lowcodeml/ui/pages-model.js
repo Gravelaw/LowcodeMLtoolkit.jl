@@ -18,14 +18,14 @@ import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction,
 const CHOICE = {
   cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", ...TRAINING_CHOICE, ...GOAL,
 };
-/** Whether a run does better than always the average, or than repeating the last season. `r`: a run, or its line in the list of runs. */
+/** Whether a run does better than always the average, or than the simple guess of a forecast. `r`: a run, or its line in the list of runs. */
 export const beatsSimple = (r) => {
   const m = r.metric, mine = r.summary[m], simple = r.baseline?.[m], own = r.own?.[m] ?? r.spec?.metrics?.[m];
   return mine == null || simple == null || costOf(m, mine, own) < costOf(m, simple, own);
 };
 /** How a training ended, in one sentence. */
 export const trained = (run) => {
-  return `${run.label} is trained. ${metricName(run.metric)} ${scoreText(run.metric, run.summary[run.metric]?.mean)}${run.model === "baseline" ? "" : `, ${beatsSimple(run) ? "better" : "not better"} than ${simplest(run.task)}`}.`;
+  return `${run.label} is trained. ${metricName(run.metric)} ${scoreText(run.metric, run.summary[run.metric]?.mean)}${run.model === "baseline" ? "" : `, ${beatsSimple(run) ? "better" : "not better"} than ${simplest(run)}`}.`;
 };
 /** Whether a run loses by its chances although it puts the rows in a useful order. `_no_better` in training.py says the same. */
 export const tooBold = (r) => ["log_loss", "brier"].includes(r.metric) && !beatsSimple(r) && r.summary.roc_auc != null && r.summary.roc_auc.mean - 2 * (r.summary.roc_auc.sd ?? 0) > 0.5;
@@ -68,7 +68,7 @@ export async function modelPage(app) {
   if (open) left.unshift(notice("warn", `${plural(open, "change")} in ${name} ${open === 1 ? "is" : "are"} not saved, so models do not use ${open === 1 ? "it" : "them"} yet. `, h("a", { href: app.address("data", { table: name }) }, "Go to the columns")));
   const about = `${{ forecasting: "Forecasting", survival: "Predicting how long until" }[view.task] ?? "Predicting"} ${(now?.event?.column ?? (view.task === "survival" && Object.keys(view.tables[name].roles).find((c) => view.tables[name].roles[c] === "event"))) || (now?.target ?? target(name))} in ${name}`;
   if (["classification", "regression"].includes(view.task)) page.actions = [h("a", { href: app.address("model", { view: "network" }) }, "Build a neural network")];
-  return { ...page, about, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : empty(now ? "Train your first model" : "First, set test rows aside", h("p", null, now ? `No runs yet. Start with the simplest model; ${{ forecasting: "repeating the last season", survival: "one curve for all rows" }[view.task] ?? "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`))) };
+  return { ...page, about, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : empty(now ? "Train your first model" : "First, set test rows aside", h("p", null, now ? `No runs yet. Start with the simplest model; ${{ forecasting: "a simple guess", survival: "one curve for all rows" }[view.task] ?? "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`))) };
 }
 
 /** A tuning that was stopped or cut off made no run. Its best trial, in the form that settings are copied from. */
@@ -476,7 +476,7 @@ async function ranking(app, all, now, chosen) {
   };
   /** A distance from the simple guess, with its direction in words, because lower is better for some scores only. */
   const simplest = costOf(metric, ranked[0].baseline[metric], own), apart = (r, far) => (cost(r) === simplest ? "the same" : h("span", { class: cost(r) < simplest ? "" : "warn" }, `${far} ${cost(r) < simplest ? "better" : "worse"}`));
-  const ahead = here[0].strategy === "horizon", simple = ahead ? "repeating the last season" : here[0].task === "survival" ? "the same curve for all" : "always the average";
+  const ahead = here[0].strategy === "horizon", simple = ahead ? ranked[0].guess.label : here[0].task === "survival" ? "the same curve for all" : "always the average";
   const rows = [...ranked, { id: "–", label: simple[0].toUpperCase() + simple.slice(1), baseline: true, summary: ranked[0].baseline }];
   const mark = () => ({ key: "star", label: h("span", { class: "unseen" }, "Favourite"), render: (r) => (r.baseline === true ? "" : star(app, r, () => sift())) });
   const inList = table([
@@ -490,7 +490,7 @@ async function ranking(app, all, now, chosen) {
       if (r === against) return h("i", null, "compared with this one");
       return c?.interval ? h("span", { class: "row", title: `${num(c.difference, 3)} (${range(c.interval)}), better in ${c.better_folds} folds` }, rangeMark(c.difference, c.interval, ends), h("span", { class: c.clear ? (verdict(c) === "clearly worse" ? "bad" : "") : "soft" }, verdict(c))) : c?.difference != null ? num(c.difference, 3) : "";
     } },
-    { key: "gain", label: ahead ? "Against the last season" : here[0].task === "survival" ? "Against one curve for all" : "Against the average", num: true, render: (r) => (r.baseline === true || base == null ? "" : metric !== "bias" && sign > 0 && base > 0 ? apart(r, `${Math.abs(100 * (score(r) / base - 1)).toFixed(1)}%`) : apart(r, num(Math.abs(cost(r) - simplest), 3))) },
+    { key: "gain", label: ahead ? "Against the simple guess" : here[0].task === "survival" ? "Against one curve for all" : "Against the average", num: true, render: (r) => (r.baseline === true || base == null ? "" : metric !== "bias" && sign > 0 && base > 0 ? apart(r, `${Math.abs(100 * (score(r) / base - 1)).toFixed(1)}%`) : apart(r, num(Math.abs(cost(r) - simplest), 3))) },
     tested.size > 0 && { key: "test", label: "Test rows", num: true, render: (r) => num(tested.get(r.id)) },
     { key: "seconds", label: "Time", num: true, render: (r) => (r.seconds == null ? "" : `${num(r.seconds, 3)} s`) },
   ], rows, { label: "Runs", picked: (r) => r.id === current.id });

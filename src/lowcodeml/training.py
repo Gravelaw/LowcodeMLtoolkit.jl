@@ -66,13 +66,18 @@ def make_split(
     combine: str | None = None,
     gaps: str = "missing",
     season: int | None = None,
+    step: int | None = None,
+    delay: int = 0,
+    level: float | None = None,
     move_fills: bool = False,
 ) -> dict:
     """Set test rows aside and assign the others to folds. The two parts are written to separate files.
 
-    Horizon, every, combine, gaps and season are for forecasting projects. There the test is the last `horizon` periods, unless
-    `test_size` is 0, and each fold is a window of the same length before it. `every` is the length of a
-    period and is found from the dates. `combine` (sum, mean or last) joins several rows of one period.
+    Horizon, every, combine, gaps, season, step, delay and level are for forecasting projects. There the test is the last
+    `horizon` periods, unless `test_size` is 0, and each fold is a window of the same length before it, `step` periods
+    after the one before. `every` is the length of a period and is found from the dates. `combine` (sum, mean or last)
+    joins several rows of one period. `delay` is how many periods late the data arrives, and `level` the share of values
+    that the range around a forecast should hold.
     A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
     steps and gives the same way of filling to the preparation, which learns from training rows only.
     """
@@ -96,6 +101,7 @@ def make_split(
             "no_event",
         )
     ahead = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps, "season": season}
+    ahead |= {"step": step, "delay": delay or None, "level": level}
     if task == "forecasting":
         if strategy not in (None, "horizon"):
             raise PipelineError(
@@ -2469,7 +2475,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
 
 
 def simple_on_test(store: Store, run: dict, split: dict, own: dict | None = None) -> dict[str, float]:
-    """What the simple guess scores on the same test rows: the average, one curve for all or the last season, learned
+    """What the simple guess scores on the same test rows: the average, one curve for all or an earlier season, learned
     from the rows to learn from. Only for a run that has already been scored on them, so it opens nothing new."""
     return _simple_answers(store, run, split, own)[0]
 
@@ -2479,7 +2485,9 @@ def _simple_answers(store: Store, run: dict, split: dict, own: dict | None) -> t
     own = scores.scorers(store, run["spec"], run["id"]) if own is None else own
     spec = {**run["spec"], "features": [], "model": "baseline", "params": {}, "prep": {}, "log_target": False}
     if spec["task"] == "forecasting":
-        return forecasting.test_simple(store, split, spec, own), None
+        return forecasting.test_simple(
+            store, split, {**spec, **forecasting.plain(forecasting.guess_of(run))}, own
+        ), None
     wanted = [FOLD, *core.answer_columns(spec), *_weight_column(spec)]
     dev = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=wanted, glob=False)
     test = pl.read_parquet(tables.split_file(store, split["id"], "test"), columns=wanted[1:], glob=False)
@@ -2496,10 +2504,11 @@ def _simple_answers(store: Store, run: dict, split: dict, own: dict | None) -> t
     return found, {"answers": said, "threshold": spec["threshold"]}
 
 
-def simplest(task: str) -> str:
+def simplest(run: dict) -> str:
     """What the simple guess is, in the words of the task."""
-    said = {"forecasting": "repeating the last season", "survival": "the same curve for every row"}
-    return said.get(task, "the average")
+    if run["task"] == "forecasting":
+        return forecasting.guess_of(run)["label"]
+    return "the same curve for every row" if run["task"] == "survival" else "the average"
 
 
 def _one_window(run: dict, entry: dict) -> dict:
@@ -2646,7 +2655,7 @@ def _far(run: dict, whole: dict) -> bool:
 def range_words(run: dict, found: dict) -> str:
     """The result of the test in one or two sentences, the same on every page and in every command."""
     metric, spec = run["metric"], run["spec"]
-    named, simple = score_words(metric, spec), simplest(run["task"])
+    named, simple = score_words(metric, spec), simplest(run)
     named = named[0].upper() + named[1:]
     if found["score"] is None:
         return found["note"]

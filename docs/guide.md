@@ -781,16 +781,26 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 
 **Dates and gaps.** The length of a period is found from the dates, or set it with `every`: 15 or 30 minutes, hour, day, weekday, week, month, quarter, year, or plain numbers. When several rows share a period, say how to combine them: `combine="sum"` for amounts, `"mean"` or `"last"` for prices and levels. Periods without rows count as unknown. Use `gaps="zero"` when no row means nothing was sold.
 
-**The split** has no random part. The last `horizon` periods are the locked test. The windows before them are used for validation, and a model only learns from what lies before each window.
+**The split** has no random part. The last `horizon` periods are the locked test. Before them, the forecast is tried from several starts, and each time it only knows what lay before that start.
+
+- `folds` is the number of starts. Left out, it is as many as fit, up to 10. The first one has three seasons before it, or two in a short history.
+- `step` is the distance between two starts. Left out, it is a little more than the forecast is long, such as 25 for 24 hours. So the starts move through the day, and not all of them are at midnight.
+- `delay` says how many periods late your data arrives. With `delay=2`, the two periods just before a forecast count as not yet known, and a new forecast skips the two periods after the last value.
+- `level` is the share of values that the range should hold, 0.8 unless you say otherwise. A high share needs many starts or series: 20 together for 0.95.
 
 | Model | What it does |
 | --- | --- |
-| `baseline` | repeats the last season; always scored next to the others |
+| `baseline` | repeats the last season |
 | `last_value` | repeats the last value |
+| `season_average` | the average of the last `seasons` (4), such as this hour and weekday over four weeks; `periods` gives another season than that of the split, such as 168 for a week of hours |
 | `ets` | exponential smoothing; level, trend and season are chosen per series |
 | `ridge`, `lightgbm`, `xgboost` | one model for all series, from past values, rolling averages, the same season before and the calendar |
 
-**Read the scores.** `mase` below 1 means the forecast is off by less than the usual change from one season to the next. `wape` is the total error as a share of the total. The shaded range is made to hold the real value 8 times in 10; its width comes from the errors in the validation windows.
+**The simple guess.** Every model is compared with the best of a few guesses that need no model: the last value, the last season, and the average of the last four seasons. With hours, both the day and the week count as a season. The same guess is used on the test rows and before a promotion.
+
+**Better, or chance?** The result says for example: "Tried from 10 starts between 2024-05-03 and 2024-08-20. By MAE: better, but this can be chance." Starts that lie within one forecast length count as one, because they saw nearly the same values. With fewer than five separate starts there is no verdict, and the split says so before you train. When one start makes up more than a quarter of the whole error, the result names its day.
+
+**Read the scores.** `mase` below 1 means the forecast is off by less than the usual change from one season to the next. `wape` is the total error as a share of the total. The shaded range is made to hold the real value 8 times in 10; its width comes from the errors in the validation windows. It is called wrong only when chance does not explain the difference.
 
 - `time_pattern` calls something a season only when it repeats more than chance alone would. Averages per month of three years of noise also differ.
 - `time_pattern` averages the rows of one period, which suits prices, levels and positions. Use `combine="sum"` for amounts.

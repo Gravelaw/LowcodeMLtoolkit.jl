@@ -29,7 +29,19 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, patterns, registry, report, report_page, scores, summary, training, tuning
+from . import (
+    __version__,
+    data,
+    forecasting,
+    patterns,
+    registry,
+    report,
+    report_page,
+    scores,
+    summary,
+    training,
+    tuning,
+)
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
@@ -366,6 +378,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "suspects": training.open_suspects(store, run),
                     "inputs": list(run["spec"].get("inputs", {})),
                 }
+                | ({"guess": forecasting.guess_of(run)} if run["task"] == "forecasting" else {})
                 | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )

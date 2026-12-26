@@ -45,7 +45,7 @@ KINDS = {
     "two": r'^Not yet scored .*When this model says "yes", it is right in \d+% of the cases\. It finds \d+% of the rows',
     "three": r"^Not yet scored .*The answer is right for \d+% of the rows\. Always the most common one would be right",
     "survival": r"^Not yet scored .*names the one where it happens first in \d+% .* of those least at risk\.$",
-    "forecasting": r"^Not yet scored .*On average the forecast of sales is [\d.,]+ off\. Repeating the last season",
+    "forecasting": r"^Not yet scored .*On average the forecast of sales is [\d.,]+ off\. Repeating the last year is",
     "groups": r"^3 groups in 288 rows\. Silhouette",
     "unusual": r"^\d+ rows flagged of 288 \(4",
 }

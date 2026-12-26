@@ -389,7 +389,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("split", "Set test rows aside and make validation folds")
     p.add_argument("table")
     p.add_argument("--strategy", choices=STRATEGIES)
-    p.add_argument("--folds", type=int, help="folds, or windows of a forecast (default: 5, or what fits)")
+    p.add_argument(
+        "--folds", type=int, help="folds, or starts of a forecast (default: 5, or up to 10 for a forecast)"
+    )
     p.add_argument("--test-size", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument(
@@ -408,6 +410,11 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--gaps", choices=["missing", "zero"], default="missing", help="periods without rows")
     group.add_argument(
         "--season", type=int, help="periods in a season; 1 for none (default: from the period)"
+    )
+    group.add_argument("--step", type=int, help="periods between two starts (default: found)")
+    group.add_argument("--delay", type=int, default=0, help="how many periods late the data arrives")
+    group.add_argument(
+        "--level", type=float, help="share of values the range should hold, 0.5 to 0.95 (default: 0.8)"
     )
 
     p = command("prepare", "Show what preparation settings would do to each column, without training")
@@ -1029,7 +1036,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.profile(args.table, scoring_table=args.scoring_table), 0
     if name == "split":
         names = ("folds", "test_size", "seed", "positive", "horizon", "every", "combine", "gaps", "season")
-        names += ("move_fills",)
+        names += ("step", "delay", "level", "move_fills")
         options = {k: getattr(args, k) for k in names}
         return project.split(args.table, args.strategy, **options), 0
     if name == "prepare":

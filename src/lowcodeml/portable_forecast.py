@@ -27,6 +27,7 @@ LEVEL = 0.8  # share of real values the range around a forecast should hold
 MAX_CELLS = 50_000_000
 MAX_TRAINING_ROWS = 300_000
 FARTHEST = 10  # an answer further from the recent level than this many units is not learned
+MAX_SEASON = 10_080  # periods, a week of minutes
 CHANGES = 6  # a learned model needs starts by which the series has changed this often
 
 # name: (periods in a season, name of the season, seconds for periods shorter than a day)
@@ -59,6 +60,7 @@ def _boosted(name: str) -> dict:
 FORECASTERS: dict[str, dict] = {
     "baseline": {"label": "Repeat the last season", "params": {}},
     "last_value": {"label": "Repeat the last value", "params": {}},
+    "season_average": {"label": "Average of the last seasons", "params": {"seasons": 4, "periods": 0}},
     "ets": {"label": "Exponential smoothing", "params": {"trend": "auto", "season": "auto"}},
     "ridge": {"label": "Ridge regression on past values", "params": {"lags": 0, "alpha": 1.0}},
     "lightgbm": {
@@ -96,6 +98,13 @@ def check_forecaster(name: str, params: dict) -> dict:
     lags = params.get("lags", 0)
     if not isinstance(lags, int | float) or not float(lags).is_integer() or not 0 <= lags <= 400:
         raise PipelineError("lags must be a whole number from 0 (automatic) to 400.")
+    for key, least, most, words in (
+        ("seasons", 1, 12, "from 1 to 12"),
+        ("periods", 0, MAX_SEASON, f"from 0 (the season of the split) to {MAX_SEASON:,}"),
+    ):
+        value = params.get(key, least)
+        if not isinstance(value, int | float) or not float(value).is_integer() or not least <= value <= most:
+            raise PipelineError(f"{key} must be a whole number {words}.")
     core.check_limits(name, entry["label"], params)
     return params
 
@@ -280,21 +289,42 @@ def last_period(panel: dict) -> int:
 # ---------------------------------------------------------------- windows
 
 
+def delay_of(settings: dict) -> int:
+    """Periods between the last known value and the first one to forecast. Older splits have none."""
+    return int(settings.get("delay", 0))
+
+
+def reach_of(settings: dict) -> int:
+    """How far after the last known value the last forecast lies."""
+    return int(settings["horizon"]) + delay_of(settings)
+
+
 def assign_windows(df: pl.DataFrame, settings: dict) -> np.ndarray:
-    """Fold numbers: TEST for the last periods, 1 to k for the windows before them, 0 for the start."""
-    horizon, k = int(settings["horizon"]), int(settings["folds"])
-    back = settings["last"] - period_numbers(df[settings["time"]], settings)
-    if settings["test_size"]:
-        back = back - horizon
-    folds = np.maximum(k - np.floor_divide(back, horizon), 0)
-    return np.where(back < 0, core.TEST, folds).astype(np.int16)
+    """For each row TEST for the last periods, the number of the latest window it is in, or 0 for none.
+
+    Windows can overlap or leave gaps, so this only describes the split. The windows are cut by `window_origins`."""
+    at = period_numbers(df[settings["time"]], settings)
+    first, horizon = delay_of(settings) + 1, int(settings["horizon"])
+    folds = np.zeros(len(at), dtype=np.int16)
+    for number, origin in enumerate(window_origins(settings), 1):
+        folds[(at >= origin + first) & (at < origin + first + horizon)] = number
+    test = settings["last"] - (horizon if settings["test_size"] else 0)
+    return np.where(at > test, core.TEST, folds).astype(np.int16)
 
 
 def window_origins(settings: dict) -> list[int]:
     """The last known period before each validation window, earliest window first."""
     h, k = int(settings["horizon"]), int(settings["folds"])
-    end = settings["last"] - (h if settings["test_size"] else 0)
-    return [end - h * (k - f) for f in range(k)]
+    step = int(settings.get("step", h))
+    end = settings["last"] - (h if settings["test_size"] else 0) - reach_of(settings)
+    return [end - step * (k - 1 - f) for f in range(k)]
+
+
+def window_blocks(settings: dict) -> list[int]:
+    """Starts that lie within one forecast length share a block: they saw nearly the same values, so together they
+    count as one piece of evidence. One number per window."""
+    origins = window_origins(settings)
+    return [(origins[-1] - origin) // int(settings["horizon"]) for origin in origins]
 
 
 # ---------------------------------------------------------------- simple forecasts
@@ -306,11 +336,23 @@ def _last_values(y: np.ndarray) -> np.ndarray:
     return y[np.arange(len(y)), at] if y.shape[1] else np.full(len(y), np.nan)
 
 
-def repeat_season(y: np.ndarray, season: int, horizon: int) -> np.ndarray:
-    """Each period gets the latest known value from the same place in the season."""
+def repeat_season(y: np.ndarray, season: int, horizon: int, seasons: int = 1) -> np.ndarray:
+    """Each period gets the latest known value from the same place in the season.
+
+    With more `seasons` it gets the average of that many places before it. Blanks are skipped, and where fewer than
+    two of them are known, the last value is used."""
     out = np.full((len(y), horizon), np.nan)
     n = y.shape[1]
-    if season > 1:
+    if seasons > 1:
+        for step in range(1, horizon + 1):
+            latest = n - 1 + step - season * int(np.ceil(step / season))
+            places = [at for at in range(latest, latest - season * seasons, -season) if at >= 0]
+            if len(places) < 2:
+                continue
+            known = y[:, places]
+            count = (~np.isnan(known)).sum(axis=1)
+            out[:, step - 1] = np.where(count > 1, np.nansum(known, axis=1) / np.maximum(count, 1), np.nan)
+    elif season > 1:
         for step in range(1, horizon + 1):
             for at in range(n - 1 + step - season * int(np.ceil(step / season)), -1, -season):
                 missing = np.isnan(out[:, step - 1])
@@ -509,7 +551,7 @@ def past_features(
     quiet periods the recent spread is almost 0, and one sale would then count as a million units. Models from
     before this rule have no `calm` and must be asked without it.
     """
-    y, season, horizon = panel["y"], settings["season"], int(settings["horizon"])
+    y, season, delay, reach = panel["y"], settings["season"], delay_of(settings), reach_of(settings)
     width = max(season, 4)
     level, _, _ = _rolling(y, width)
     _, spread, _ = _rolling(y, 2 * width)
@@ -519,7 +561,7 @@ def past_features(
     if calm:
         unit = np.fmax(unit, 0.5 * _spread_so_far(y)[series, origins])
     unit = np.where(unit > 1e-6 * (np.abs(at) + 1e-6), unit, np.maximum(np.abs(at), 1.0))
-    pad = max(lags, 2 * width, 2 * season + horizon)
+    pad = max(lags, 2 * width, 2 * season + reach)
     padded = np.pad(y, ((0, 0), (pad, 0)), constant_values=np.nan)
 
     def value(back: np.ndarray | int) -> np.ndarray:
@@ -530,7 +572,7 @@ def past_features(
     earlier = np.pad(level, ((0, 0), (width, 0)), constant_values=np.nan)[series, origins]
     fixed["change of the average"] = (at - earlier) / unit
     blocks, names = [], []
-    for step in range(1, horizon + 1):
+    for step in range(delay + 1, reach + 1):
         columns = {**fixed, "steps ahead": np.full(len(series), float(step))}
         if season > 1:
             back = season * int(np.ceil(step / season)) - step
@@ -540,7 +582,7 @@ def past_features(
         names = list(columns)
         blocks.append(np.column_stack(list(columns.values())))
     # rows are ordered by step within each (series, origin)
-    x = np.stack(blocks, axis=1).reshape(len(series) * horizon, len(names))
+    x = np.stack(blocks, axis=1).reshape(len(series) * (reach - delay), len(names))
     return x, names, at, unit
 
 
@@ -567,12 +609,13 @@ def _learn(panel: dict, spec: dict) -> dict:
         series, origins = series[chosen], origins[chosen]
     if len(series):
         x, names, at, unit = past_features(panel, settings, lags, series, origins)
-        ahead = np.pad(y, ((0, 0), (0, horizon)), constant_values=np.nan)
-        steps = np.arange(1, horizon + 1)
+        ahead = np.pad(y, ((0, 0), (0, reach_of(settings))), constant_values=np.nan)
+        steps = delay_of(settings) + np.arange(1, horizon + 1)
         answer = ((ahead[series[:, None], origins[:, None] + steps] - at[:, None]) / unit[:, None]).ravel()
         # A quiet first day, then a machine starts: seen from that day the jump is 80 units, and learned as such it
         # would later make forecasts of ten times the largest value ever.
         use = np.abs(answer) <= FARTHEST
+        far, known = int((np.abs(answer) > FARTHEST).sum()), int(np.isfinite(answer).sum())
         x, answer = x[use], answer[use]
     if changes[:, :-1].max(initial=0) < CHANGES:
         raise PipelineError(
@@ -589,6 +632,12 @@ def _learn(panel: dict, spec: dict) -> dict:
     if spec["model"] == "ridge":
         x = np.nan_to_num(x)
     model = core.fit_model(spec["model"], "regression", params, x, answer, [], spec["seed"], spec["threads"])
+    if far:
+        model["notes"] = [
+            *model["notes"],
+            f"{far:,} of {known:,} values to learn from lay more than {FARTHEST} times the usual spread away from the "
+            "level before them, and were not learned. If such jumps are real, this model does not know them.",
+        ]
     return {**model, "lags": lags, "columns": names, "rows": len(answer), "calm": True}
 
 
@@ -622,21 +671,27 @@ def fit_forecaster(panel: dict, spec: dict) -> dict:
 
 
 def forecast(fitted: dict, panel: dict) -> tuple[np.ndarray, list[dict] | None]:
-    """The next `horizon` periods after the end of the panel, one line per series. NaN: nothing is known."""
+    """The next `horizon` periods, one line per series. NaN: nothing is known. They begin right after the end of the
+    panel, or as many periods later as the data arrives late (`delay`)."""
     spec = fitted["spec"]
     settings, horizon = spec["split"], int(spec["split"]["horizon"])
+    delay, reach, season = delay_of(settings), reach_of(settings), settings["season"]
     y = _to_log(panel, spec)["y"]
     out, forms = np.full((len(y), horizon), np.nan), None
     alive = np.flatnonzero((~np.isnan(y)).any(axis=1))
     if len(alive):
-        part = y[alive]
-        simple = repeat_season(part, settings["season"], horizon)
+        part, params = y[alive], spec["params"]
+        simple = repeat_season(part, season, reach)[:, delay:]
         if spec["model"] == "baseline":
             found = simple
         elif spec["model"] == "last_value":
             found = np.repeat(_last_values(part)[:, None], horizon, axis=1)
+        elif spec["model"] == "season_average":
+            length = int(params["periods"]) or season
+            found = repeat_season(part, length, reach, int(params["seasons"]))[:, delay:]
         elif spec["model"] == "ets":
-            found, forms = _smoothing(part, spec["params"], settings["season"], horizon)
+            found, forms = _smoothing(part, params, season, reach)
+            found = found[:, delay:]
             forms = [{"series": panel["names"][i], **f} for i, f in zip(alive, forms, strict=True)]
         else:
             here = {**panel, "y": part}
@@ -736,13 +791,14 @@ def backtest(panel: dict, spec: dict, on_fold=None, own: dict | None = None) -> 
     Returns the scores per window, and arrays of (window, series, step): actual, predicted and unit errors.
     """
     settings, own = spec["split"], core.own_scores(spec) if own is None else own
-    horizon, scores, parts, fitted = int(settings["horizon"]), [], [], None
+    horizon, delay = int(settings["horizon"]), delay_of(settings)
+    scores, parts, fitted = [], [], None
     origins = window_origins(settings)
     for number, origin in enumerate(origins, 1):
         history = cut(panel, origin)
         fitted = fit_forecaster(history, spec)
         predicted, _ = forecast(fitted, history)
-        start = origin - panel["first"] + 1
+        start = origin - panel["first"] + 1 + delay
         actual = np.full_like(predicted, np.nan)
         seen = panel["y"][:, start : start + horizon]
         actual[:, : seen.shape[1]] = seen
@@ -759,10 +815,13 @@ def backtest(panel: dict, spec: dict, on_fold=None, own: dict | None = None) -> 
 
 
 def fit_final(panel: dict, spec: dict, tested: dict) -> dict:
-    """Fit on all development periods, with ranges from the validation windows."""
-    fitted = fit_forecaster(panel, spec)
+    """Fit on all development periods, with ranges from the validation windows. When data arrives late, the periods
+    right before the test were not known yet at its start, so they are left out."""
+    settings = spec["split"]
+    known = cut(panel, last_period(panel) - delay_of(settings)) if settings["test_size"] else panel
+    fitted = fit_forecaster(known, spec)
     errors = tested["errors"]
-    fitted["range"] = range_widths(errors.reshape(-1, errors.shape[-1]))
+    fitted["range"] = range_widths(errors.reshape(-1, errors.shape[-1]), settings.get("level", LEVEL))
     return fitted
 
 
@@ -793,7 +852,8 @@ def forecast_rows(fitted: dict, df: pl.DataFrame) -> tuple[pl.DataFrame, dict, l
     notes += far_values(panel, values)
     low, high = with_range(fitted, panel, values)
     count = len(panel["names"])
-    when = period_dates(np.tile(np.arange(1, horizon + 1) + last_period(panel), count), settings)
+    ahead = np.arange(1, horizon + 1) + last_period(panel) + delay_of(settings)
+    when = period_dates(np.tile(ahead, count), settings)
     columns = [when.alias(settings["time"])]
     if group := settings.get("group"):
         columns.insert(
@@ -903,7 +963,7 @@ def cross_validate_rows(df: pl.DataFrame, spec: dict) -> tuple[dict, dict]:
     """From prepared rows to validation results and the final fit. Used by exports."""
     panel = build_panel(df, spec["split"], spec["target"])
     # Rows with no value at all at the end of the development periods still count as time that passed.
-    end = window_origins(spec["split"])[-1] + int(spec["split"]["horizon"])
+    end = window_origins(spec["split"])[-1] + reach_of(spec["split"])
     panel = reach(panel, end, spec["split"])
     tested = backtest(panel, spec)
     return tested, fit_final(panel, spec, tested)

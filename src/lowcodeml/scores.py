@@ -696,13 +696,13 @@ def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: P
 
 
 def _simple_scores(store: Store, run: dict, spec: dict, own: dict) -> dict:
-    """The same scores for the simplest answer: the average, or the last season."""
+    """The same scores for the simplest answer: the average, or an earlier season."""
     from . import forecasting, training
 
     with contextlib.suppress(PipelineError, OSError):  # the rows can be deleted; then there is only the run
         split = training.get_split(store, run["split"])
         if spec["task"] == "forecasting":
-            plain = {**spec, "model": "baseline", "params": {}, "log_target": False}
+            plain = {**spec, **forecasting.plain(forecasting.guess_of(run))}
             return core.summarize(pf.backtest(forecasting._panel(store, split), plain, own=own)["scores"])
         path = tables.split_file(store, split["id"], "dev")
         wanted = [ROW, FOLD, *core.answer_columns(spec), *training._weight_column(spec)]

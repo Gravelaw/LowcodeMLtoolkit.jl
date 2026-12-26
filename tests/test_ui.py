@@ -420,6 +420,13 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     expect(windows).to_contain_text("sales")
     expect(page.get_by_role("figure", name="Error by how far ahead")).to_be_visible()
     expect(page.get_by_role("region", name="Form per series")).to_contain_text("Lima")
+    expect(page.locator(".lead").last).to_contain_text(re.compile("Tried from .* starts .* clearly better"))
+    page.get_by_text(re.compile("^Tried from [0-9]+ starts$")).click()
+    expect(page.get_by_role("region", name="Scores per start")).to_contain_text("2023-05-01")
+    page.get_by_text("Simple guesses", exact=True).click()
+    expect(page.get_by_role("region", name="Simple guesses")).to_contain_text(
+        "the average of the last 4 years"
+    )
     page.get_by_role("button", name="Score test rows…").click()
     field("Your name").fill("Sam")
     page.get_by_label("I am done choosing between models").check()

@@ -11,8 +11,8 @@ const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", 
 const SHARES = new Set(["mape", "smape", "wape"]);
 export const GOAL = { drawn: "As drawn, in the Answer block", squared: "The average", huber: "The average, extreme values count less", absolute: "The middle (absolute errors)", percentage: "Small errors in percent", quantile: "A low or high level", poisson: "Counts", tweedie: "Amounts with many zeros", none: "As they come", balanced: "Every outcome counts the same", costs: "By what mistakes cost" };
 
-/** The simplest answer that every model has to beat. */
-export const simplest = (task) => ({ forecasting: "repeating the last season", survival: "giving every row the same curve" })[task] ?? "always predicting the average";
+/** The simplest answer that a run has to beat. For a forecast it is the best of several guesses. */
+export const simplest = (run) => run.guess?.label ?? ({ forecasting: "repeating the last season", survival: "giving every row the same curve" })[run.task] ?? "always predicting the average";
 export const metricName = (m) => METRIC[m]?.[0] ?? m;
 /** `own` is the definition of a score of the user's own, such as run.spec.metrics[name]. */
 export const higher = (m, own) => (own ? own.better === "higher" : HIGHER.has(m));

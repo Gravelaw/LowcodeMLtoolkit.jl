@@ -5,6 +5,7 @@ The calculations of a run are in portable_forecast.py. This file connects them t
 
 from __future__ import annotations
 
+import math
 import tempfile
 import time
 from collections.abc import Callable
@@ -20,13 +21,16 @@ from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
 from .project import Store, now, read_json, write_json
 
-MAX_WINDOWS = 5
+MAX_WINDOWS = 10
+BLOCKS = 5  # separate starts that a verdict needs
+LEVELS = (0.5, 0.95)  # the share of values a range can be asked to hold
 USUAL_HORIZON = {
     **{"15 minutes": 96, "30 minutes": 48, "hour": 24, "day": 14, "weekday": 10},
     **{"week": 8, "month": 6, "quarter": 4},
 }
 MAX_POINTS = 600  # periods in a chart
 MAX_PATTERN = 20_000  # periods in the charts of a pattern, which draw no more than the screen can show
+GUESSED = 4  # seasons in the average of the last ones
 ENOUGH = 0.5  # share of the periods that need a value before a trend or a season is worked out
 LONGER = ("15 minutes", "30 minutes", "hour", "day", "week", "month", "quarter", "year")
 
@@ -69,14 +73,17 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
         raise PipelineError("Forecast at least one period ahead.")
     locked = 1 if options["test_size"] else 0
     room = periods // horizon - locked  # windows that fit when no history is left
-    wanted = max(2 * season + 1 if season > 1 else 0, horizon, 6)
-    if folds is None:
-        folds = min(MAX_WINDOWS, max((periods - wanted) // horizon - locked, 2))
+    delay = int(options.get("delay") or 0)
+    if not 0 <= delay <= periods:
+        raise PipelineError("The delay is the number of periods that data arrives late: 0 or more.")
+    # Periods known at the latest start. Every other start knows less.
+    latest = periods - horizon * locked - horizon - delay
+    folds, step = _starts(latest, horizon, season, folds, options.get("step"))
     if not 2 <= folds <= 50:
         raise PipelineError("Use 2 to 50 windows.")
-    history = periods - horizon * (folds + locked)
+    history = latest - step * (folds - 1)
     if history < max(horizon, 4):
-        most = min((periods - 4) // (folds + locked), periods // (folds + locked + 1))
+        most = min((periods - 4 - delay) // (folds + locked), (periods - delay) // (folds + locked + 1))
         raise PipelineError(
             f"{periods:,} {_periods_of(every)} are too few for {folds} windows{' and a test' if locked else ''} of "
             f"{horizon} each. "
@@ -84,8 +91,9 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
             + (", or use fewer windows." if folds > 2 and room > 2 else "."),
             "too_few",
         )
-    settings |= {"horizon": horizon, "folds": int(folds), "test_size": horizon / periods if locked else 0}
-    settings["last"] = pf.last_period(panel)
+    settings |= {"horizon": horizon, "folds": folds, "step": step, "delay": delay}
+    settings |= {"test_size": horizon / periods if locked else 0, "last": pf.last_period(panel)}
+    settings["level"] = _range_level(options.get("level"), len(y) * _separate(settings))
 
     notes = pf.partial_period(df, settings) + pf.blank_values(panel, settings)
     if season > 1 and history < 2 * season:
@@ -93,6 +101,8 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
             f"The first window has {history} periods before it, less than two seasons of {season}. Models cannot "
             "learn the season well there."
         )
+    if _separate(settings) < BLOCKS:
+        notes.append(_too_short(settings, latest))
     first = np.where(np.isnan(y).all(axis=1), periods, np.argmax(~np.isnan(y), axis=1))
     started = np.arange(periods) >= first[:, None]
     gaps = int((np.isnan(y) & started).sum())
@@ -110,6 +120,64 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     if ended:
         notes.append(f"{ended:,} of {len(first):,} series have no recent values and get no forecast.")
     return settings, notes
+
+
+def _starts(latest: int, horizon: int, season: int, folds: int | None, step: int | None) -> tuple[int, int]:
+    """How many starts to try from, and how many periods lie between them.
+
+    A step that shares no factor with the season moves through its places, so that not every start is at midnight."""
+    if step is not None and int(step) < 1:
+        raise PipelineError("There is at least one period between two starts.")
+
+    def fit(by: int, before: int) -> int:
+        return (latest - before) // by + 1 if latest >= before else 0
+
+    def least(seasons: int) -> int:
+        return max(seasons * season if season > 1 else 0, horizon, 6)
+
+    before = least(3) if fit(horizon, least(3)) >= 2 else least(2)
+    if step is None:
+        step = max(horizon, math.ceil(season / 10))
+        while math.gcd(step, season) > 1:
+            step += 1
+        if fit(step, before) < min(BLOCKS, folds or BLOCKS):
+            step = horizon
+    if folds is None:
+        folds = min(MAX_WINDOWS, max(fit(int(step), before), 2))
+    return int(folds), int(step)
+
+
+def _separate(settings: dict) -> int:
+    """How many starts count as separate evidence."""
+    return len(set(pf.window_blocks(settings)))
+
+
+def _too_short(settings: dict, latest: int) -> str:
+    horizon, season = settings["horizon"], settings["season"]
+    room = (latest - max(3 * season if season > 1 else 0, horizon, 6)) // horizon + 1
+    found = _separate(settings)
+    why = f"A verdict needs {BLOCKS} separate starts, each at least {horizon} periods after the one before"
+    if room >= BLOCKS:
+        return f"{why}, and these windows have {found}. Use more windows, or a longer step between them."
+    return (
+        f"This history is too short for a verdict. {why}, and there is room for {max(room, found, 0)}. A model can "
+        "still be trained, but whether it is better than a simple guess can then be chance."
+    )
+
+
+def _range_level(wanted: float | None, evidence: int) -> float:
+    """The share of values that the range should hold. A high one needs many errors to be measured at all."""
+    if wanted is None:
+        return pf.LEVEL
+    if not LEVELS[0] <= wanted <= LEVELS[1]:
+        raise PipelineError(f"The range can hold from {LEVELS[0]:.0%} to {LEVELS[1]:.0%} of the values.")
+    needed = math.ceil(round(1 / (1 - wanted), 6))
+    if wanted > pf.LEVEL and evidence < needed:
+        raise PipelineError(
+            f"A range for {wanted:.0%} of the values needs {needed} separate starts, counted over all series. Here are "
+            f"{evidence}. Use a lower share, or more windows."
+        )
+    return float(wanted)
 
 
 def _growth(panel: dict) -> float | None:
@@ -142,6 +210,169 @@ def history_plan(steps: list[dict], needed: set[str], types: dict[str, str]) -> 
         kept.append(step if everything else core.only_for(step, needed))
         needed |= core.step_columns(kept[-1]) or set()  # filling from other rows also reads who and when
     return {c: types[c] for c in types if c in needed}, kept[::-1]
+
+
+# ---- the simple guesses
+
+
+def _seasons(settings: dict) -> dict[str, int]:
+    """The seasons a simple guess can repeat, by name. Hours follow the day and also the week."""
+    season, seconds = settings["season"], pf.EVERY[settings["every"]][2]
+    if season < 2:
+        return {}
+    usual, name, _ = pf.EVERY[settings["every"]]
+    found = {name if season == usual else "season": season}
+    if seconds and seconds < 86400:
+        found.setdefault("day", 86400 // seconds)
+        found.setdefault("week", 7 * 86400 // seconds)
+    return found
+
+
+def simple_guesses(settings: dict, first: int) -> tuple[list[dict], list[str]]:
+    """The forecasts that anybody could make without a model, and the names of those that lack the history.
+    `first` is the first known period. All of them have to be possible from the earliest start."""
+    known = pf.window_origins(settings)[0] - first + 1
+    guesses = [{"model": "last_value", "params": {}, "label": "repeating the last value"}]
+    lacking = []
+    for name, length in _seasons(settings).items():
+        plain = {"model": "season_average", "params": {"seasons": 1, "periods": length}}
+        if length == settings["season"]:
+            plain = {"model": "baseline", "params": {}}
+        average = {"model": "season_average", "params": {"seasons": GUESSED, "periods": length}}
+        for guess, label, needs in (
+            (plain, f"repeating the last {name}", 1),
+            (average, f"the average of the last {GUESSED} {name}s", 2),
+        ):
+            if known >= needs * length:
+                guesses.append({**guess, "label": label})
+            else:
+                lacking.append(label)
+    return guesses, lacking
+
+
+def best_guess(panel: dict, spec: dict, own: dict | None = None) -> tuple[dict, dict]:
+    """The simple guess with the best score over all starts, and its backtest."""
+    guesses, lacking = simple_guesses(spec["split"], panel["first"])
+    metric, found = spec["metric"], []
+    for guess in guesses:
+        tested = pf.backtest(panel, {**spec, **plain(guess)}, own=own)
+        summary = core.summarize(tested["scores"])
+        loss = core.mean_loss(metric, summary, spec) if metric in summary else math.inf
+        found.append((loss, guess, tested, summary))
+    _, best, tested, _ = min(found, key=lambda f: f[0])
+    others = [{"label": g["label"], "score": s.get(metric, {}).get("mean")} for _, g, _, s in found]
+    return {**best, "all": others, "too_short_for": lacking}, tested
+
+
+def plain(guess: dict) -> dict:
+    return {"model": guess["model"], "params": guess["params"], "log_target": False}
+
+
+def guess_of(run: dict) -> dict:
+    """The simple guess that a run was compared with. Runs from before there were several repeated the last season."""
+    return run.get("guess") or {"model": "baseline", "params": {}, "label": "repeating the last season"}
+
+
+def is_guess(run: dict) -> bool:
+    """Whether a run is itself the simple guess, so that comparing the two says nothing."""
+    guess, spec = guess_of(run), run["spec"]
+    given = {**pf.FORECASTERS[guess["model"]]["params"], **guess["params"]}
+    return run["model"] == guess["model"] and spec["params"] == given and not spec["log_target"]
+
+
+# ---- is it better, or is it chance?
+
+
+def _t_range(values: np.ndarray, settings: dict, level: float = 0.95) -> tuple[float, float, float] | None:
+    """The average over the blocks with its t range. None for fewer than `BLOCKS` blocks."""
+    from scipy.stats import t
+
+    use, blocks = np.isfinite(values), np.array(pf.window_blocks(settings))
+    kept = [b for b in np.unique(blocks) if use[blocks == b].any()]
+    if (count := len(kept)) < BLOCKS:
+        return None
+    means = np.array([values[use & (blocks == b)].mean() for b in kept])
+    # Starts closer than one forecast length share periods, also with the next block. The spread between the blocks
+    # is then smaller than chance would have it. How much smaller follows from the periods they share: without this,
+    # two equally good forecasts were called different twice as often as promised.
+    origins, horizon = np.array(pf.window_origins(settings)), settings["horizon"]
+    covers = (np.arange(origins[-1] - origins[0] + horizon) - (origins - origins[0])[:, None]) // horizon == 0
+    parts = np.stack([covers[use & (blocks == b)].mean(axis=0) for b in kept])
+    shared = parts @ parts.T
+    seen = (np.trace(shared) / count - shared.mean()) / (count - 1)
+    wider = math.sqrt(shared.mean() / seen)
+    middle = float(means.mean())
+    half = float(wider * t.ppf((1 + level) / 2, count - 1) * means.std(ddof=1) / math.sqrt(count))
+    return middle, middle - half, middle + half
+
+
+def judge(spec: dict, mine: list[dict], theirs: list[dict]) -> dict:
+    """Better, unclear or worse than the simple guess, from the scores per start. None when there are too few."""
+    metric, settings = spec["metric"], spec["split"]
+    apart = np.array(
+        [
+            core.loss(metric, a[metric], spec) - core.loss(metric, b[metric], spec)
+            if metric in a and metric in b
+            else np.nan
+            for a, b in zip(mine, theirs, strict=True)
+        ]
+    )
+    out: dict = {"answer": None, "blocks": _separate(settings), "needed": BLOCKS}
+    if (found := _t_range(apart, settings)) is None:
+        return out
+    middle, low, high = found
+    answer = "better" if high < 0 else "worse" if low > 0 else "unclear"
+    return out | {"answer": answer, "difference": middle, "low": low, "high": high}
+
+
+def _deciding(tested: dict, settings: dict) -> dict | None:
+    """The start that makes up more than a quarter of the whole error, and more than twice its share."""
+    gaps = np.abs(tested["predicted"] - tested["actual"])
+    size = np.nansum(gaps, axis=(1, 2))
+    total = float(size.sum())
+    if total <= 0 or len(size) < BLOCKS:
+        return None
+    at = int(size.argmax())
+    share = float(size[at] / total)
+    if share <= max(0.25, 2 / len(size)):
+        return None
+    first = tested["origins"][at] + pf.delay_of(settings) + 1
+    return {"window": at + 1, "share": share, "from": _date(first, settings)}
+
+
+def _date(period: int, settings: dict) -> str:
+    said = str(pf.period_dates(np.array([period]), settings)[0])
+    within_a_day = settings["every"] in ("15 minutes", "30 minutes", "hour")
+    return said.removesuffix(":00") if within_a_day else said.removesuffix(" 00:00:00")
+
+
+def tried(run_like: dict, tested: dict, base: dict, settings: dict) -> dict:
+    """From when to when it was tried, the scores per start beside the guess, and the start that decides."""
+    metric, delay = run_like["metric"], pf.delay_of(settings)
+    starts = [
+        {"from": _date(o + delay + 1, settings), "block": b, "score": a.get(metric), "guess": g.get(metric)}
+        for o, b, a, g in zip(
+            tested["origins"], pf.window_blocks(settings), tested["scores"], base["scores"], strict=True
+        )
+    ]
+    return {"starts": starts, "decides": _deciding(tested, settings)}
+
+
+def verdict_words(run: dict) -> str:
+    """How sure it is that a run beats the simple guess, in a sentence or two. Nothing for runs from before."""
+    found = run.get("tried")
+    if not found or "answer" not in found:
+        return ""
+    from .training import _beats, score_words
+
+    starts, metric = found["starts"], run["metric"]
+    text = f"Tried from {len(starts)} starts between {starts[0]['from']} and {starts[-1]['from']}"
+    better = _beats(run["summary"], run["baseline"], metric, run["spec"])
+    way = "better" if better else "worse"
+    if found["answer"] is None:
+        return f"{text}. Too few separate starts for a verdict: {found['blocks']}, where {found['needed']} are needed."
+    said = f"clearly {found['answer']}" if found["answer"] != "unclear" else f"{way}, but this can be chance"
+    return f"{text}. By {score_words(metric, run['spec'])}: {said}."
 
 
 # ---- training
@@ -299,7 +530,7 @@ def train(
         explanation = _explain(panel, tested["last"])
         progress("Learning from all development periods", None)
         fitted = pf.fit_final(panel, spec, tested)
-        base = pf.backtest(panel, {**spec, "model": "baseline", "params": {}, "log_target": False}, own=own)
+        guess, base = best_guess(panel, spec, own)
         if spec["steps"]:
             progress("Checking that raw rows give the same history", None)
             _check_history(store, split, spec, panel, code)
@@ -312,9 +543,17 @@ def train(
     notes += pf.far_values(panel, tested["predicted"].swapaxes(0, 1).reshape(count, windows * steps))
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
-    if model != "baseline" and not _beats(summary, baseline, metric, spec):
+    itself = is_guess({"model": model, "spec": spec, "guess": guess})
+    if not itself and not _beats(summary, baseline, metric, spec):
         said = score_words(metric, spec)
-        notes.append(f"By {said}, this model is not better than repeating the last season.")
+        notes.append(f"By {said}, this model is not better than {guess['label']}.")
+    verdict = tried({"metric": metric}, tested, base, settings)
+    verdict |= {} if itself else judge(spec, tested["scores"], base["scores"])
+    if day := verdict["decides"]:
+        notes.append(
+            f"The forecast from {day['from']} makes up {day['share']:.0%} of the whole error. Look at what happened "
+            "there before you compare models."
+        )
     if (growth := _growth(panel)) and not log_target and model not in ("baseline", "last_value"):
         notes.append(
             f"The level became {growth:.1f} times as high over this history. If it grows by a percentage, swings "
@@ -357,12 +596,14 @@ def train(
                 "summary": summary,
                 "folds": tested["scores"],
                 "baseline": baseline,
+                "guess": guess,
+                "tried": verdict,
                 "trials": log,
                 "best_trial": best["number"],
                 "tuning": against(search, best["number"], tests, spec, "horizon") if plan else None,
                 "suggested_threshold": None,
                 "explanation": explanation,
-                "curves": _curves(oof, tested, base, panel),
+                "curves": _curves(oof, tested, base, panel, settings),
                 "rows": split["rows"]["dev"],
                 "test_exposed": bool(split["evaluations"]),
                 "device": fitted["model"].get(
@@ -410,16 +651,16 @@ def _window_table(panel: dict, spec: dict, tested: dict) -> pl.DataFrame:
     so checking how often it holds is a fair test."""
     settings, errors = spec["split"], tested["errors"]
     windows, series, horizon = errors.shape
-    half = np.full(errors.shape, np.nan)
-    for f in range(windows):
-        others = np.delete(errors, f, axis=0).reshape(-1, horizon)
-        if (widths := pf.range_widths(others)) is not None:
+    half, blocks = np.full(errors.shape, np.nan), np.array(pf.window_blocks(settings))
+    for f in range(windows):  # windows of one block hold the same values, so they cannot judge each other
+        others = errors[blocks != blocks[f]].reshape(-1, horizon)
+        if (widths := pf.range_widths(others, settings.get("level", pf.LEVEL))) is not None:
             half[f] = np.array(widths) * tested["unit"][f]
     low, high = tested["predicted"] - half, tested["predicted"] + half
     floor = ~(panel["y"] < 0).any(axis=1)
     low[:, floor] = np.maximum(low[:, floor], 0.0)
     steps = np.arange(1, horizon + 1)
-    numbers = np.array(tested["origins"])[:, None] + steps
+    numbers = np.array(tested["origins"])[:, None] + pf.delay_of(settings) + steps
     out = pl.DataFrame(
         {
             FOLD: np.repeat(np.arange(1, windows + 1), series * horizon),
@@ -435,7 +676,7 @@ def _window_table(panel: dict, spec: dict, tested: dict) -> pl.DataFrame:
     return out.fill_nan(None).filter(pl.col("predicted").is_not_null())
 
 
-def _curves(oof: pl.DataFrame, tested: dict, base: dict, panel: dict) -> dict:
+def _curves(oof: pl.DataFrame, tested: dict, base: dict, panel: dict, settings: dict) -> dict:
     """Plot-ready summaries: error by distance, how often the range held, and scores per series."""
 
     def means(values: np.ndarray, axis: tuple[int, ...]) -> np.ndarray:
@@ -447,6 +688,9 @@ def _curves(oof: pl.DataFrame, tested: dict, base: dict, panel: dict) -> dict:
     held = oof.filter(pl.col("actual").is_not_null() & pl.col("low").is_not_null()).with_columns(
         held=pl.col("actual").is_between("low", "high")
     )
+    level = settings.get("level", pf.LEVEL)
+    shares = dict(held.group_by(FOLD).agg(pl.col("held").mean()).iter_rows())
+    share = np.array([shares.get(f + 1, np.nan) for f in range(len(tested["origins"]))])
     by_step = dict(held.group_by(pf.STEP).agg(pl.col("held").mean()).iter_rows())
     real, model, simple = np.isfinite(gap).sum(axis=(0, 1)), means(gap, (0, 1)), means(plain, (0, 1))
     steps = [
@@ -467,7 +711,8 @@ def _curves(oof: pl.DataFrame, tested: dict, base: dict, panel: dict) -> dict:
     return {
         "steps": steps,
         "in_range": _number(held["held"].mean()) if held.height else None,
-        "range_level": pf.LEVEL,
+        "range_level": level,
+        "range_right": _range_right(share, settings, level),
         "bias": _number(difference.mean()),
         "series": [
             {
@@ -483,6 +728,15 @@ def _curves(oof: pl.DataFrame, tested: dict, base: dict, panel: dict) -> dict:
         "series_total": len(panel["names"]),
         "level": _level(tested),
     }
+
+
+def _range_right(shares: np.ndarray, settings: dict, level: float) -> bool | None:
+    """Whether the range holds about as many values as it promises. None: too few separate starts to say. A single
+    share always differs from the promise, so only one that chance does not explain counts as wrong."""
+    if (found := _t_range(shares, settings)) is None:
+        return None
+    _, low, high = found
+    return bool(low - 1e-9 <= level <= high + 1e-9)
 
 
 def _level(tested: dict) -> dict:
@@ -516,7 +770,7 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
         return out
     settings, horizon = spec["split"], spec["split"]["horizon"]
     work = pf._to_log(panel, spec)
-    y = work["y"]
+    y, delay = work["y"], pf.delay_of(settings)
     start = pf.window_origins(settings)[-1] - panel["first"]
     origins = np.arange(start, y.shape[1] - 1)
     series, at = (a.ravel() for a in np.meshgrid(np.arange(len(y)), origins, indexing="ij"))
@@ -528,8 +782,8 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
     x, names, level, unit = pf.past_features(
         work, settings, model["lags"], series, at, model.get("calm", False)
     )
-    ahead = np.pad(y, ((0, 0), (0, horizon)), constant_values=np.nan)
-    real = ahead[series[:, None], at[:, None] + np.arange(1, horizon + 1)]
+    ahead = np.pad(y, ((0, 0), (0, pf.reach_of(settings))), constant_values=np.nan)
+    real = ahead[series[:, None], at[:, None] + delay + np.arange(1, horizon + 1)]
     usual = pf.usual_change(y[:, : start + 1], settings["season"])[series][:, None]
 
     def error(matrix: np.ndarray) -> float:
@@ -571,6 +825,7 @@ def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = No
     """Forecast the locked periods from the development periods, then compare. Opens the test rows."""
     settings = split["settings"]
     history = _panel(store, split)
+    history = pf.cut(history, pf.last_period(history) - pf.delay_of(settings))  # what was known at the start
     columns = [settings["time"], split["target"], *filter(None, [settings["group"]])]
     parts = [
         pl.read_parquet(tables.split_file(store, split["id"], p), columns=columns, glob=False)
@@ -597,7 +852,7 @@ def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = No
 
 
 def test_simple(store: Store, split: dict, spec: dict, own: dict | None = None) -> dict[str, float]:
-    """What repeating the last season scores on the locked periods. `spec` is that of the simple guess."""
+    """What the simple guess scores on the locked periods. `spec` is that of the guess."""
     panel = _panel(store, split)
     fitted = pf.fit_final(panel, spec, pf.backtest(panel, spec, own=own))
     return test_forecast(store, split, fitted, own)["scores"]
@@ -634,7 +889,8 @@ def backtest_view(store: Store, run_id: str | int, series: str | None = None) ->
     place, names = _pick(panel["names"], panel["y"], series)
     name, y = panel["names"][place], panel["y"][place]
     horizon, k = settings["horizon"], settings["folds"]
-    shown = min(len(y), max(horizon * k + max(3 * settings["season"], 2 * horizon, 24), 60), MAX_POINTS)
+    span = horizon + pf.delay_of(settings) + settings.get("step", horizon) * (k - 1)
+    shown = min(len(y), max(span + max(3 * settings["season"], 2 * horizon, 24), 60), MAX_POINTS)
     numbers = panel["first"] + np.arange(len(y))
     history = _rows(pf.period_dates(numbers[-shown:], settings), value=y[-shown:])
     oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
@@ -660,7 +916,7 @@ def backtest_view(store: Store, run_id: str | int, series: str | None = None) ->
         "history": history,
         "windows": windows,
         "test": test,
-        "level": pf.LEVEL,
+        "level": settings.get("level", pf.LEVEL),
     }
 
 
@@ -722,7 +978,7 @@ def forecast_view(
     shown = min(len(y), max(4 * settings["horizon"], 3 * settings["season"], 24), MAX_POINTS)
     numbers = panel["first"] + np.arange(len(y) - shown, len(y))
     # Periods that are not shown keep their place, so that the chart has a gap there and does not close up.
-    hidden = panel["first"] + np.arange(len(y), panel["y"].shape[1])
+    hidden = panel["first"] + np.arange(len(y), panel["y"].shape[1] + pf.delay_of(settings))
     horizon, target = settings["horizon"], scorer.spec["target"]
     part = out[place * horizon : (place + 1) * horizon]
     names_of = {
@@ -741,7 +997,7 @@ def forecast_view(
         "history": _rows(pf.period_dates(numbers, settings), value=y[-shown:] if shown else y[:0]),
         "not_shown": _rows(pf.period_dates(hidden, settings)),
         "forecast": tables.json_rows(part),
-        "level": pf.LEVEL,
+        "level": settings.get("level", pf.LEVEL),
         "notes": notes,
     }
 
@@ -1099,7 +1355,7 @@ def accuracy_check(scorer, baseline: dict, lf: pl.LazyFrame) -> dict:
     df = scorer.frame(lf)
     panel = pf.build_panel(df, settings, spec["target"])
     horizon, last = settings["horizon"], pf.last_period(panel)
-    history = pf.cut(panel, last - horizon)
+    history = pf.cut(panel, last - pf.reach_of(settings))
     base = {"kind": "forecast", "rows": df.height, "columns": [], "checked": now()}
     least = max(settings["season"], 4)
     if history["y"].shape[1] < least or not (~np.isnan(history["y"])).any():
@@ -1140,7 +1396,7 @@ def accuracy_check(scorer, baseline: dict, lf: pl.LazyFrame) -> dict:
         "usual": usual,
         "worst": worst,
         "in_range": held,
-        "range_level": pf.LEVEL,
+        "range_level": settings.get("level", pf.LEVEL),
         "series": per_series[:50],
         "notes": notes,
     }

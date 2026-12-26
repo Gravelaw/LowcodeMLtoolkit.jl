@@ -38,7 +38,7 @@ export function nextStep(app, shown) {
   if (!view.models.length && !sound.some(beatsSimple)) {
     // The best of them, not the latest: a worse one after it would lead away from the way out.
     const bolds = sound.filter((r) => tooBold(r) && Object.keys(r.calmer).length), bold = bolds.length && bestOf(bolds), same = sound.every((r) => r.metric === latest.metric);
-    const said = `No model beats ${{ forecasting: "repeating the last season", survival: "one curve for all rows" }[view.task] ?? "the average"}${same ? ` by ${scoreWords(latest.metric)}` : ""} yet.`;
+    const said = `No model beats ${{ forecasting: "the simple guess", survival: "one curve for all rows" }[view.task] ?? "the average"}${same ? ` by ${scoreWords(latest.metric)}` : ""} yet.`;
     return bold ? step(`Correct the chances of run ${bold.id}`, "train", bold.id, said, true) : step("Try another model", "train", null, said);
   }
   const best = bestOf(sound), test = view.split.rows.test > 0, opened = view.split.evaluations;

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import data, scores, training
+from . import data, forecasting, scores, training
 from .portable import PATTERN_TASKS, PipelineError, as_names, higher_is_better, mean_loss, sha256_file
 from .project import Store
 from .report import groups_words
@@ -32,22 +32,24 @@ _KNOW = re.compile(
     r"left out: |was left out\b|^Used the preparation saved|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
-    r"^Forecasts use past values|rows are flagged, more than asked"
+    r"^Forecasts use past values|values to learn from lay more than|rows are flagged, more than asked"
 )
 
 
 # ---- one sentence
 
 
-def simplest(task: str) -> str:
+def simplest(run: dict) -> str:
     """The simplest answer, which every model has to beat."""
-    ways = {"forecasting": "repeating the last season", "survival": "giving every row the same curve"}
-    return ways.get(task, "always predicting the average")
+    if run["task"] == "forecasting":
+        return forecasting.guess_of(run)["label"]
+    return "giving every row the same curve" if run["task"] == "survival" else "always predicting the average"
 
 
 def beats_simple(run: dict) -> bool:
     metric, base = run["metric"], run.get("baseline")
-    if run["model"] == "baseline" or not base or metric not in run["summary"] or metric not in base:
+    itself = forecasting.is_guess(run) if run["task"] == "forecasting" else run["model"] == "baseline"
+    if itself or not base or metric not in run["summary"] or metric not in base:
         return True
     return mean_loss(metric, run["summary"], run["spec"]) < mean_loss(metric, base, run["spec"])
 
@@ -69,10 +71,12 @@ def in_plain_words(run: dict) -> str:
         ) + (f" {known_words(run['known'])}" if run.get("known") else "")
     target = spec["target"]
     if task == "forecasting":
-        return (
-            f"On average the forecast of {target} is {num(summary['mae']['mean'], 3)} off. Repeating the last season "
-            f"is {num(base['mae']['mean'], 3)} off."
-        )
+        text = f"On average the forecast of {target} is {num(summary['mae']['mean'], 3)} off."
+        if forecasting.is_guess(run):
+            return f"{text} It is the best of the simple guesses, which every model has to beat."
+        simple = simplest(run)
+        text += f" {simple[0].upper()}{simple[1:]} is {num(base['mae']['mean'], 3)} off."
+        return f"{text} {forecasting.verdict_words(run)}".strip()
     if task == "survival":
         return _survival_words(run)
     if task == "regression":
@@ -135,7 +139,7 @@ def verdict(run: dict) -> dict:
     plain = in_plain_words(run)
     if beats_simple(run):
         return {"better": True, "lead": plain, "more": ""}
-    lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run['task'])}."
+    lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run)}."
     x = _confusion(run.get("curves") or {})
     if x and (said := x["true_positive"] + x["false_positive"]):
         share = pct(said / (said + x["false_negative"] + x["true_negative"]), 0)
@@ -312,7 +316,7 @@ def _scores(run: dict, tested: dict | None) -> dict:
     if run["metric"] == "bias":
         note = f"Bias: {about}."
     if run["task"] not in PATTERN_TASKS:
-        note += f" The simple guess is {simplest(run['task'])}."
+        note += f" The simple guess is {simplest(run)}."
     return {"text": _range_words(tested.get("range")), "note": note, "columns": columns, "rows": rows}
 
 

@@ -1757,6 +1757,18 @@ def _models(app: Server) -> None:
         season: Annotated[
             int | None, Field(description="Forecasting: periods in a season; 1 for none")
         ] = None,
+        step: Annotated[
+            int | None, Field(description="Forecasting: periods between two starts; found if left out")
+        ] = None,
+        delay: Annotated[
+            int | None, Field(description="Forecasting: how many periods late the data arrives")
+        ] = None,
+        level: Annotated[
+            float | None,
+            Field(
+                ge=0.5, le=0.95, description="Forecasting: share of values the range holds; 0.8 if left out"
+            ),
+        ] = None,
         move_fills: Annotated[
             bool | None,
             Field(
@@ -1771,6 +1783,7 @@ def _models(app: Server) -> None:
         options = {"strategy": strategy, "folds": folds, "test_size": test_size, "positive": positive}
         options["move_fills"] = move_fills
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
+        time_options |= {"step": step, "delay": delay, "level": level}
         return await app.job(
             ctx, project, "split", table=table, seed=seed, season=season, **options, **time_options
         )
