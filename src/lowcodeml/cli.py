@@ -384,7 +384,7 @@ def build_parser() -> argparse.ArgumentParser:
             action="append",
             default=[],
             metavar="TABLE=COLUMN[,COLUMN]",
-            help="with --changed-only: what names a row, so that late and deleted rows are found",
+            help="needed with --changed-only: what names a row, so that late, changed and deleted rows are found",
         )
         p.add_argument("--back", type=int, metavar="DAYS", help="with --changed-only: how far to look back")
         p.add_argument(

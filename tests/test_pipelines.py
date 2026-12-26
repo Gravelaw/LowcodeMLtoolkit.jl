@@ -287,6 +287,51 @@ def test_test_rows_are_set_aside_in_a_copy(store, two):
     assert len(entries(store)) == many
 
 
+@pytest.mark.parametrize("way", ["combine", "sql", "copy", "reshape"])
+def test_a_run_after_test_rows_were_set_aside_gives_every_row(store, two, tmp_path, way):
+    from lowcodeml import reshape
+    from lowcodeml.actions import set_task
+
+    def make(project):
+        if way == "sql":
+            project.save_query("select o.*, c.name from orders o join customers c using (id)", "end")
+        elif way == "copy":
+            data.save_copy(project.store, "orders_ready", "end")
+        elif way == "reshape":
+            reshape.save(project.store, "end", "orders", families={"value": ["amount", "id"]})
+
+    project, table = lc.open(store.path), "orders_ready" if way == "combine" else "end"
+    make(project)
+    pipelines.save(store, "daily", table)
+    target = next(c for c in rows(store, table).columns if c in ("amount", "value"))
+    set_task(store, "regression")
+    data.set_roles(store, table, {target: "target"})
+    split = project.split(table)
+    more = pl.DataFrame(
+        {"id": [1], "day": [dt.date(2025, 9, 1)], "amount": [7.5], "state": ["new"], "email": ["x"]}
+    )
+    two[0].changed = lambda df: pl.concat([df, more.cast(df.schema)])
+    said = pipelines.refresh(store, "daily")
+
+    other = lc.create(tmp_path / "hand")
+    other.add("shop:shop.orders", "orders", columns=["id", "day", "amount", "state"])
+    other.add("crm:shop.customers", "customers", columns="all")
+    fix = {"op": "filter", "formula": "amount > 1"}
+    other.store.update(lambda m: m["tables"]["orders"].update(steps=[fix]))
+    combine.save(
+        other.store, "orders_ready", base="orders", tables=["customers"], how="columns", on=[["id", "id"]]
+    )
+    make(other)
+    now = rows(store, table)
+    assert now.equals(rows(other.store, table)) and now.height > split["rows"]["test"] + split["rows"]["dev"]
+    seen = data.scoped_scan(store, table)[0].collect().height
+    if way == "reshape":  # each row has the number of the row that it came from, and those moved
+        assert seen == now.height and "not recognised" in said["news"][0]
+    else:
+        assert seen <= now.height - 0.9 * split["rows"]["test"], "whoever looks round still sees no test rows"
+        assert not said["news"]
+
+
 def test_from_the_command_line(store, two, capsys):
     where = ["-p", str(store.path)]
     assert main(["pipeline", "make", "orders_ready", "--name", "daily", "--expected", "1 day", *where]) == 0

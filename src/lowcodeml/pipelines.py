@@ -273,7 +273,7 @@ def save(
     which its rows count as late, such as "1 day", and "" takes it away.
 
     `changed_only` says for copied tables how to ask for no more than what changed: {"orders": {"changed": "updated_at",
-    "id": ["id"], "back": 1, "full": 7}}. `back` is how many days to look back, `full` after how many days everything is
+    "id": ["id"], "back": 1, "full": 7}}. `id` names each row, `back` is how many days to look back, `full` after how many days everything is
     copied again. None copies everything each time.
 
     `answers` is a registered model that scores the finished table after each run, or forecasts from it. Its version in
@@ -384,34 +384,32 @@ def _changed_only(store: Store, end: str, table: str, how: dict) -> dict:
     schema = rows.collect_schema()
     if gone := [c for c in ids if c not in schema]:
         raise PipelineError(f"{table} has no column '{gone[0]}'.", "usage")
+    if not ids:
+        raise PipelineError(
+            f"Which column names each row of {table}? Without it, a row that changed would be there twice. If there is "
+            "none, copy everything each time.",
+            "usage",
+        )
     for c in ids:
         if not (schema[c].is_integer() or schema[c].is_temporal() or schema[c] == pl.String):
             raise PipelineError(f"'{c}' can't be an id here. Use whole numbers, texts or dates.", "usage")
-    if ids:
-        found = rows.select(
-            pl.len(),
-            pl.struct(ids).n_unique().alias("n"),
-            blank=pl.any_horizontal(pl.col(ids).is_null()).sum(),
-        )
-        count, different, blank = found.collect(engine="streaming").row(0)
-        if count != different or blank:
-            raise PipelineError(
-                f"{_and(ids)} {'does' if len(ids) == 1 else 'do'} not name one row each in {table}. Choose the column that "
-                "does, or none.",
-                "usage",
-            )
-    since = tables.table_meta(store, table)["options"]["remote"].get("since") or {}
-    if not ids and since.get("last") and since["column"] not in schema:
+    found = rows.select(
+        pl.len(),
+        pl.struct(ids).n_unique().alias("n"),
+        blank=pl.any_horizontal(pl.col(ids).is_null()).sum(),
+    )
+    count, different, blank = found.collect(engine="streaming").row(0)
+    if count != different or blank:
         raise PipelineError(
-            f"The rows of {table} are chosen by {since['column']}, which is not copied. So old rows can't be told without "
-            "an id. Choose the id, or copy that column, too.",
+            f"{_and(ids)} {'does' if len(ids) == 1 else 'do'} not name one row each in {table}. Choose the column that "
+            "does, or copy everything each time.",
             "usage",
         )
     back, full = how.get("back"), how.get("full")
     return {
         "changed": how["changed"],
         "id": ids,
-        "back": new_rows.BACK[bool(ids)] if back is None else _number(back, 0, 3650, "The days to look back"),
+        "back": new_rows.BACK if back is None else _number(back, 0, 3650, "The days to look back"),
         "full": new_rows.FULL
         if full is None
         else _number(full, 1, 3650, "The days until everything is copied"),
@@ -565,18 +563,25 @@ def _run(
             line["reason"] = anyway.strip()[:500]
         done = {t: _rows(draft, t) for t in sources}
         line["rows"] = {t: [before[t], done[t]] for t in sources}
-        progress("Checking the copied rows")
-        _check(draft, name, sources, before, done, info["least"], accepted, base, line)
-        for t in steps:
-            if ways[t] == "copy" or (ways[t] not in ASKED and tables.outdated(draft, t)):
-                progress(f"Making {t} again")
-                _make_again(draft, t, progress)
-        rest = [t for t in steps if t not in sources]
-        if table in rest:
-            done[table] = _rows(draft, table)
-            line["rows"][table] = [before[table], done[table]]
-        progress("Checking the finished table")
-        _check(draft, name, rest, before, done, info["least"], accepted, base, line)
+        with tables.every_row():
+            progress("Checking the copied rows")
+            _check(draft, name, sources, before, done, info["least"], accepted, base, line)
+            for t in steps:
+                if ways[t] == "copy" or (ways[t] not in ASKED and tables.outdated(draft, t)):
+                    progress(f"Making {t} again")
+                    _make_again(draft, t, progress)
+            rest = [t for t in steps if t not in sources]
+            if table in rest:
+                done[table] = _rows(draft, table)
+                line["rows"][table] = [before[table], done[table]]
+            progress("Checking the finished table")
+            _check(draft, name, rest, before, done, info["least"], accepted, base, line)
+        line.setdefault("news", []).extend(
+            f"{t} holds test rows that were set aside in another table. They were not recognised among its new rows, so "
+            "they are shown here and could be used for training."
+            for t in steps
+            if tables.lock_of(store, t) and not tables.lock_of(draft, t)
+        )
     finally:
         _remember(folder, draft.made)
     if all(_same(draft.now["tables"][t], base["tables"][t]) for t in steps):
@@ -698,7 +703,8 @@ class _Copier:
         meta = tables.table_meta(self.draft, table)
         known = meta["source"]["remote"]
         there = [c["name"] for c in remote.list_columns(recipe["connection"], recipe["table"])["columns"]]
-        columns = recipe.get("columns") or meta["columns"]
+        called = known.get("named", {})
+        columns = recipe.get("columns") or [called.get(c, c) for c in meta["columns"]]
         if gone := [c for c in columns if c not in there]:
             raise PipelineError(
                 f"{recipe['connection']} no longer has the {'column' if len(gone) == 1 else 'columns'} {', '.join(gone)} "
@@ -1208,10 +1214,9 @@ def in_words(
                 f"Copy {source['table']} from {source['connection']} as {t}: {columns}, {source['where'] or 'all rows'}"
             )
             if how := (changed_only or {}).get(t):
-                by = f"compare the list of {_and(how['id'])}" if how["id"] else "read those days again"
                 out[-1] += (
-                    f". Only what changed by {how['changed']}: look back {_days(how['back'])}, {by}, and copy "
-                    f"everything every {_days(how['full'])}"
+                    f". Only what changed by {how['changed']}: look back {_days(how['back'])}, compare the list of "
+                    f"{_and(how['id'])}, and copy everything every {_days(how['full'])}"
                 )
             later.append(t)
         elif way == "watched":

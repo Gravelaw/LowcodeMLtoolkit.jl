@@ -2,7 +2,8 @@
 
 The time of change alone is not enough. Rows can appear late, and a deleted row tells nobody. So a refresh looks back a
 little, and also reads the list of all ids: a row that is on neither list any more goes, and one that the copy lacks is
-fetched by its id. Once in a while everything is copied again, for values that changed without their time.
+fetched by its id. So is a row of these days that is listed and did not come: its time went back. Once in a while
+everything is copied again, for values that changed without their time.
 
 A row goes only if it is neither in the list of ids, which is read first, nor among the rows that came after it. So a row
 that is entered between the two questions stays.
@@ -20,7 +21,7 @@ import polars as pl
 
 from . import store_files as files
 
-BACK = {True: 1, False: 3}  # days to look back, with an id and without
+BACK = 1  # days to look back
 FULL = 7  # days after which everything is copied again
 MOST_MISSING = 20_000  # rows fetched by their id. With more, copying everything is quicker
 AT_ONCE = 1_000  # ids in one query
@@ -78,10 +79,13 @@ def names_rows(db: duckdb.DuckDBPyConnection, name: str, ids: list[str]) -> bool
     return found[0] == found[1] and not found[2]
 
 
-def missing(db: duckdb.DuckDBPyConnection, ids: list[str]) -> int:
-    """Note the ids that the server has, and that neither the old copy nor the rows that came have. How many are there?"""
+def missing(db: duckdb.DuckDBPyConnection, ids: list[str], fresh: str) -> int:
+    """Note the ids that the server has, and that neither the old copy nor the rows that came have. How many are there?
+
+    An old row for which `fresh` holds had to come. When it did not, it has an older time now, so it counts as missing."""
     db.execute(
-        f"create or replace temp table missing as select * from ids i where not exists (select 1 from old o where "
+        f"create or replace temp table missing as select * from ids i where not exists "
+        f"(select 1 from (select * from old where not coalesce({fresh}, false)) o where "
         f"{_same(ids, 'o', 'i')}) and not exists (select 1 from came c where {_same(ids, 'c', 'i')})"
     )
     return db.execute("select count(*) from missing").fetchone()[0]
@@ -132,18 +136,16 @@ def together(
     to: Path,
     columns: list[str],
     ids: list[str],
-    stays: str,
     order: list[str],
     exact: list[str],
 ) -> bool:
     """Write the copy as it is now: the rows of `came_`, and those of `old_` that are still there and did not come anew.
-    `stays` is the condition for old rows where no id says it. False when numbers have too many digits for that."""
+    False when numbers have too many digits for that."""
     names = ", ".join(map(_q, columns))
-    if ids:
-        stays = (
-            f"exists (select 1 from ids i where {_same(ids, 'i', 'old_')}) and not exists "
-            f"(select 1 from came c where {_same(ids, 'c', 'old_')})"
-        )
+    stays = (
+        f"exists (select 1 from ids i where {_same(ids, 'i', 'old_')}) and not exists "
+        f"(select 1 from came c where {_same(ids, 'c', 'old_')})"
+    )
     db.execute(
         f"create temp view now_ as select {names} from old_ where {stays} union all select {names} from came_"
     )

@@ -675,10 +675,32 @@ def _watched(path: Path, progress):
         thread.join()
 
 
+def called(columns: list[str]) -> dict[str, str]:
+    """What each column is called here. A server may tell `id` from `ID`; a query here can't, so the second gets a number."""
+    used, out = {c.lower() for c in columns}, {}
+    seen: set[str] = set()
+    for column in columns:
+        name, number = column, 2
+        if column.lower() in seen:
+            while (name := f"{column}_{number}").lower() in used:
+                number += 1
+        seen.add(name.lower())
+        used.add(name.lower())
+        out[column] = name
+    return out
+
+
 def finish(
-    raw: Path, to: Path, columns: list[str], rules: dict[str, Rule], where: list[dict], key: list[str]
+    raw: Path,
+    to: Path,
+    columns: list[str],
+    rules: dict[str, Rule],
+    where: list[dict],
+    key: list[str],
+    named: dict[str, str],
 ) -> dict:
-    """The rows that arrived, as they go into the project: true types, all conditions checked, always in one order.
+    """The rows that arrived, as they go into the project: true types, all conditions checked, always in one order, and
+    each column under the name that `named` gives it.
 
     A server may send the same rows in another order each time. So they are sorted by the key, or by every column."""
     source, notes = f"read_parquet({text(str(raw))}, binary_as_string = true)", []
@@ -751,12 +773,18 @@ def finish(
                     notes.append(f"'{column}': {rule.note}.")
                 if rule.target == "moment" and column in columns:
                     notes.append(f"'{column}': the times are in UTC.")
-            tests = local_conditions(rules, where, {c: q(c) for c in names})
-            inner = ", ".join(f"{exprs[c]} as {q(c)}" for c in names)
+            notes += [
+                f"'{c}' is called '{n}' here, because its name differs from another one only in capitals."
+                for c, n in named.items()
+                if c != n and c in columns
+            ]
+            tests = local_conditions(rules, where, at)
+            inner = ", ".join(f"{exprs[c]} as {at[c]}" for c in names)
             order = _order(columns, key)
             db.execute(
-                f"copy (select {', '.join(q(c) for c in columns)} from (select {inner} from {source}) "
-                f"{'where ' + ' and '.join(tests) if tests else ''} order by {', '.join(q(c) for c in order)}) "
+                f"copy (select {', '.join(f'{at[c]} as {q(named[c])}' for c in columns)} from "
+                f"(select {inner} from {source}) "
+                f"{'where ' + ' and '.join(tests) if tests else ''} order by {', '.join(at[c] for c in order)}) "
                 f"to {text(str(to))} (format parquet, compression zstd)"
             )
             rows = db.execute(f"select count(*) from read_parquet({text(str(to))})").fetchall()[0][0]
@@ -848,13 +876,18 @@ class Helper:
         old: str | None = None,
         ids: list[str] = (),
         clock: bool = False,
+        named: dict[str, str] | None = None,
     ) -> dict:
         """Copy the wanted rows into the file `to`, which only gets its name once it is complete. With `old`, the copy from
-        before, it counts what is new, changed and gone. `clock` asks for the time on the server first."""
+        before, it counts what is new, changed and gone. `ids` are names of here, and `named` says what each column is called
+        here. `clock` asks for the time on the server first."""
         if self.stopping:
             raise Problem("stopped")
         now = self.open().clock() if clock else None
         table, rules, wanted, where = self._asked(table, columns, where)
+        named = named or called(wanted)
+        key = [named[c] for c in table.get("key", []) if c in named]
+        key = key if len(key) == len(table.get("key", [])) else []
         sql, values, left = query(self.source.kind, table, rules, wanted, where, limit)
         target = Path(to)
         raw, made = target.with_name(f"{target.name}.raw"), target.with_name(f"{target.name}.made")
@@ -885,12 +918,11 @@ class Helper:
             if self.stopping:
                 raise Problem("stopped")
             self.say({"stage": "Checking the values"})
-            done = finish(raw, made, wanted, rules, where, table.get("key", []))
-            key = list(ids or table.get("key", []))
-            if old and key:
+            done = finish(raw, made, wanted, rules, where, table.get("key", []), named)
+            if old and (ids or key):
                 self.say({"stage": "Comparing with the copy from before"})
                 with self._working(target.parent) as db:
-                    done["counts"] = new_rows.counted(db, made, Path(old), key)
+                    done["counts"] = new_rows.counted(db, made, Path(old), list(ids or key))
             os.replace(made, target)
         finally:
             self.leave_no_files()
@@ -899,8 +931,9 @@ class Helper:
             "clock": now,
             "query": sql,
             "columns": wanted,
-            "key": table.get("key", []),
-            "types": {c: rules[c].type for c in wanted},
+            "key": key,
+            "types": {named[c]: rules[c].type for c in wanted},
+            "named": {named[c]: c for c in wanted if named[c] != c},
             "left": left,
             "started": started,
             "version": self.source.about_version()
@@ -915,78 +948,74 @@ class Helper:
         old: str,
         changed: str,
         after: str,
-        ids: list[str] = (),
+        ids: list[str],
         columns: list[str] | None = None,
         where: list[dict] = (),
         seconds: float = 1800,
         most: int | None = LARGE_FILE,
     ) -> dict:
         """Bring the copy `old` up to date in the file `to`, with the rows that changed since `after`, see `new_rows`.
-        Returns {"full": why} when only copying everything helps."""
+        `changed` and `ids` are names of here. Returns {"full": why} when only copying everything helps."""
         target, ids, where = Path(to), list(ids), list(where)
         now, started = self.open().clock(), time.time()
-        recent = [{"column": changed, "op": ">=", "value": after}]
-        whole, rules, wanted, tests = self._asked(table, columns, where)
+        whole, rules, wanted, _ = self._asked(table, columns, where)
+        named = called(wanted)
+        there = {n: c for c, n in named.items()}
         with (
             tempfile.TemporaryDirectory(dir=target.parent, ignore_cleanup_errors=True) as folder,
             self._working(target.parent) as db,
         ):
             work = Path(folder)
             was = new_rows.view(db, "old", Path(old))
-            if set(was) != set(wanted):
+            if set(was) != set(there) or not {changed, *ids} <= there.keys():
                 return {"full": "the columns are others than before"}
+            recent = [{"column": there[changed], "op": ">=", "value": after}]
 
             def copy(name: str, columns: list[str], where: list[dict]) -> tuple[Path, dict]:
-                done = self.fetch(table, str(work / name), columns, where, None, seconds, most)
-                return work / name, done
+                got = str(work / name)
+                return work / name, self.fetch(table, got, columns, where, None, seconds, most, named=named)
 
-            read = 0
-            if ids:  # first, see above
-                path, listed = copy("ids.parquet", ids, where)
-                new_rows.view(db, "ids", path)
-                if not new_rows.names_rows(db, "ids", ids):
-                    return {"full": f"{' and '.join(ids)} does not name one row each"}
+            path, listed = copy("ids.parquet", [there[c] for c in ids], where)  # first, see above
+            new_rows.view(db, "ids", path)
+            if not new_rows.names_rows(db, "ids", ids):
+                return {"full": f"{' and '.join(ids)} does not name one row each"}
             path, done = copy("came.parquet", wanted, [*where, *recent])
             parts, notes, read = [path], done["notes"], done["rows"]
             came = new_rows.view(db, "came", path)
-            if ids:
-                if any(came[c] != was[c] for c in ids):
-                    return {"full": "the type of an id changed"}
-                count = new_rows.missing(db, ids)
-                if count > new_rows.MOST_MISSING:
-                    return {"full": f"{count:,} rows are missing here"}
-                if count:
-                    column, some = new_rows.batches(db, ids, [c for c in ids if rules[c].sent])
-                    for i, values in enumerate(some):
-                        one = {"column": column, "op": "in", "value": values}
-                        path, more = copy(f"more{i}.parquet", wanted, [*where, one])
-                        parts.append(path)
-                        notes, read = [*notes, *more["notes"]], read + more["rows"]
-                    keep = " and ".join(f"m.{q(c)} = r.{q(c)}" for c in ids)
-                    rest = ["select * from came"]
-                    for i, path in enumerate(parts[1:]):
-                        new_rows.view(db, f"more{i}", path)
-                        rest.append(
-                            f"select * from more{i} r where exists (select 1 from missing m where {keep})"
-                        )
-                    db.execute(f"create temp table all_came as {' union all by name '.join(rest)}")
-                    db.execute("create or replace temp view came as select * from all_came")
-                    came = {r[0]: r[1] for r in db.execute("describe came").fetchall()}
-            exact = [c for c in wanted if rules[c].target == EXACT]
+            if any(came[c] != was[c] for c in ids):
+                return {"full": "the type of an id changed"}
+            here = {c: q(n) for c, n in named.items()}
+            fresh = " and ".join(local_conditions(rules, checked(rules, recent), here))
+            count = new_rows.missing(db, ids, fresh)
+            if count > new_rows.MOST_MISSING:
+                return {"full": f"{count:,} rows are missing here"}
+            if count:
+                column, some = new_rows.batches(db, ids, [c for c in ids if rules[there[c]].sent])
+                for i, values in enumerate(some):
+                    one = {"column": there[column], "op": "in", "value": values}
+                    path, more = copy(f"more{i}.parquet", wanted, [*where, one])
+                    parts.append(path)
+                    notes, read = [*notes, *more["notes"]], read + more["rows"]
+                keep = " and ".join(f"m.{q(c)} = r.{q(c)}" for c in ids)
+                rest = ["select * from came"]
+                for i, path in enumerate(parts[1:]):
+                    new_rows.view(db, f"more{i}", path)
+                    rest.append(
+                        f"select * from more{i} r where exists (select 1 from missing m where {keep})"
+                    )
+                db.execute(f"create temp table all_came as {' union all by name '.join(rest)}")
+                db.execute("create or replace temp view came as select * from all_came")
+                came = {r[0]: r[1] for r in db.execute("describe came").fetchall()}
+            exact = [named[c] for c in wanted if rules[c].target == EXACT]
             if not new_rows.fits(db, was, came, exact):
                 return {"full": "new values do not fit the types from before"}
             self.say({"stage": "Bringing old and new rows together"})
-            names = {c: q(c) for c in rules}
-            fresh = " and ".join(local_conditions(rules, checked(rules, recent), names))
-            inside = local_conditions(rules, [t for t in tests if t["column"] in was], names)
-            stays = " and ".join([f"not coalesce({fresh}, false)", *inside])
             made = work / "made.parquet"
-            order = _order(wanted, whole.get("key", []))
-            if not new_rows.together(db, made, wanted, ids, stays, order, exact):
+            order = [named[c] for c in _order(wanted, whole.get("key", []))]
+            if not new_rows.together(db, made, [named[c] for c in wanted], ids, order, exact):
                 return {"full": "numbers have too many digits to calculate with exactly"}
             count = db.execute(f"select count(*) from read_parquet({text(str(made))})").fetchone()[0]
-            key = ids or whole.get("key", [])
-            counts = new_rows.counted(db, made, Path(old), key) if key else None
+            counts = new_rows.counted(db, made, Path(old), ids)
             if self.stopping:
                 raise Problem("stopped")
             os.replace(made, target)
@@ -998,7 +1027,7 @@ class Helper:
             "counts": counts,
             "clock": now,
             "started": started,
-            **({"query": f"{listed['query']};\n{done['query']}"} if ids else {}),
+            "query": f"{listed['query']};\n{done['query']}",
         }
 
     @contextlib.contextmanager

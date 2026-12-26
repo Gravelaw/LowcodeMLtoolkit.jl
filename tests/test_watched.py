@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 
 import polars as pl
 import pytest
 from conftest import until
 
 import lowcodeml as lc
-from lowcodeml import combine, data, parts, pipelines, schedule
+from lowcodeml import combine, data, pipelines, refresh, schedule
 from lowcodeml.portable import PipelineError
 
 
@@ -71,22 +72,26 @@ def test_a_new_time_alone_changes_nothing(store, folder):
 
 def test_a_file_that_is_still_written_waits(store, folder, monkeypatch):
     """By hand it is said, and a schedule tries again. Until then no table changes."""
+    path, writing, real = folder / "3.csv", [True], time.sleep
+
+    def sleep(seconds):  # the other program goes on while the app looks, and is done when it comes back
+        if seconds != refresh.QUIET:
+            writing.clear()
+        elif writing:
+            with path.open("a") as handle:
+                handle.write("a,5.0\n")
+        real(0.01)
+
+    monkeypatch.setattr(refresh, "QUIET", 3)
+    monkeypatch.setattr(time, "sleep", sleep)
     write(folder, "3.csv", [("a", 5.0)])
     before = store.manifest()["tables"]
-
-    def refuse(*_, **__):
-        raise PipelineError("3.csv is still being written. Try again when it is complete.", "being_written")
-
-    real = parts.import_together
-    monkeypatch.setattr(parts, "import_together", refuse)
-    with pytest.raises(PipelineError, match="still being written"):
+    with pytest.raises(PipelineError, match="3.csv is still being written"):
         pipelines.refresh(store, "daily")
     assert store.manifest()["tables"] == before
-    monkeypatch.setattr(
-        pipelines.time, "sleep", lambda _: monkeypatch.setattr(parts, "import_together", real)
-    )
     assert pipelines.refresh(store, "daily", who="schedule")["result"] == "done"
-    assert "still being written" in pipelines.history(store, "daily")[0]["tries"][0]
+    assert len(pipelines.history(store, "daily")[0]["tries"]) == 1
+    assert rows(store, "days").height == 4 + pl.read_csv(path).height
 
 
 def test_a_list_that_is_gone_stays_as_it_was_and_a_folder_that_is_gone_stops(store, folder, tmp_path):

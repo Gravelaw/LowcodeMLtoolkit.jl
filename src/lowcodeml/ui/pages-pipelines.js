@@ -160,14 +160,11 @@ async function settings(app, p) {
 function rowsOf(one, now) {
   const time = select([["", "Copy everything each time"], ...one.times.map((c) => [c, `Copy only what changed, by ${c}`])], now?.changed ?? "", () => show());
   const id = input((now ? now.id : one.id).join(", ")), back = input(now?.back ?? "", { type: "number", min: 0, max: 3650, placeholder: "1" }), full = input(now?.full ?? 7, { type: "number", min: 1, max: 3650 });
-  const says = h("p"), more_ = h("div", { class: "form" }, field("Columns that name a row", id, "Rows that came late or were deleted are found by them. Leave it blank if there is none."), field("Days to look back", back), field("Copy everything again after so many days", full), says);
+  const more_ = h("div", { class: "form" }, field("Columns that name a row", id, "Rows that came late, changed or were deleted are found by them. If no column does, copy everything each time."), field("Days to look back", back), field("Copy everything again after so many days", full), h("p", null, "A value that changes while its time stays the same is only found when everything is copied again. So is a row from before the days to look back that gets another old time."));
   const show = () => {
     more_.hidden = !time.value;
-    const named = Boolean(id.value.trim());
-    back.placeholder = named ? "1" : "3";
-    says.textContent = named ? "A value that changes without its time stays old until everything is copied again." : "Without an id, the last days are read again. Rows that are older and changed late, or were deleted, stay as they are until everything is copied again.";
+    id.required = Boolean(time.value);
   };
-  id.addEventListener("input", show);
   show();
   const value = () => (time.value ? { changed: time.value, id: id.value.split(",").map((c) => c.trim()).filter(Boolean), back: back.value === "" ? null : Number(back.value), full: full.value === "" ? null : Number(full.value) } : null);
   return { table: one.table, value, node: h("fieldset", { class: "form" }, h("legend", null, h("h3", null, `Rows of ${one.table}`)), one.times.length ? field("What is copied", time) : h("p", null, "Everything is copied each time, because no column has dates or times."), more_) };

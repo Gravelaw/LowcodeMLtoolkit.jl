@@ -470,6 +470,7 @@ def copy_table(
             "version": done["version"],
             "types": done["types"],
             "key": done["key"],
+            **({"named": done["named"]} if done["named"] else {}),
             "offered": offered,
             "notes": notes,
         }
@@ -492,6 +493,7 @@ def copy_table(
         options={"remote": {k: v for k, v in recipe.items() if v is not None}},
         accept_blanks=accept_blanks,
         own_types=own_types,
+        as_text=True,
         progress=progress,
     )
     return made | {"remote": facts}

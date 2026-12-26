@@ -3,6 +3,7 @@ table is replaced as by hand: its types, roles and fixes stay, and the new rows 
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from .project import Store, digest, held
 
 Progress = data.Progress
 AWAY = "not_reached"  # the code when a file, a folder or a server is not there
+QUIET = 3  # seconds in which a new file may not change, before it counts as complete
+OLD = 60  # seconds after which nobody has to watch it
 
 
 def refresh(
@@ -78,6 +81,24 @@ def _there(paths: list[Path]) -> None:
             raise PipelineError(f"{path.name} is not in {path.parent} any more, or the drive is away.", AWAY)
 
 
+def _complete(paths: list[Path], progress: Progress) -> None:
+    """Refuse files that another program is still writing. Nothing marks such a file, but it grows while one looks."""
+
+    def seen() -> dict[Path, tuple[int, int]]:
+        return {p: (about.st_size, about.st_mtime_ns) for p in paths for about in [p.stat()]}
+
+    before = seen()
+    if all(time.time() - changed / 1e9 > OLD for _, changed in before.values()):
+        return
+    progress("Looking whether the files are complete")
+    time.sleep(QUIET)
+    if growing := [p.name for p, about in seen().items() if about != before[p]]:
+        raise PipelineError(
+            f"{_few(growing)} {'is' if len(growing) == 1 else 'are'} still being written. Try again when that is done.",
+            "being_written",
+        )
+
+
 def _nothing(store: Store, table: str, name: str, place: dict | None = None, mark: str = "") -> dict:
     if place and mark != place["mark"]:  # only the time is another one
 
@@ -104,6 +125,8 @@ def _file(store: Store, table: str, place: dict, fits: dict, progress: Progress)
     _there(files)
     if (now := places.mark(files)) == place["mark"]:
         return _nothing(store, table, path.name)
+    _complete(files, progress)
+    now = places.mark(files)
     meta = data.table_meta(store, table)
     if len(files) == 1:
         progress("Checking the file")
@@ -126,6 +149,8 @@ def _folder(store: Store, table: str, place: dict, fits: dict, progress: Progres
     folder, files = Path(place["path"]), _in_folder(place)
     if (now := places.mark(files)) == place["mark"]:
         return _nothing(store, table, folder.name)
+    _complete(files, progress)
+    now = places.mark(files)
     meta = data.table_meta(store, table)
     progress("Checking the files")
     old = {f["file"]: f["sha256"] for f in meta["source"]["files"]}
@@ -153,6 +178,8 @@ def _files(store: Store, table: str, place: dict, fits: dict, progress: Progress
     name = files[0].name if len(files) == 1 else f"{len(files)} files"
     if (now := places.mark(files)) == place["mark"]:
         return _nothing(store, table, name)
+    _complete(files, progress)
+    now = places.mark(files)
     progress("Checking the files")
     old = {f["file"]: f["sha256"] for f in meta["source"]["files"]}
     if {p.name: core.sha256_file(p) for p in files} == old:

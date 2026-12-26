@@ -7,6 +7,7 @@ import json
 
 import polars as pl
 import pytest
+import standin
 from standin import StandIn
 
 import lowcodeml as lc
@@ -116,17 +117,63 @@ def test_a_row_from_the_year_2099_hides_nothing(store, server):
     assert copied["way"] == "changed" and copied["changed"] == 1
 
 
-def test_without_an_id_the_last_days_are_read_again(store, server):
-    made = pipelines.save(store, "events", "events", changed_only={"events": {"changed": "updated"}})
-    assert made["changed_only"]["events"]["back"] == 3
+def test_a_row_whose_time_went_back_is_fetched_by_its_id(store, server, tmp_path):
+    pipelines.save(store, "events", "events", changed_only={"events": WAY})
     pipelines.refresh(store, "events")
-    new(server, 100, T0 + dt.timedelta(hours=2))
-    at(server, lambda df: df.filter(~pl.col("id").is_in([1, 90])))  # one is old, and one within these days
+    newest, then = pl.col("id") >= 95, dt.datetime(2024, 12, 20, tzinfo=dt.UTC)  # as after a restored backup
+    at(
+        server,
+        lambda df: df.with_columns(
+            value=pl.when(newest).then(-1.0).otherwise("value"),
+            updated=pl.when(newest).then(then).otherwise("updated").cast(df["updated"].dtype),
+        ),
+    )
     pipelines.refresh(store, "events")
-    ids = rows(store)["id"].to_list()
-    assert 100 in ids and 90 not in ids and 1 in ids and len(ids) == len(set(ids)) == 100
-    pipelines.refresh(store, "events", everything=True)
-    assert 1 not in rows(store)["id"].to_list()
+    copied = last(store)["copied"]["events"]
+    assert copied["way"] == "changed" and copied["changed"] == 5
+    other = lc.create(tmp_path / "hand")
+    other.add("shop:shop.events", "events")
+    assert other.store.table_entry("events")["snapshot"] == store.table_entry("events")["snapshot"]
+
+
+def test_columns_that_differ_only_in_capitals_keep_their_own_values(server, tmp_path, monkeypatch):
+    twins = pl.DataFrame({"id": [1, 2], "ID": [10, 20], "Id": ["a", "b"], "updated": [T0, T0]})
+    kinds = {"id": "Int64", "ID": "Int64", "Id": "String", "updated": "DateTime64(3, 'UTC')"}
+    monkeypatch.setitem(standin.TABLES, ("shop", "twins"), ("", kinds, twins))
+    project = lc.create(tmp_path / "p")
+    made = project.add("shop:shop.twins", "twins", where=[{"column": "ID", "op": ">", "value": 0}])
+    here = data.source_scan(project.store, "twins").collect()
+    assert here.columns == ["__row", "id", "ID_2", "Id_3", "updated"]
+    assert here["ID_2"].to_list() == [10, 20] and here["Id_3"].to_list() == ["a", "b"]
+    assert any("'ID' is called 'ID_2' here" in n for n in made["notes"])
+
+    way = {"changed": "updated", "id": ["ID_2"]}
+    pipelines.save(project.store, "twins", "twins", changed_only={"twins": way})
+    assert pipelines.refresh(project.store, "twins")["result"] == "nothing new"
+    row = pl.DataFrame({"id": [1], "ID": [30], "Id": ["c"], "updated": [T0 + dt.timedelta(hours=1)]})
+    server.changed = lambda df: pl.concat([df, row]) if "ID" in df.columns else df
+    assert pipelines.refresh(project.store, "twins")["result"] == "done"
+    assert pipelines.history(project.store, "twins")[0]["copied"]["twins"]["way"] == "changed"
+    assert data.source_scan(project.store, "twins").collect()["ID_2"].sort().to_list() == [10, 20, 30]
+
+
+def test_texts_of_a_database_stay_texts(server, tmp_path, monkeypatch):
+    texts = pl.DataFrame(
+        {"id": [1, 2, 3], "code": ["1.10", "1.1", "(1)"], "point": ["(1,2)"] * 3, "none": ["N/A", "-", "x"]}
+    )
+    kinds = {"id": "Int64", "code": "String", "point": "String", "none": "String"}
+    monkeypatch.setitem(standin.TABLES, ("shop", "texts"), ("", kinds, texts))
+    project = lc.create(tmp_path / "p")
+    made = project.add("shop:shop.texts", "texts")
+    seen = pl.read_parquet(data.view_path(project.store, "texts"))
+    assert seen["code"].to_list() == ["1.10", "1.1", "(1)"] and seen["point"].to_list() == ["(1,2)"] * 3
+    assert any("'none': 2 texts say that there is no value" in n for n in made["notes"])
+
+    digits = texts.with_columns(code=pl.Series(["10", "20", "30"]))
+    monkeypatch.setitem(standin.TABLES, ("shop", "texts"), ("", kinds, digits))
+    made = project.add("shop:shop.texts", "digits")
+    assert made["types"]["code"] == "category"
+    assert any("'code' is text there" in n and "choose the type integer" in n for n in made["notes"])
 
 
 def test_everything_is_copied_when_only_that_helps(store, server):
@@ -161,6 +208,7 @@ def test_settings_that_do_not_fit_are_named(store, server):
     refused("last changed. Choose one of: updated", changed="value")
     refused("place does not name one row", changed="updated", id="place")
     refused("'value' can't be an id", changed="updated", id=["value"])
+    refused("Which column names each row", changed="updated")
     refused("no column 'nothing'", changed="updated", id=["nothing"])
     refused("Unknown setting: gone", changed="updated", gone="mark")
     pipelines.save(store, "events", "events", changed_only={"events": WAY})

@@ -1406,7 +1406,7 @@ ithax-ml pipeline back "daily orders"
 
 **A folder that fills up.** Add the folder as one table, and make a pipeline for the finished table. Each run looks for new and changed files, by their content, and the list of runs names them. While a program still writes a file, the run changes nothing: a schedule tries again after 1, 5 and 15 minutes, and you can press **Update** later. A single file that is gone, such as a list you added once, keeps its rows, and the run says so. A folder that is gone stops the run.
 
-**Copy only what changed.** For a large table, open **Settings…** and choose the column that says when a row last changed. Each run then asks for the rows of the last day before the newest one, and compares the list of ids. So rows that came late are found, and rows that were deleted go here, too. Everything is copied again once a week, because a value that changed without its time can't be seen in any other way. Without an id the last three days are read again each time. **Copy everything now** does it at once.
+**Copy only what changed.** For a large table, open **Settings…** and choose the column that says when a row last changed. Each run then asks for the rows of the last day before the newest one, and compares the list of ids. So rows that came late are found, and rows that were deleted go here, too. Everything is copied again once a week, because a value that changed without its time can't be seen in any other way. So a column that names each row is needed; without one, choose to copy everything. **Copy everything now** does it at once.
 
 ```
 ithax-ml pipeline change "daily orders" --changed-only orders=updated_at --id orders=id
