@@ -75,6 +75,10 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `side_by_side.py` | two runs: what was set otherwise, scores per fold, errors in common |
 | `weak.py` | groups for which the answers of a run could be put right |
 | `card.py` | what people say about a registered model: its use, its limits, whom to ask |
+| `draft.py` | tables made ready beside the present ones, and put in place in one change |
+| `again.py` | next month's file in the place of the old one, and everything made from the table made again |
+| `collected.py` | a live model trained again with the outcomes collected in use |
+| `against.py` | whether a version is better than another one, on rows that neither learned from |
 | `notes.py` | names, notes, tags and stars of runs |
 | `summary.py` | what a run is worth in words, its cautions by weight, and the whole result for the report |
 | `report.py` | the results kept for the report, from every door: their order, comments and requests, what they were made from, and whether that has changed |

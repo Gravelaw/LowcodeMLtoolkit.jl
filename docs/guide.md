@@ -120,6 +120,22 @@ p.profile("passengers")
 | Computer time, such as 1504210000000 | a table step with `from_unix(created_at)` |
 | Several lists in one JSON file | `sheet="items"` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps, and compares the file with that table |
+| Next month's file in the place of the old one | `p.again("sales", "march.xlsx")` also makes again what was made from the table, see below |
+
+**Do it again with a new file.** The step "File" of a table has "Do it again with a new file…". First you see what differs in the file, and what was made from the table: tables, saved charts, dashboards, results of the report, test rows and models. Nothing is changed before you say so. Then the file takes the place of the old one, and everything is made again in the right order.
+
+- The results go into a new report beside the old one, or in the place of the old ones, and each shows the number from before. Models are trained again only when you ask, with the same settings.
+- A filter on the last month, week, quarter or year of a table moves along with the new rows. Any other date stays, and you are told where.
+- The new rows need new test rows, set aside in the same way. So scores from before and after come from different rows, and the runs are not ranked together.
+- If something cannot be made again, for example because a column is missing, no table is changed, and the message says which one stopped it. A result that cannot be asked again stays as it was, with the reason.
+- After "Add data…" replaced a table, "Update everything…" does the same for all that still holds the old rows.
+
+```
+ithax-ml again sales march.xlsx --look
+ithax-ml again sales march.xlsx --runs --title "March"
+```
+
+In Python: `p.look_again("sales", "march.xlsx")`, `p.again("sales", "march.xlsx", runs=True)` and `p.renewals("sales")` for what was made again so far. Without a file, `again` updates what is out of date. The command ends with code 4 when a model could not be trained again. An assistant asks you before it does this.
 
 **A report with a title and a total.** When the column names seem to stand further down, "Add data…" shows the first rows and asks, before anything is imported. Elsewhere the first note names the row, and `ask_header=True` stops instead. A last row that says "Total" or "Sum", with a number that is the sum of the rows above, is found on "Clean this table". The fix removes every row with that word, so the total of the next file goes too. When rows are scored, no row is removed, so a total there still gets a prediction.
 
