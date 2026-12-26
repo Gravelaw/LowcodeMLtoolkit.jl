@@ -3,7 +3,7 @@ import { busy, button, dialog, field, h, notice, num, plural, problem, progress,
 import { brief, columnPicker } from "./columns.js";
 import { splitForm } from "./pages-model.js";
 import { factsOf, QUICK } from "./pages-data.js";
-import { cleanDialog, cleanFirst, foundWords, lookThrough } from "./pages-clean.js";
+import { cleanFirst, foundWords, lookThrough } from "./pages-clean.js";
 
 const PURPOSE = { classification: "an outcome or a category", regression: "a number", forecasting: "the next days, weeks or months" };
 /** Uses that are not inputs, because the column has another job. */
@@ -281,7 +281,7 @@ export function targetDialog(app, name, at = "target") {
       await lookThrough(app, name, say);
       if (here() && cleanFirst(app, name)) found.replaceChildren(notice("warn", `${foundWords(app, name)} Clean first: after a change you have to set test rows aside again.`, button("Look at them", () => {
         close();
-        cleanDialog(app, name);
+        location.hash = cleanFirst(app, name)?.[1] ?? app.address("data", { table: name, view: "clean" });
       })));
     };
     const filled = () => JSON.stringify([...aside.querySelectorAll("input, select")].map((n) => (n.type === "checkbox" ? n.checked : n.value))), start = filled();
@@ -289,7 +289,7 @@ export function targetDialog(app, name, at = "target") {
     aside.querySelector(".go").prepend(leaving); // in sight, with the button that asked
     aside.querySelector(".go").append(button("Close", leave));
     aside.querySelector(".go").classList.add("onward");
-    if (table().rows <= QUICK || foundWords(app, name)) look().catch(() => {}); // the dialog for cleaning says what went wrong
+    if (table().rows <= QUICK || foundWords(app, name)) look().catch(() => {}); // the page for cleaning says what went wrong
     else {
       const { node, say } = progress();
       found.append(button("Look for problems before you go on", () => look(say), "text"), node);

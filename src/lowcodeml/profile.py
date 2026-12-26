@@ -32,14 +32,16 @@ def profile(
 ) -> dict:
     """Describe each column from all rows in scope. The facts are kept next to the rows, so asking again is free."""
     progress("Reading the table")
-    lf, scope = tables.scoped_scan(store, table)
+    # One look for the file and its rows: a fix that is saved meanwhile leads to another file, and facts are kept by file.
+    rows, hidden, scope = tables.scoped_file(store, table)
+    lf = pl.scan_parquet(rows, glob=False).drop(set(hidden) - {ROW})
     schema = lf.collect_schema()
     names = columns or [c for c in schema if c != ROW]
     unknown = [c for c in names if c not in schema]
     if unknown:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
     types = tables.table_types(store, table)
-    measured = _measure(tables.scoped_file(store, table)[0], lf, names, progress)
+    measured = _measure(rows, lf, names, progress)
     facts = [{"name": n, "type": types.get(n, "derived"), **measured[n]} for n in names]
     roles = store.table_entry(table)["roles"]
     target = next((c for c, r in roles.items() if r == "target"), None)

@@ -2,7 +2,7 @@
 import { aged, button, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, namesRows, notice, num, pct, plural, problem, pText, range, section, select, split, table, tell, tick, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
-import { cleanDialog } from "./pages-clean.js";
+import { openClean } from "./pages-quality.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, intervals, legendOf, line, padded, picture, scatterPlot, timeline } from "./charts.js";
 import { whatStays } from "./pages-saved.js";
@@ -56,7 +56,7 @@ export async function explorePage(app) {
     table: name,
     actions: [
       names.length > 1 && h("label", { class: "beside" }, h("span", null, "Table"), select(names, name, (n) => app.go("explore", { q, table: n }))),
-      button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
+      button([icon("clean"), "Clean this table"], () => openClean(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
     ],
     body: [outdated.length > 0 && notice("warn", [`${name} is out of date: ${outdated.join(", ")} changed after it was made. `, h("a", { href: app.address("data", { table: name }) }, "Update it"), "."]), split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log, whatStays(app, name)])],
   };
@@ -121,7 +121,7 @@ const byTitle = (g) => g.replace(/^(.*):(\w+)$/, (_, name, period) => (name.toLo
 const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** The start of a period as its name: Sep 2022, Q3 2022 or 2022. */
 const periodWords = (day, period) => ({ month: () => `${MONTH[day.slice(5, 7) - 1]} ${day.slice(0, 4)}`, quarter: () => `Q${Math.ceil(day.slice(5, 7) / 3)} ${day.slice(0, 4)}`, year: () => day.slice(0, 4) })[period]?.() ?? day;
-const doubt = (app, name, r) => r.doubt && notice("warn", r.doubt, button("Clean this table…", () => cleanDialog(app, name)));
+const doubt = (app, name, r) => r.doubt && notice("warn", r.doubt, button("Clean this table", () => openClean(app, name)));
 function summaryForm(app, name, columns) {
   const groups = [...columns.dates.flatMap((d) => ["month", "week", "day", "quarter", "year"].map((p) => `${d}:${p}`)), ...columns.labels];
   const pairs = groups.map((g) => [g, byWords(g)]);

@@ -510,3 +510,33 @@ def test_a_sample_on_the_command_line(league, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Matched on: nfl_id = nflId" in out and "3 of the 4 rows of players find a match in track." in out
     assert main(["combine", "players", *YEARS, "--rows", "2", "--save", "t"]) == 2
+
+
+def test_codes_are_named_before_they_are_averaged(tmp_path):
+    """A code in a visit table cannot be taken out of an average later. A number that names a drug has no average."""
+    rows = range(300)
+    pl.DataFrame({"pid": [f"P{i}" for i in range(60)]}).write_csv(tmp_path / "patients.csv")
+    pl.DataFrame(
+        {
+            "pid": [f"P{i % 60}" for i in rows],
+            "weight": [999 if i % 50 == 0 else 60 + i % 25 for i in rows],
+            "PTMEDNAM": [100 + i % 80 for i in rows],
+            "pressure": [100 + i % 60 for i in rows],
+        }
+    ).write_csv(tmp_path / "visits.csv")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "patients.csv")
+    p.add(tmp_path / "visits.csv")
+    found = p.combine("patients", "visits")
+    assert found["recipe"]["measures"] == {
+        "weight": ["average"],
+        "PTMEDNAM": ["most_common"],
+        "pressure": ["average"],
+    }
+    said = next(w for w in found["warnings"] if w.startswith("In visits, "))
+    assert "weight is 999 in 6 rows" in said and "Clean visits first" in said
+
+    p.steps("visits", [{"op": "blank", "columns": ["weight"], "values": [999]}])
+    p.combine("patients", "visits", save="all")
+    assert not any(w.startswith("In visits") for w in p.combine("patients", "visits")["warnings"])
+    assert any("all was already made from visits" in w for w in p.combine("all", "visits")["warnings"])
