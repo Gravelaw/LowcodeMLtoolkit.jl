@@ -73,6 +73,12 @@ def step_words(step: dict) -> str:
     return f"run {step.get('function')}() from steps.py"
 
 
+def step_said(step: dict) -> str:
+    """A step of a table in words, with the saved fixes it was copied from."""
+    mark = step.get("saved")
+    return step_words(step) + (f" (from {mark['name']}, version {mark['version']})" if mark else "")
+
+
 def made_from(store: Store, finding: dict) -> dict | None:
     """The tables behind a result as they are now: a fingerprint, the steps in words and the number of rows."""
     if finding.get("run"):
@@ -87,7 +93,7 @@ def made_from(store: Store, finding: dict) -> dict | None:
     for name in names:
         log = data.step_log(store, name)
         rows = data.table_meta(store, name)["rows"] if log == [] else log[-1]["after"] if log else None
-        steps = [step_words(s) for s in store.table_entry(name)["steps"]]
+        steps = [step_said(s) for s in store.table_entry(name)["steps"]]
         out[name] = {"print": data.fingerprint(store, name), "steps": steps, "rows": rows}
         out[name] |= file_of(data.table_meta(store, name))
         if blank := made_blank(store, name):
@@ -133,7 +139,7 @@ def _of_run(store: Store, run_id: str) -> dict:
         source = read_json(store.path / "splits" / run["split"] / "split.json")
         rows = source["rows"]["dev"] + source["rows"]["test"]
     print_ = digest([source["snapshot"], source["types"], source["steps"]])
-    out = {"print": print_, "steps": [step_words(s) for s in source["steps"]], "rows": rows}
+    out = {"print": print_, "steps": [step_said(s) for s in source["steps"]], "rows": rows}
     with contextlib.suppress(
         OSError, KeyError, PipelineError
     ):  # the import may have been deleted to free space

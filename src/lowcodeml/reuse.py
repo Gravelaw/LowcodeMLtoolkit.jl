@@ -8,7 +8,7 @@ from typing import Any
 import polars as pl
 
 from . import data as tables
-from . import library, networks
+from . import library, networks, portable_forecast
 from . import portable as core
 from .check import similar_names
 from .formulas import KINDS as KIND_WORDS
@@ -72,6 +72,28 @@ def search_of(store: Store, model: str, search: dict | None = None, params: dict
             )
         out["drawing"] = drawing(networks.get_network(store, network)["graph"])
     return out
+
+
+def search_of_run(store: Store, run_id: str) -> dict:
+    """What `search_of` is asked for to keep the values that a run tried."""
+    from .training import get_run
+
+    run = get_run(store, run_id)
+    if not (hunt := run.get("tuning")):
+        raise PipelineError(f"{run_id} did not search for settings. Train with --search first.", "usage")
+    search = {k: v for k, v in hunt["asked"].items() if v}
+    if hunt["auto"]:
+        spaces = list(hunt["space"].values())
+        ways = {k: v for k, v in spaces[0].items() if k.startswith("prep.")}
+        search |= {"models": list(hunt["space"]), **({"space": ways} if ways else {})}
+        return {"model": "auto", "search": search}
+    [(model, space)] = hunt["space"].items()
+    stays = hunt.get("stays")
+    if stays is None:  # a run from before this was written down
+        stays = {k: v for k, v in run["spec"]["params"].items() if k not in space and k != "network"}
+    if model == "custom_network":
+        stays = {**stays, "network": run["spec"]["params"]["network"]}
+    return {"model": model, "search": {**search, "space": space}, "params": stays}
 
 
 def drawing(graph: dict) -> str:
@@ -358,6 +380,9 @@ def split_prep(prep: dict | str | None) -> tuple[dict | str | None, dict | None]
         return prep, None
     own = {k: v for k, v in prep.items() if k != "saved"} if isinstance(prep, dict) else {}
     found = _original("preparation", ref)
+    if found and isinstance(ref, str) and own.get("columns"):  # said by hand: on top of those that are saved
+        columns = dict(found["prep"]["columns"])
+        own["columns"] = columns | {c: {**columns.get(c, {}), **s} for c, s in own["columns"].items()}
     settings = core.check_prep({**(found["prep"] if found else {}), **own})
     return settings, _mark(ref, found, found is not None and settings != found["prep"])
 
@@ -367,6 +392,18 @@ def fitting(settings: dict, columns: list[str]) -> tuple[dict, list[str]]:
     absent = [c for c in settings.get("columns", {}) if c not in columns]
     own = {c: s for c, s in settings.get("columns", {}).items() if c in columns}
     return {**settings, "columns": own}, absent
+
+
+def for_columns(settings: dict, mark: dict, columns: list[str], table: str) -> tuple[dict, list[str]]:
+    """The settings of a saved preparation for a model with these inputs, and what its notes say about them."""
+    settings, absent = fitting(settings, columns)
+    notes = [f"Used the saved preparation {mark_words(mark)}."]
+    if absent:
+        notes.append(
+            f"The saved preparation {mark['name']} has settings for {', '.join(absent)}, which "
+            f"{'is not an input' if len(absent) == 1 else 'are no inputs'} from {table} here. They were left out."
+        )
+    return settings, notes
 
 
 def mark_words(mark: dict) -> str:
@@ -398,8 +435,17 @@ def split_search(model: str, task: str, params: dict | None, search: Any) -> tup
         if "space" in now:
             now["space"] = {k: v for k, v in now["space"].items() if k not in (params or {})}
     kept = {k: v for k, v in given.items() if k != "network"}
-    same = now == found["search"] and kept == found["params"]
+    same = now == found["search"] and _full(model, task, kept) == _full(model, task, found["params"])
     return given, now, {**found, "mark": _mark(ref, found, not same)}
+
+
+def _full(model: str, task: str, params: dict) -> dict:
+    """The settings with the usual ones filled in, because a page sends all of them and a command only some."""
+    if model in ("auto", "custom_network"):
+        return params
+    if task == "forecasting":
+        return portable_forecast.check_forecaster(model, params)
+    return core.check_model(model, task, params)
 
 
 def check_drawing(found: dict | None, graphs: dict[str, dict]) -> None:

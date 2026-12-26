@@ -750,14 +750,9 @@ def _whole_preps(
             settings = dict(core.AUTO_PREP)
         words = "auto" if one == "auto" else f"settings {number}"
         if mark:
-            settings, absent = reuse.fitting(settings, chosen)
+            settings, said = reuse.for_columns(settings, mark, chosen, table)
             words = f"{mark['name']}@{mark['version']}"
-            notes.append(f"Used the saved preparation {reuse.mark_words(mark)}.")
-            if absent:
-                notes.append(
-                    f"The saved preparation {mark['name']} has settings for {', '.join(absent)}, which "
-                    f"{'is not an input' if len(absent) == 1 else 'are no inputs'} from {table} here. They were left out."
-                )
+            notes += said
         out.append((core.check_prep(settings or {}, chosen), mark, words))
     if len({w for _, _, w in out}) < len(out):
         raise PipelineError("The same preparation is in the grid twice.", "usage")

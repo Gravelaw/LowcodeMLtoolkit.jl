@@ -71,7 +71,7 @@ def find_groups(
     method: str = "kmeans",
     metric: str | None = None,
     features: list[str] | None = None,
-    prep: dict | None = None,
+    prep: dict | str | None = None,
     seed: int = 42,
     threads: int | None = None,
     label: str = "",
@@ -104,7 +104,7 @@ def find_unusual(
     method: str = "distance",
     params: dict | None = None,
     features: list[str] | None = None,
-    prep: dict | None = None,
+    prep: dict | str | None = None,
     seed: int = 42,
     threads: int | None = None,
     label: str = "",
@@ -249,21 +249,21 @@ def _find(
     asked: dict | None = None,
     metric: str | None = None,
     features: list[str] | None,
-    prep: dict | None,
+    prep: dict | str | None,
     seed: int,
     threads: int | None,
     label: str,
     progress: Progress,
 ) -> dict:
-    from . import insight  # it explains unusual rows, so it imports this module
+    from . import (
+        insight,  # it explains unusual rows, so it imports this module
+        reuse,
+    )
 
     started, clock = now(), time.perf_counter()
     params = core.check_pattern(method, task, params)
-    prep = _check_prep(prep, task)
-    if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
-        raise PipelineError(
-            "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
-        )
+    prep, mark = reuse.split_prep(prep)
+    prep = dict(core.AUTO_PREP) if prep == "auto" else prep
     source = _source(store, table)
     lf, scope = tables.scoped_scan(store, table)
     made_from = {table: tables.fingerprint(store, table)}
@@ -272,6 +272,16 @@ def _find(
     if case := asked.get("known"):
         chosen = _without_known(store, table, schema, source, case["column"], chosen, features, notes)
     notes += tables.outdated_note(store, table)
+    if mark:
+        prep, said = reuse.for_columns(prep, mark, chosen, table)
+        notes += said
+        # It names every setting. Those left as they are for models are left as they are here.
+        prep = {k: v for k, v in prep.items() if v != core.DEFAULT_PREP.get(k)}
+    prep = _check_prep(prep, task)
+    if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
+        raise PipelineError(
+            "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
+        )
     core.check_prep(prep, chosen)
     id_column = next((c for c, r in store.table_entry(table)["roles"].items() if r == "id"), None)
     inputs, steps = scoring_plan(
@@ -298,6 +308,7 @@ def _find(
         "inputs": inputs,
         "steps": steps,
         "prep": prep,
+        **({"prep_from": mark} if mark else {}),
         "model": method,
         "params": params,
         "share": share,

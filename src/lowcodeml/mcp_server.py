@@ -47,12 +47,14 @@ from . import (
     combine,
     data,
     formulas,
+    library,
     notes,
     origin,
     registry,
     report,
     report_page,
     reshape,
+    reuse,
     scores,
     space,
     summary,
@@ -413,12 +415,13 @@ Rules = Annotated[
     ),
 ]
 Prep = Annotated[
-    dict[str, Any] | Literal["auto"] | None,
+    dict[str, Any] | str | None,
     Field(
-        description='Preparation settings, see model_options. "auto" decides per column. Left out: those kept '
-        "with the table"
+        description='Preparation settings, see model_options. "auto" decides per column. The name of a saved one, such '
+        'as "customers@3", or {"saved": "customers", "groups": 0} to change some. Left out: those kept with the table'
     ),
 ]
+SavedKind = Literal["fixes", "preparation", "search", "block"]
 
 
 class InTime(BaseModel):
@@ -1141,7 +1144,7 @@ def _projects_and_data(app: Server) -> None:
     def set_preparation(project: Project, table: Table, prep: Prep) -> dict:
         """Keep scaling, filling, encoding and the like with a table. Every new run without its own `prep`
         uses it, here and in the workbench. null goes back to the standard settings."""
-        return app.act(project, "prep", table=table, prep=prep)
+        return app.act(project, "prep", table=table, prep=prep or {})
 
     @app.tool("Set table steps")
     def set_table_steps(
@@ -1179,6 +1182,126 @@ def _projects_and_data(app: Server) -> None:
         """Give columns new names. Uses, types, rules and later steps follow, models keep the names they learned, and
         the next file may have the old names. Tell the user what `by_hand` lists: it still uses the old names."""
         return app.act(project, "rename", table=table, names=names, tidy=tidy, save=save)
+
+    @app.tool("See what is saved for all projects", reads=True)
+    def saved_things(
+        project: Project,
+        kind: Annotated[SavedKind | None, Field(description="Only these; needed with name")] = None,
+        name: Annotated[str | None, Field(description="One in full, as name or name@version")] = None,
+        table: Annotated[str | None, Field(description="Also say which columns this table lacks")] = None,
+    ) -> dict:
+        """What the user keeps for all projects: fixes with new columns, preparations, values to try and blocks of
+        networks. Use fixes with use_saved_fixes, a preparation by its name as `prep`, values to try as `search`
+        {"saved": name}. A project keeps its own copy of what it uses."""
+        if name is None:
+            return app.act(project, "saved", kind=kind, table=table)
+        if kind is None:
+            raise PipelineError("Say which kind it is: fixes, preparation, search or block.", "usage")
+        return app.act(project, "saved_one", kind=kind, name=name, table=table)
+
+    @app.tool("Save for all projects")
+    def save_for_all_projects(
+        project: Project,
+        kind: Literal["fixes", "preparation", "search"],
+        name: Annotated[str, Field(description="A name that is there already gets a new version")],
+        table: Annotated[str | None, Field(description="For fixes and a preparation")] = None,
+        which: Annotated[
+            list[int] | None, Field(description="Only the fixes with these numbers, from 1")
+        ] = None,
+        run: Annotated[
+            str | None, Field(description="For values to try: a run that was trained with search")
+        ] = None,
+        note: str = "",
+        values_seen: Annotated[
+            bool, Field(description="true once the user has seen the values that go along and agrees")
+        ] = False,
+    ) -> dict:
+        """Keep fixes, the preparation of a table or the values a run tried, to use in other projects. No rows are
+        kept, but fixes can hold values that were typed into them. Those are named first, and nothing is saved."""
+        if kind == "search":
+            given = reuse.search_of_run(app.store(project), run or "")
+        elif table is None:
+            raise PipelineError("Say from which table.", "usage")
+        else:
+            given = {"table": table} | ({"which": which} if which and kind == "fixes" else {})
+        seen = app.act(project, "look_to_save", kind=kind, **given)
+        if seen["values"] and not values_seen:
+            return {
+                "saved": False,
+                "values": seen["values"],
+                "next": "Show the user these values. If they may go to other projects, call again with values_seen.",
+            }
+        made = app.act(project, "save_for_all", kind=kind, name=name, note=note, **given)
+        return {k: made[k] for k in ("name", "version", "unchanged") if k in made} | seen
+
+    @app.tool("Use saved fixes")
+    def use_saved_fixes(
+        project: Project,
+        table: Table,
+        name: Annotated[str, Field(description="name, or name@version")],
+        columns: Annotated[
+            dict[str, str] | None,
+            Field(
+                description='Names in this table for columns the fixes need or make: {"amount": "Amount due"}'
+            ),
+        ] = None,
+        instead: Annotated[
+            bool, Field(description="Replace the ones that came from it before, to take a newer version")
+        ] = False,
+        save: Annotated[
+            bool, Field(description="false: only what some rows become, and which columns could fit")
+        ] = True,
+    ) -> dict:
+        """Put a copy of saved fixes and new columns behind those of a table. Look with save false first, and let the
+        user agree when a column has another name here."""
+        if save:
+            return app.act(
+                project, "use_fixes", table=table, ref=name, names=columns, instead=instead, save=True
+            )
+        found = app.act(project, "match_fixes", table=table, ref=name, instead=instead)
+        names = {c: f["found"] for c, f in found["columns"].items() if f["found"]} | (columns or {})
+        if lacks := [c for c, f in found["columns"].items() if c not in names]:
+            return {"fits": False, "lacks": lacks, "columns": found["columns"]}
+        options = {"names": names, "instead": instead, "save": False}
+        return app.act(project, "use_fixes", table=table, ref=name, **options)
+
+    @app.tool("Add a file of a saved thing")
+    def add_saved_file(
+        project: Project,
+        folder: Annotated[str, Field(description="Name of a folder from list_files")],
+        file: Annotated[str, Field(description="Path of the .json file in that folder")],
+        name: Annotated[str | None, Field(description="Another name than the one in the file")] = None,
+        keep: Annotated[bool, Field(description="false: only say what is in it")] = True,
+    ) -> dict:
+        """Add fixes, a preparation, values to try or a block that somebody saved as a file on another computer."""
+        path = app.file(project, folder, file)
+        if path.stat().st_size > library.LARGEST:
+            raise PipelineError("Files above 2 MB are not read as saved things.", "too_large")
+        text = path.read_text(encoding="utf-8", errors="replace")
+        made = app.act(project, "read_saved_file", text=text, name=name, keep=keep)
+        return {k: v for k, v in made.items() if k in ("kind", "name", "version", "words", "needs", "values")}
+
+    @app.tool("Write a saved thing to a file")
+    def write_saved_file(project: Project, kind: SavedKind, name: str) -> dict:
+        """Write one version, as name or name@version, to the exports folder of the project, for another computer."""
+        made = app.act(project, "saved_file", kind=kind, name=name)
+        file = app.store(project).path / "exports" / made["name"]
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(made["text"], encoding="utf-8", newline="")
+        return {"file": str(file)}
+
+    def may_delete_saved(project: str, kind: str, name: str, ctx: Context) -> Elicit[Approval]:
+        library.get(kind, name)
+        question = f"Delete all versions of '{name}' ({kind}) for all projects? Projects that use it keep their copy."
+        return ask(ctx, question, f"run: ithax-ml saved delete {kind} {name}")
+
+    @app.tool("Delete a saved thing", risky=True)
+    def delete_saved_thing(
+        project: Project, kind: SavedKind, name: str, answer: Annotated[Answered, Resolve(may_delete_saved)]
+    ) -> dict:
+        """Delete all versions of something kept for all projects. The user is asked first."""
+        approved(answer)
+        return app.act(project, "delete_saved", kind=kind, name=name)
 
     @app.tool("Query with SQL", reads=True)
     async def query(
@@ -2145,7 +2268,8 @@ def _models(app: Server) -> None:
                 "ready after the minutes, except that the first trial and the last training are never cut short; a "
                 'trial that takes longer than trial_seconds is stopped. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
-                '"models" (a list) and "stack" (true: try the best ones together)'
+                '"models" (a list) and "stack" (true: try the best ones together). {"saved": "wide@2"} uses values '
+                "that are saved for all projects"
             ),
         ] = None,
         stop_weak: Annotated[

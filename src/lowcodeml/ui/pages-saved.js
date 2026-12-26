@@ -3,6 +3,7 @@ import { blob, button, closer, copyText, dialog, facts, field, fold, form, get, 
 import { brief } from "./columns.js";
 import { describeStep } from "./pages-clean.js";
 import { ruleWords, rulesList } from "./pages-rules.js";
+import { newerNote, savedDialog, stampWords } from "./saved.js";
 
 /** What differs from the import: steps, types that were changed and columns that are not used. */
 export function changesOf(info) {
@@ -22,6 +23,14 @@ export function beforeAfter(info) {
 export const sinceImport = (info) => {
   const { count } = changesOf(info);
   return !count ? "" : `, after ${plural(count, "change")}${info.counted && info.rows !== info.original.rows ? ` (${plural(info.original.rows, "row")} as imported)` : ""}`;
+};
+/** The dialog of saved fixes for one table. `done(words)` is called when some were added to it. */
+export const savedFixes = (app, name, info, done, renew) => {
+  const steps = info.steps.map((step, i) => [i + 1, step]).filter(([, s]) => s.op !== "python"); // own Python has its own permission
+  return savedDialog(app, "fixes", {
+    name, renew, use: (_, words) => done(words),
+    keep: steps.length > 0 && { steps: steps.map(([, s]) => describeStep(s)), given: (ticked) => ({ table: name, which: (ticked ?? []).map((n) => steps[n - 1][0]) }) },
+  });
 };
 /** What the last step did, for the message after it was saved. */
 export function savedWords(name, log) {
@@ -49,11 +58,12 @@ export function changesList(app, name, info, done, change) {
   };
   const gone = (i) => (info.log[i] ? info.log[i].before - info.log[i].after : 0);
   return h("div", { class: "changes" },
-    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), h("div", { class: "tools" },
+    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), step.saved && h("small", null, ` from ${stampWords(step.saved)}`), h("div", { class: "tools" },
       i > 0 && button("Up", move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
       i < steps.length - 1 && button("Down", move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
       change && ["derive", "filter"].includes(step.op) && button("Change…", () => change(step, i), "text", { "aria-label": `Change step ${i + 1}` }),
       button("Undo", put(steps.filter((_, n) => n !== i)), "text", { "aria-label": `Undo step ${i + 1}` }))))),
+    Object.entries(info.newer?.fixes ?? {}).map(([saved, version]) => newerNote(saved, version, () => savedFixes(app, name, info, done, { name: saved, version }))),
     (types.length > 0 || unused.length > 0) && h("ul", null,
       types.map(({ column, now, was }) => h("li", null, `${column} is read as ${typeWords(now)}, not ${typeWords(was)}`, h("div", { class: "tools" }, button("Undo", attempt(async () => {
         await app.act("types", { table: name, types: { [column]: was }, accept_blanks: true, revision: app.view.revision });

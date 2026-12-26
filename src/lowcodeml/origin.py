@@ -14,7 +14,7 @@ from . import portable_network as networks
 from . import renames
 from .portable import PipelineError
 from .project import Store
-from .report import step_words
+from .report import step_said
 
 ANSWERS = ("target", "event")  # uses of a column that hold what a model has to find out
 FEW = 4
@@ -218,7 +218,7 @@ class Origins:
                     trail.also(
                         now.get(column) or now.get("*") or _Trail(unknown=[f"{column} is not in {table}"])
                     )
-                trail.then(table, step_words(step), "fix")
+                trail.then(table, step_said(step), "fix")
                 now[step["name"]] = trail
             else:
                 helpers = (core.step_columns(step) or set()) - core.changes(step)
@@ -228,7 +228,7 @@ class Origins:
                         now[column].reads |= now[helper].reads
                         now[column].earlier |= now[helper].earlier
                         _add(now[column].unknown, now[helper].unknown)
-                    now[column].then(table, step_words(core.only_for(step, {column})), "fix")
+                    now[column].then(table, step_said(core.only_for(step, {column})), "fix")
         return now
 
     # -- the target

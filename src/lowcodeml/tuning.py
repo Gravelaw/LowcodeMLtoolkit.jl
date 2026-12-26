@@ -555,6 +555,7 @@ class Search:
                 "trial_seconds": self.plan.trial_seconds,
                 "stack": self.plan.stack,
             },
+            "stays": {k: v for k, v in self.plan.fixed.items() if k != "network"},
             "ended": self.ended,
             "unfinished": self.unfinished,
             "space": {m: {k: shown(v) for k, v in s.items()} for m, s in self.plan.space.items()},

@@ -4,7 +4,7 @@ import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { fillsNote } from "./pages-target.js";
 import { testRowsNext } from "./strip.js";
-import { searchForm, withAuto } from "./tuning.js";
+import { fill, searchForm, withAuto } from "./tuning.js";
 import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
 
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
@@ -55,7 +55,7 @@ export function forecastTrainForm(app, now, old) {
     if (key === "auto") {
       boxes = {};
       metric.say();
-      const part = searchForm(app, { task: "forecasting", model: key, rows: now.rows.dev, kinds: Object.entries(all).map(([k, m]) => [k, m.label]) });
+      const part = searchForm(app, { task: "forecasting", model: key, rows: now.rows.dev, kinds: Object.entries(all).map(([k, m]) => [k, m.label]), saved: {} });
       read = () => ({ search: part.read() });
       holder.replaceChildren(part.node);
       return;
@@ -83,7 +83,7 @@ export function forecastTrainForm(app, now, old) {
     metric.say();
     const several = LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination."), own = rows.length ? [h("div", { class: "two" }, rows.map(([p]) => fields[p])), several].filter(Boolean) : [];
     if (!app.info.search.spaces.forecasting[key] || !LEARNERS.has(key)) return holder.replaceChildren(...own);
-    const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words }), spot = h("div", { hidden: true }), plain = read;
+    const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words, saved: { params: () => plain().params, apply: (params) => fill(boxes, params) } }), spot = h("div", { hidden: true }), plain = read;
     const ordinary = () => Object.keys(app.info.search.spaces.forecasting[key]).forEach((p) => (fields[p].hidden = false));
     ordinary();
     const way = select([["own", "Use the values below"], ["search", "Search for good ones"]], "own", () => {

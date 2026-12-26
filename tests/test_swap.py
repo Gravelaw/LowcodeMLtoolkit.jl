@@ -29,6 +29,11 @@ RICH = {
     "outliers": "far", "categories": "target", "transform": "auto", "interactions": 3, "groups": 3, "unusual": True,
     "text": "words", "select": "auto", "columns": {"income": {"numeric_missing": "mean"}},
 }  # fmt: skip
+KEPT = {
+    "name": "kept",
+    "version": 2,
+    "checksum": "0123456789abcdef",
+}  # a saved thing that is no longer in the library
 COSTS = {"missed": 5, "false_alarm": 1}  # of the score "Cost 5:1"
 STEPS = [
     {"op": "tidy", "columns": ["city"], "case": "upper"},
@@ -133,6 +138,17 @@ SETUPS = {
         "random",
     ),
     "a search": ("numbers", {"search": {"trials": 2, "space": {"prep.bins": [0, 5]}}}, "random"),
+    "saved fixes and a saved preparation": (
+        "two",
+        {"steps": [{**s, "saved": KEPT} for s in STEPS], "prep": {"saved": KEPT, "bins": 4}},
+        "random",
+    ),
+    "whole preparations beside each other": ("two", {"grid": {"prep": ["auto", {"saved": KEPT, "bins": 3}]}}, "random"),
+    "saved values to try": (
+        "numbers",
+        {"search": {"saved": KEPT, "trials": 2, "space": {"prep.bins": [0, 5]}}},
+        "random",
+    ),
 }  # fmt: skip
 # Arguments of a training that do not change what the steps around it get.
 NO_SETUP = {

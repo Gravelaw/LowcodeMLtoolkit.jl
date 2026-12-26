@@ -3197,3 +3197,26 @@ dialog.large {
   gap: var(--space-8);
   align-items: center;
 }
+/* SavedList: what is kept for all projects, one line each. */
+.saved-list {
+  display: grid;
+  padding: 0;
+  list-style: none;
+}
+.saved-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-16);
+  align-items: start;
+  justify-content: space-between;
+  max-width: none;
+  padding: var(--space-14) 0;
+  border-bottom: 1px solid var(--line);
+}
+.saved-list > li > div:first-child {
+  display: grid;
+  flex: 1 1 260px;
+  gap: var(--space-4);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

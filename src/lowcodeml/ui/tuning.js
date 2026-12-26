@@ -1,17 +1,28 @@
 // Automatic tuning: what to search on the left, and what the search found on the right.
-import { checkbox, checks, field, fold, h, input, num, pct, plural, select, table, tick } from "./core.js";
+import { button, checkbox, checks, field, fold, h, input, num, pct, plural, select, table, tick } from "./core.js";
 import { bars, chart, legendOf, lines, scatterPlot, swarm } from "./charts.js";
 import { costOf, higher, metricName, scoreText } from "./scores.js";
+import { savedDialog, stampOf, stampWords } from "./saved.js";
 
 const AUTO = ["auto", "Find the best model", "Tries several kinds of models and many settings, and keeps the best. A good start when you do not know which one to take."];
 /** The choices for "Model", with the one that searches in front. */
 export const withAuto = (options) => [AUTO, ...options];
 
+/** Put settings by name into their boxes, as if somebody had typed them. */
+export function fill(boxes, params) {
+  for (const [name, value] of Object.entries(params)) {
+    if (!boxes[name]) continue;
+    boxes[name].value = String(value);
+    boxes[name].dispatchEvent(new Event("change", { bubbles: true }));
+  }
+}
+
 /**
  * The limits and the ranges of a search. `kinds`: [[key, label]] for the model "auto". `boxes`: the fields of the
  * settings of one model by name, hidden while a search looks after them. `space`: its ranges, when they are not the usual ones. `read()` gives what the engine wants.
+ * `saved` offers values that are kept for all projects: `params()` are the settings that stay, `apply(params)` sets them.
  */
-export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, changed = () => {} }) {
+export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, changed = () => {}, saved = null }) {
   const info = app.info.search, auto = model === "auto", spaces = info.spaces[task];
   const trials = input(auto ? info.trials.auto : info.trials.one, { type: "number", min: 2, max: info.trials.most }), minutes = input(10, { type: "number", min: 0.1, step: "any" });
   const forecast = task === "forecasting", each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" });
@@ -25,16 +36,55 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     return value;
   };
   const limit = () => ({ trials: number(trials, "Trials"), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}) });
+  // Values of another project. What this form has no place for, such as preparations to try, is kept and named.
+  let from = null, started = "", beside = {};
+  const came = h("div", { role: "status" }), plainly = (read) => JSON.stringify([read(), saved.params?.() ?? {}]);
+  const whole = (read) => {
+    const now = read();
+    return Object.keys(beside).length ? { ...now, space: { ...now.space, ...beside } } : now;
+  };
+  const marked = (read) => {
+    const now = whole(read);
+    return { ...now, ...(from ? { saved: { ...from, ...(plainly(read) === started ? {} : { changed: true }) } } : {}) };
+  };
+  const limitsOf = (search) => {
+    trials.value = search.trials ?? trials.value;
+    minutes.value = search.minutes ?? "";
+    each.value = search.trial_seconds ?? "";
+  };
+  const offer = (read, take) => saved && h("div", { class: "form" }, h("div", { class: "row" }, button("Saved…", () => savedDialog(app, "search", {
+    keep: { given: () => {
+      const search = whole(read), stay = Object.entries(saved.params?.() ?? {}).filter(([k]) => !(k in (search.space ?? {})));
+      return { model, search, params: Object.fromEntries(stay) };
+    } },
+    fits: (one) => (one.model !== model ? `These values are for ${one.model === "auto" ? "Find the best model" : app.info.models[one.model]?.label ?? app.info.forecasters[one.model]?.label ?? one.model}.` : one.task !== task ? `These values are for ${one.task}.` : null),
+    use: (one) => {
+      limitsOf(one.search);
+      saved.apply?.(one.params);
+      beside = take(one.search);
+      from = stampOf(one);
+      started = plainly(read);
+      const extra = Object.entries(beside).map(([k, v]) => `${names[k] ?? k} (${Array.isArray(v) ? v.join(", ") : `${v.from} to ${v.to}`})`);
+      came.replaceChildren(h("small", null, `From ${stampWords(from)}.${extra.length ? ` It also tries ${extra.join("; ")}.` : ""}`));
+      changed();
+    },
+  }), "", { title: "Values to try that you keep for all projects" })), came);
   if (auto) {
     const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network"].includes(key)), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity) && (key !== "xgboost" || info.xgboost));
     const mix = checks("Kinds of models to try", known, usual, "All start with their usual settings. The weaker half drops out after each stage, so most of the time goes to the ones that suit your data."), stack = checkbox(false);
     mix.addEventListener("change", changed);
+    const read = () => {
+      if (!mix.chosen.length) throw new Error("Choose at least one kind of model to try.");
+      return { ...limit(), models: mix.chosen, ...(stack.checked ? { stack: true } : {}) };
+    };
+    const take = (search) => {
+      for (const box of mix.querySelectorAll("input")) box.checked = (search.models ?? usual).includes(box.value);
+      stack.checked = Boolean(search.stack);
+      return search.space ?? {};
+    };
     return {
-      node: h("div", { class: "form" }, limits, fold("Kinds of models", mix), task !== "forecasting" && tick("Also try the best ones together (a stack). This needs much of the time", stack)),
-      read() {
-        if (!mix.chosen.length) throw new Error("Choose at least one kind of model to try.");
-        return { ...limit(), models: mix.chosen, ...(stack.checked ? { stack: true } : {}) };
-      },
+      node: h("div", { class: "form" }, limits, fold("Kinds of models", mix, offer(read, take)), task !== "forecasting" && tick("Also try the best ones together (a stack). This needs much of the time", stack)),
+      read: () => marked(read),
     };
   }
   const lines_ = Object.entries(space ?? spaces[model] ?? {}).map(([name, place]) => {
@@ -46,18 +96,34 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     };
     on.addEventListener("change", show);
     show();
-    return { name, words, on, low, high, node: h("div", { class: "search-range" }, tick(words, on), h("span", { class: "row" }, low, high && "to", high)) };
+    const take = (wanted) => {
+      on.checked = wanted !== undefined;
+      if (Array.isArray(wanted)) low.value = wanted.join(", ");
+      else if (wanted) [low.value, high.value] = [wanted.from, wanted.to];
+      show();
+    };
+    return { name, words, on, low, high, list, take, node: h("div", { class: "search-range" }, tick(words, on), h("span", { class: "row" }, low, high && "to", high)) };
   });
   const value = (text) => (text.trim() !== "" && !Number.isNaN(Number(text)) ? Number(text) : text.trim());
+  const read = () => {
+    const space = {};
+    for (const l of lines_) if (l.on.checked) space[l.name] = l.high ? { from: number(l.low, `${l.words}, from`), to: number(l.high, `${l.words}, to`) } : l.low.value.split(",").map(value).filter((v) => v !== "");
+    return { ...limit(), space };
+  };
+  const take = (search) => {
+    const left = { ...search.space };
+    for (const l of lines_) {
+      const fits = left[l.name] && l.list === Array.isArray(left[l.name]); // a range where the form has values, or the other way round
+      l.take(fits ? left[l.name] : undefined);
+      if (fits) delete left[l.name];
+    }
+    return left;
+  };
   return {
-    node: h("div", { class: "form" }, limits, fold("Where to look", h("small", null, "The usual ranges are filled in. A setting without a tick keeps its value from below."), lines_.map((l) => l.node))),
+    node: h("div", { class: "form" }, limits, fold("Where to look", h("small", null, "The usual ranges are filled in. A setting without a tick keeps its value from below."), lines_.map((l) => l.node), offer(read, take))),
     names: () => lines_.filter((l) => l.on.checked).map((l) => l.name),
     show: () => lines_.forEach((l) => l.on.dispatchEvent(new Event("change"))),
-    read() {
-      const space = {};
-      for (const l of lines_) if (l.on.checked) space[l.name] = l.high ? { from: number(l.low, `${l.words}, from`), to: number(l.high, `${l.words}, to`) } : l.low.value.split(",").map(value).filter((v) => v !== "");
-      return { ...limit(), space };
-    },
+    read: () => marked(read),
   };
 }
 

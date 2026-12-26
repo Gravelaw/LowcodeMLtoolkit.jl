@@ -70,13 +70,19 @@ def _search(args: argparse.Namespace) -> dict | None:
     }
     wanted |= {"space": space or None, "stack": args.stack or None}
     wanted = {k: v for k, v in wanted.items() if v is not None}
+    if getattr(args, "search_from", None):
+        wanted["saved"] = args.search_from
     return wanted if wanted or args.search or args.model == "auto" else None
 
 
 def _prep(args: argparse.Namespace) -> dict | None:
     """`--prep bins=5` for every column, `--prep age:bins=5` for one, on top of `--auto-prep`. None of them:
-    the settings kept with the table."""
+    the settings kept with the table. `--prep-from` starts from a saved preparation."""
+    if args.auto_prep and args.prep_from:
+        raise PipelineError("Choose either --auto-prep or --prep-from.", "usage")
     prep: dict = dict(AUTO_PREP) if args.auto_prep else {}
+    if args.prep_from:
+        prep["saved"] = args.prep_from
     for key, text in args.prep:
         column, colon, name = key.rpartition(":")
         if colon:
@@ -524,6 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
     )
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
+    p.add_argument("--prep-from", metavar="NAME", help="start from a saved preparation, such as customers@3")
     p.add_argument("--feature", action="append", default=None, dest="features")
 
     command("target", "Show a target of numbers as it is and on other scales, and whether one may help")
@@ -572,11 +579,13 @@ def build_parser() -> argparse.ArgumentParser:
     hunt.add_argument(
         "--models", type=lambda text: text.split(","), help="with auto: the kinds to try, a,b,c"
     )
+    hunt.add_argument("--search-from", metavar="NAME", help="start from saved values to try, such as wide@2")
     hunt.add_argument("--stack", action="store_true", help="with auto: also try the best ones together")
     p.add_argument(
         "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
     )
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
+    p.add_argument("--prep-from", metavar="NAME", help="start from a saved preparation, such as customers@3")
     p.add_argument("--feature", action="append", default=None, dest="features")
     p.add_argument("--metric", help="the score to choose by; `metric list` shows them all")
     p.add_argument(
@@ -746,6 +755,63 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("delete", "Delete all versions of a network. Runs keep their copy", actions)
     p.add_argument("name")
     p.add_argument("--yes", action="store_true", help="do not ask")
+
+    own = sub.add_parser(
+        "saved", help="What you keep for all projects: fixes, preparations, values to try and network blocks"
+    )
+    actions = own.add_subparsers(dest="action", required=True, metavar="action")
+    kinds = ["fixes", "preparation", "search", "block"]
+
+    def saved_command(name: str, help: str, kind: bool = True) -> argparse.ArgumentParser:
+        p = command(name, help, actions, project=False)
+        if kind:
+            p.add_argument("kind", choices=kinds)
+            p.add_argument("name", help="name, or name@version" if name in ("show", "file") else None)
+        return p
+
+    p = saved_command("list", "List what is saved", kind=False)
+    p.add_argument("--kind", choices=kinds)
+    p = saved_command("show", "Show what one holds, the columns it needs and values that were typed into it")
+    p = saved_command("file", "Write one to a file, for another computer")
+    p.add_argument("out", type=Path)
+    p = saved_command("add", "Add a file from another computer", kind=False)
+    p.add_argument("file", type=Path)
+    p.add_argument("--name", help="another name than the one in the file")
+    p = saved_command("delete", "Delete all versions. Projects that use it keep their copy")
+    p.add_argument("--yes", action="store_true", help="do not ask")
+
+    def keep_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--note", default="", help="what it is for, or what is new")
+        p.add_argument(
+            "--yes", action="store_true", help="keep values from the table too, after you saw them"
+        )
+
+    p = command("fixes", "Save fixes and new columns of a table for all projects", actions)
+    p.add_argument("name")
+    p.add_argument("table")
+    p.add_argument("--only", metavar="1,3", help="only the fixes with these numbers; default: all")
+    keep_options(p)
+    p = command("preparation", "Save the preparation of a table for all projects", actions)
+    p.add_argument("name")
+    p.add_argument("table")
+    keep_options(p)
+    p = command("search", "Save the values that a run tried for all projects", actions)
+    p.add_argument("name")
+    p.add_argument("run", help="a run that was trained with --search")
+    keep_options(p)
+    p = command("use", "Put a copy of saved fixes behind those of a table", actions)
+    p.add_argument("name", help="name, or name@version")
+    p.add_argument("table")
+    p.add_argument(
+        "--column",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NEEDED=HERE",
+        help="what a column is called in this table, or what a new one is to be called",
+    )
+    p.add_argument("--instead", action="store_true", help="replace the ones that came from it before")
+    p.add_argument("--try", dest="only_try", action="store_true", help="only show what some rows become")
 
     p = command("code", "Show or allow the project's own Python: steps.py and metrics.py")
     p.add_argument("action", choices=["show", "allow"])
@@ -1057,8 +1123,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "score":
         return _run_score(args)
 
+    if name == "saved" and "project" not in args:
+        return _run_saved(args), 0
+
     project = Project(args.project)
     store = project.store
+    if name == "saved":
+        return _save_for_all(store, args), 0
     if name == "add":
         return _add_files(project, args), 0
     if name == "query":
@@ -1536,6 +1607,68 @@ def _run_network(store: Store, args: argparse.Namespace) -> Any:
     return networks.delete_network(store, args.name)
 
 
+def _run_saved(args: argparse.Namespace) -> Any:
+    """What needs no project: look at saved things, carry them to another computer, delete them."""
+    from . import library, reuse
+
+    if args.action == "list":
+        return reuse.listed(args.kind)
+    if args.action == "show":
+        return reuse.entry(args.kind, args.name)
+    if args.action == "file":
+        args.out.write_text(library.as_file(args.kind, args.name)["text"], encoding="utf-8", newline="")
+        return f"Wrote {args.out}."
+    if args.action == "add":
+        try:
+            text = args.file.read_text(encoding="utf-8")
+        except OSError as error:
+            raise PipelineError(f"Cannot read {args.file}: {error.strerror}.", "not_found") from error
+        except UnicodeDecodeError as error:
+            raise PipelineError(f"{args.file} is not a file of saved things.") from error
+        return _kept(library.from_file(text, args.name))
+    library.get(args.kind, args.name)
+    if not args.yes:
+        raise PipelineError(
+            f"This deletes all versions of {args.name}. Projects that use it keep their copy. Add --yes to go on.",
+            "confirm",
+        )
+    return f"Deleted {library.delete(args.kind, args.name)['deleted']}."
+
+
+def _kept(made: dict) -> str:
+    same = ". It is the same as before" if made.get("unchanged") else ""
+    return f"Saved {made['name']}@{made['version']} for all projects{same}."
+
+
+def _save_for_all(store: Store, args: argparse.Namespace) -> Any:
+    from . import reuse
+
+    if args.action == "use":
+        options = {"instead": args.instead, "save": not args.only_try}
+        done = reuse.use_fixes(store, args.table, args.name, dict(args.column), **options)
+        if args.only_try:
+            return done
+        mark = done["saved"]
+        return f"Added {done['added']} from {mark['name']}, version {mark['version']}, to {args.table}."
+    if args.action == "search":
+        given = reuse.search_of_run(store, args.run)
+    else:
+        given = {"table": args.table}
+        if args.action == "fixes" and args.only:
+            try:
+                given["which"] = [int(n) for n in args.only.split(",")]
+            except ValueError as error:
+                raise PipelineError("--only takes the numbers of fixes, such as 1,3.", "usage") from error
+    seen = reuse.look(store, args.action, **given)
+    if seen["values"] and not args.yes:
+        lines = "".join(f"\n  {v['where']}: {', '.join(map(str, v['values']))}" for v in seen["values"])
+        raise PipelineError(
+            f"These values go along to other projects, and may come from the table:{lines}\nAdd --yes to save them.",
+            "confirm",
+        )
+    return _kept(reuse.save(store, args.action, args.name, args.note, **given))
+
+
 def _metric_lines(store: Store) -> dict:
     from . import scores
     from .training import get_split
@@ -1848,6 +1981,10 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "imported" in result and "types" in result:
         return show_line(result)
+    if "checksum" in result and "needs" in result:
+        return show_saved(result)
+    if "looked_at" in result and "words" in result:
+        return show_fixes_tried(result)
     if "by_hand" in result and "names" in result:
         return show_names(result)
     if "made_from" in result and "suggested" in result:
@@ -2530,9 +2667,31 @@ def show_names(result: dict) -> str:
     return "\n".join(lines)
 
 
+def show_saved(one: dict) -> str:
+    """A saved thing in full: `ithax-ml saved show`."""
+    lines = [show_line(one), *(f"  {w}" for w in one["words"])]
+    if one["needs"]:
+        lines.append("Needs: " + ", ".join(f"{c} ({k})" for c, k in one["needs"].items()))
+    lines += [f"Typed into {v['where']}: {', '.join(map(str, v['values']))}" for v in one["values"]]
+    return "\n".join(lines)
+
+
+def show_fixes_tried(result: dict) -> str:
+    lines = [*result["words"], ""]
+    lines += ["  ".join(f"{k}={'' if v is None else v}" for k, v in row.items()) for row in result["rows"]]
+    if result["removed"]:
+        lines.append(f"Leaves out {result['removed']:,} of the first {result['looked_at']:,} rows.")
+    return "\n".join([*lines, "Nothing was changed. Leave out --try to add them."])
+
+
 def show_line(item: Any) -> str:
     if not isinstance(item, dict):
         return str(item)
+    if "kind" in item and "versions" in item and "version" in item:  # something kept for all projects
+        head = f"{item['kind']:12} {item['name']}@{item['version']}"
+        if item.get("damaged"):
+            return f"{head}  cannot be read: {item['why']}"
+        return "  ".join([head, item["created"][:10], *([item["note"]] if item["note"] else [])])
     if "summary" in item:
         score = item["summary"][item["metric"]]
         about = item["about"]

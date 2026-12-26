@@ -338,7 +338,7 @@ def _about_the_data(store: Store, findings: list[dict]) -> str:
                 "file": report.file_words(report.file_of(meta)),
                 "before": meta["rows"],
                 "rows": log[-1]["after"] if log else meta["rows"] if log == [] else None,
-                "steps": "; ".join(report.step_words(s) for s in entry["steps"]) or "none",
+                "steps": "; ".join(report.step_said(s) for s in entry["steps"]) or "none",
                 "sha256": meta["source"]["sha256"][:16],
                 "used": "now",
             }

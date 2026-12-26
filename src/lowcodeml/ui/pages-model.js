@@ -13,7 +13,7 @@ import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
 import { tryParts } from "./pages-try.js";
 import { fits, noteButton, star, tagsOf, written } from "./run-notes.js";
-import { searchForm, searchResult, withAuto } from "./tuning.js";
+import { fill, searchForm, searchResult, withAuto } from "./tuning.js";
 import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, higher, levelPart, makeScore, manageScores, metricName, scoreText, simplest, thresholdPart } from "./scores.js";
 
 const CHOICE = {
@@ -294,7 +294,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (key === "auto") {
       setter = null;
       metric.say();
-      const part = searchForm(app, { task, model: key, rows: now.rows.dev, kinds: models.map(([k, m]) => [k, m.label]), changed: () => recount() });
+      const part = searchForm(app, { task, model: key, rows: now.rows.dev, kinds: models.map(([k, m]) => [k, m.label]), changed: () => recount(), saved: {} });
       read = () => ({ params: {}, grid: null, search: part.read() });
       part.node.append(stops);
       holder.replaceChildren(part.node);
@@ -344,7 +344,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const box = any ? fold("Settings of this model", !changed && h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip) : "";
     if (any && changed) box.open = true;
     if (!app.info.search.spaces[task][key]) return holder.replaceChildren(own.goals, box);
-    const part = searchForm(app, { task, model: key, boxes: own.fields, names: SETTINGS });
+    const part = searchForm(app, { task, model: key, boxes: own.fields, names: SETTINGS, saved: { params: () => plain().params, apply: (params) => fill(own.boxes, params) } });
     const spot = h("div", { hidden: true }), plain = read, way = select([["own", "Use the values below"], ["search", "Search for good ones"]], "own", () => {
       const searching = way.value === "search";
       spot.hidden = !searching;
@@ -412,11 +412,12 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     } catch (error) {
       shown.replaceWith(problem(error));
     }
-  });
+  }, { app, table: now.table, from: spec ? spec.prep_from : info.prep_from, newer: info.newer?.preparation });
   if (app.query.limits) prep.apply({ outliers: "far" }); // from the note about extreme values
-  const tries = prepTries(app.info.prep.standard, triedPreps(old));
+  const tries = prepTries(app.info.prep.standard, triedPreps(old), app);
   const asForm = form("Train", async (say) => {
-    const home = app.id, chosen = prep.read(), asked = read(), ways = model.value === "baseline" ? {} : { ...tries.grid(chosen), ...scaled?.grid() }, grid = asked.search ? {} : { ...asked.grid, ...ways };
+    const home = app.id, chosen = prep.read(), asked = read(), ways = model.value === "baseline" ? {} : { ...tries.grid(chosen), ...scaled?.grid() }, whole = model.value === "baseline" ? [] : tries.saved(), grid = asked.search ? {} : { ...asked.grid, ...ways, ...(whole.length ? { prep: [chosen, ...whole] } : {}) };
+    if (asked.search && whole.length) throw new Error("Saved preparations are compared with fixed settings, not in a search. Take the ticks away, or choose \"Use the values below\".");
     const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
     const invented = setter?.class_weight?.value === SMOTE, beside = [...(asked.beside ?? []), ...(invented && besides.checked && !besides.parentElement.hidden ? ["weights"] : [])];
     const run = await app.run("train", {

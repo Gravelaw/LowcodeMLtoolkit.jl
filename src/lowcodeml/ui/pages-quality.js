@@ -9,7 +9,7 @@ import { blankWords, CARD_WORDS, describeStep, effect, firstFew, FIXES, formulaN
 import { columnPicture, factsOf, kindOf, QUICK } from "./pages-data.js";
 import { fillDialog } from "./pages-fill.js";
 import { brokenRows, ruleEffect } from "./pages-rules.js";
-import { beforeAfter, changesList, changesOf, saveAsDialog, savedWords, sinceImport } from "./pages-saved.js";
+import { beforeAfter, changesList, changesOf, saveAsDialog, savedFixes, savedWords, sinceImport } from "./pages-saved.js";
 import { strip } from "./strip.js";
 
 /** What somebody ticked, searched and opened, per table. It outlives a saved fix, which draws the page again. */
@@ -203,6 +203,7 @@ function cleaning(app, name, mine) {
   }
   beside.addEventListener("change", () => node.isConnected && context && (place(), !fix && home()));
 
+  const openSaved = () => savedFixes(app, name, live(), changed);
   function leave() {
     stop?.();
     stop = null;
@@ -217,7 +218,7 @@ function cleaning(app, name, mine) {
     const line = h("div", { class: "ticked", role: "group", "aria-label": "Ticked columns" }), fixes = h("div", { class: "form" });
     const draw = () => {
       const columns = chosen(), several = columns.length > 1;
-      line.replaceChildren(...[h("div", { class: "row" }, h("h3", null, columns.length ? `${plural(columns.length, "column")} ticked` : "Choose a fix"), columns.length > 0 && button("Clear", () => setTicks(columns, false), "text")), chips(columns), !columns.length && h("small", null, "Tick columns in the list first, or start with a fix.")].filter(Boolean));
+      line.replaceChildren(...[h("div", { class: "row" }, h("h3", null, columns.length ? `${plural(columns.length, "column")} ticked` : "Choose a fix"), columns.length > 0 && button("Clear", () => setTicks(columns, false), "text"), button("Saved…", openSaved, "text", { title: "Fixes and new columns that you keep for all projects" })), chips(columns), !columns.length && h("small", null, "Tick columns in the list first, or start with a fix.")].filter(Boolean));
       const usable = Object.entries(FIXES).filter(([key, f]) => f.group && (!f.task || f.task === app.view.task) && (key !== "python" || app.view.has_code) && (!f.needs || (f.many && columns.length ? columns.some((c) => of(context, ...f.needs).includes(c)) : of(context, ...f.needs).length)));
       const buttons = (list, more = {}) => h("div", { class: "fixes" }, [...grouped(list, ([, f]) => f.group)].map(([group, all]) => h("div", null, h("h4", null, group),
         group === "Blanks" && models && more.fill && [button("Fill blanks by statistics…", () => fillDialog(app, name, columns), "text"), h("small", null, "Only for models. The table keeps its blanks.")], all.map(([key, f]) => button(`${f.title}…`, () => edit(key), "text")))));
@@ -534,7 +535,8 @@ function cleaning(app, name, mine) {
   }
   const changesPane = () => [beforeAfter(live()), changesList(app, name, live(), changed, (step, at) => edit(step.op === "derive" ? "derive" : "where", { step, at })) ?? h("p", null, "Nothing yet."),
     h("p", null, h("small", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `Your file ${info.source.name} never changes.`}`)),
-    changesOf(info).count > 0 && h("p", null, h("a", { href: app.address("data", { table: name, view: "rows", as: "imported" }) }, "See it as imported"))].filter(Boolean);
+    changesOf(info).count > 0 && h("p", null, h("a", { href: app.address("data", { table: name, view: "rows", as: "imported" }) }, "See it as imported")),
+    live().steps.length > 0 && h("p", null, button("Save them for all projects…", openSaved, "text"))].filter(Boolean);
 
   /** The next step at the top depends on what was found, and on whether somebody has seen it. */
   function next() {

@@ -377,3 +377,69 @@ def test_a_project_works_the_same_with_an_empty_library(split, tmp_path, user_fo
     assert split.final_evaluation(before)
     assert training.get_run(split.store, before["id"])["tuning"]["saved"]["name"] == "few"
     assert data.step_log(split.store, "people")
+
+
+# ---- the other doors
+
+
+def test_a_saved_preparation_serves_groups_too(split):
+    split.save_for_all("preparation", "calm", table="people", prep={"columns": {"age": {"bins": 4}}})
+    found = split.find_groups("people", 3, prep="calm")
+    assert found["spec"]["prep_from"]["name"] == "calm"
+    assert found["spec"]["prep"]["columns"] == {"age": {"bins": 4}}
+    assert "Used the saved preparation calm, version 1." in found["notes"]
+
+
+def test_settings_by_hand_come_on_top_of_a_saved_preparation(split):
+    split.save_for_all("preparation", "calm", table="people", prep={"columns": {"age": {"bins": 4}}})
+    settings, mark = reuse.split_prep({"saved": "calm", "columns": {"income": {"bins": 3}}})
+    assert settings["columns"] == {"age": {"bins": 4}, "income": {"bins": 3}} and mark["changed"]
+    exact, _ = reuse.split_prep({"saved": mark, "columns": {}})  # a page sends all settings, not some
+    assert exact["columns"] == {}
+
+
+def test_the_values_a_run_tried_can_be_kept(split):
+    ran = split.train("lightgbm", params={"n_estimators": 20}, search=SEARCH["search"], threads=1)
+    given = reuse.search_of_run(split.store, ran["id"])
+    reuse.save(split.store, "search", "small trees", **given)
+    found = library.get("search", "small trees")
+    assert found["params"] == {"n_estimators": 20} and found["search"] == SEARCH["search"]
+    assert scores(split.train("lightgbm", search="small trees", threads=1)) == scores(ran)
+    plain = split.train("logistic")
+    with pytest.raises(PipelineError, match="did not search"):
+        reuse.search_of_run(split.store, plain["id"])
+
+
+def test_the_command_line_saves_uses_and_deletes(split, tmp_path, capsys):
+    from lowcodeml.cli import main
+
+    def run(*words, code=0):
+        assert main([str(w) for w in words]) == code
+        return "".join(capsys.readouterr())
+
+    at = ("-p", split.store.path)
+    split.steps("people", [{"op": "derive", "name": "rich", "formula": "income > 50"}])
+    said = run("saved", "fixes", "rich", "people", *at, code=3)
+    assert "fix 1: 50" in said and library.names("fixes") == []
+    assert "Saved rich@1" in run("saved", "fixes", "rich", "people", "--yes", *at)
+    assert "rich@1" in run("saved", "list")
+    assert "Needs: income (number)" in run("saved", "show", "fixes", "rich")
+    run("saved", "file", "fixes", "rich", tmp_path / "rich.json")
+    assert "Saved copy@1" in run("saved", "add", tmp_path / "rich.json", "--name", "copy")
+    assert "--yes" in run("saved", "delete", "fixes", "copy", code=3)
+    assert "Deleted copy" in run("saved", "delete", "fixes", "copy", "--yes")
+    split.steps("people", [])
+    assert "Nothing was changed" in run("saved", "use", "rich", "people", "--try", *at)
+    assert split.store.table_entry("people")["steps"] == []
+    assert "Added 1 from rich, version 1" in run("saved", "use", "rich", "people", *at)
+    assert "(from rich, version 1)" in run("origin", "people", "rich", *at)
+    split.split("people")
+    split.prep("people", {"outliers": "far"})
+    run("saved", "preparation", "calm", "people", *at)
+    run("train", "lightgbm", "--search", "--trials", "2", "--prep-from", "calm", "--prep", "bins=4", *at)
+    first = training.list_runs(split.store)[-1]["id"]
+    assert training.get_run(split.store, first)["spec"]["prep_from"]["changed"]
+    run("saved", "search", "few", first, *at)
+    run("train", "lightgbm", "--search-from", "few", *at)
+    last = training.get_run(split.store, training.list_runs(split.store)[-1]["id"])
+    assert last["id"] != first and last["tuning"]["saved"]["name"] == "few"

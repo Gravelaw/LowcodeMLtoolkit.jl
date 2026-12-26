@@ -5,7 +5,8 @@ import { bars, chart } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { STEP_DOWN, lossName, after, arrange, before, bendName, brief, canvas, downstream, nameOf, picture, places } from "./network-canvas.js";
-import { searchForm } from "./tuning.js";
+import { fill as fillIn, searchForm } from "./tuning.js";
+import { savedDialog } from "./saved.js";
 
 // ---- words
 
@@ -126,7 +127,7 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
       networks.length > 0 && section("Your networks", null, h("ul", { class: "cards" }, mine)),
       section(networks.length ? "Begin a new one" : "Begin with one of these", null, h("p", null, "Each can be trained as it is, and changed as you like."), h("ul", { class: "cards" }, templates.map((t) => card(t.label, t.about, app.address("model", { view: "network", from: t.name }), t.graph)),
         card("Empty sheet", "Only the columns and the answer. Everything between them is yours.", app.address("model", { view: "network", from: "empty" }), null))),
-      section("Blocks to use again", null, h("p", null, "Several blocks that you choose on the drawing can be saved as one. It then stands in the list of blocks, in every project on this computer."),
+      section("Blocks to use again", button("Saved…", () => savedDialog(app, "block", { changed: () => app.reload() }), "", { title: "Save blocks as files, or add one from a file" }), h("p", null, "Several blocks that you choose on the drawing can be saved as one. It then stands in the list of blocks, in every project on this computer."),
         h("ul", { class: "cards" }, blocks.map((b) => h("li", null, h("h2", null, b.name), picture(b, parts, { height: 170 }), h("p", null, b.about), h("div", { class: "row above" }, h("small", null, b.built_in ? "Comes with the app" : `Your own, version ${b.version}`), !b.built_in && button("Delete…", () => forget(b), "text", { "aria-label": `Delete the block ${b.name}` })))))),
     ].filter(Boolean),
   };
@@ -889,7 +890,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       const optimizer = own.boxes.optimizer, sizes = app.info.models.custom_network.usual.learning_rate.optimizer;
       const search = () => { // the check gives the ranges for the first optimizer; another one takes other steps
         const { from, to } = answer.ranges.learning_rate, by = sizes[optimizer.value] / sizes.adamw, right = (v) => Number((v * by).toPrecision(6));
-        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } } });
+        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } }, saved: { params: () => plain().params, apply: (params) => fillIn({ ...own.boxes, ...Object.fromEntries(boxes.map((b) => [b.key, b.box])) }, params) } });
       };
       let usual = search();
       optimizer.onchange = () => {

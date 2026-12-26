@@ -136,7 +136,7 @@ function made(app, name, info, things, inShort) {
       asked && notice("warn", info.roles[asked.column] === asked.use ? `${asked.column} is used now, but not yet for these test rows. Set them aside again.` : `${asked.question} ${asked.text}`, info.roles[asked.column] !== asked.use && button("Answer…", choose("inputs"))),
       target && button(app.view.task === "forecasting" ? "Change target…" : "Change target or columns…", choose("target"), "text"),
       target ? button(mine ? "Change split…" : "Set test rows aside…", choose("rows"), mine ? "text" : "") : button("Choose what to predict…", choose("target"))] },
-    ["classification", "regression", "survival"].includes(app.view.task) && { title: "Prepare for models", now: prepWords(app, info)[0].toLowerCase(), body: [
+    ["classification", "regression", "survival"].includes(app.view.task) && { title: "Prepare for models", now: info.prep_from ? prepWords(app, info)[0] : prepWords(app, info)[0].toLowerCase(), body: [
       h("p", null, prepWords(app, info)[1]), button("Scale, fill, encode…", () => prepDialog(app, name), "text")] },
   ].filter(Boolean);
   const heads = steps.map(({ title, now, gold }, i) => h("button", { type: "button", class: gold ? "gold" : null, "aria-expanded": "false", "aria-controls": `step-${i + 1}`, onclick: () => {

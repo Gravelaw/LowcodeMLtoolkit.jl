@@ -49,6 +49,8 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `portable_forecast.py` | regular periods, windows, forecasting models, ranges |
 | `portable_network.py` | drawn networks: the blocks, their sizes, training with PyTorch, answers without it |
 | `networks.py` | saved networks and their versions, ready-made ones, blocks of one's own, checks against a table, PyTorch code |
+| `library.py` | what a person keeps for all projects: kinds, versions, checksums, files for another computer |
+| `reuse.py` | saved fixes, preparations and values to try in a project: what fits, other column names, newer versions |
 | `project.py` | the project folder, its manifest and the audit log |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
 | `space.py` | what can be deleted to free disk space, and what would be lost |

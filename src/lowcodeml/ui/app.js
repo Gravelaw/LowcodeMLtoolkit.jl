@@ -70,7 +70,7 @@ app.act = async (action, params) => {
   }
 };
 const act = async (action, params) => {
-  const other = ["steps", "types"].includes(action);
+  const other = ["steps", "types"].includes(action) || (action === "use_fixes" && params.save !== false);
   if (!other) return asks(await post(`${app.home()}/actions/${action}`, params), action, params);
   saving++;
   try {
