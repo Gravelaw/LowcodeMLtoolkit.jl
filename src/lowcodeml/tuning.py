@@ -71,7 +71,7 @@ AUTO = {
     "regression": ["ridge", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "classification": ["logistic", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "survival": ["cox", "lightgbm", "xgboost"],
-    "forecasting": ["last_value", "ets", "arima", "ridge", "lightgbm", "xgboost"],
+    "forecasting": ["last_value", "ets", "arima", "ridge", "lightgbm", "xgboost", "neural_network"],
 }
 AUTO_ROWS = {
     "svm": 5_000,
@@ -200,7 +200,7 @@ def plan(
     allowed = pf.FORECASTERS if task == "forecasting" else core.MODELS
     names = list(dict.fromkeys(names)) if isinstance(names, list) else [names]
     for name in names:
-        alone = ("average",) if task == "forecasting" else core.ALONE
+        alone = pf.ALONE if task == "forecasting" else core.ALONE
         if name in alone or name not in allowed:
             fitting = [m for m in allowed if m not in alone]
             raise PipelineError(f"Cannot try '{name}'. Choose from: {', '.join(fitting)}.", "usage")

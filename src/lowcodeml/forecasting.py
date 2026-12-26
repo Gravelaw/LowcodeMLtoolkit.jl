@@ -5,9 +5,11 @@ The calculations of a run are in portable_forecast.py. This file connects them t
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
+import shutil
 import tempfile
 import time
 from collections.abc import Callable
@@ -18,7 +20,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import kept, own_code, renames, scores, tuning
+from . import kept, networks, own_code, portable_network, renames, scores, tuning
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -599,10 +601,22 @@ def train(
     label: str,
     progress,
     plan: tuning.Plan | None = None,
+    graphs: dict[str, dict] | None = None,
 ) -> dict:
     """Test one setting, each in `trials` or those of a search on every window, then learn from all development
     periods."""
-    from .training import PeakMemory, _beats, _code_sha, _enough, against, environment, score_words, trained
+    from .training import (
+        PeakMemory,
+        _beats,
+        _code_sha,
+        _enough,
+        _usual_label,
+        against,
+        environment,
+        network_of,
+        score_words,
+        trained,
+    )
 
     started, clock = now(), time.perf_counter()
     metric = metric or "mae"
@@ -630,6 +644,7 @@ def train(
         "split": settings,
         "seed": seed,
         "threads": threads,
+        **({"networks": graphs} if graphs else {}),
     }
     code = own_code.require(store.path / "steps.py").read_bytes() if split["code_sha256"] else None
     if code is not None and _code_sha(store, split["steps"]) != split["code_sha256"]:
@@ -641,7 +656,7 @@ def train(
     guess, base = best_guess(panel, spec, own)
     aim = core.mean_loss(metric, core.summarize(base["scores"]), spec)
 
-    with PeakMemory() as memory:
+    with PeakMemory() as memory, portable_network.watched_by(progress.round if graphs else None):
         log, best, tests, leaders = [], None, {}, {}
         several = plan or len(trials) > 1
         words = score_words(metric, spec)
@@ -713,6 +728,8 @@ def train(
 
         if plan:
             standards = {m: pf.check_forecaster(m, plan.fixed) for m in plan.models}
+            if graphs:  # the search starts from the settings in the drawing
+                standards[plan.models[0]] |= networks.drawn_settings(graphs, plan.space[plan.models[0]])
             search, problem = tuning.Search(plan, standards, {}, seed), None
             while found := search.round(enough):
                 for place, trial in enumerate(found):
@@ -781,6 +798,9 @@ def train(
                     break
         total, model = len(log), best["spec"]["model"]
         spec, tested, summary = best["spec"], best["tested"], best["summary"]
+        if graphs:  # the run keeps the one drawing it learned with
+            ref = spec["params"]["network"]
+            spec = best["spec"] = {**spec, "networks": {ref: graphs[ref]}}
         notes += best["notes"]
         progress("Explaining on the last window", None)
         explanation = _explain(panel, tested["last"])
@@ -834,6 +854,8 @@ def train(
         engine = Path(core.__file__).read_bytes()
         (work / "portable.py").write_bytes(engine)
         (work / "portable_forecast.py").write_bytes(Path(pf.__file__).read_bytes())
+        if graphs:
+            shutil.copyfile(portable_network.__file__, work / "portable_network.py")
         if code is not None:
             (work / "steps.py").write_bytes(code)
         if score_code is not None:
@@ -845,7 +867,7 @@ def train(
             work / "run.json",
             {
                 "created": started,
-                "label": label or pf.named(spec),
+                "label": label or (_usual_label(model, spec) if graphs else pf.named(spec)),
                 "task": "forecasting",
                 "model": model,
                 "metric": metric,
@@ -870,6 +892,15 @@ def train(
                 "curves": _curves(oof, tested, base, panel, settings),
                 "rows": split["rows"]["dev"],
                 "test_exposed": bool(split["evaluations"]),
+                **({"learning": fitted["model"]["learning"]} if "learning" in fitted["model"] else {}),
+                **(
+                    {
+                        "network": network_of(fitted),
+                        "training_advice": networks.training_advice(spec, fitted["model"]),
+                    }
+                    if graphs
+                    else {}
+                ),
                 "device": fitted["model"].get(
                     "device", {"requested": "cpu", "actual": "cpu", "reason": None}
                 ),
@@ -883,6 +914,37 @@ def train(
     if keep:
         keep.done()
     return trained(store, "model trained")
+
+
+@functools.lru_cache(maxsize=8)
+def _look(path: str, split_id: str, log_target: bool) -> dict:
+    from .training import get_split
+
+    store = Store(path)
+    split = get_split(store, split_id)
+    settings = split["settings"]
+    spec = {"model": "custom_network", "params": pf.check_forecaster("custom_network", {}), "split": settings}
+    spec |= {"seed": 0, "log_target": log_target}
+    panel = pf.cut(_panel(store, split), pf.window_origins(settings)[-1])
+    made = pf.learning_rows(pf._to_log(panel, spec), spec)
+    return {
+        "inputs": [
+            {"name": name, "of": [name], "label": False, "at": at}
+            for at, name in enumerate(pf.washed_names(made["names"], pf._learn_wash(made["x"])))
+        ],
+        "outputs": 1,
+        "rows": len(made["answer"]),
+        "target": split["target"],
+        "table": split["table"],
+    }
+
+
+def look(store: Store, split: dict, log_target: bool = False) -> dict:
+    """The columns a drawn network sees when it forecasts: those of the table that ridge and the trees learn from. They
+    are scaled already, so there is nothing to advise."""
+    found = _look(str(store.path.resolve()), split["id"], log_target)
+    nothing = {"labels": {}, "tails": [], "bent": [], "target_tail": 0.0, "text": [], "averaged": []}
+    return {**found, **nothing, "advice": []}
 
 
 def _short(model: str) -> str:
@@ -1005,7 +1067,7 @@ def _not_read(store: Store, split: dict, spec: dict) -> list[str]:
             if "ahead" in can
             else ""
         )
-        notes.append(f"This model does not use {', '.join(left)}.{why} Ridge and boosted trees do.")
+        notes.append(f"This model does not use {', '.join(left)}.{why} Ridge, boosted trees and networks do.")
     if len(kinds) > 1 and can and (alone := [pf.SHORT[m] for m in kinds if not pf.READS.get(m)]):
         notes.append(
             f"In this average, {' and '.join(alone)} {'uses' if len(alone) == 1 else 'use'} no other column."

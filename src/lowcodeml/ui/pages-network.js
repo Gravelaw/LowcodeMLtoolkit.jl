@@ -57,7 +57,7 @@ const labelOf = (kind, key) => (kind === "activation" && key === "kind" ? "Activ
 const wordOf = (rule, value) => (rule.choices ? rule.words?.[value] ?? VALUES[value] ?? value : num(value));
 /** The kinds of blocks. The answer offers only a loss that suits the target of this project. */
 function partsOf(app) {
-  const { parts } = app.info.networks, { settings } = parts.output, may = settings.loss.for[app.view.task];
+  const { parts } = app.info.networks, { settings } = parts.output, may = settings.loss.for[app.view.task === "forecasting" ? "regression" : app.view.task];
   if (!may) return parts;
   const loss = { ...settings.loss, choices: may, usual: may[1], words: { auto: `${said(lossName(may[1]))}, the usual one` } };
   return { ...parts, output: { ...parts.output, settings: { ...settings, loss } } };
@@ -798,8 +798,9 @@ export function networkSetting(app, graph, key) {
 /**
  * The part of a new run for a network of one's own: which drawing, whether it is ready, its settings, and what to search.
  * `own` are the fields of the training settings, `now()` gives {features, prep, log_target} as the form has them.
+ * Forecasts are not compared while they are trained (`compares`).
  */
-export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve }) {
+export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve, compares = true }) {
   const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? old.spec.params : {};
   let read = () => { throw new Error("Draw a network first."); }, ask = () => {}, opened = false;
   // What a network is compared with. A run that was trained in the same way before is used again.
@@ -811,7 +812,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
     againWords.textContent = `Run ${id}, which these settings come from`;
   };
   from(old?.id);
-  const compared = () => [tree.checked && "tree", !latestRun.hidden && again.checked && again.value, !earlier.hidden && before.checked && before.value].filter(Boolean);
+  const compared = () => ({ beside: [tree.checked && "tree", !latestRun.hidden && again.checked && again.value, !earlier.hidden && before.checked && before.value].filter(Boolean) });
   const compareWith = h("fieldset", null, h("legend", null, "Compare with"), tick("A boosted tree with its usual settings", tree), latestRun, earlier,
     h("small", null, "On the same rows and folds. What has not been trained yet comes first, so the first time takes longer."));
   const link = (query, words) => h("a", { href: app.address("model", { view: "network", ...query }) }, words);
@@ -927,10 +928,10 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       };
       read = () => {
         const asked = plain();
-        if (way.value === "own") return { ...asked, beside: compared() };
+        if (way.value === "own") return { ...asked, ...(compares && compared()) };
         const search = usual.read(), all = { ...asked.grid, ...search.space };
         for (const k of Object.keys(all)) delete asked.params[k];
-        return { params: asked.params, grid: null, search: { ...search, space: all }, beside: compared() };
+        return { params: asked.params, grid: null, search: { ...search, space: all }, ...(compares && compared()) };
       };
       for (const one of [...Object.values(own.fields), ...boxes.map((b) => b.node)]) one.hidden = false; // the search hid those it would try
       own.tidy();
@@ -942,7 +943,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       if (others) others.open = rare.some((b) => b.box.value !== b.standard);
       const training = fold("Settings of the training", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip);
       training.open = opened;
-      settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "", compareWith);
+      settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "", compares ? compareWith : "");
     }
     spot.replaceChildren(...[
       pytorch && notice("bad", pytorch),

@@ -415,6 +415,9 @@ def sold(shops=2, days=140, plan=7):
 def walk_forecast(shop, model, folder):
     """Every step around a forecast. Gives what must not depend on the model."""
     params = {"n_estimators": 20} if "n_estimators" in pf.FORECASTERS[model]["params"] else {}
+    if model == "custom_network":
+        shop.save_network("mine", shop.network("simple"))
+        params = {"network": "mine", "max_epochs": 5}
     run = shop.train(model, params=params)
     shop.note(run, "Tried in place of another.", favourite=True)
     shop.compare(run, shop.train("last_value"))
@@ -431,7 +434,7 @@ def walk_forecast(shop, model, folder):
     return seen
 
 
-def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path):
+def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch):
     """Season, holidays, a column known ahead, ranges and totals: set once, whatever model comes next."""
     walked = {}
     for model in pf.FORECASTERS:
@@ -486,23 +489,13 @@ def test_every_model_of_time_keeps_the_steps_around_it_working(tmp_path):
     assert all(seen == walked["cox"] for seen in walked.values())
 
 
-@pytest.mark.parametrize("task", ["forecasting", "survival"])
 @pytest.mark.parametrize("model", ["custom_network", "neural_network"])
-def test_where_there_is_no_network_yet_it_is_said_in_words(tmp_path, task, model):
-    shop = lc.create(tmp_path / "p", task=task)
-    if task == "forecasting":
-        sold().write_csv(tmp_path / "t.csv")
-        shop.add(tmp_path / "t.csv")
-        shop.roles("t", sales="target", day="time", shop="group")
-        shop.split("t", horizon=7, folds=3)
-    else:
-        lasts = np.arange(1, 201)
-        pl.DataFrame({"days": lasts, "over": ["yes", "no"] * 100, "x": lasts % 7}).write_csv(
-            tmp_path / "t.csv"
-        )
-        shop.add(tmp_path / "t.csv")
-        shop.roles("t", days="target", over="event")
-        shop.split("t")
+def test_where_there_is_no_network_yet_it_is_said_in_words(tmp_path, model):
+    shop, lasts = lc.create(tmp_path / "p", task="survival"), np.arange(1, 201)
+    pl.DataFrame({"days": lasts, "over": ["yes", "no"] * 100, "x": lasts % 7}).write_csv(tmp_path / "t.csv")
+    shop.add(tmp_path / "t.csv")
+    shop.roles("t", days="target", over="event")
+    shop.split("t")
     with pytest.raises(core.PipelineError) as said:
         shop.train(model)
     assert "lightgbm" in str(said.value)

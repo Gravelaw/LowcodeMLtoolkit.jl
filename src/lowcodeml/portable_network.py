@@ -913,7 +913,8 @@ def loss_of(spec: dict) -> dict:
     """What a network learns to get right: {loss, level, extreme_from, focus}, with only what counts for this loss.
 
     It is in the Answer block. The goal of a run (`objective`) stands above it, unless that is "drawn"."""
-    params, task = spec["params"], spec["task"]
+    params = spec["params"]
+    task = "regression" if spec["task"] == "forecasting" else spec["task"]
     if params.get("objective", "drawn") != "drawn":
         said = {
             "loss": params["objective"],

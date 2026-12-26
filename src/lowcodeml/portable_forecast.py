@@ -11,6 +11,7 @@ a function here returns for a period can depend on values after the end of the h
 from __future__ import annotations
 
 import hashlib
+import itertools
 import re
 from datetime import date, timedelta
 from functools import partial
@@ -88,10 +89,38 @@ FORECASTERS: dict[str, dict] = {
         "params": _boosted("xgboost"),
         "choices": {**_TREES, "device": core.MODELS["xgboost"]["choices"]["device"]},
     },
+    "neural_network": {
+        "label": "Neural network on past values",
+        "params": {
+            "lags": 0,
+            "objective": "absolute",
+            "quantile": 0.5,
+            "layers": 2,
+            "units": 64,
+            "alpha": 0.01,
+            "learning_rate": 0.001,
+            "max_epochs": 100,
+        },
+        "choices": _TREES,
+    },
+    "custom_network": {
+        "label": core.MODELS["custom_network"]["label"],
+        "params": {"lags": 0, **core.model_settings("custom_network", "regression")},
+        "choices": {
+            **{k: v for k, v in core.MODELS["custom_network"]["choices"].items() if k != "class_weight"},
+            "objective": ["drawn", "squared", "huber", "absolute", "quantile"],
+        },
+    },
     # Settings of a member are written with its name in front, such as "arima.orders".
     "average": {"label": "Average of several models", "params": {"models": ["ets", "arima"]}},
 }
-LEARNERS = {"ridge", "lightgbm", "xgboost"}  # one model for all series; the others treat each on its own
+NETWORKS = {"neural_network", "custom_network"}  # they need numbers of about the same size, and no blanks
+ALONE = ("average", "custom_network")  # these cannot be part of an average
+LEARNERS = {
+    "ridge",
+    "lightgbm",
+    "xgboost",
+} | NETWORKS  # one model for all series; the others treat each on its own
 # When the value of another column is known, and which models can use such a column.
 KNOWN = {
     "ahead": "in advance, for the periods to forecast",
@@ -133,6 +162,7 @@ SHORT = {
     "ridge": "ridge regression",
     "lightgbm": "LightGBM",
     "xgboost": "XGBoost",
+    "neural_network": "neural network",
     "baseline": "the last season",
     "last_value": "the last value",
     "season_average": "the last seasons averaged",
@@ -147,7 +177,7 @@ def _check_average(params: dict) -> dict:
         if isinstance(names, str)
         else list(names)
     )
-    fitting = [m for m in FORECASTERS if m != "average"]
+    fitting = [m for m in FORECASTERS if m not in ALONE]
     if wrong := [str(n) for n in names if n not in fitting]:
         raise PipelineError(f"An average cannot use {', '.join(wrong)}. Choose from: {', '.join(fitting)}.")
     if not 2 <= len(names) <= 3 or len(set(names)) < len(names):
@@ -174,11 +204,16 @@ def check_forecaster(name: str, params: dict) -> dict:
         return _check_average(params)
     entry = FORECASTERS[name]
     unknown = set(params) - set(entry["params"])
+    if name == "custom_network":  # settings of its blocks are checked against the drawing
+        unknown = {k for k in unknown if "." not in k}
     if unknown:
         allowed = ", ".join(entry["params"]) or "none"
         raise PipelineError(
             f"{entry['label']} has no setting {', '.join(sorted(unknown))}. Settings: {allowed}."
         )
+    if name == "custom_network":  # its usual step size follows the optimizer
+        rest = {k: v for k, v in params.items() if k != "lags"}
+        params = {"lags": params.get("lags", 0), **core.check_model(name, "regression", rest)}
     params = {**entry["params"], **params}
     for key in {"trend", "season"} & set(params):
         if params[key] not in ("auto", "yes", "no"):
@@ -953,11 +988,12 @@ def _planned(x: np.ndarray, names: list[str], known: dict, events: dict) -> np.n
     return out
 
 
-def _learn(panel: dict, spec: dict) -> dict:
-    settings, params = spec["split"], dict(spec["params"])
+def learning_rows(panel: dict, spec: dict) -> dict:
+    """The table that a model learns from: `x` with its `names`, the `answer` in units of the recent spread, and the start
+    that each row belongs to."""
+    settings = spec["split"]
     y, horizon = panel["y"], int(settings["horizon"])
-    lags = lag_count(settings, params, y.shape[1])
-    params.pop("lags")
+    lags = lag_count(settings, spec["params"], y.shape[1])
     width = max(settings["season"], 4)
     _, _, count = _rolling(y, width)
     changes = _changes(y)
@@ -992,6 +1028,7 @@ def _learn(panel: dict, spec: dict) -> dict:
                 "usual spread, and the model did not learn from them. So it does not expect jumps that large."
             )
         x, answer = x[use], answer[use]
+        starts = np.repeat(origins, horizon)[use]
     if changes[:, :-1].max(initial=0) < CHANGES:
         raise PipelineError(
             f"The values changed less than {CHANGES} times before the first window, so this model has nothing to learn "
@@ -1004,16 +1041,166 @@ def _learn(panel: dict, spec: dict) -> dict:
             "windows or a shorter horizon.",
             "too_few",
         )
-    if spec["model"] == "ridge":
-        x = np.nan_to_num(x)
-    model = core.fit_model(spec["model"], "regression", params, x, answer, [], spec["seed"], spec["threads"])
-    model["notes"] = [*model["notes"], *notes]
-    model |= {"lags": lags, "columns": names, "rows": len(answer), "calm": True}
+    out = {"x": x, "names": names, "answer": answer, "starts": starts, "lags": lags}
+    return out | {"known": known, "notes": notes}
+
+
+def _learn(panel: dict, spec: dict) -> dict:
+    settings, params = spec["split"], {k: v for k, v in spec["params"].items() if k != "lags"}
+    made = learning_rows(panel, spec)
+    x, names, answer, known = (made[k] for k in ("x", "names", "answer", "known"))
+    if spec["model"] in NETWORKS:
+        wash = _learn_wash(x)
+        parts = latest_starts(made["starts"], reach_of(settings))
+        if spec["model"] == "custom_network":
+            state = [{"kind": "number", "name": name} for name in washed_names(names, wash)]
+            one = {**spec, "task": "regression", "params": params}
+            model = core.network_engine().fit(one, _washed(x, wash), answer, state, inner=lambda k: [parts])
+        else:
+            model = _fit_network(params, _washed(x, wash), answer, parts, spec["seed"])
+        model["wash"] = wash
+    else:
+        x = np.nan_to_num(x) if spec["model"] == "ridge" else x
+        model = core.fit_model(
+            spec["model"], "regression", params, x, answer, [], spec["seed"], spec["threads"]
+        )
+    model["notes"] = [*model["notes"], *made["notes"]]
+    model |= {"lags": made["lags"], "columns": names, "rows": len(answer), "calm": True}
     return {**model, **({"known": known} if known else {})}
 
 
 def _answer(fitted: dict, x: np.ndarray) -> np.ndarray:
+    if "wash" in fitted["model"]:
+        x = _washed(x, fitted["model"]["wash"])
     return core.predict_model(fitted["model"], np.nan_to_num(x) if fitted["spec"]["model"] == "ridge" else x)
+
+
+# ---------------------------------------------------------------- networks on that table
+
+FAR = 10.0  # a scaled number further from the middle than this counts as this far
+MOST_STEPS, AT_ONCE = 200, 1024  # steps of learning in one round, and rows in each step
+CALM_ROUNDS = 6  # rounds without a lower error before a network stops
+
+
+def _learn_wash(x: np.ndarray) -> dict:
+    """Which columns have blanks, and the middle and spread of each."""
+    blank = np.isnan(x)
+    filled = np.where(blank.all(axis=0), 0.0, x)
+    middle, spread = np.nanmean(filled, axis=0), np.nanstd(filled, axis=0)
+    spread = np.where(spread > 1e-9 * (1 + np.abs(middle)), spread, 1.0)
+    return {
+        "blanks": np.flatnonzero(blank.any(axis=0)).tolist(),
+        "middle": middle.tolist(),
+        "spread": spread.tolist(),
+    }
+
+
+def _washed(x: np.ndarray, wash: dict) -> np.ndarray:
+    """The table as a network needs it: scaled, held within bounds, and 0 for a blank with a column that says so."""
+    blank = np.isnan(x)
+    scaled = np.clip((x - np.array(wash["middle"])) / np.array(wash["spread"]), -FAR, FAR)
+    return np.column_stack([np.where(blank, 0.0, scaled), blank[:, wash["blanks"]]])
+
+
+def washed_names(names: list[str], wash: dict) -> list[str]:
+    return [*names, *(f"{names[j]} is blank" for j in wash["blanks"])]
+
+
+def latest_starts(starts: np.ndarray, reach: int) -> tuple[np.ndarray, np.ndarray]:
+    """The rows a network learns from, and those that say when to stop: the latest eighth of the starts. What the first
+    ones ask for has happened before the others begin, if the history is long enough for that."""
+    border = np.quantile(starts, 0.875)
+    late = starts > border if (starts > border).any() else starts >= border
+    for gap in (reach, 0):
+        learn = np.flatnonzero((starts <= border - gap) & ~late)
+        if len(learn) >= 20:
+            break
+    else:
+        learn = np.arange(len(starts))
+    return learn, np.flatnonzero(late)
+
+
+def _fit_network(params: dict, x: np.ndarray, y: np.ndarray, parts: tuple, seed: int) -> dict:
+    """A dense network, learned with NumPy alone. The round with the lowest error on the latest starts counts."""
+    from threadpoolctl import threadpool_limits
+
+    learn, check = parts
+    goal, level = params["objective"], float(params["quantile"])
+    level = 0.5 if goal == "absolute" else level
+    x, y = x.astype(np.float32), y.astype(np.float32)
+    rng = np.random.default_rng(seed)
+    sizes = [x.shape[1], *[int(params["units"])] * int(params["layers"]), 1]
+    weights = [
+        (rng.standard_normal((a, b)) * np.sqrt((2 if b > 1 else 1) / a)).astype(np.float32)
+        for a, b in itertools.pairwise(sizes)
+    ]
+    weights += [np.zeros(b, np.float32) for b in sizes[1:]]
+    deep, speed, decay = len(sizes) - 1, float(params["learning_rate"]), float(params["alpha"])
+    moved, bent = [np.zeros_like(w) for w in weights], [np.zeros_like(w) for w in weights]
+
+    def layers(rows: np.ndarray) -> list[np.ndarray]:
+        out = [x[rows]]
+        for i in range(deep):
+            z = out[-1] @ weights[i] + weights[deep + i]
+            out.append(np.maximum(z, 0, out=z) if i < deep - 1 else z)
+        return out
+
+    def error(rows: np.ndarray) -> float:
+        total = 0.0
+        for at in np.array_split(rows, len(rows) // 20_000 + 1):
+            gap = (y[at] - layers(at)[-1][:, 0]).astype(np.float64)
+            total += float(
+                (gap**2 if goal == "squared" else np.maximum(level * gap, (level - 1) * gap)).sum()
+            )
+        return total / len(rows)
+
+    batch = min(AT_ONCE, len(learn))
+    a_round, step = min(-(-len(learn) // batch), MOST_STEPS), 0
+    some = learn if len(learn) <= 20_000 else np.sort(rng.choice(learn, 20_000, replace=False))
+    curve: dict[str, Any] = {"training": [], "validation": []}
+    best, kept = 0, weights
+    with threadpool_limits(1):  # their number would change the last digits
+        for done in range(1, int(params["max_epochs"]) + 1):
+            order = rng.permutation(learn)
+            for k in range(a_round):
+                rows = order[k * batch : (k + 1) * batch]
+                seen = layers(rows)
+                gap = seen[-1][:, 0] - y[rows]
+                slope = 2 * gap if goal == "squared" else np.where(gap > 0, 1 - level, -level)
+                back, slopes = (slope / len(rows)).astype(np.float32)[:, None], [None] * (2 * deep)
+                for i in reversed(range(deep)):
+                    slopes[i], slopes[deep + i] = seen[i].T @ back, back.sum(axis=0)
+                    if i:
+                        back = (back @ weights[i].T) * (seen[i] > 0)
+                step += 1
+                for i, now in enumerate(slopes):  # Adam, with the weights pulled towards 0 by themselves
+                    moved[i] = 0.9 * moved[i] + 0.1 * now
+                    bent[i] = 0.999 * bent[i] + 0.001 * now * now
+                    pull = speed * decay * weights[i] if i < deep else 0
+                    size = np.sqrt(bent[i] / (1 - 0.999**step)) + 1e-8
+                    weights[i] = weights[i] - pull - speed * (moved[i] / (1 - 0.9**step)) / size
+            curve["training"].append(error(some))
+            curve["validation"].append(error(check))
+            if not np.isfinite(curve["validation"][-1]):
+                break
+            if not best or curve["validation"][-1] < curve["validation"][best - 1] * (1 - 1e-4):
+                best, kept = done, list(weights)
+            elif done - best >= CALM_ROUNDS:
+                break
+    if not best:
+        raise PipelineError("The neural network did not settle. Lower learning_rate.")
+    curve |= {"best": best, "error": f"{goal}_error"}
+    late = best == int(params["max_epochs"])
+    return {
+        "kind": "network",
+        "link": "identity",
+        "layers": [
+            {"weights": kept[i].astype(float).tolist(), "start": kept[deep + i].astype(float).tolist()}
+            for i in range(deep)
+        ],
+        "learning": curve,
+        "notes": ["The error was still falling at the last round. Raise max_epochs."] if late else [],
+    }
 
 
 # ---------------------------------------------------------------- ARIMA with outside columns

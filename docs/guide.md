@@ -740,7 +740,7 @@ The score that compares runs is another choice. You make it with "Choose by" on 
 
 **Let several networks answer together.** "Members" in the block "Answer" trains several small networks in one drawing, and the answer is their average, which is usually steadier than a single one. The members share almost all weights: each has only its own factors behind the first block and its own last step, so 8 members are hardly larger than one network. They do take longer, up to 8 times for 8. On six real tables, 8 members had a lower error than one network on every one: between 8% and 14% lower on four (cancer, planets, video views, card fraud), and hardly lower on two (diabetes, chess). A boosted tree was still better on planets and video views, and far quicker. 8 is a good start on a processor and 32 on a graphics card. In Python that is `params={"output.members": 8}`. The PyTorch code has a function `together` that takes the average.
 
-**Put a network in the place of another model.** Choose the network under "Model" and leave the rest: the inputs, the preparation, the logarithm of the target, the split, the score, the threshold and what the model aims for stay. So do all steps after the training, from comparing and explaining to versions, scoring and live use. Two things differ. A tree can read blanks and a network cannot, so with "Leave missing" it gets the middle value and a column that marks the blanks. And a network of your own cannot be part of a stack or predict survival or future periods.
+**Put a network in the place of another model.** Choose the network under "Model" and leave the rest: the inputs, the preparation, the logarithm of the target, the split, the score, the threshold and what the model aims for stay. So do all steps after the training, from comparing and explaining to versions, scoring and live use. Two things differ. A tree can read blanks and a network cannot, so with "Leave missing" it gets the middle value and a column that marks the blanks. And a network of your own cannot be part of a stack or an average, or predict survival.
 
 **Make a block of your own.** Choose several blocks with Shift, then "Make one block…". It takes their place, can be repeated up to 20 times, and stands in the list of blocks in every project on this computer. A network holds a copy, so a later change to the block changes no network until you say so there.
 
@@ -777,7 +777,7 @@ print(p.network_code("churn"))  # the same network as PyTorch code
 
 A network is plain JSON with `nodes` and `edges`, in the folder `networks` of the project. On the command line, `ithax-ml network start careful churn` begins, `show` and `save` let you change it in an editor, and `check` looks at it. Then: `ithax-ml train custom_network --param network=churn`. An AI assistant can draw, check and train networks as well.
 
-Networks read tables and predict a number or a class. Images, texts and forecasts are not possible yet. A network cannot be part of a stack.
+Networks read tables and predict a number, a class or [the next periods](#forecasting). Images and texts are not possible yet. A network cannot be part of a stack.
 
 ## Scores: which one to choose, and your own
 
@@ -938,13 +938,15 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 | `ets` | exponential smoothing; level, trend and season are chosen per series |
 | `arima` | past values and past errors, with a season and with columns known in advance; orders are chosen per series |
 | `ridge`, `lightgbm`, `xgboost` | one model for all series, from past values, rolling averages, the same season before, the calendar and other columns |
+| `neural_network` | the same table, read by a neural network; for many series or a long history |
+| `custom_network` | the same table, read by a [network that you draw](#draw-a-neural-network); needs PyTorch to train |
 | `average` | two or three of the others, each with the same share |
 
 **Columns you know in advance.** Say for each other column when its value is known, by the use you give it: `p.roles("sales", promo="ahead", visitors="until_now", size="fixed")`.
 
-- `ahead`: you know it for the periods to forecast, such as a promotion, a price you set or opening hours. `ridge`, the boosted trees and `arima` use it.
-- `until_now`: you only know it afterwards, such as visitors or the weather. The model sees the last known value and how old it is. Only `ridge` and the boosted trees use it.
-- `fixed`: it never changes for a series, such as the size of a shop. Again only `ridge` and the boosted trees use it.
+- `ahead`: you know it for the periods to forecast, such as a promotion, a price you set or opening hours. `ridge`, the boosted trees, the networks and `arima` use it.
+- `until_now`: you only know it afterwards, such as visitors or the weather. The model sees the last known value and how old it is. Only `ridge`, the boosted trees and the networks use it.
+- `fixed`: it never changes for a series, such as the size of a shop. Again only `ridge`, the boosted trees and the networks use it.
 
 To forecast, add rows for the coming periods with these columns filled in and the target left blank. When one is missing, the app names the series and the dates and makes no forecast. `p.forecast(run, "sales", {"promo": 1})` asks what would come with another plan, as `--plan promo=1` does on the command line and "Try another plan" on the Deploy page. A difference between two plans does not prove that the plan is the cause.
 
@@ -959,6 +961,8 @@ Give a column with the measured weather the use `ahead` only if you will have a 
 - On newer data the orders stay and the weights are learned again. A history that is shorter than in training uses the saved weights, and a new series gets orders of its own. Both are noted.
 - It needs ten known periods for each column, and at most 10% of the periods may be unknown. A series for which that does not hold repeats its last season and is named. With too few periods for every holiday, all listed days share one weight.
 - It learns each series alone, which takes about a quarter of a second for each series and start.
+
+**A neural network** in the place of the trees needs no other step: blanks become 0 with a column that marks them, and columns are scaled, both learned anew at each start. It learns until the error on the latest eighth of the starts no longer falls, so it never stops by what comes later. Its answer is the middle unless you choose another goal. On 100 public hourly series its error was 12% lower than that of LightGBM, and on 200 monthly ones 2% lower; on a single short series, smoothing or ARIMA is the better start. The range comes from the errors at the starts, as for every model. In the network builder, the columns of the forecast stand beside your drawing.
 
 **An average** is often steadier than one model: `p.train("average", params={"models": ["ets", "arima"]})`. Settings of a member have its name in front, such as `arima.orders`. A member that is worse than the simple guess is left out and named. The range and the verdict come from the errors of the average itself. `p.tune(stack=True)` also tries the average of the best kinds.
 

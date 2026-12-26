@@ -1,7 +1,8 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { aged, button, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
+import { countFits, exportRun, howItLearned, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
+import { TRAINING_CHOICE, networkPart, networkSection } from "./pages-network.js";
 import { fillsNote } from "./pages-target.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, withAuto } from "./tuning.js";
@@ -10,7 +11,7 @@ import { GOAL, allScores, chooseBy, metricName, scoreText, simplest } from "./sc
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
 const GAPS = [["missing", "Unknown"], ["zero", "Zero: nothing happened"]];
 const AUTO = [["auto", "Find out"], ["yes", "Yes"], ["no", "No"]];
-const LEARNERS = new Set(["ridge", "lightgbm", "xgboost"]);
+const LEARNERS = new Set(["ridge", "lightgbm", "xgboost", "neural_network"]);
 const periodWords = (every, n = 2) => (every === "number" ? (n === 1 ? "step" : "steps") : /^\d/.test(every) ? `periods of ${every}` : n === 1 ? every : `${every}s`);
 /** What one place on the time axis stands for. */
 const eachIs = (every) => (every === "number" ? "" : /^\d/.test(every) ? `Periods of ${every}` : `One ${every} each`);
@@ -42,11 +43,11 @@ export function forecastSplitForm(app, name, info, done) {
 
 // ---- training
 
-const WORDS = { cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", ...GOAL };
+const WORDS = { cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", ...TRAINING_CHOICE, ...GOAL };
 const WHY = {
   baseline: "The same day last week, or month last year.", last_value: "Tomorrow is like today.", season_average: "The usual value for this day or hour. Often hard to beat.", ets: "Follows level, trend and season. A good first model.",
   arima: "Learns how each value follows from the last ones, and what a holiday or a price adds, in words.", average: "Two or three kinds, each with the same share. Often steadier than one alone.",
-  ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.",
+  ridge: "A straight line through earlier values.", lightgbm: "For long histories or many series.", neural_network: "For many series. Tends to beat trees when the history is long.", custom_network: "You put the layers together, or begin with a ready-made one.",
 };
 
 export function forecastTrainForm(app, now, old) {
@@ -68,7 +69,7 @@ export function forecastTrainForm(app, now, old) {
     const reads = new Set(keys.flatMap((k) => all[k].reads)), cannot = Object.keys(settings.known ?? {}).filter((c) => !reads.has(settings.known[c]));
     if (settings.events && !reads.size) cannot.push("holidays and events");
     const minutes = (of * (settings.folds + 1) * 0.25) / 60;
-    leaves.textContent = [cannot.length && `This model does not use ${cannot.join(", ")}. Ridge and boosted trees do.`, keys.includes("arima") && of > 200 && `ARIMA learns each of the ${num(of)} series alone, at every start. That can take about ${num(minutes, 2)} minutes.`].filter(Boolean).join(" ");
+    leaves.textContent = [cannot.length && `This model does not use ${cannot.join(", ")}. Ridge, boosted trees and networks do.`, keys.includes("arima") && of > 200 && `ARIMA learns each of the ${num(of)} series alone, at every start. That can take about ${num(minutes, 2)} minutes.`].filter(Boolean).join(" ");
   };
   /** The boxes for the settings of one model: [name, box, whether it holds words]. */
   const settingsOf = (key, front = "") => {
@@ -81,7 +82,7 @@ export function forecastTrainForm(app, now, old) {
   const average = () => {
     boxes = {};
     metric.say();
-    const kinds = Object.keys(all).filter((k) => k !== "average"), chosen = spec?.model === "average" ? spec.params.models : all.average.params.models;
+    const kinds = Object.keys(all).filter((k) => !["average", "custom_network"].includes(k)), chosen = spec?.model === "average" ? spec.params.models : all.average.params.models;
     const mix = checks("Models to average", kinds.map((k) => [k, all[k].label]), chosen, "Two or three. One that is worse than the simple guess is left out.");
     const members = kinds.filter((k) => Object.keys(all[k].params).length).map((k) => {
       const rows = settingsOf(k, `${k}.`);
@@ -104,6 +105,37 @@ export function forecastTrainForm(app, now, old) {
     };
     holder.replaceChildren(mix, ...members.map((m) => m.box));
   };
+  /** A drawn network: which one, and the settings of its training. The goal can stand above the one in the drawing. */
+  const drawn = () => {
+    const rows = settingsOf("custom_network").filter(([p]) => p !== "network"), goal = ["objective", "quantile", "extreme_from"], aims = {};
+    boxes = Object.fromEntries(rows);
+    const fields = Object.fromEntries(rows.map(([p, box]) => [p, field(words[p] ?? p, box, h("span", { class: "mono" }, p))]));
+    for (const p of goal) {
+      aims[p] = fields[p];
+      delete fields[p];
+    }
+    const tidy = () => {
+      fields.momentum.hidden = boxes.optimizer.value !== "sgd";
+      aims.quantile.hidden = boxes.objective.value !== "quantile";
+      aims.extreme_from.hidden = boxes.objective.value !== "huber";
+    };
+    for (const p of ["optimizer", "objective"]) boxes[p].addEventListener("change", tidy);
+    tidy();
+    const add = (params, grid) => {
+      for (const [p, box, inWords] of rows) {
+        const values = inWords ? [box.value] : box.value.split(",").map((v) => (v.trim() === "" ? NaN : Number(v)));
+        if (values.some((v) => Number.isNaN(v))) throw Object.assign(new Error(`"${box.value}" is not a number.`), { control: box });
+        if (values.length > 1) grid[p] = values;
+        else params[p] = values[0];
+      }
+    };
+    const own = { fields, tidy, boxes, add, goals: h("div", { class: "form" }, Object.values(aims)), nodes: [h("div", { class: "two" }, Object.values(fields))] };
+    const part = networkPart(app, { own, tip: h("small", null, "Several values, such as 0.03, 0.1, try every combination."), stops: "", old, wanted: app.query.network, task: "forecasting", changed: () => recount(), solve: () => {}, now: () => ({ log_target: log.checked }), compares: false });
+    says(["custom_network"]);
+    metric.say();
+    read = part.read;
+    holder.replaceChildren(part.node);
+  };
   const show = (key) => {
     leaves.textContent = "";
     queueMicrotask(() => recount());
@@ -116,6 +148,7 @@ export function forecastTrainForm(app, now, old) {
       return;
     }
     if (key === "average") return average();
+    if (key === "custom_network") return drawn();
     const rows = settingsOf(key);
     says([key]);
     read = () => {
@@ -156,7 +189,7 @@ export function forecastTrainForm(app, now, old) {
     };
     holder.replaceChildren(field("Settings", way), spot, ...own);
   };
-  const first = all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show);
+  const first = app.query.network ? "custom_network" : all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show);
   show(first);
   const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, tried from ${settings.folds} starts.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
@@ -214,6 +247,10 @@ export function forecastDetail(app, run, metric) {
     parts.push([title, chart({ title, keep: keep(title, "How much the error grows when this information is shuffled."), svg: bars(title, why.permutation.map((p) => ({ label: p.feature, value: p.importance, tip: `${num(p.importance, 3)} ± ${num(p.sd, 2)}` })), { format: (v) => num(v, 3) }),
       data: { columns: [{ key: "feature", label: "Information" }, T("importance", "Importance"), T("sd", "±")], rows: why.permutation }, note: "How much the error grows, in units of the usual change, when this information is shuffled. Measured on the last window." })]);
   }
+  if (run.learning && !run.network) {
+    const [title, what] = learningPart(run.learning, keep);
+    parts.push([title, chart({ title, ...what })]);
+  }
   if (why.forms) {
     const fades = { steady: "goes on", fading: "fading out", no: "none", "too short": "too short to tell" };
     parts.push([why.orders ? "What smoothing found" : "What it found", [table([{ key: "series", label: "Series" }, { key: "trend", label: "Trend", render: (f) => fades[f.trend] }, { key: "season", label: "Season" }, T("level", "Weight of the newest value", { render: (f) => num(f.level, 2) })], why.forms.slice(0, 50), { label: "Form per series" }), h("p", null, h("small", null, "Chosen for each series with the corrected AIC. A high weight means that the forecast follows the latest values closely."))]]);
@@ -246,6 +283,7 @@ export function forecastDetail(app, run, metric) {
       h("p", null, curves.in_range != null && `${pct(curves.in_range, 0)} of the real values were inside the shaded range, which should hold ${pct(curves.range_level, 0)}. ${curves.range_right === false ? "Chance does not explain that, so do not rely on the range. " : curves.range_right === null ? "There are too few separate starts to say if the range is right. " : ""}`, curves.bias != null && Math.abs(curves.bias) > 0.1 * (last.mae ?? Infinity) ? `On average the forecast is ${num(Math.abs(curves.bias), 3)} too ${curves.bias > 0 ? "high" : "low"}. ` : "",
         curves.level?.share != null && run.spec.params.objective === "quantile" && `The forecast aims for the value that ${pct(run.spec.params.quantile, 0)} of the real ones stay below. In validation it was ${pct(curves.level.share, 0)}.`)),
     h("div", { class: "pair" }, parts.map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), what))),
+    run.network && h("div", { class: "pair" }, networkSection(app, run), howItLearned(app, run, keep)),
     tried && fold(`Tried from ${tried.starts.length} starts`, table([{ key: "from", label: "First period" }, T("score", `${metricName(run.metric)}, this run`, { render: (r) => scoreText(run.metric, r.score) }), T("guess", Simple, { render: (r) => scoreText(run.metric, r.guess) })], tried.starts, { label: "Scores per start" })),
     run.guess && run.guess.all.length > 1 && fold("Simple guesses", table([{ key: "label", label: "Guess" }, T("score", metricName(run.metric), { render: (r) => (r.score == null ? "" : scoreText(run.metric, r.score)) })], run.guess.all, { label: "Simple guesses", picked: (r) => r.label === run.guess.label }), run.guess.too_short_for.length > 0 && h("small", null, `The history before the first start is too short for: ${run.guess.too_short_for.join(", ")}.`)),
     allScores(run, Simple),

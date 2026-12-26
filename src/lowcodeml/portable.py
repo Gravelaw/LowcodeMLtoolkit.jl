@@ -3299,6 +3299,7 @@ _LIMITS = {  # lowest and highest value for each setting
         "alpha": (0, 1e6),
         "learning_rate": (1e-7, 1),
         "max_epochs": (1, 10_000),
+        "quantile": (0.001, 0.999),  # when it forecasts
     },
     "custom_network": {
         "learning_rate": (1e-7, 10),

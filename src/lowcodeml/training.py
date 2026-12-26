@@ -974,7 +974,7 @@ def train(
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
         raise PipelineError("seed must be a whole number from 0 to 4,294,967,295.")
     plan, graphs, usual = None, {}, None
-    if model == "custom_network" and task in core.MODELS[model]["tasks"]:
+    if model == "custom_network" and task in (*core.MODELS[model]["tasks"], "forecasting"):
         if why := portable_network.installed():
             raise PipelineError(why, "missing_package")
         search = {} if search is True else search
@@ -1028,7 +1028,10 @@ def train(
                 "Forecasts test every setting on every window. Stopping early does not apply."
             )
         options = {"metric": metric, "log_target": log_target, "seed": seed, "threads": threads}
-        options |= {"plan": plan, "label": label, "progress": progress}
+        options |= {"plan": plan, "label": label, "graphs": graphs}
+        options["progress"] = _Rounds(progress) if graphs else progress
+        for one in _with_ends(plan, trials_params) if graphs else ():
+            networks.check_trial({k: v for k, v in one.items() if k != "lags"}, graphs, "regression")
         return forecasting.train(store, split, kinds[0], trials=trials_params, **options)
     for name in kinds:
         for one in trials_params:
@@ -1401,7 +1404,7 @@ def train(
                 "training_advice": networks.training_advice(best["spec"], fitted["model"])
                 if graphs
                 else None,
-                "network": _network_of(fitted) if graphs else None,
+                "network": network_of(fitted) if graphs else None,
                 "preparation": preparation,
                 "suspects": []
                 if model == "baseline"
@@ -1699,7 +1702,7 @@ def _usual_label(model: str, spec: dict) -> str:
     return f"Network {name}, version {version}"
 
 
-def _network_of(fitted: dict) -> dict | None:
+def network_of(fitted: dict) -> dict | None:
     """What is worth showing of a trained network, without its weights."""
     model, params = fitted["model"], fitted["spec"]["params"]
     if model["kind"] != "graph":
@@ -1864,10 +1867,7 @@ class _Hunt:
         self.judge, self.plan, self.spec, self.threads_for, self.count = judge, plan, spec, threads_for, count
         self.standards = {m: core.check_model(m, spec["task"], plan.fixed) for m in plan.models}
         if graphs := spec.get("networks"):  # the search starts from the settings in the drawing
-            name = next(iter(graphs))
-            drawn = portable_network.tunable(graphs[name])
-            own = {k: drawn[k]["value"] for k in plan.space[plan.models[0]] if k in drawn}
-            self.standards[plan.models[0]] |= {"network": name, **own}
+            self.standards[plan.models[0]] |= networks.drawn_settings(graphs, plan.space[plan.models[0]])
         self.scales = {s["scale"]: s for s in scales}
         for (
             name,

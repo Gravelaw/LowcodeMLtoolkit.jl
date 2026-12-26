@@ -529,6 +529,12 @@ def template(name: str) -> dict:
 # ---------------------------------------------------------------- networks of a project
 
 
+def _task(store: Store) -> str:
+    """What a network answers in this project. A forecast is a number too."""
+    task = store.manifest()["task"]
+    return "regression" if task == "forecasting" else task
+
+
 def _home(store: Store) -> Path:
     return store.path / "networks"
 
@@ -634,6 +640,13 @@ def chosen(store: Store, params: dict, tried: dict | None) -> tuple[dict, dict, 
     return params, tried, graphs
 
 
+def drawn_settings(graphs: dict[str, dict], space: dict) -> dict:
+    """What a search over the settings in `space` starts from: the first drawing, as it was drawn."""
+    name = next(iter(graphs))
+    drawn = pn.tunable(graphs[name])
+    return {"network": name, **{k: drawn[k]["value"] for k in space if k in drawn}}
+
+
 def check_trial(params: dict, graphs: dict[str, dict], task: str) -> None:
     """Refuse settings of blocks that the drawing does not have or allow, and a loss that does not suit the target."""
     loss_of(params, graphs, task)
@@ -721,12 +734,12 @@ def look(
     from . import training
 
     split = training.get_split(store, split_id)
-    if split["settings"]["strategy"] == "horizon":
-        raise PipelineError(
-            "Networks of your own are for tables. Forecasts have models of their own.", "usage"
-        )
     if split["stale"]:
         raise PipelineError("The table changed after this split was made. Create a new split.", "stale_split")
+    if split["settings"]["strategy"] == "horizon":
+        from . import forecasting
+
+        return forecasting.look(store, split, bool(log_target))
     names, _ = training.feature_choice(store, split, features, prep)
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
@@ -812,7 +825,7 @@ def check_network(
 
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
     table = look(store, features, prep, log_target, target_scale=target_scale)
-    said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"], store.manifest()["task"])
+    said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"], _task(store))
     said["problems"] += [p for p in table["advice"] if not p.get("log_target")]
     lonely = {i["name"] for i in table["inputs"]}
     for step in said["steps"]:
@@ -1060,7 +1073,7 @@ def network_code(store: Store, network: str | None = None, graph: dict | None = 
     table = look(store)
     with pn.plainly():
         steps = pn.measure(pn.take_apart(graph), table["inputs"], table["outputs"])
-    return code_of(steps, table["inputs"], store.manifest()["task"])
+    return code_of(steps, table["inputs"], _task(store))
 
 
 _LOSS_CODE = {

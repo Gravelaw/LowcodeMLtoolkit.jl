@@ -5179,3 +5179,37 @@ def test_cells_with_several_answers_and_dates_are_asked_about(page, workbench, t
     shown.select_option(label="admitted: weekday")
     expect(page.get_by_role("figure", name=re.compile("^admitted, weekday"))).to_be_visible()
     assert not problems, problems
+
+
+def test_networks_forecast_from_the_model_page(page, workbench, tmp_path, torch):
+    """The ready-made network, then a drawn one: chosen, checked against the columns of the forecast, and trained."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = start_forecast(tmp_path / "projects", shops())
+    p.split("sales", horizon=4, folds=3)
+    p.save_network("mine", p.network("simple"))
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    take(page, "Model", "Neural network on past values")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()
+
+    take(page, "Model", "Network of your own")
+    expect(page.get_by_text(re.compile("weights learn from"))).to_be_visible()
+    expect(page.get_by_text("Compare with")).to_have_count(0)  # forecasts are compared in the list of runs
+    page.get_by_text("Settings of the training").click()
+    page.locator('label.field:has(> span:text-is("Rounds, at most")) input').fill("5")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002, Network mine, version 1")).to_be_visible()
+    expect(page.get_by_role("heading", name="The network: mine, version 1")).to_be_visible()
+    assert p.runs()[-1]["model"] == "custom_network"
+    page.get_by_role("link", name="Reuse settings").or_(
+        page.get_by_role("button", name="Open this drawing")
+    ).first.wait_for()
+    page.get_by_role("button", name="Open this drawing").click()
+    expect(page.get_by_text("value 1 back").first).to_be_attached()
+    assert not problems, problems
