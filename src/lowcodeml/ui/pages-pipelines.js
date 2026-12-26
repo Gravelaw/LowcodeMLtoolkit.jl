@@ -17,7 +17,7 @@ export function ago(iso) {
 function state(p) {
   if (p.running) return ["running", "", `since ${ago(p.running.started)}`];
   const failed = p.last && ["stopped", "failed", "cut off"].includes(p.last.result);
-  const from = p.last_good ? `Tables from ${ago(p.last_good)}` : "";
+  const same = p.last_good && ago(p.last_good) === ago(p.last?.started), from = !p.last_good ? "" : same ? "Tables are from the run before" : `Tables from ${ago(p.last_good)}`;
   if (failed) return ["stopped", "bad", [ago(p.last.started), from].filter(Boolean).join(". ")];
   if (p.waits) return ["out of use", "", "An earlier version is in use"];
   if (p.late) return ["late", "warn", p.last_good ? `Last good run ${ago(p.last_good)}` : "It did not run yet"];
@@ -47,23 +47,24 @@ export async function pipelinesPage(app) {
     title: one.name,
     about: stateLine(one),
     actions: [pipelines.length > 1 && h("a", { href: app.address("data", { view: "pipelines" }) }, "All pipelines"), update, more(button("Update by itself…", () => byItself(app, one)), button("Settings…", () => settings(app, one)), Object.keys(one.changed_only).length > 0 && button("Copy everything now", () => refresh(app, one, { everything: true })), one.versions.length > 1 && button("Use an earlier version…", () => goBack(app, one)), button("Remove pipeline…", () => remove(app, one)))].filter(Boolean),
-    body: [trouble(app, one, runs), one.broken ? notice("bad", one.broken) : h("section", null, h("h2", null, "How the table is made"), picture(app, one), h("h3", null, "As text"), h("ol", null, one.steps.map((t) => h("li", null, t))), one.answers?.file && h("p", null, `Answers of ${one.answers.model}: `, button(`Download ${one.answers.file}`, async () => save(await blob(`${app.home()}/exports/${url(one.answers.file)}`), one.answers.file), "text"))), past(one, runs)].filter(Boolean),
+    body: [...[trouble(app, one, runs)].flat(), one.broken ? notice("bad", one.broken) : h("section", null, h("h2", null, "How the table is made"), picture(app, one), h("h3", null, "As text"), h("ol", null, one.steps.map((t) => h("li", null, t))), one.answers?.file && h("p", null, `Answers of ${one.answers.model}: `, button(`Download ${one.answers.file}`, async () => save(await blob(`${app.home()}/exports/${url(one.answers.file)}`), one.answers.file), "text"))), past(one, runs)].filter(Boolean),
   };
 }
 
 /** What went wrong and what can be done about it, above everything else. */
 function trouble(app, p, runs) {
   if (p.stopped) {
-    const { unmet, looked } = p.stopped, seen = h("div");
+    const { unmet, looked } = p.stopped, seen = h("section", { hidden: true });
     const lines = unmet.map((u) => h("li", null, h("b", null, u.rule), ` in ${u.table}: ${u.says}`, u.rows > 0 && [" ", button("Show these rows", async () => {
       const found = await act(app, "pipeline_rows", { name: p.name, table: u.table, number: u.number });
+      seen.hidden = false;
       seen.replaceChildren(h("p", null, `${plural(found.rows, "row")} of ${u.table} ${found.rows === 1 ? "breaks" : "break"} “${found.rule}”.${found.rows > found.examples.length ? ` The first ${found.examples.length}:` : ""}`),
         table([{ key: "row", label: "Row", num: true, render: (e) => num(e.row) }, ...found.columns.map((c) => ({ key: c, render: (e) => (e.values[c] == null ? h("i", null, "blank") : String(e.values[c])) }))], found.examples, { label: "Rows that break the rule" }));
     }, "text", { "aria-label": `Show the rows of ${u.table} that break: ${u.rule}` })]));
     const early = unmet.some((u) => u.number === undefined) && h("p", null, "Perhaps the source was still being filled when it was copied.");
     const ruled = unmet.find((u) => u.number !== undefined);
-    return notice("bad", `${unmet.length} of ${looked} rules ${unmet.length === 1 ? "is" : "are"} not met, so nothing was replaced.`, h("ul", null, lines), early, seen,
-      h("div", { class: "row" }, ruled && h("a", { href: app.address("data", { table: ruled.table, view: "clean", show: "rules" }) }, "Change the rules"), button("Use these rows anyway…", () => anyway(app, p))));
+    return [notice("bad", `${unmet.length} of ${looked} rules ${unmet.length === 1 ? "is" : "are"} not met, so nothing was replaced.`, h("ul", null, lines), early,
+      h("div", { class: "row" }, ruled && h("a", { href: app.address("data", { table: ruled.table, view: "clean", show: "rules" }) }, "Change the rules"), button("Use these rows anyway…", () => anyway(app, p)))), seen];
   }
   const last = runs[0];
   if (!p.running && last && ["failed", "cut off"].includes(last.result)) return notice("bad", last.error, last.result === "failed" && h("p", null, "Every table stayed as it was."));
@@ -112,8 +113,8 @@ function past(p, runs) {
     { key: "started", label: "When", render: (r) => h("span", { title: when(r.started) }, ago(r.started)) }, { key: "result", label: "Result", render: (r) => RESULT[r.result] ?? r.result },
     { key: "who", label: "Started by", render: (r) => WHO[r.who] ?? r.who }, { key: "rows", label: `Rows of ${p.table}`, sort: false, render: rows },
     runs.some((r) => r.copied) && { key: "copied", label: "Copied", wrap: true, sort: false, render: moved },
-    { key: "seconds", label: "Took", num: true, render: long }, runs.some(said) && { key: "error", label: "What was said", wrap: true, sort: false, render: said },
-  ], runs, { label: "Runs" }));
+    { key: "seconds", label: "Took", num: true, render: long },
+  ], runs, { label: "Runs", more: (r) => said(r) || null }));
 }
 
 // ---- what can be done
@@ -167,7 +168,7 @@ function rowsOf(one, now) {
   id.addEventListener("input", show);
   show();
   const value = () => (time.value ? { changed: time.value, id: id.value.split(",").map((c) => c.trim()).filter(Boolean), back: back.value === "" ? null : Number(back.value), full: full.value === "" ? null : Number(full.value) } : null);
-  return { table: one.table, value, node: h("fieldset", { class: "form" }, h("legend", null, `Rows of ${one.table}`), one.times.length ? field(`Which column says when a row of ${one.table} last changed?`, time) : h("p", null, "Everything is copied each time, because no column has dates or times."), more_) };
+  return { table: one.table, value, node: h("fieldset", { class: "form" }, h("legend", null, h("h3", null, `Rows of ${one.table}`)), one.times.length ? field("What is copied", time) : h("p", null, "Everything is copied each time, because no column has dates or times."), more_) };
 }
 
 /** "Update by itself…": the finished text for the scheduler of this computer. Only the user can hand it over. */

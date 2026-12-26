@@ -115,7 +115,7 @@ def test_only_what_changed_and_the_text_for_every_night(shop, workbench, page, t
     page.get_by_role("button", name="Settings…").click()
     box = page.locator("dialog")
     expect(box.get_by_label("Days to look back")).to_be_hidden()
-    box.get_by_label("Which column says when a row of events last changed?").select_option("updated")
+    box.get_by_role("group", name="Rows of events").get_by_label("What is copied").select_option("updated")
     expect(box.get_by_text("Without an id, the last days are read again.")).to_be_visible()
     box.get_by_label("Columns that name a row").fill("place")
     box.get_by_role("button", name="Save").click()

@@ -14,9 +14,10 @@ import sys
 import polars as pl
 import pytest
 from standin import StandIn
+from test_swap import params_of
 
 import lowcodeml as lc
-from lowcodeml import connections, data, passwords, pipelines, registry, remote, report, schedule
+from lowcodeml import connections, data, networks, passwords, pipelines, registry, remote, report, schedule
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -265,6 +266,23 @@ def test_the_model_in_production_answers_after_each_run(project, server, model):
     pipelines.refresh(project.store, "daily")
     assert pl.read_csv(file).height == 390 and not pl.read_csv(file).equals(first.head(390))
     assert pipelines.status(project.store, "daily")["answers"]["file"] == file.name
+
+
+def test_a_drawn_network_in_the_place_of_a_tree_answers_too(torch, project, server, model):
+    """Nothing about the pipeline is changed when another kind of model takes over."""
+    project.save_network("own", networks.template("simple"))
+    run = project.train("custom_network", params=params_of("custom_network"))
+    registry.register(project.store, run["id"], "prices")
+    registry.promote(project.store, "prices", 2, by="t", reason="t", waive=True)
+    made = pipelines.save(project.store, "daily", "orders", answers=model)
+    pipelines.refresh(project.store, "daily")
+    file = project.store.path / "exports" / "daily answers.csv"
+    tree = pl.read_csv(file)
+    registry.promote(project.store, "prices", 3, by="t", reason="t", waive=True)
+    assert "version 3 answered 400 rows" in pipelines.refresh(project.store, "daily")["says"]
+    drawn = pl.read_csv(file)
+    assert drawn.columns == tree.columns and drawn["id"].equals(tree["id"]) and not drawn.equals(tree)
+    assert pipelines.status(project.store, "daily")["steps"] == made["steps"]
 
 
 def test_when_the_answers_fail_the_new_tables_stay(project, server, model, monkeypatch):
