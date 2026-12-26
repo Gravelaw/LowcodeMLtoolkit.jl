@@ -72,6 +72,7 @@ from .project import (
     slow_drive,
 )
 from .serve import STOP_SECONDS
+from .watch import forget_old
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
@@ -218,6 +219,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     for path in workspace.stores().values():
         _tidy(path)
         runner.recover(Store(path))
+        with contextlib.suppress(PipelineError):  # the page of this project says what is wrong with it
+            forget_old(Store(path))
 
     @app.middleware("http")
     async def guard(request: Request, call_next):

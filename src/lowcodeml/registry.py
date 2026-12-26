@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -64,8 +66,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        engines = ("portable.py", "portable_forecast.py", "portable_network.py")
-        for file in ("model.json", *engines, "steps.py", GROUP_NAMES):
+        for file in ("model.json", *ENGINES, "steps.py", GROUP_NAMES):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)
@@ -407,9 +408,18 @@ def _read_manifest(folder: Path) -> dict:
     if not (folder / "manifest.json").is_file():
         raise PipelineError(f"No model bundle found in {folder}.", "not_found")
     manifest = read_json(folder / "manifest.json")
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
+        raise PipelineError("This is not a complete model bundle.", "integrity")
     if manifest.get("bundle_format") != BUNDLE_FORMAT:
         raise PipelineError("This bundle was made by an incompatible version of Ithax-ML.", "integrity")
+    for name in manifest["files"]:  # a file elsewhere on the computer is no part of a model
+        if not _plain_name(name) or (folder / name).is_symlink():
+            raise PipelineError(f"The bundle names a file outside its folder: {name}.", "integrity")
     return manifest
+
+
+def _plain_name(name: str) -> bool:
+    return bool(re.fullmatch(r"\w[\w.-]*", name, re.ASCII))
 
 
 def package(store: Store, reference: str, out: str | Path) -> Path:
@@ -438,6 +448,18 @@ def package(store: Store, reference: str, out: str | Path) -> Path:
     return out
 
 
+ENGINES = ("portable.py", "portable_forecast.py", "portable_network.py")
+# Every file that a version can hold, beside its manifest.
+FILES = {
+    "model.json",
+    *ENGINES,
+    "steps.py",
+    GROUP_NAMES,
+    insight.CENTER,
+    "golden.json",
+    "baseline.json",
+    "CARD.md",
+}
 NEEDED = {  # what the app reads from the description of a version, wherever it was made
     **dict.fromkeys(("name", "created", "run", "label", "task", "metric"), str),
     **dict.fromkeys(("inputs", "validation", "lineage", "files"), dict),
@@ -463,7 +485,16 @@ def add_model(store: Store, file: str | Path, name: str | None = None, *, allow_
             f'-p "{store.path}"',
             "code",
         ) from error
+    try:
+        return _add(store, file, name, bundle)
+    finally:
+        bundle.close()
+
+
+def _add(store: Store, file: Path, name: str | None, bundle: OpenBundle) -> dict:
     manifest = bundle.manifest
+    if unknown := sorted(set(manifest["files"]) - FILES):
+        raise PipelineError(f"The bundle contains an unexpected file: {', '.join(unknown)}.", "integrity")
     wrong = [k for k, kind in NEEDED.items() if not isinstance(manifest.get(k), kind)]
     if (
         wrong
@@ -508,6 +539,20 @@ def trained_here(store: Store, folder: Path, manifest: dict) -> bool:
     return model.is_file() and core.sha256_file(model) == manifest["files"].get("model.json")
 
 
+# What a damaged file can end in, wherever it is noticed.
+BROKEN = (
+    LookupError,
+    TypeError,
+    ValueError,
+    AttributeError,
+    RuntimeError,  # an archive with a password
+    EOFError,
+    FileNotFoundError,
+    zlib.error,
+    pl.exceptions.PolarsError,
+)
+
+
 class OpenBundle:
     """Open a bundle folder or .lcml file, verify it, and clean up afterwards."""
 
@@ -515,7 +560,24 @@ class OpenBundle:
         path = Path(path)
         self._temporary = None
         if path.is_file():
-            self._temporary = tempfile.TemporaryDirectory(prefix="lowcodeml-")
+            self._temporary = tempfile.TemporaryDirectory(prefix="lowcodeml-", ignore_cleanup_errors=True)
+        try:
+            self._open(path, allow_code)
+        except PipelineError:
+            raise
+        except BROKEN as error:
+            raise PipelineError(f"{path.name} is not a complete model bundle.", "integrity") from error
+        finally:
+            if not hasattr(self, "baseline"):
+                self.close()
+
+    def close(self) -> None:
+        """Delete the unpacked copy."""
+        if self._temporary:
+            self._temporary.cleanup()
+
+    def _open(self, path: Path, allow_code: bool) -> None:
+        if self._temporary:
             folder = Path(self._temporary.name)
             try:
                 with zipfile.ZipFile(path) as archive:
@@ -527,7 +589,7 @@ class OpenBundle:
                     if len(members) > 50 or size > 4 << 30 or (size > 50 << 20 and size > 100 * packed):
                         raise PipelineError("The bundle is far larger than a model can be.", "integrity")
                     for member in members:
-                        if "/" in member.filename or "\\" in member.filename or member.file_size > 2 << 30:
+                        if not _plain_name(member.filename) or member.file_size > 2 << 30:
                             raise PipelineError("The bundle contains an unexpected file.", "integrity")
                         archive.extract(member, folder)
             except zipfile.BadZipFile as error:

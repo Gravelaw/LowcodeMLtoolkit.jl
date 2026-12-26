@@ -1,6 +1,7 @@
 """Models come and go: taken in from another project, taken out of use, put back, and their files deleted."""
 
 import json
+import tempfile
 import threading
 import zipfile
 
@@ -130,6 +131,65 @@ def test_another_question_under_the_same_name_and_a_broken_file_are_refused(chur
         with pytest.raises(PipelineError, match=words):
             other.add_model(broken)
     assert other.models() == []
+
+
+def test_a_damaged_or_harmful_package_is_refused_in_words_and_leaves_nothing(
+    churn, tmp_path, other, monkeypatch
+):
+    churn.package("churn@1", tmp_path / "m.lcml")
+    (tmp_path / "unpacked").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "unpacked"))
+    outside = other.store.path / ".tmp" / "known.txt"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text("known")
+    with zipfile.ZipFile(tmp_path / "m.lcml") as old:
+        parts = {name: old.read(name) for name in old.namelist()}
+    about = json.loads(parts["manifest.json"])
+
+    def naming(name):
+        files = {**about["files"], name: core.sha256_file(outside)}
+        return {**parts, "manifest.json": json.dumps({**about, "files": files}).encode()}
+
+    without = {k: v for k, v in about["files"].items() if k != "golden.json"}
+    cases = {
+        "outside its folder: ../known": naming("../known.txt"),
+        "outside its folder: /": naming(str(outside)),
+        "outside its folder: C:": naming("C:known.txt"),
+        "outside its folder: ..": naming(".."),
+        "unexpected file: model.pkl": {**naming("model.pkl"), "model.pkl": b"known"},
+        "contains an unexpected file": {**parts, "../known.txt": b"known"},
+        "not a complete": {**parts, "manifest.json": b"no JSON"},
+        "is not a complete": {**parts, "manifest.json": b"[1]"},
+        "This is not a complete": {**parts, "manifest.json": json.dumps({"bundle_format": 1}).encode()},
+        "a complete model bundle": {
+            **{k: v for k, v in parts.items() if k != "golden.json"},
+            "manifest.json": json.dumps({**about, "files": without}).encode(),
+        },
+    }
+    for number, (words, content) in enumerate(cases.items()):
+        broken = tmp_path / f"{number}.lcml"
+        with zipfile.ZipFile(broken, "w") as new:
+            for name, data in content.items():
+                new.writestr(name, data)
+        with pytest.raises(PipelineError, match=words):
+            other.add_model(broken)
+    locked = bytearray((tmp_path / "0.lcml").read_bytes())
+    for mark, place in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):  # says that every file has a password
+        at = locked.find(mark)
+        while at >= 0:
+            locked[at + place] |= 1
+            at = locked.find(mark, at + 4)
+    (tmp_path / "locked.lcml").write_bytes(locked)
+    with pytest.raises(PipelineError, match="not a complete model bundle"):
+        other.add_model(tmp_path / "locked.lcml")
+    assert other.add_model(tmp_path / "m.lcml")["version"] == 1
+    assert list((tmp_path / "unpacked").iterdir()) == []
+    assert [p.name for p in (other.store.path / "models").iterdir()] == ["churn"]
+
+
+def test_a_version_holds_only_files_that_a_package_may_hold(churn):
+    folder = churn.store.path / "models" / "churn" / "0001"
+    assert {p.name for p in folder.iterdir()} - {"manifest.json"} <= registry.FILES
 
 
 def test_a_model_with_code_comes_in_only_with_the_flag(project, tmp_path, monkeypatch, capsys):

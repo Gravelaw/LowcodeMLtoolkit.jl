@@ -72,7 +72,9 @@ def test_it_goes_on_where_it_was_also_when_old_files_are_gone(folder, tmp_path, 
     assert (len(again.poll(10, 0)), again.name) == (2, "e-2.jsonl")
     put(folder, "e-1.jsonl", ROWS[:1])
     assert again.poll(10, 0) == []
-    assert "e-1.jsonl got more rows after a later file had begun" in capsys.readouterr().err
+    assert (
+        "e-1.jsonl got more rows after a later file had begun. 1 row is not scored" in capsys.readouterr().err
+    )
     (folder / "e-1.jsonl").unlink()
     gone = FolderSource(pattern, at)
     assert (len(gone.poll(10, 0)), gone.name) == (2, "e-2.jsonl")
@@ -102,3 +104,44 @@ def test_what_cannot_work_is_refused(split, folder, tmp_path, capsys):
     assert "would read what it writes" in capsys.readouterr().err
     assert main([*order, "--in", str(folder / "e-*.jsonl"), "--out", str(tmp_path / "out.jsonl")]) == 0
     assert len(written(tmp_path / "out.jsonl")) == 3
+
+
+def test_rows_that_come_too_late_are_named_and_counted_also_after_a_restart(folder, tmp_path, capsys):
+    def run():
+        source, rows = FolderSource(folder / "e-*.jsonl", tmp_path / "at.json"), []
+        while batch := source.poll(100, 0):
+            rows += [json.loads(r.value)["id"] for r in batch]
+            source.commit(batch[-1].next)
+        return rows, capsys.readouterr().err
+
+    put(folder, "e-2.jsonl", ROWS[:3])
+    put(folder, "e-3.jsonl", ROWS[3:6])
+    assert run() == ([r["id"] for r in ROWS[:6]], "")
+    assert run() == ([], "")
+    put(folder, "e-1.jsonl", ROWS[6:8], end="")  # earlier than all, and its last row has no line end
+    put(folder, "e-2.jsonl", ROWS[8:13])
+    for _ in range(2):
+        rows, said = run()
+        assert rows == [] and said.count("warning") == 2
+        assert "e-1.jsonl came after a later file had begun. 2 rows are not scored." in said
+        assert "e-2.jsonl got more rows after a later file had begun. 5 rows are not scored." in said
+        assert "a file whose name comes after e-3.jsonl" in said
+
+
+def test_after_a_replaced_file_the_advice_scores_only_that_file(folder, tmp_path):
+    pattern, at = folder / "e-*.jsonl", tmp_path / "at.json"
+    put(folder, "e-1.jsonl", ROWS[:3])
+    put(folder, "e-2.jsonl", ROWS[3:6])
+    source = FolderSource(pattern, at)
+    for _ in range(2):
+        source.commit(source.poll(10, 0)[-1].next)
+    (folder / "e-2.jsonl").unlink()
+    put(folder, "e-2.jsonl", ROWS[10:14])
+    with pytest.raises(PipelineError, match=r"a later name, such as e-2_b\.jsonl") as error:
+        FolderSource(pattern, at)
+    assert "Do not delete the checkpoint" in str(error.value)
+    (folder / "e-2.jsonl").rename(folder / "e-2_b.jsonl")
+    put(folder, "e-3.jsonl", ROWS[14:15])
+    source = FolderSource(pattern, at)
+    assert (len(source.poll(10, 0)), source.name) == (4, "e-2_b.jsonl")
+    assert (len(source.poll(10, 0)), source.name) == (1, "e-3.jsonl")

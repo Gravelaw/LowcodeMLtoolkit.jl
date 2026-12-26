@@ -135,6 +135,7 @@ class Recorder:
         self._waiting: list[tuple] = []
         self._rows = self._missed = 0
         self._days: dict[str, dict] = {}
+        self._cleared = ""  # the day on which old days were deleted last
         self._lock, self._writing = threading.Lock(), threading.Lock()
         self._wake, self._ended = threading.Event(), False
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -166,6 +167,7 @@ class Recorder:
     def flush(self) -> None:
         """Write what is waiting. A full disk must not stop the model from answering."""
         with self._writing:
+            self._forget_old()
             with self._lock:
                 waiting, self._waiting, self._rows = self._waiting, [], 0
                 missed, self._missed = self._missed, 0
@@ -197,8 +199,6 @@ class Recorder:
 
     def _write(self, day: str, items: list, missed: int) -> None:
         _open_folder(self.folder, self.scorer)  # it may have been deleted to free up space
-        if day not in self._days:
-            self._forget_old()
         self._days = {k: v for k, v in self._days.items() if k >= day}  # earlier days are complete
         total = self._days.setdefault(day, {"rows": 0, "missed": 0, "columns": {}, "answer": {}})
         total["missed"] += missed
@@ -236,13 +236,11 @@ class Recorder:
         write_json(self.folder / f"counts-{day}-{self.writer}.json", total)
 
     def _forget_old(self) -> None:
-        """With a new day the oldest one goes, when somebody chose how long the record is kept."""
-        if project := record_keys.project_of(self.folder):
-            with contextlib.suppress(
-                PipelineError, OSError
-            ):  # another program has the file open: tomorrow then
-                if days := arrival(Store(project), self.folder.resolve().parent.name)["keep"]:
-                    _forget(self.folder, days)
+        """At the start and with each new day, also when nobody asks: the oldest days go, for all versions."""
+        if (today := _day(clock())) != self._cleared:
+            self._cleared = today
+            if project := record_keys.project_of(self.folder):
+                forget_old(Store(project))
 
     def _answer(self, result: pl.DataFrame) -> pl.Series:
         """The answer in the form that drift counts: a number, or a label for three or more classes and groups."""
@@ -454,6 +452,7 @@ def add_outcomes(
 
     `key` is the column with the id of each row, `actual` the column with the outcome. Left out, they are the id
     and the target of the training table. For a forecaster, send the history with the new periods."""
+    forget_old(store)
     path = registry.resolve(store, model)
     scorer, folder = Scorer(path, model), live_folder(path)
     if scorer.spec["task"] in NO_OUTCOMES:
@@ -522,6 +521,7 @@ def collect(store: Store, model: str, source: str | Path) -> dict:
             folder / file.name, (0, 0)
         )  # nobody writes to the copy, so old lines can get their secret at once
     _seal(folder)
+    forget_old(store, again=True)
     store.audit("live use collected", model=model, version=scorer.version, files=len(files))
     return {"collected": len(files), "model": model}
 
@@ -589,7 +589,10 @@ def set_keep(store: Store, model: str, days: int | None) -> dict:
 def forget(store: Store, model: str, days: int) -> dict:
     """Delete what was recorded more than `days` days ago, for all versions of a model. It cannot be brought back."""
     _check_days(days)
-    name = _any_version(store, model).parent.name
+    return _forget_all(store, _any_version(store, model).parent.name, days)
+
+
+def _forget_all(store: Store, name: str, days: int) -> dict:
     gone, size = set(), 0
     for folder in sorted((store.path / "live" / name).glob("[0-9]*")):
         more, freed = _forget(folder, days)
@@ -599,6 +602,26 @@ def forget(store: Store, model: str, days: int) -> dict:
     return {"deleted_days": len(gone), "bytes": size}
 
 
+_cleared: dict[Path, tuple] = {}  # per project: the day and the settings for which old days were deleted
+
+
+def forget_old(store: Store, again: bool = False) -> None:
+    """Delete the days that are older than somebody chose, for every model of the project and all its versions, also
+    those that nobody asks any more. Whoever opens a record calls this first. It works once a day, or `again`."""
+    said = store.manifest().get("live", {})
+    keep = {name: chosen["keep"] for name, chosen in said.items() if chosen.get("keep")}
+    mark = (_day(clock()), tuple(sorted(keep.items())))
+    if not again and _cleared.get(store.path) == mark:
+        return
+    try:
+        for name, days in keep.items():
+            _forget_all(store, name, days)
+    except (OSError, PipelineError, pl.exceptions.PolarsError) as error:  # tried again with the next look
+        print(f"warning: old days of the record of use could not be deleted: {error}", file=sys.stderr)
+        return
+    _cleared[store.path] = mark
+
+
 def _check_days(days: object) -> None:
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 36_500:
         raise PipelineError("The number of days must be a whole number from 1.", "usage")
@@ -606,7 +629,7 @@ def _check_days(days: object) -> None:
 
 def _forget(folder: Path, days: int) -> tuple[set[str], int]:
     """An outcome goes by the day on which it came. One that is that old belongs to an answer that is older."""
-    first, gone, size = _day(clock() - days * 86_400), set(), 0
+    first, gone, size, failed = _day(clock() - days * 86_400), set(), 0, None
     for path in (p for kind in ("counts", "answers", "outcomes") for p in _files(folder, kind)):
         if path.name.startswith("outcomes"):
             told = _read(path)["t"].max()
@@ -615,8 +638,14 @@ def _forget(folder: Path, days: int) -> tuple[set[str], int]:
             day = path.name.split("-", 1)[1][:10]
         if day < first:
             bytes_ = path.stat().st_size
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:  # another program has it open; the others go all the same
+                failed = error
+                continue
             gone, size = gone | {day}, size + bytes_
+    if failed:
+        raise failed
     return gone, size
 
 
@@ -690,6 +719,7 @@ def live_use(
     known. `every` is chosen so that most periods have enough rows to judge."""
     if every not in (None, *EVERY):
         raise PipelineError(f"every must be one of: {', '.join(EVERY)}.", "usage")
+    forget_old(store)
     path = registry.resolve(store, model)
     folder, scorer, baseline = live_folder(path), Scorer(path, model), read_json(path / "baseline.json")
     days = _days(folder)
@@ -1065,6 +1095,7 @@ def _accuracy_verdict(judged: list[dict]) -> dict | None:
 
 def records(store: Store) -> list[dict]:
     """The stored records of live use, one per model version."""
+    forget_old(store)
     found = []
     for folder in sorted((store.path / "live").glob("*/*")):
         files = [p for p in sorted(folder.iterdir()) if p.is_file()] if folder.is_dir() else []

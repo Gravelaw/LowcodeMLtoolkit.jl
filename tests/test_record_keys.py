@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_watch import newcomers, use
 
-from lowcodeml import PipelineError, record_keys, registry, watch
+from lowcodeml import PipelineError, alerts, record_keys, registry, watch
 from lowcodeml.cli import main
 from lowcodeml.serve import create_app
 
@@ -124,3 +124,41 @@ def test_older_days_are_deleted_when_somebody_says_so(churn, tmp_path, monkeypat
         with pytest.raises(PipelineError, match="whole number"):
             churn.keep_live_use("churn", wrong)
     assert registry.resolve(churn.store, "churn")
+
+
+def test_the_end_date_holds_for_versions_that_nobody_asks_any_more(churn, tmp_path, monkeypatch):
+    rows, today = newcomers(60, 3, 1000), datetime.now(UTC)
+    use(churn, tmp_path, rows)
+    rows.select("id", "left").write_csv(tmp_path / "truth.csv")
+    churn.add_outcomes("churn@1", tmp_path / "truth.csv")
+    churn.register(churn.train("logistic"), "churn")
+    churn.keep_live_use("churn", 30)
+    old = live(churn)
+
+    def kept():
+        return [p.name for p in old.iterdir() if watch.FILES.fullmatch(p.name)]
+
+    before = {p: p.read_bytes() for p in old.iterdir()}
+    openers = {
+        "another version answers": lambda: watch.recorder_for(
+            registry.resolve(churn.store, "churn@2"), None
+        ).close(),
+        "the record of another version": lambda: churn.live_use("churn@2"),
+        "the menu": lambda: alerts.current(churn.store),
+        "disk space": lambda: watch.records(churn.store),
+    }
+    for number, (who, opens) in enumerate(openers.items()):
+        monkeypatch.setattr(watch, "clock", (today + timedelta(days=10)).timestamp)
+        opens()
+        assert len(kept()) == 3, who
+        monkeypatch.setattr(watch, "clock", (today + timedelta(days=50 + number)).timestamp)
+        opens()
+        assert kept() == [], who
+        for path, data in before.items():
+            path.write_bytes(data)
+
+
+def test_other_users_of_the_computer_cannot_read_the_secret(churn, tmp_path):
+    use(churn, tmp_path, newcomers(5, 3, 1000))
+    if os.name != "nt":
+        assert (churn.store.path / "live-secrets.json").stat().st_mode & 0o007 == 0

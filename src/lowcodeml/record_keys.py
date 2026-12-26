@@ -51,7 +51,7 @@ def of(folder: Path) -> list[bytes]:
         path.parent.mkdir(parents=True, exist_ok=True)
         with file_lock(path.with_name(f".{path.name}.lock")):
             if not path.is_file():  # another program was faster
-                write_json(path, {"secrets": [chance.token_hex(32)]})
+                _write(path, [chance.token_hex(32)])
     return [bytes.fromhex(s) for s in read_json(path)["secrets"]]
 
 
@@ -61,7 +61,14 @@ def learn(folder: Path, more: list[bytes]) -> None:
     path = place(folder)
     with file_lock(path.with_name(f".{path.name}.lock")):
         known = read_json(path)["secrets"]
-        write_json(path, {"secrets": [*known, *(s.hex() for s in more if s.hex() not in known)]})
+        _write(path, [*known, *(s.hex() for s in more if s.hex() not in known)])
+
+
+def _write(path: Path, secrets: list[str]) -> None:
+    """Other users of the computer cannot read it. A group that shares the project still can. Windows goes by the
+    rights of the folder."""
+    write_json(path, {"secrets": secrets})
+    path.chmod(path.stat().st_mode & 0o770)
 
 
 def sealed(keys: pl.Series, secret: bytes) -> pl.Series:

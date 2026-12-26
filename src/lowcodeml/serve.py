@@ -15,9 +15,11 @@ from typing import Any, Literal
 
 import polars as pl
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException
 
 from . import record_keys
 from .described import with_columns
@@ -144,6 +146,13 @@ def create_app(
     async def malformed(_: Request, error: RequestValidationError):
         details = [{"field": ".".join(map(str, e["loc"])), "message": e["msg"]} for e in error.errors()]
         return problem(422, PipelineError("The request is not in the expected form.", "invalid", details))
+
+    @app.exception_handler(HTTPException)
+    async def unreadable(request: Request, error: HTTPException):
+        if error.status_code != 400:
+            return await http_exception_handler(request, error)
+        words = "The request cannot be read. A number may have too many digits, or lists lie too deep in each other."
+        return problem(422, PipelineError(words, "invalid"))
 
     @app.post("/v1/predict")
     def predict(body: PredictRequest) -> dict:
