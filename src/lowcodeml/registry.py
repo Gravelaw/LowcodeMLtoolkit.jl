@@ -18,6 +18,7 @@ import polars as pl
 from . import data as tables
 from . import forecasting, insight, own_code, patterns, rare, related, renames, scores
 from . import portable as core
+from .described import shared_labels
 from .notes import in_words
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
@@ -29,6 +30,7 @@ from .training import (
     _beats,
     get_run,
     get_split,
+    learned,
     raw_inputs,
     score_words,
     simple_on_test,
@@ -85,6 +87,11 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             some = core.some_rows(dev.height, BASELINE_ROWS, 0)
             much = None if weight is None else weight[some]
             baseline["prediction_final"] = _shape(_answers(scorer, dev[some]), much)
+        if not scorer.forecasts:
+            baseline["learned"] = learned(store, run, scorer)
+        baseline["shared"] = shared_labels(
+            raw, core.read_inputs(scorer.spec), _people(raw, dev, split, scorer.spec)
+        )
         if scorer.forecasts:
             until = int(
                 forecasting.pf.period_numbers(dev[scorer.spec["split"]["time"]], scorer.spec["split"]).max()
@@ -143,6 +150,18 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     version = int(store.last_folder)
     store.audit("model registered", model=name, version=version, run=run["id"])
     return {"version": version, **manifest}
+
+
+def _people(raw: pl.DataFrame, dev: pl.DataFrame | None, split: dict | None, spec: dict) -> pl.Series | None:
+    """The column that says which rows are about the same person or thing, in the order of the raw rows."""
+    if group := (split or {}).get("settings", {}).get("group"):
+        found = raw if group in raw.columns else dev
+        if group in found.columns:
+            return raw.select(ROW).join(found.select(ROW, group), on=ROW, how="left", maintain_order="left")[
+                group
+            ]
+    key = _id_in_file(spec)
+    return raw[key] if key in raw.columns else None
 
 
 def _made_by(store: Store, snapshot: str, inputs: dict, split: dict) -> dict[str, str]:

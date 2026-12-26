@@ -65,7 +65,7 @@ def test_a_row_by_its_id_and_what_the_model_does_not_know(tmp_path):
     with pytest.raises(PipelineError, match="Locked test rows"):
         p.try_row(run, {}, row=int(locked["__row"][0]) + 1 if "__row" in locked.columns else 10**6)
     odd = p.try_row(run, {"income": 1e9, "city": "Atlantis"}, id=mine)["notes"]
-    assert any(n.startswith("income: above all values") for n in odd)
+    assert any(n.startswith("income: 1 value is far outside") for n in odd)
     assert any(n.startswith("city: this label was never seen") for n in odd)
     with pytest.raises(PipelineError, match="What was typed for income cannot be read"):
         p.try_row(run, {"income": "plenty"})
@@ -78,7 +78,7 @@ def test_every_door_and_the_report(tmp_path, capsys):
     folder = str(p.store.path)
     assert main(["try", run["id"], "--set", "income=987654321", "--set", "city=", "-p", folder]) == 0
     said = capsys.readouterr().out
-    assert "city = blank" in said and "above all values" in said and "Chance of" in said
+    assert "city = blank" in said and "far outside the training rows" in said and "Chance of" in said
     log = (p.store.path / "audit.jsonl").read_text("utf-8")
     assert "987654321" not in log
     assert p.report()["results"] == [] or not p.report()["results"]

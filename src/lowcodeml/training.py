@@ -22,6 +22,7 @@ import polars as pl
 
 from . import (
     cluster,
+    each_row,
     folds,
     forecasting,
     kept,
@@ -728,6 +729,23 @@ def _group_column(split: dict) -> list[str]:
 
 def _weight_column(spec: dict) -> list[str]:
     return [spec["weight"]] if spec.get("weight") else []
+
+
+def learned(store: Store, run: dict, scorer: Any) -> dict | None:
+    """Between which numbers each column lay in the rows that a run learned from. None when they were deleted."""
+    if scorer.forecasts:
+        return None
+    try:
+        if run["task"] in core.PATTERN_TASKS:
+            rows = pl.read_parquet(
+                store.path / "runs" / run["id"] / "rows.parquet", columns=[ROW], glob=False
+            )
+            frame = scorer.frame(raw_inputs(store, run, scorer.spec["inputs"], rows[ROW]).lazy())
+        else:
+            frame = pl.read_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
+    except (PipelineError, OSError):
+        return None
+    return each_row.learned_from(frame, scorer.spec)
 
 
 def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:

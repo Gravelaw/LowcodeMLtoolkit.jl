@@ -54,7 +54,7 @@ export function uses(app, name) {
     found.push(split.stale ? ["old test rows", "The test rows were set aside before its last change", app.address("model")] : ["test rows", `${plural(split.rows.test, "row")} set aside as test rows`, app.address("model")]);
   } else if (!split && predicted(view) === name) found.push(["model", "New models will learn from it", app.address("model")]);
   const live = view.models.filter((m) => m.versions.some((v) => v.production && runs.some((r) => r.id === v.run)));
-  if (live.length) found.push([live.length === 1 ? "live model" : `${live.length} live models`, live.map((m) => `The live model ${m.name} learned from it`), app.address("deploy")]);
+  if (live.length) found.push([live.length === 1 ? "live model" : `${live.length} live models`, live.map((m) => `The live model ${m.name} learned from it`), app.address("deploy", { tab: "versions" })]);
   if (runs.length) found.push([null, `${plural(runs.length, "run")} used it`, app.runAddress(runs.at(-1))]);
   for (const from of madeFrom(tables[name])) found.push([null, tables[from] ? `Made from ${from}` : `Made from ${from}, which is removed`, tables[from] && app.address("data", { table: from })]);
   for (const n of Object.keys(tables)) if (madeFrom(tables[n]).includes(name)) found.push([null, `Used to make ${n}`, app.address("data", { table: n })]);

@@ -2477,6 +2477,13 @@ def _operations(app: Server) -> None:
         live: Annotated[
             bool, Field(description="Count these rows as real use of the model, for model_in_use")
         ] = False,
+        skip_bad: Annotated[
+            bool,
+            Field(
+                description="Score the good rows although some have a value that does not fit. Those go to a file "
+                "beside it, with the reason"
+            ),
+        ] = False,
         rename: Annotated[
             dict[str, str] | None,
             Field(
@@ -2488,6 +2495,7 @@ def _operations(app: Server) -> None:
         if (app.store(project).path / "exports" / Path(out).name).exists():
             raise PipelineError(f"{out} already exists in the exports folder. Choose another name.", "exists")
         options = {"run": run, "model": model, "output": output, "reasons": reasons, "live": live}
+        options["skip_bad"] = skip_bad
         options["rename"] = rename
         return await app.job(ctx, project, "score", source=table, name=out, **options)
 
@@ -2615,8 +2623,54 @@ def _operations(app: Server) -> None:
         every: Literal["day", "week", "month"] | None = None,
     ) -> dict:
         """Rows, drift and accuracy over time of a model whose use is recorded. Drift needs 1,000 rows in a
-        period, accuracy 30 rows with a known outcome (add_outcomes)."""
+        period, accuracy 30 rows with a known outcome (add_outcomes). While outcomes are still arriving there is no
+        verdict; `waiting` says why. `question` is something only the user can answer: ask them, then call
+        outcomes_arrive."""
         return app.act(project, "live_use", model=model, every=every)
+
+    def may_change_arrival(
+        project: str, model: str, arrive: str | None, silence: str | None, after: int | None, ctx: Context
+    ) -> Elicit[Approval]:
+        words = {
+            "arrive": {
+                "all": "outcomes come for all rows, sooner or later",
+                "random": "outcomes come only for rows picked at random",
+                "some": "outcomes come only for some rows",
+            },
+            "silence": {
+                "no": "no news means that it did not happen",
+                "unknown": "no news means that nothing is known",
+                "ask": "you are asked again what no news means",
+            },
+        }
+        said = [words[k][v] for k, v in (("arrive", arrive), ("silence", silence)) if v]
+        said += [f"it counts as no news after {after} days"] if after else []
+        question = f"For the model '{model}' in '{project}': is it true that {', and '.join(said) or 'nothing changes'}?"
+        options = [("--arrive", arrive), ("--silence", silence), ("--after", after)]
+        command = f'run: ithax-ml live -p "{app.store(project).path}" --model "{model}"'
+        return ask(ctx, question, command + "".join(f" {k} {v}" for k, v in options if v))
+
+    @app.tool("Say how outcomes arrive")
+    def outcomes_arrive(
+        project: Project,
+        model: Annotated[str, Field(description="Registered model; it holds for all its versions")],
+        answer: Annotated[Answered, Resolve(may_change_arrival)],
+        arrive: Annotated[
+            Literal["all", "random", "some"] | None,
+            Field(
+                description="For all rows sooner or later, for rows picked at random, or only for some rows"
+            ),
+        ] = None,
+        silence: Annotated[
+            Literal["ask", "no", "unknown"] | None,
+            Field(description="What it means when nothing is heard: no is that it did not happen"),
+        ] = None,
+        after: Annotated[int | None, Field(ge=1, le=730, description="Days without news")] = None,
+    ) -> dict:
+        """How the outcomes of a watched model arrive and what silence means, for its accuracy in use. Only the user
+        can know this, so they are asked."""
+        approved(answer)
+        return app.act(project, "outcomes_arrive", model=model, arrive=arrive, silence=silence, after=after)
 
     @app.tool("Add real outcomes")
     async def add_outcomes(
