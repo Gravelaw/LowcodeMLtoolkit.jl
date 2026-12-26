@@ -21,7 +21,7 @@ from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError
 from .scoring import FAR, NO_ANSWER
-from .watch import NO_OUTCOMES, outcomes_of, write_outcomes
+from .watch import NO_OUTCOMES, Answered, outcomes_of, write_outcomes
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
@@ -78,6 +78,7 @@ def create_app(
     follower = Follower(path, follow=follow, allow_code=allow_code, watch=watch)
     name, first, lock = follower.now.names["name"], follower.now.scorer, threading.Lock()
     counts: Counter = Counter()
+    answered, reading = Answered(), threading.Lock()
 
     @asynccontextmanager
     async def life(_: FastAPI):
@@ -164,7 +165,9 @@ def create_app(
 
     @app.post("/v1/outcomes")
     def outcomes(body: OutcomesRequest) -> dict:
-        """What really happened to rows that were answered before, for the accuracy over time."""
+        """What really happened to rows that were answered before, for the accuracy over time.
+
+        `matched` counts the outcomes that belong to a recorded answer, `unknown` those that belong to none."""
         if not watch:
             raise PipelineError(
                 "This service keeps no record of its answers. Start it with --watch.", "usage"
@@ -186,10 +189,17 @@ def create_app(
         with follower.use() as live:
             lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual")
             write_outcomes(live.recorder.folder, lines)
+            live.recorder.flush()  # an outcome can follow its answer at once
+            keys = set(lines["k"])
+            with reading:
+                found = answered.among(live.recorder.folder, keys)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
-                write_outcomes(folder, outcomes_of(scorer, sent.lazy(), "id", "actual"))
-        return {"received": lines.height}
+                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual")
+                write_outcomes(folder, earlier)
+                with reading:
+                    found |= answered.among(folder, earlier["k"])
+        return {"received": len(keys), "matched": len(found), "unknown": len(keys - found)}
 
     @app.post("/v1/explain")
     def explain(body: ExplainRequest) -> dict:

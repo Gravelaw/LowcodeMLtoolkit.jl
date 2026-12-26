@@ -808,6 +808,14 @@ class Project:
 
         return add_outcomes(self.store, model, str(source), **options)
 
+    def outcomes_arrive(self, model: str, **options: Any) -> dict:
+        """Say how outcomes of a model arrive, which decides when its accuracy gets a verdict. `arrive` is "all" (for
+        every row, sooner or later), "random" (rows picked at random) or "some". `silence` is what it means when nothing
+        was heard `after` so many days: "ask", "no" (it did not happen) or "unknown"."""
+        from .watch import set_arrival
+
+        return set_arrival(self.store, model, **options)
+
     def collect_live_use(self, model: str, folder: str | Path) -> dict:
         """Bring the record of a model that was used on another computer into the project."""
         from .watch import collect

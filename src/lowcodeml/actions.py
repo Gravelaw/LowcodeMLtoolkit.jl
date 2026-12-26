@@ -361,6 +361,7 @@ IMMEDIATE: dict[str, Callable] = {
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,
     "live_use": watch.live_use,
+    "outcomes_arrive": watch.set_arrival,
     "gates": registry.gates,
     "promote": registry.promote,
     "rollback": registry.rollback,

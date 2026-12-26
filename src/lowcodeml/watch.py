@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -41,6 +42,14 @@ MIN_KNOWN = 30  # outcomes needed before a period gets a score
 MOST_PERIODS = 60
 SCORED_ROWS = 20_000  # rows per period behind a score; more would not change what the chart shows
 EVERY = ("day", "week", "month")
+COMPLETE = 0.95  # share of the outcomes that must be known before a period can be called as good as expected
+ARRIVE = {
+    "all": "for every row, sooner or later",
+    "random": "for rows that were picked at random",
+    "some": "only for some rows, which are not like the others",
+}
+SILENCE = {"ask": "ask", "no": "it did not happen", "unknown": "not known"}
+USUAL = {"arrive": "all", "silence": "ask", "after": 30}
 FILES = re.compile(r"(counts-\d{4}-\d\d-\d\d-\w+\.json|(answers-\d{4}-\d\d-\d\d|outcomes)-\w+\.jsonl)")
 LINE = {
     "k": pl.String,
@@ -341,6 +350,29 @@ def write_outcomes(folder: Path, lines: pl.DataFrame) -> None:
     (folder / f"outcomes-{uuid.uuid4().hex[:12]}.jsonl").write_bytes(lines.write_ndjson().encode())
 
 
+class Answered:
+    """The rows that were answered, by the checksums of their ids. Only lines that are new since the last look are
+    read, because a service asks with every outcome it gets."""
+
+    def __init__(self) -> None:
+        self._keys: dict[Path, set[str]] = {}
+        self._read: dict[Path, int] = {}
+
+    def among(self, folder: Path, keys: Iterable[str]) -> set[str]:
+        mine = self._keys.setdefault(folder, set())
+        for path in _files(folder, "answers"):
+            start = self._read.get(path, 0)
+            if path.stat().st_size <= start:
+                continue
+            with open(path, "rb") as handle:
+                handle.seek(start)
+                data = handle.read()
+            if data := data[: data.rfind(b"\n") + 1]:
+                mine.update(pl.read_ndjson(io.BytesIO(data), schema=LINE)["k"])
+                self._read[path] = start + len(data)
+        return mine.intersection(keys)
+
+
 def add_outcomes(
     store: Store, model: str, source: str, key: str | None = None, actual: str | None = None, options=None
 ) -> dict:
@@ -392,6 +424,104 @@ def collect(store: Store, model: str, source: str | Path) -> dict:
     return {"collected": len(files), "model": model}
 
 
+# ---- how outcomes arrive
+
+
+def _can_be_silent(spec: dict) -> bool:
+    """Only for yes and no can silence mean something: it did not happen."""
+    return spec["task"] == "classification" and not core.is_multiclass(spec)
+
+
+def arrival(store: Store, model: str) -> dict:
+    """How outcomes of a model arrive, and what silence means. Chosen once per model, for all its versions."""
+    return {**USUAL, **store.manifest().get("live", {}).get(model.partition("@")[0], {})}
+
+
+def set_arrival(
+    store: Store, model: str, arrive: str | None = None, silence: str | None = None, after: int | None = None
+) -> dict:
+    """Say how outcomes arrive: `all` rows sooner or later, rows picked at `random`, or only `some` rows. `silence` is
+    what it means when nothing was heard for `after` days: `ask`, `no` (it did not happen) or `unknown`."""
+    name, scorer = model.partition("@")[0], Scorer(_any_version(store, model), model)
+    if scorer.spec["task"] in NO_OUTCOMES:
+        raise PipelineError(NO_OUTCOMES[scorer.spec["task"]], "usage")
+    if scorer.forecasts:
+        raise PipelineError(
+            "What really happened to a forecast is in the later rows of its history.", "usage"
+        )
+    for word, value, known in (("arrive", arrive, ARRIVE), ("silence", silence, SILENCE)):
+        if value is not None and value not in known:
+            raise PipelineError(f"{word} must be one of: {', '.join(known)}.", "usage")
+    if after is not None and (isinstance(after, bool) or not isinstance(after, int) or not 1 <= after <= 730):
+        raise PipelineError("after must be a whole number of days from 1 to 730.", "usage")
+    if silence == "no" and not _can_be_silent(scorer.spec):
+        raise PipelineError(
+            "Silence can only mean that it did not happen when the outcome is yes or no. This model has other outcomes.",
+            "usage",
+        )
+    told = {"arrive": arrive, "silence": silence, "after": after}
+    new = {**arrival(store, name), **{k: v for k, v in told.items() if v is not None}}
+    if new != arrival(store, name):
+        store.update(lambda manifest: manifest.setdefault("live", {}).update({name: new}))
+        store.audit("how outcomes arrive", model=name, **new)
+    return new
+
+
+def _any_version(store: Store, model: str) -> Path:
+    """The version that is meant, or the newest one of a model without one in production."""
+    name, _, version = model.partition("@")
+    found = next((m for m in registry.list_models(store) if m["name"] == name), None)
+    if version or found is None or found["production"]:
+        return registry.resolve(store, model)
+    return registry.version_folder(store, name, found["versions"][-1]["version"])
+
+
+def _day(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp, UTC).date().isoformat()
+
+
+def _hear_silence(answers: pl.DataFrame, settings: dict, spec: dict) -> tuple[pl.DataFrame, dict | None]:
+    """Days without news for long enough. Their rows count as "it did not happen" when somebody said so; until
+    somebody has said what silence means, the second result is the question. A record that never got an outcome is
+    not silent: nobody has started to send any."""
+    answers = answers.with_columns(silent=pl.lit(False))
+    if (
+        settings["arrive"] != "all"
+        or not _can_be_silent(spec)
+        or answers["told"].null_count() == answers.height
+    ):
+        return answers, None
+    last = pl.max_horizontal(
+        pl.col("told").max().over("at"),
+        (pl.col("at").str.to_date().dt.offset_by("1d").cast(pl.Datetime("us")).dt.epoch("s")).cast(
+            pl.Float64
+        ),
+    )
+    quiet = pl.lit(clock()) - last > settings["after"] * 86_400
+    answers = answers.with_columns(old=quiet)
+    waits = answers.filter(pl.col("old") & (pl.col("real").is_null().any().over("at")))
+    answers = answers.with_columns(silent=pl.col("old") & pl.col("real").is_null()).drop("old")
+    if settings["silence"] == "no":
+        real = pl.when("silent").then(pl.lit("0.0")).otherwise("real")
+        return answers.with_columns(real=real), None
+    question = None
+    if settings["silence"] == "ask" and waits.height:
+        since = waits["told"].max()
+        known, news = int(waits["real"].is_not_null().sum()), since and _day(since)
+        question = {
+            "words": f"{known:,} of {waits.height:,} outcomes from {waits['at'].min()} to {waits['at'].max()} are known, "
+            f"and {f'none came since {news}' if news else 'none has come so far'}. Did it not happen for the others, or "
+            "do you not know?",
+            "rows": waits.height,
+            "known": known,
+            "from": waits["at"].min(),
+            "to": waits["at"].max(),
+            "since": news,
+            "after": settings["after"],
+        }
+    return answers.with_columns(silent=pl.lit(False)), question
+
+
 # ---- the view
 
 
@@ -424,6 +554,16 @@ def live_use(
         "rows": sum(sizes.values()),
         "missed": sum(d["missed"] for d in days.values()),
         "known": int(answers["real"].is_not_null().sum()),
+        "silent": 0,  # rows that count as "it did not happen", because nothing was heard for long enough
+        "arrival": {
+            **arrival(store, model),
+            "can_be_silent": _can_be_silent(scorer.spec),
+            "no": _by_label(scorer.spec)["classes"][0] if _can_be_silent(scorer.spec) else None,
+        }
+        if task not in NO_OUTCOMES and not forecasts
+        else None,
+        "question": None,
+        "waiting": None,
         "outcome": None
         if task in NO_OUTCOMES
         else {"key": scorer.spec.get("id"), "actual": scorer.spec["target"]},
@@ -431,16 +571,27 @@ def live_use(
         "higher_is_better": metric is not None and core.higher_is_better(metric, scorer.spec),
         "expected": scorer.manifest["validation"].get(metric) if metric else None,
         "every": every,
-        "limits": {"warning": warn, "alert": alert, "rows": min_rows, "known": MIN_KNOWN},
+        "limits": {
+            "warning": warn,
+            "alert": alert,
+            "rows": min_rows,
+            "known": MIN_KNOWN,
+            "complete": COMPLETE,
+        },
         "periods": [],
         "left_out": 0,
         "drift": None,
         "accuracy": None,
         "columns": [],
+        "last_day": max(days, default=None),
         "checked": now(),
     }
+    out["quiet_days"] = quiet_for(out["last_day"], scorer.manifest["created"])
     if not sizes:
         return out
+    if out["arrival"] and answers.height:
+        answers, out["question"] = _hear_silence(answers, out["arrival"], scorer.spec)
+        out["silent"] = int(answers["silent"].sum())
     out["every"] = every = every or _usual_period(sizes, 1 if forecasts else min_rows)
     starts = sorted({_start(day, every) for day in sizes})
     out["left_out"] = max(0, len(starts) - MOST_PERIODS)
@@ -457,8 +608,12 @@ def live_use(
         if not forecasts:
             period |= _drift(baseline, [days[d] for d in mine], period["rows"], min_rows, warn, alert)
         if metric:
-            known = answers.filter((pl.col("at") == start) & pl.col("real").is_not_null())
-            period |= _accuracy(scorer, known, metric, out["expected"])
+            lines = answers.filter(pl.col("at") == start)
+            period |= _accuracy(
+                scorer, lines, metric, out["expected"], (out["arrival"] or {"arrive": "random"})["arrive"]
+            )
+            if out["silent"]:
+                period["silent"] = int(lines["silent"].sum())
         out["periods"].append(period)
     judged = [p for p in out["periods"] if p.get("shift")]
     if judged:
@@ -474,8 +629,37 @@ def live_use(
             f"Called yes: {1000 * last['yes'] / last['rows']:.3g} of every 1,000 rows since {last['from']}; "
             f"you planned {1000 * share:.3g}."
         )
-    out["accuracy"] = _accuracy_verdict([p for p in out["periods"] if p.get("low") is not None])
+    out["accuracy"] = _accuracy_verdict([p for p in out["periods"] if p.get("verdict")])
+    if metric and out["outcome"]:
+        out["waiting"] = _waiting(out)
     return out
+
+
+def _waiting(live: dict) -> dict | None:
+    """Why the newest answers with a known outcome have no verdict, or None when they have one."""
+    judged, few = live["accuracy"], f"that takes {MIN_KNOWN} rows with a known outcome in one {live['every']}"
+    waits = [p for p in live["periods"] if p.get("known") and not p["verdict"]]
+    if judged and (not waits or waits[-1]["from"] < judged["from"]):
+        return None
+    if not waits or (judged and waits[-1]["why"] == "few"):
+        return None if judged else {"why": "few", "words": f"No verdict on accuracy yet: {few}."}
+    # A day with only a few outcomes says less than an earlier one that has enough of them.
+    last = next((p for p in reversed(waits) if p["why"] != "few"), waits[-1])
+    known = f"{last['known']:,} of {last['asked']:,} outcomes since {last['from']} are known"
+    more = {
+        "few": f"No verdict on accuracy yet: {few}. So far {known}.",
+        "some": f"The score holds only for these rows, so there is no verdict: {known}.",
+        "missing": f"No verdict yet: {known}. The score is worse than in validation. Could still be the missing outcomes.",
+        "all": f"No verdict yet: {known}. This score needs all of them.",
+        "incomplete": f"No verdict yet: {known}. The first to arrive are often not like the rest.",
+    }
+    return {**{k: last[k] for k in ("from", "known", "asked", "why")}, "words": more[last["why"]]}
+
+
+def quiet_for(last_day: str | None, created: str) -> int:
+    """Whole days (UTC) in which nobody asked, since the last answer or, without one, since the version was made."""
+    today = datetime.fromtimestamp(clock(), UTC).date()
+    return max(0, (today - date.fromisoformat(last_day or created[:10])).days - 1)
 
 
 def _files(folder: Path, kind: str) -> list[Path]:
@@ -509,7 +693,7 @@ def _lines(folder: Path, kind: str) -> pl.DataFrame:
 
 
 def _matched(folder: Path) -> pl.DataFrame:
-    real = _lines(folder, "outcomes").select("k", real="a")
+    real = _lines(folder, "outcomes").select("k", real="a", told="t")
     return _lines(folder, "answers").join(real, on="k", how="left")
 
 
@@ -580,25 +764,97 @@ def _metric(scorer: Scorer) -> str | None:
     return chosen
 
 
-def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float | None) -> dict:
-    out: dict = {"known": known.height, "score": None}
+# Scores that are an average over the rows, so that the best that missing outcomes can do is known row by row.
+ROW_BY_ROW = {
+    *("log_loss", "brier", "accuracy", "f1_micro"),
+    *("rmse", "mae", "mape", "rmsle", "quantile_10", "quantile_90", "poisson", "tweedie"),
+}
+
+
+def _accuracy(
+    scorer: Scorer, lines: pl.DataFrame, metric: str, expected: float | None, arrive: str = "all"
+) -> dict:
+    """The score of one period from its answers, `real` being empty where the outcome is not known, and the verdict.
+
+    When outcomes come in for every row sooner or later, the first ones are often not like the rest: a failure is
+    known at once, that nothing failed only after weeks. So "worse" is only said when no missing outcome could change
+    that, and "ok" only when nearly all are known. `why` says what a period without a verdict waits for."""
+    known = lines.filter(pl.col("real").is_not_null())
+    out: dict = {"known": known.height, "asked": lines.height, "score": None, "verdict": None, "why": "few"}
     spec, forecasts = scorer.spec, scorer.forecasts
     if known.height < (
         1 if forecasts else MIN_KNOWN
     ):  # a forecast has few values per period, so each one counts
         return out
-    known = known[core.some_rows(known.height, SCORED_ROWS, 0)]
-    real = known["real"].cast(pl.Float64).to_numpy()
-    weight = known["w"].fill_null(1.0).to_numpy() if "w" in known.columns and known["w"].count() else None
-    if core.is_multiclass(spec):
-        said = np.eye(len(spec["classes"]))[core.encode_target(known["a"], _by_label(spec)).astype(int)]
-    else:
-        said = known["a"].cast(pl.Float64).to_numpy()
+    some = known[core.some_rows(known.height, SCORED_ROWS, 0)]
+    said, real, weight = _said(some, spec), some["real"].cast(pl.Float64).to_numpy(), _counts(some)
+    if said.ndim == 1:
         out |= {
             "average_answer": float(np.average(said, weights=weight)),
             "average_real": float(np.average(real, weights=weight)),
         }
+    out |= _with_range(scorer, metric, said, real, weight)
+    if "low" not in out:
+        return out
+    worse = expected is not None and _is_worse(out, expected, metric, spec)
+    if arrive == "some":
+        return out | {"why": "some"}
+    if arrive == "all" and known.height < lines.height:
+        own = (spec.get("metrics") or {}).get(metric)
+        if metric not in ROW_BY_ROW and (own or {}).get("kind") != "costs":
+            return out | {"why": "all"}
+        if worse and not _worse_at_best(scorer, lines, metric, expected):
+            return out | {"why": "missing"}
+        if not worse and known.height < COMPLETE * lines.height:
+            return out | {"why": "incomplete"}
+    if expected is not None:
+        out["worse"] = worse
+    return out | {"verdict": "worse" if worse else "ok", "why": None}
 
+
+def _said(lines: pl.DataFrame, spec: dict) -> np.ndarray:
+    if core.is_multiclass(spec):
+        return np.eye(len(spec["classes"]))[core.encode_target(lines["a"], _by_label(spec)).astype(int)]
+    return lines["a"].cast(pl.Float64).to_numpy()
+
+
+def _counts(lines: pl.DataFrame) -> np.ndarray | None:
+    """What each row counts, or None when all count the same."""
+    return lines["w"].fill_null(1.0).to_numpy() if "w" in lines.columns and lines["w"].count() else None
+
+
+def _is_worse(found: dict, expected: float, metric: str, spec: dict) -> bool:
+    return bool(found["high"] < expected if core.higher_is_better(metric, spec) else found["low"] > expected)
+
+
+def _worse_at_best(scorer: Scorer, lines: pl.DataFrame, metric: str, expected: float) -> bool:
+    """Whether the score is worse than expected even if each missing outcome is the one that suits the model best."""
+    lines = lines[core.some_rows(lines.height, SCORED_ROWS, 0)]
+    said, spec = _said(lines, scorer.spec), scorer.spec
+    real = lines["real"].cast(pl.Float64).to_numpy()
+    real = np.where(np.isnan(real), _best_outcomes(said, metric, spec), real)
+    found = _with_range(scorer, metric, said, real, _counts(lines))
+    return "low" in found and _is_worse(found, expected, metric, spec)
+
+
+def _best_outcomes(said: np.ndarray, metric: str, spec: dict) -> np.ndarray:
+    """For each answer, the outcome with the best score."""
+    if spec["task"] == "regression":  # no error; these three know no values below 0
+        return np.maximum(said, 0) if metric in ("rmsle", "poisson", "tweedie") else said
+    own = (spec.get("metrics") or {}).get(metric)
+    if own is None and said.ndim == 1 and metric != "accuracy":  # a score of the chances
+        return (said >= 0.5).astype(float)
+    label = said.argmax(axis=1) if said.ndim == 2 else (said >= spec["threshold"]).astype(int)
+    if own:  # the outcome that costs least, which need not be the one that was said
+        return core.cost_matrix(own["costs"], spec["classes"]).argmin(axis=0)[label].astype(float)
+    return label.astype(float)
+
+
+def _with_range(
+    scorer: Scorer, metric: str, said: np.ndarray, real: np.ndarray, weight: np.ndarray | None
+) -> dict:
+    """The score, and from enough rows how far it can be off by chance."""
+    spec, forecasts = scorer.spec, scorer.forecasts
     mine = {n: m for n, m in (spec.get("metrics") or {}).items() if n == metric}
     own = core.own_scores({**spec, "metrics": mine})
 
@@ -611,34 +867,26 @@ def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float 
             real[use], said[use], spec["task"], spec["threshold"], own=own, weight=much
         ).get(metric)
 
-    out["score"] = score(np.arange(len(real)))
-    if out["score"] is None or len(real) < MIN_KNOWN:
-        return out
-    # How far off the score can be by chance: leave out one block of rows after the other (jackknife).
+    whole = score(np.arange(len(real)))
+    if whole is None or len(real) < MIN_KNOWN:
+        return {"score": whole}
+    # Leave out one block of rows after the other (jackknife).
     block = np.random.default_rng(0).permutation(len(real)) % core.BLOCKS
-    [found] = core.leave_out(lambda use: [score(use)], block)
-    if "low" not in found:
-        return out
-    out |= found
-    if expected is not None:
-        out["worse"] = bool(
-            out["high"] < expected if core.higher_is_better(metric, spec) else out["low"] > expected
-        )
-    return out
+    return core.leave_out(lambda use: [score(use)], block)[0]
 
 
 def _by_label(spec: dict) -> dict:
     return {**spec, "classes": spec.get("labels") or spec["classes"]}
 
 
-def _accuracy_verdict(scored: list[dict]) -> dict | None:
+def _accuracy_verdict(judged: list[dict]) -> dict | None:
     """One period clearly worse than validation is a warning, two in a row are an alert."""
-    if not scored:
+    if not judged:
         return None
-    worse = [p.get("worse", False) for p in scored[-2:]]
+    worse = [p["verdict"] == "worse" for p in judged[-2:]]
     status = "ok" if not worse[-1] else "alert" if len(worse) == 2 and all(worse) else "warning"
-    last = scored[-1]
-    return {"status": status, **{k: last[k] for k in ("from", "known", "score", "low", "high")}}
+    last = judged[-1]
+    return {"status": status, **{k: last[k] for k in ("from", "known", "asked", "score", "low", "high")}}
 
 
 def records(store: Store) -> list[dict]:

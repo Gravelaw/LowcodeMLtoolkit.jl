@@ -192,7 +192,17 @@ def test_the_service_takes_outcomes_and_gives_ids_when_the_model_has_none(projec
         ids = client.post("/v1/predict", json={"rows": asked}).json()["prediction_ids"]
         assert len(set(ids)) == 40
         real = [{"id": i, "actual": a} for i, a in zip(ids, rows["left"], strict=True)]
-        assert client.post("/v1/outcomes", json={"outcomes": real}).json() == {"received": 40}
+        assert client.post("/v1/outcomes", json={"outcomes": real}).json() == {
+            "received": 40,
+            "matched": 40,
+            "unknown": 0,
+        }
+        some = [real[0], {"id": "never asked", "actual": "no"}]
+        assert client.post("/v1/outcomes", json={"outcomes": some}).json() == {
+            "received": 2,
+            "matched": 1,
+            "unknown": 1,
+        }
         assert client.post("/v1/outcomes", json={"outcomes": [{"id": "x", "actual": 7}]}).status_code == 422
         assert "lowcodeml_watch_errors_total 0" in client.get("/metrics").text
     live = project.live_use("churn@1")
@@ -307,7 +317,7 @@ def test_command_line_and_app_actions(churn, tmp_path, capsys):
     shown = capsys.readouterr()
     assert "Drift ALERT" in shown.out
     assert "income" in shown.out
-    assert "1,300 outcomes added" in shown.err
+    assert "1,300 outcomes matched" in shown.err
     with pytest.raises(PipelineError, match="registered model"):
         run_action(p.store, "score", {"source": "people", "run": "0001", "live": True})
     p.add(tmp_path / "new.csv")

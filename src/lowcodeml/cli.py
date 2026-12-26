@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, kept, notes, summary, training
+from . import Project, __version__, alerts, kept, notes, summary, training
 from .data import table_name
 from .portable import AUTO_PREP, CALIBRATE, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
@@ -685,6 +685,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--outcomes", help="first add what really happened, from this table or file")
     p.add_argument("--key", help="column with the ids in the outcomes (default: the id column of the model)")
     p.add_argument("--actual", help="column with the real outcome (default: the target)")
+    p.add_argument(
+        "--arrive",
+        choices=["all", "random", "some"],
+        help="say how outcomes arrive: for all rows sooner or later (usual), for rows picked at random, or for some rows",
+    )
+    p.add_argument(
+        "--silence",
+        choices=["ask", "no", "unknown"],
+        help="what it means when nothing is heard: ask (usual), no (it did not happen) or unknown",
+    )
+    p.add_argument("--after", type=int, metavar="DAYS", help="how long to wait before that (usual: 30)")
+    p.add_argument(
+        "--on-alert",
+        metavar="COMMAND",
+        help='start this once per alert, with the verdict as JSON on its standard input, such as "python tell.py"',
+    )
+    p.add_argument(
+        "--quiet-days", type=int, metavar="DAYS", help="also an alert when nobody asked the model for so long"
+    )
     p.add_argument("--collect", metavar="FOLDER", help="first bring in a record kept on another computer")
     file_options(p)
     p = command("summary", "The whole result of a run in words, for you or for the report")
@@ -1139,10 +1158,26 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.outcomes:
             told = {"key": args.key, "actual": args.actual, "options": _file_options(args)}
             added = project.add_outcomes(args.model, args.outcomes, **told)
-            print(f"{added['added']:,} outcomes added.", file=sys.stderr)
+            print(
+                f"{added['added']:,} outcomes matched, {added['not_answered']:,} belong to no answer.",
+                file=sys.stderr,
+            )
+        told = {k: getattr(args, k) for k in ("arrive", "silence", "after") if getattr(args, k) is not None}
+        if told:
+            project.outcomes_arrive(args.model, **told)
+        if args.quiet_days is not None and args.quiet_days < 1:
+            raise PipelineError("--quiet-days must be at least 1.", "usage")
         result = project.live_use(args.model, every=args.every, **_drift_limits(args))
-        found = [result[k]["status"] for k in ("drift", "accuracy") if result[k]]
-        return result, 5 if "alert" in found else 0
+        found = alerts.found_in(result, args.quiet_days)
+        for one in found:
+            if one["kind"] == "quiet":  # the others are in the result
+                print(one["text"], file=sys.stderr)
+        if args.on_alert is not None:
+            done = alerts.tell(store, result, args.on_alert, args.quiet_days)
+            if done["problem"]:
+                text = f"The command of --on-alert did not work: {done['problem']}. It is started again next time."
+                print(text, file=sys.stderr)
+        return result, 5 if found else 0
     if name == "summary":
         if args.comment and not args.add:
             raise PipelineError("--comment only works together with --add.", "usage")
@@ -1942,10 +1977,11 @@ def show_live(result: dict) -> str:
             f"({accuracy['low']:.4g} to {accuracy['high']:.4g}) from {accuracy['known']:,} outcomes"
             + (f"; {result['expected']:.4g} in validation" if result["expected"] is not None else "")
         )
-    elif metric:
-        lines.append(
-            f"No verdict on accuracy yet: no {result['every']} has {limits['known']} known outcomes."
-        )
+    lines += [result[k]["words"] for k in ("waiting", "question") if result[k]]
+    if result["question"]:
+        lines.append("Say what that means: --silence no (it did not happen) or --silence unknown.")
+    if result["silent"]:
+        lines.append(f"{result['silent']:,} rows without news count as '{result['arrival']['no']}'.")
     if handled := result.get("handled"):
         lines.append(handled["words"])
     lines.append(
