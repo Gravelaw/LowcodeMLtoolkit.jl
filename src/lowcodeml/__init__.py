@@ -238,18 +238,63 @@ class Project:
 
         return similar(self.store, table, column, **options)
 
-    def overview(self, table: str, understand: str | None = None) -> dict:
+    def overview(self, table: str, understand: str | None = None, where: str | None = None) -> dict:
         """What is in a table: at most eight findings, how sure each one is and where it leads, and the facts of every
-        column. `understand` names the column whose links come first."""
+        column. `understand` names the column whose links come first. With `where`, such as 'region == "West"', only those
+        rows are looked at."""
         from .overview import overview
 
-        return overview(self.store, table, understand)
+        return overview(self.store, table, understand, where)
 
-    def set_aside(self, table: str, finding: str, understand: str | None = None, aside: bool = True) -> dict:
+    def about(self, table: str, column: str, second: str | None = None, where: str | None = None) -> dict:
+        """One column: its blanks, odd values, the five columns that go with it most and its last months. With `second`:
+        how strongly the two go together, and whether that may be chance."""
+        from .about import about
+
+        return about(self.store, table, column, second, where)
+
+    def stands_out(self, table: str, value: str | None = None, **options: Any) -> dict:
+        """What stands out for a number: the group that moved it, its change against an equal earlier time, and its
+        largest groups. Without `value` the number of rows. Options: how ("sum" or "mean"), months (1, 3, 6 or 12),
+        against ("before" or "year"), where."""
+        from .standout import stands_out
+
+        return stands_out(self.store, table, value, **options)
+
+    def blanks(self, table: str) -> dict:
+        """Which columns are blank in the same rows, how often, and what goes with it, such as a visit at which
+        nothing was measured."""
+        from .blanks import patterns
+
+        return patterns(self.store, table)
+
+    def compare_tables(self, table: str, other: str, by: list[str] | None = None) -> dict:
+        """What is different in `table` since `other`, such as last month: new, gone and changed columns, and the rows
+        that are new, gone or changed when a column names them. `by` says which columns do."""
+        from .versus import compare
+
+        return compare(self.store, table, other, by)
+
+    def keep_differences(
+        self, table: str, other: str, which: str, name: str, by: list[str] | None = None
+    ) -> dict:
+        """Keep the rows that are "new", "gone" or "changed" as a table called `name`."""
+        from .versus import keep
+
+        return keep(self.store, table, other, which, name, by)
+
+    def set_aside(
+        self,
+        table: str,
+        finding: str,
+        understand: str | None = None,
+        aside: bool = True,
+        where: str | None = None,
+    ) -> dict:
         """Leave a finding, by its id, out of the overview of a table. `aside=False` takes that back."""
         from .overview import set_aside
 
-        return set_aside(self.store, table, finding, understand, aside)
+        return set_aside(self.store, table, finding, understand, aside, where)
 
     def find_values(self, table: str, values: list) -> dict:
         """Which columns hold any of these values, such as 99, and whether it lies outside all their other values."""
@@ -545,9 +590,29 @@ class Project:
         return save_result(self.store, _run_id(run), name)
 
     def test_log(self, family: str | None = None) -> list[dict]:
-        from .stats import test_log
+        """Every test so far, with p-values that allow for how many there were. `family` names one question."""
+        from .testlog import test_log
 
         return test_log(self.store, family)
+
+    def test_again(self, number: int) -> dict:
+        """Do a test of the log again with the same settings. `earlier` in the answer compares the two."""
+        from .testlog import test_again
+
+        return test_again(self.store, number)
+
+    def test_questions(self) -> list[dict]:
+        """The questions that tests were given with `family`, and how the p-values of each are adjusted."""
+        from .testlog import test_questions
+
+        return test_questions(self.store)
+
+    def set_question(self, name: str, closed: bool | None = None, adjustment: str | None = None) -> dict:
+        """Close the list of tests of a question, or open it again. A closed list may have adjustment="fdr", the
+        false discovery rate, instead of "holm"."""
+        from .testlog import set_question
+
+        return set_question(self.store, name, closed, adjustment)
 
     # ---- models
 

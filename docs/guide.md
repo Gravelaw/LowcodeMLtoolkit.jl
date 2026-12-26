@@ -173,6 +173,35 @@ p.overview("customers", understand="churned")
 
 On the command line it is `ithax-ml overview customers --understand churned`, with `--all` for more than five findings.
 
+- **Only some rows.** Write a formula beside "Only rows where", such as `region == "West"`. Every finding then says which rows it is about. In Python it is `where=`, on the command line `--where`.
+- **Is it the same in every group?** Some links turn round or nearly vanish once rows are compared only with others of their own group or time. Big hospitals treat the worst cases, so a good treatment can look bad. Such a link says so: "Turns round inside each region". The app cannot know which of the two figures is the right one for your question.
+- **What could you predict?** A table without a target lists up to five columns that a model could learn, each with the reason.
+
+**Where are the blanks, and why?** Columns that are blank in the same rows are one line in "Where are the blanks?". Below the picture stands what goes with them: "income is blank for 31 of 100 rows with age over 60, for 6 of 100 under 30". Filling such blanks with the average makes the older people look like the others. Values that were taken only at some visits are named too, because they are blank by plan. In Python it is `p.blanks("customers")`, on the command line `ithax-ml blanks customers`.
+
+**This month beside last month.** Choose the older table under "Compare with". Every column is new, gone, changed or the same. "Changed" means more than chance would do with so many rows. When a column names the rows, such as `order_id`, you also get the rows that are new, gone or changed, and which columns changed in them. "Keep these rows as a table" saves one of the three lists. Locked test rows stay out.
+
+```python
+p.compare_tables("orders_may", "orders_april", by=["order_id"])
+p.keep_differences("orders_may", "orders_april", "changed", "corrected_orders")
+```
+
+```
+ithax-ml compare-tables orders_may orders_april --by order_id --keep changed corrected_orders
+```
+
+**One column, or two.** Every column name opens "How is a column spread?". Below the chart are its blanks, its odd values, the five columns that go with it most and how it changed over time. With a second column you read how strongly the two go together and whether that may be chance. In Python: `p.about("customers", "age", "income")`, on the command line `ithax-ml about customers age income`.
+
+**What stands out for this number?** Choose a number, or the number of rows, and how many full months to look at. You get how it changed against the months before or the same months of last year, the group of rows that moved it most, and its largest groups. A month that is not complete is left out, because half a month always looks like a fall.
+
+```python
+p.stands_out("sales", "amount", months=3, against="year")
+```
+
+```
+ithax-ml stands-out sales amount --months 3 --against year
+```
+
 **Make a chart.** Under "Ask a question", choose "Make a chart". Choose what goes across, and if you like what goes up, a summary and a colour. The chart that fits is drawn at once, and "Kind of chart" lists the others that the same columns can be.
 
 | Chosen | You get | Also |
@@ -183,7 +212,7 @@ On the command line it is `ithax-ml overview customers --understand churned`, wi
 | A number | A histogram. Zoom in for finer bars | Density curve; cumulative curve; box plot; single rows. With a colour, the two curves compare up to three groups |
 | A label | Bars | Dots on a line from zero, for many labels; treemap |
 | A label and a number | A box plot. With a summary: bars | Box with many steps; violins; ridgelines; single rows; averages with their range; two dots with their distance |
-| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; hexagons; contour lines; bubbles, with a third number as their size |
+| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; distance from the straight line; hexagons; contour lines; bubbles, with a third number as their size |
 | Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100%; treemap in two levels; answers around a middle; two dots with their distance |
 
 A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together", "Groups compared on many columns" and "Every pair of numbers" (three to five) take a list of columns instead, under Options.
@@ -207,11 +236,11 @@ project.measures("lab", value="test")
 
 A model keeps the names it was trained with. `/v1/schema` lists them, and `/v1/predict` adds a `label` beside the code only when a request asks for it with `"labels": true`, so programs that read the answers today go on as before.
 
-**One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points.
+**One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points. All panels together draw at most 2,700 single rows, chosen at random.
 
 If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.violin and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
 
-Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. Contour lines hold 50%, 80% and 95% of the rows.
+Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group, and fewer when there are many groups. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. "Distance from the line" puts the straight line at zero and shows how far each row lies above or below it. A line through these points that bends away from zero says that a straight line does not fit. Contour lines hold 50%, 80% and 95% of the rows.
 
 Areas and treemaps show parts of a whole, so they take the number of rows or a total and refuse averages. "Answers around a middle" is for scales such as unhappy to happy, with up to seven answers. It knows the usual words and puts the middle answer on both sides of zero; with other words, name it under "Answer in the middle". A slope leaves out a first or last month that is not complete. On a calendar a day without rows is empty, which is not the same as zero. Bubbles are single rows, at most 200.
 
@@ -245,7 +274,7 @@ p.dashboard("Fares", [{"column": "Sex", "values": ["female"]}])
 
 Each kind can also be called by itself: `p.histogram`, `p.boxes`, `p.averages`, `p.grouped_bars`, `p.density` and `p.summarize`.
 
-A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up.
+A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour, and a dash, a shape or a line in the bar that says the same without colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up.
 
 **Explain why a number changed.** Give two filters. The change is split into *mix* (more rows in a group that differs from the average) and *rate* (the group itself changed). The parts add up to the total.
 
@@ -468,7 +497,18 @@ On the command line: `ithax-ml test visits trial pressure --patient patient --ar
 - **Repeated ids are refused**, because the rows are not independent. When a column such as `video_id` has several rows per value, the checks say so, because the p-value can then be far too small. Test a table with one row per value, or use `cluster` in a regression.
 - **Ranks answer in chances.** "A value from trt2 is larger than one from trt1 84% of the time." The range and the p-value come from the same calculation, so they cannot disagree. For the same people measured twice you get the typical difference and its range.
 - **Several rows of one person.** Give the column that names the person the use Group. The comparison by rank then shows no p-value until you say which row stands for each person: `one_row="first"`, `"last"` or `"average"`.
-- **Every test is logged.** `p.test_log()` shows all of them with Holm-adjusted p-values. Use `family="fares"` to group the tests that belong together.
+- **Every test is logged** with all its settings, the statistic, the size of the effect, the versions and a fingerprint of the table. `p.test_log()` and the list of tests under the answer on Explore show them with p-values that allow for how many tests there were (Holm).
+- **Tests that belong together.** Give them the same name under "Belongs to question", or `family="fares"` in Python. Their p-values are then adjusted among themselves. Once you have done all tests of a question, close its list. A closed list takes no more tests, and only then you can choose the false discovery rate instead: it finds more, and about one in twenty of its findings is chance.
+- **Do it again.** "Do again" beside a test opens its form with the same settings. The answer says whether the numbers are the same, and whether the table has changed since. On changed data it counts as a new test.
+
+```
+ithax-ml test groups passengers Fare Pclass --rank --question fares
+ithax-ml test columns passengers Age Fare --method spearman
+ithax-ml test regression passengers Survived Age Sex Pclass
+ithax-ml test log fares
+ithax-ml test again 3
+ithax-ml test question fares --close --adjust fdr
+```
 
 ## Data scientist
 

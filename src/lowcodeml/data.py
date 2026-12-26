@@ -39,6 +39,7 @@ from .project import (
     read_kept,
     replace,
     silent,
+    write_atomic,
     write_json,
 )
 
@@ -1679,6 +1680,39 @@ def names_things(column: str) -> bool:
     return names_rows(column) or column.lower() in {"patient", "player", "customer"}
 
 
+_PEOPLE = re.compile(
+    r"^(.*[^a-z])?(patient|u?subj|subject|person|participant|player|customer|client|user|member|student|pupil|"
+    r"employee|athlete|respondent|child|donor|animal|mouse)s?[ _.-]*(id)?$",
+    re.IGNORECASE,
+)
+
+
+def names_people(lf: pl.LazyFrame, column: str) -> bool:
+    """Whether a column that names things names people, so that a few different values are already enough to say that
+    rows belong together. A category_id is no person, and words in a column "customer" can be kinds of customers."""
+    if not names_things(column) or not _PEOPLE.match(column):
+        return False
+    if names_rows(column) or lf.collect_schema()[column] != pl.String:
+        return True
+    return bool(lf.select(pl.col(column).str.contains(r"\d").mean() > 0.5).collect().item())
+
+
+def counts_things(lf: pl.LazyFrame, column: str) -> bool:
+    """Whether a column called customer holds how many there were on a day. Then the table has one row for each day,
+    and the number changes from row to row. Names such as customer_id are never an amount."""
+    schema = lf.collect_schema()
+    if names_rows(column) or not schema[column].is_numeric():
+        return False
+    days = [c for c, kind in schema.items() if kind == pl.Date]
+    if not days:
+        return False
+    one_each = pl.all_horizontal(pl.col(days).count() > 0) & pl.any_horizontal(
+        pl.col(days).n_unique() == pl.col(days).count()
+    )
+    changes = (pl.col(column) != pl.col(column).shift()).mean() > 0.5
+    return bool(lf.select(one_each & changes).collect().item())
+
+
 _COUNTS_ROWS = re.compile(
     r"^(row|record|rec|line|sr|serial|s|unnamed: ?0)?[ _.]*(id|no|nr|num|number|index|idx|#)?\.?$",
     re.IGNORECASE,
@@ -2557,9 +2591,68 @@ def shares_locked(store: Store, table: str) -> list[str]:
     ]
 
 
+_only: ContextVar[tuple[str, str] | None] = ContextVar("only", default=None)
+ONLY_KEPT = 5  # so many filters of a table stay ready
+
+
+@contextlib.contextmanager
+def only_rows(table: str, where: str | None) -> Iterator[None]:
+    """Inside this, everything that explores the table reads only the rows where `where` is true."""
+    before = _only.set((table, where) if where else None)
+    try:
+        yield
+    finally:
+        _only.reset(before)
+
+
+def only_of(store: Store, table: str, path: Path) -> str:
+    """How the names of all filters of these rows begin."""
+    return f"{table}-{digest(str(path.relative_to(store.path).as_posix()))}-"
+
+
+def _only_file(store: Store, table: str, where: str, whole: tuple[Path, list[str], dict]) -> tuple:
+    """The rows to explore of which a formula is true, kept beside the samples like a table of their own."""
+    path, hidden, found = whole
+    lf = pl.scan_parquet(path, glob=False).drop(set(hidden) - {ROW})
+    folder = store.path / "overviews" / "only"
+    place = folder / f"{only_of(store, table, path)}{digest(where)}.parquet"
+    if not place.is_file():
+        rows = core.filter_rows(lf, where)
+        folder.mkdir(parents=True, exist_ok=True)
+        write_atomic(folder.parent / ".gitignore", "*\n")
+        temporary = folder / f"{uuid.uuid4().hex}.tmp"
+        try:
+            rows.sink_parquet(temporary)
+            replace(temporary, place)
+        except PermissionError:  # Windows: another process finished the same file and reads it
+            if not place.exists():
+                raise
+        finally:
+            temporary.unlink(missing_ok=True)
+        mine = sorted(folder.glob(f"{only_of(store, table, path)}*.parquet"), key=lambda p: p.stat().st_mtime)
+        for old in mine[:-ONLY_KEPT]:
+            for file in folder.glob(f"{old.stem}*"):
+                with contextlib.suppress(OSError):  # Windows: still being read
+                    file.unlink()
+    kept = pl.scan_parquet(place, glob=False).select(pl.len()).collect().item()
+    if not kept:
+        raise PipelineError("No rows match the filter.", "empty")
+    _, _, left_out = found["note"].partition("; ")
+    note = f"{kept:,} of {found['total']:,} rows, where {where}"
+    note = f"{note}; {left_out}" if left_out else note
+    return place, [ROW], found | {"filter": where, "of": found["total"], "total": kept, "note": note}
+
+
 def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, list[str], dict]:
     """The Parquet file with the rows to explore, and its columns that are not data. Once a split exists, the
-    test rows are left out unless `scope="all"`."""
+    test rows are left out unless `scope="all"`. Inside `only_rows` it holds only those."""
+    whole, only = _whole_file(store, table, scope), _only.get()
+    return (
+        _only_file(store, table, only[1], whole) if only and only[0] == table and scope == "auto" else whole
+    )
+
+
+def _whole_file(store: Store, table: str, scope: str) -> tuple[Path, list[str], dict]:
     if scope not in ("auto", "all"):
         raise PipelineError("scope must be auto or all.")
     lock = lock_of(store, table) if scope == "auto" else None

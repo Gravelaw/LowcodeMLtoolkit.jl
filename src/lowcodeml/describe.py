@@ -10,7 +10,7 @@ import math
 import numpy as np
 import polars as pl
 
-from . import codes, stats
+from . import codes, stats, testlog
 from . import data as tables
 from .explore import doubts, filtered
 from .portable import PipelineError
@@ -25,6 +25,7 @@ ROWS = ("first", "last", "visit", "all")
 GROUP, ORDER = "__group", "__order"
 
 
+@testlog.logged
 def describe_groups(
     store: Store,
     table: str,
@@ -355,7 +356,7 @@ def _p_values(store, table, lf, parts, options: dict, scope: dict, figures: str,
             variables = {"first": group, "second": column}
         result = {"estimate": None, "interval": None, **found, "n": {"used": used.height}}
         result |= {"scope": dict(scope), "checks": []}
-        stats._record(store, table, result, variables | options, family)
+        testlog.record(store, table, result, variables | options, family)
         part["p"], part["test"] = result["p"], result["method"]
         if part["p"] is None:
             apart.append(column)

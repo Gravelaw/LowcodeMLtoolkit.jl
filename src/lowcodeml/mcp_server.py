@@ -247,6 +247,10 @@ def _link_view(link: dict) -> dict:
 
 
 # Outlines, which only a drawing needs. The quartiles and shares beside them stay.
+_TEST_CUT = (
+    *("quantile_plot", "boxes", "residuals", "visit_covariance", "log_likelihood", "parts"),
+    *(f"curves.*.{k}" for k in ("times", "share", "low", "high", "until")),
+)
 _CHART_CUT = (
     "result.groups.*.shape",
     "result.groups.*.marks",
@@ -327,6 +331,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
     "compare_visits": lambda r: prune(r, "visit_covariance", "log_likelihood"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
+    "test_log": lambda r: prune(r, "*.asked", "*.versions", "*.fingerprint"),
+    "test_again": lambda r: prune(r, *_TEST_CUT),
     "survival_curves": lambda r: prune(
         r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
     ),
@@ -1162,12 +1168,63 @@ def _projects_and_data(app: Server) -> None:
         understand: Annotated[
             str | None, Field(description="Column of interest, whose links come first")
         ] = None,
+        where: Annotated[str | None, Field(description='Only these rows, such as region == "West"')] = None,
     ) -> dict:
         """What stands out in a table: at most eight findings, each with its id, how sure it is and next steps with
         exact settings. `questions` hold what only the user knows: ask, do not guess. Links are what goes together,
         not causes. A test of a listed link on the same rows does
         not confirm it. Start here with a table nobody has looked at."""
-        return await app.job(ctx, project, "overview", table=table, understand=understand)
+        return await app.job(ctx, project, "overview", table=table, understand=understand, where=where)
+
+    @app.tool("Look at one or two columns", reads=True)
+    async def about_column(
+        project: Project,
+        table: Table,
+        column: str,
+        ctx: Context,
+        second: Annotated[str | None, Field(description="With it: how strongly the two go together")] = None,
+        where: Annotated[str | None, Field(description='Only these rows, such as region == "West"')] = None,
+    ) -> dict:
+        """One column: its blanks, odd values, the five columns that go with it most and its last months. With
+        `second`, one sentence on both and whether it may be chance. What goes together is not always a cause."""
+        found = {"column": column, "second": second, "where": where}
+        return await app.job(ctx, project, "about", table=table, **found)
+
+    @app.tool("See what stands out for a number", reads=True)
+    async def stands_out(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        value: Annotated[
+            str | None, Field(description="A number column. Without it: the number of rows")
+        ] = None,
+        how: Annotated[Literal["sum", "mean"], Field(description="Its total or its average")] = "sum",
+        months: Annotated[
+            Literal[1, 3, 6, 12] | None, Field(description="So many full months, the last ones")
+        ] = None,
+        against: Annotated[
+            Literal["before", "year"], Field(description="As many months before, or a year earlier")
+        ] = "before",
+        where: Annotated[str | None, Field(description='Only these rows, such as region == "West"')] = None,
+    ) -> dict:
+        """The group that moved a number most, by more than chance, its change against an equal earlier time, and its
+        largest groups. `sentences` can be read out. It shows where a change happened, not why."""
+        asked = {"value": value, "how": how, "months": months, "against": against, "where": where}
+        return await app.job(ctx, project, "stands_out", table=table, **asked)
+
+    @app.tool("Compare two tables", reads=True)
+    async def compare_tables(
+        project: Project,
+        table: Table,
+        other: Annotated[str, Field(description="The older table")],
+        ctx: Context,
+        by: Annotated[
+            list[str] | None, Field(description="Columns that name a row. Left out, they are looked for")
+        ] = None,
+    ) -> dict:
+        """What is different in a table since another one, such as last month: columns that are new, gone or changed by
+        more than chance, and rows that are new, gone or changed. Locked test rows are in neither."""
+        return await app.job(ctx, project, "compare_tables", table=table, other=other, by=by)
 
     @app.tool("Suggest how to fill blanks", reads=True)
     async def suggest_fills(project: Project, table: Table, ctx: Context) -> dict:
@@ -1756,8 +1813,30 @@ def _questions(app: Server) -> None:
 
     @app.tool("List the tests done", reads=True)
     def test_log(project: Project, family: str | None = None) -> list:
-        """Every statistical test so far, with p-values adjusted for their number (Holm)."""
+        """Every statistical test so far. `p_adjusted` allows for the other tests of its question (`family`), or for
+        all tests of the project when it has none; `adjusted_by` says how."""
         return app.act(project, "test_log", family=family)
+
+    @app.tool("Do a test again")
+    def test_again(
+        project: Project, number: Annotated[int, Field(description="Its number in test_log")]
+    ) -> dict:
+        """Run a logged test with the same settings, such as after the data changed. `earlier` compares the two."""
+        return app.act(project, "test_again", number=number)
+
+    @app.tool("Close or open a question of tests")
+    def set_question(
+        project: Project,
+        name: Annotated[str, Field(description="The `family` that its tests were given")],
+        closed: Annotated[bool | None, Field(description="A closed list takes no new tests")] = None,
+        adjustment: Annotated[
+            Literal["holm", "fdr"] | None,
+            Field(description="fdr, the false discovery rate, only for a closed list"),
+        ] = None,
+    ) -> dict:
+        """How the p-values of a named question are adjusted. Only when the user asks: choosing the milder way after
+        seeing the results is not honest."""
+        return app.act(project, "set_question", name=name, closed=closed, adjustment=adjustment)
 
     @app.tool("Map related columns", reads=True)
     def clustermap(

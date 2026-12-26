@@ -337,9 +337,9 @@ def test_labels_are_compared_with_the_untreated_ones(trial):
     assert [c["check"] for c in r["checks"] if not c["ok"]] == ["a code used as a number"]
     other = trial.regression("t", "better", ["ARM", "it's", "RACE_CD"], references={"ARM": "High dose"})
     assert other["references"]["ARM"] == "High dose"
-    # The same model seen from another side counts once, and the log does not hold the label.
+    # The same model seen from another side counts once. The log keeps the label, to do the test again.
     assert other["repeat_of"] == r["number"]
-    assert "High dose" not in (trial.store.path / "tests.jsonl").read_text()
+    assert trial.test_log()[-1]["asked"]["settings"]["references"] == {"ARM": "High dose"}
     with pytest.raises(PipelineError, match="no label 'Placebo'"):
         trial.regression("t", "better", ["ARM"], references={"ARM": "Placebo"})
 

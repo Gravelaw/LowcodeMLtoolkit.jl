@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import codes, stats
+from . import codes, stats, testlog
 from .explore import doubts, filtered
 from .portable import PipelineError
 from .project import Store
@@ -165,6 +165,7 @@ def _curvature(look: Callable, theta: np.ndarray) -> tuple[np.ndarray, np.ndarra
 # ---- the question
 
 
+@testlog.logged
 def compare_visits(
     store: Store,
     table: str,
@@ -332,7 +333,7 @@ def compare_visits(
     }
     variables = {"outcome": outcome, "patient": patient, "arm": arm, "visit": visit, "main_visit": main}
     variables |= {"reference": base, "baseline": baseline, "factors": factors or None, "where": where}
-    return stats._record(store, table, result, variables, family)
+    return testlog.record(store, table, result, variables, family)
 
 
 def _name(value) -> str:

@@ -20,6 +20,8 @@ from .project import Progress, Store, digest, read_json, silent, write_json
 SAMPLE = 200_000  # rows used for relationships between columns; column facts always use every row
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
 _TARGET_NAMES = re.compile(r"(^|[^a-z])(target|label|outcome|response|class|y)$", re.IGNORECASE)
+NEARLY_SAME = 0.99  # of the rows with one value leave nothing to learn
+FEW_CLASSES = 20
 _VERSION = digest([core.sha256_file(__file__), pl.__version__, np.__version__], 8)
 
 
@@ -95,6 +97,40 @@ def _likely_targets(facts: list[dict], task: str) -> list[dict]:
     for fact, why in named + last:
         if "unfit_target" not in fact and not tables.names_rows(fact["name"]):
             found.setdefault(fact["name"], {"column": fact["name"], "why": why})
+    return list(found.values())[:5]
+
+
+def could_predict(facts: list[dict], roles: dict, leave: set[str], links_of: dict[str, int]) -> list[dict]:
+    """Columns that a model could predict in a table without a target, each with the reason. Never what names a row, is
+    (nearly) the same everywhere, or was worked out from others (`leave`). `links_of` says how many columns go with
+    each, because what goes with nothing cannot be predicted."""
+    found = {}
+    fit = {}
+    for f in facts:
+        name = f["name"]
+        if name in leave or tables.names_rows(name) or roles.get(name) in ("id", "group", "ignore", "weight"):
+            continue
+        most = max((t["count"] for t in f.get("top") or []), default=0)
+        if f["unique"] < 2 or most > NEARLY_SAME * max(f["count"], 1) or f["count"] < 2 * f["missing"]:
+            continue
+        if f["kind"] == "number":
+            fit[name] = "regression" if f["unique"] > 2 else "classification"
+        elif f["kind"] == "category" and f["unique"] <= FEW_CLASSES:
+            fit[name] = "classification"
+    last = facts[-1]["name"] if facts else None
+    several = sorted((c for c in fit if links_of.get(c, 0) > 1), key=lambda c: -links_of[c])
+    named = [c for c in fit if _TARGET_NAMES.search(c)]
+    for name in [*named, *([last] if last in fit else []), *several]:
+        n = links_of.get(name, 0)
+        goes = f"{n} other column{' goes' if n == 1 else 's go'} with it." if n else ""
+        why = (
+            "Its name says so."
+            if name in named
+            else "It is the last column, where the answer often is."
+            if name == last
+            else ""
+        )
+        found.setdefault(name, {"column": name, "why": f"{why} {goes}".strip(), "task": fit[name]})
     return list(found.values())[:5]
 
 
