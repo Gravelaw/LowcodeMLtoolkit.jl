@@ -62,7 +62,7 @@ nav .in-2{padding-left:14px}
 nav .in-3{padding-left:28px}
 nav a{display:block;padding:5px 0;color:var(--soft);text-decoration:none;overflow-wrap:anywhere}
 a:hover{color:var(--accent);text-decoration:underline}
-a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+a:focus-visible,summary:focus-visible,.wide:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 section>*+*,.part>*+*{margin-top:16px}
 .part{margin-top:28px}
 .changed,.care{color:#704700}
@@ -231,7 +231,9 @@ def _grid(columns: list[dict], rows: list[dict], caption: str = "") -> str:
     head = line("th", ((c["key"], str(c.get("label") or c["key"])) for c in columns))
     body = [line("td", ((k, _shown(r.get(k), words[k])) for k in looks)) for r in rows]
     table = _tag("table", caption, _tag("thead", head), _tag("tbody", *body))
-    return _tag("div", table, class_="wide many" if len(columns) > 8 else "wide")
+    # On a narrow screen a table scrolls by itself, and without a mouse only what has the focus scrolls.
+    more = {"tabindex": "0", "role": "group", "aria-label": "Table, moves sideways if it is wide"}
+    return _tag("div", table, class_="wide many" if len(columns) > 8 else "wide", **more)
 
 
 def _caption(name: str | None, text: str, tag: str = "caption") -> str:

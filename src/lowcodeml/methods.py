@@ -267,8 +267,10 @@ def _blanks(
         lines.append(_line(f"Rows with a blank in a column of the question were left out: {said}.", "tests"))
     elif any((f.get("answer") or {}).get("n") for f in findings):
         lines.append(_line("No row was left out of a test because of a blank.", "tests"))
-    seen = set()
+    same: dict[str, list[str]] = {}
     for run in runs:
+        if run["task"] == "forecasting":  # it has no inputs, so nothing is filled
+            continue
         prep = {**core.DEFAULT_PREP, **(run.get("spec", {}).get("prep") or {})} if "spec" in run else None
         if not prep:
             continue
@@ -280,9 +282,10 @@ def _blanks(
         )
         flag = " A column marks where a number was blank." if prep.get("missing_flag") else ""
         text = f"blanks in numbers became {numbers}, and blank labels {labels}, both learned from training rows only.{flag}"
-        if text not in seen:
-            seen.add(text)
-            lines.append(_line(f"For run {run['id']}, {text}", f"run {run['id']}"))
+        same.setdefault(text, []).append(run["id"])
+    for text, ids in same.items():
+        which = f"{'run' if len(ids) == 1 else 'runs'} {listed(ids, 10)}"
+        lines.append(_line(f"For {which}, {text}", which))
     return lines, []
 
 
@@ -302,8 +305,17 @@ def _aside(
                     _line(f"No rows of {split['table']} were set aside for a final test.", f"split {key[:8]}")
                 )
                 continue
-            way = _WAYS.get(how["strategy"], how["strategy"]).format(group=how.get("group"))
-            seed = f" (seed {how['seed']})" if "seed" in how and how["strategy"] != "time" else ""
+            ahead = how["strategy"] == "horizon"
+            way = (
+                ""
+                if ahead
+                else " " + _WAYS.get(how["strategy"], how["strategy"]).format(group=how.get("group"))
+            )
+            seed = (
+                f" (seed {how['seed']})"
+                if "seed" in how and how["strategy"] not in ("time", "horizon")
+                else ""
+            )
             opened = len(split["evaluations"])
             times = (
                 "have not been opened"
@@ -317,10 +329,12 @@ def _aside(
                 kept_away = "The table has other rows now, and later charts and tests use all of them."
             elif any(report.before_the_lock(store, f) for f in findings if f.get("table") == table):
                 kept_away = "Charts and tests from before that used every row, later ones did not use these."
+            what = f"{num(rows['test'])} of {num(rows['dev'] + rows['test'])} rows of {table}"
+            if ahead:
+                what = f"The last {plural(how['horizon'], 'period')} of {table}, {what},"
             lines.append(
                 _line(
-                    f"{num(rows['test'])} of {num(rows['dev'] + rows['test'])} rows of {table} were locked away "
-                    f"{way}{seed} on {_day(split['created'])}. {kept_away} They {times}.",
+                    f"{what} were locked away{way}{seed} on {_day(split['created'])}. {kept_away} They {times}.",
                     f"split {key[:8]}",
                 )
             )
@@ -383,8 +397,22 @@ def _tests(store: Store, findings: list[dict], paper: bool) -> tuple[list[dict],
             if f.get("notes") and (f.get("answer") or {}).get("n")
         ]
         lines += [_line(f"Checked assumptions of result {c}", "tests") for c in checked]
-        lines.append(_line("P-values are two-sided, and ranges are 95% confidence intervals.", "test log"))
+        lines.append(_line(_sides(list(ways)), "test log"))
     return lines, ["planned", "level", "matters"]
+
+
+# Tests that ask whether there is any difference at all, so that their p-values have no two sides.
+_NO_SIDES = ("Pearson chi-squared", "Welch's ANOVA", "Kruskal-Wallis", "Kaplan-Meier")
+
+
+def _sides(ways: list[str]) -> str:
+    without = [w for w in ways if w.startswith(_NO_SIDES)]
+    ranges = "Ranges are 95% confidence intervals."
+    if not without:
+        return f"P-values are two-sided. {ranges}"
+    names = listed([w.partition(",")[0].partition(" (")[0] for w in without], 5)
+    said = f"The p-values of these have no direction, because they ask for any difference at all: {names}."
+    return f"{said} {'' if len(without) == len(ways) else 'The other p-values are two-sided. '}{ranges}"
 
 
 def _low(text: str) -> str:
@@ -423,11 +451,9 @@ def _model(runs: list[dict], store: Store, paper: bool) -> tuple[list[dict], lis
             )
             continue
         spec = run["spec"]
-        text = (
-            f"Run {run['id']}, {run['label']}, predicts {spec['target']} from {plural(len(spec['features']), 'column')}"
-            f"{': ' + listed(spec['features'], 30) if paper or len(spec['features']) <= 8 else ''}."
-        )
+        text = _forecasts(run) if run["task"] == "forecasting" else _predicts(run, paper)
         lines.append(_line(text, name))
+        lines += [_line(t, name) for t in _aims(run)]
         split = training.get_split(store, run["split"])
         done = summary._tested(run, split)
         how = summary._how_tested(run, split, done)
@@ -452,6 +478,54 @@ def _model(runs: list[dict], store: Store, paper: bool) -> tuple[list[dict], lis
     if any(r.get("spec", {}).get("target") for r in runs):
         gaps.append("purpose")
     return lines, gaps
+
+
+def _forecasts(run: dict) -> str:
+    from .portable_forecast import LEARNERS
+
+    seen = "its own past values" + (" and the calendar" if run["model"] in LEARNERS else "")
+    return f"Run {run['id']}, {run['label']}, forecasts {run['spec']['target']} from {seen}."
+
+
+def _predicts(run: dict, paper: bool) -> str:
+    spec = run["spec"]
+    columns = f": {listed(spec['features'], 30)}" if paper or len(spec["features"]) <= 8 else ""
+    text = f"Run {run['id']}, {run['label']}, predicts {spec['target']} from {plural(len(spec['features']), 'column')}{columns}."
+    if event := spec.get("event"):
+        text += f" {spec['target']} is how long each row was watched, and {event['column']} says whether it had happened."
+    return text
+
+
+def _aims(run: dict) -> list[str]:
+    """What changed how rows, outcomes and the target counted while the model learned."""
+    spec, out = run["spec"], []
+    if spec.get("weight"):
+        by = f"by {spec['weight']}"
+        if spec.get("once"):
+            by = f"so that every {spec['once']} counts the same, however many rows it has"
+        learned = spec.get("learn_weight", True)
+        out.append(
+            f"Rows counted {by}, {'while the model learned and in its scores' if learned else 'in its scores only'}."
+        )
+    if spec.get("log_target"):
+        out.append(f"It learned the logarithm of {spec['target']}, and its answers are turned back.")
+    elif (scaled := spec.get("target_scale")) and scaled["scale"] != "none":
+        out.append(
+            f"It learned {spec['target']} on another scale ({scaled['scale']}), and its answers are turned back."
+        )
+    if (counted := spec["params"].get("class_weight", "none")) != "none":
+        rare = counted == "balanced"
+        out.append(
+            f"{'Rarer outcomes counted more' if rare else 'Outcomes did not count the same'} while it learned."
+        )
+    if made := spec.get("smote"):
+        out.append(
+            "Made-up rows between real ones (SMOTE) filled up the rarer outcomes, in training rows only: up to "
+            f"{made['share']:.0%} of the most common one, from {made['neighbours']} neighbours."
+        )
+    if any("chances were corrected afterwards" in n for n in run.get("notes") or []):
+        out.append("Its chances were corrected afterwards, so that they are shares of real cases.")
+    return out
 
 
 def _tuned(run: dict) -> list[str]:

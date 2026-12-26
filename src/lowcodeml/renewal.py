@@ -164,7 +164,10 @@ def ask(store: Store, old: dict, progress: Progress = silent) -> dict:
     if compared := (old.get("answer") or {}).get("references"):
         # "The most common" label can be another one by now, and then no line could be compared with the old ones.
         params["references"] = {**compared, **(params.get("references") or {})}
-    answer = run_action(store, action, params, progress=progress)
+    if action == "relate_columns":  # which test it takes follows from the types of the two columns
+        answer = report.relate(store, **params)
+    else:
+        answer = run_action(store, action, params, progress=progress)
     known = tool in report.REPORTED
     new = report.finding_from(tool, params, answer) if known else _of_answer(answer, params)
     if "columns" not in new:
@@ -239,6 +242,10 @@ def _again_there(store: Store, run: dict, split: dict) -> str | None:
 
     if run["split"] == split["id"]:
         return run["id"]
+    if run["task"] == "forecasting":
+        return next(
+            (r["id"] for r in reversed(training.list_runs(store)) if _same_forecast(r, run, split)), None
+        )
     spec, how = run["spec"], _how(run)
     how |= {
         k: spec.get(k) for k in ("prep", "features", "log_target", "seed", "calibrate", "smote", "directions")
@@ -252,6 +259,14 @@ def _again_there(store: Store, run: dict, split: dict) -> str | None:
     return None
 
 
+def _same_forecast(one: dict, run: dict, split: dict) -> bool:
+    """Whether `one` is this forecast on the other `split`. Its settings and its score say it all."""
+    if one["task"] != "forecasting" or one["split"] != split["id"] or len(one["trials"]) > 1:
+        return False
+    alike = all(one["spec"][k] == run["spec"][k] for k in ("model", "params", "log_target", "seed"))
+    return alike and one["metric"] == run["metric"]
+
+
 def training_again(store: Store, run: dict, progress: Progress = silent, split: dict | None = None) -> str:
     """The id of a run with the settings of this one on the test and training rows of today, or of another `split`. It
     is trained if there is none yet. The old run stays."""
@@ -263,6 +278,16 @@ def training_again(store: Store, run: dict, progress: Progress = silent, split: 
     if run["model"] == "custom_network" and installed():
         raise PipelineError("This network needs PyTorch. The old result stays.", "no_update")
     before = {r["id"] for r in training.list_runs(store)}
+    if run["task"] == "forecasting":  # it has its own models, and no inputs or preparation
+        spec = run["spec"]
+        own = {k: spec[k] for k in ("params", "log_target", "seed")}
+        made = {
+            "run": training.train(
+                store, run["model"], **own, metric=run["metric"], split_id=split["id"], progress=progress
+            )["id"]
+        }
+        store.audit("run trained again", run=made["run"], like=run["id"])
+        return made["run"]
     [made] = others.train(store, run["model"], [run["id"]], split, {}, _how(run), progress)
     if made["run"] not in before:
         store.audit("run trained again", run=made["run"], like=run["id"])

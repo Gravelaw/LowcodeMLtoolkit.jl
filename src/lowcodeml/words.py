@@ -84,6 +84,8 @@ def precision(values: Iterable[Any], name: str) -> Callable[[Any], str]:
     digits = min(6, max(0, 3 - math.floor(math.log10(largest))))
 
     def say(v: Any) -> str:
+        if isinstance(v, float) and 1e9 <= abs(v) < 1e15:  # not 2.06e+9 beside 2,140,549,626
+            v = math.floor(v + 0.5)
         if not isinstance(v, int | float) or largest >= 1e9 or (v != 0 and abs(v) < 0.5 * 10**-digits):
             return num(v)
         return _rounded(_short(v), digits, digits) if math.isfinite(v) else "–"

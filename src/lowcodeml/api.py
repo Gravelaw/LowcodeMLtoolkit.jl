@@ -40,6 +40,7 @@ from . import (
     editions,
     formulas,
     holds,
+    made_up,
     methods,
     patterns,
     registry,
@@ -334,6 +335,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         Store.create(workspace.folder / name, task)
         return {"project": name}
 
+    @app.post("/api/practice")
+    def practice() -> dict:
+        store, _ = made_up.start(workspace.folder / made_up.NAME)
+        return {"project": store.path.name}
+
     @app.get("/api/files")
     def files(root: str, path: str = "") -> dict:
         return workspace.list(root, path)
@@ -350,6 +356,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
+            "practice": bool(manifest.get("practice")),
             "tables": {name: _table(store, name) for name in manifest["tables"]},
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
@@ -476,8 +483,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         send: str | None = Body(None),
         never: list[str] | None = Body(None),
         keep_days: int | None = Body(None),
+        allow: list[str] | None = Body(None),
     ) -> dict:
-        return assistants.choose(workspace.store(project), send, never, keep_days)
+        return assistants.choose(workspace.store(project), send, never, keep_days, allow)
 
     # ---- changing a project
 

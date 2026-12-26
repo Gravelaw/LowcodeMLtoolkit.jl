@@ -13,10 +13,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import data, doors, holds, report
+from . import counted, data, doors, holds, report
 from .portable import PipelineError
 from .project import Store, append_line, file_lock, now, read_lines, write_atomic
-from .words import plural
+from .words import listed, plural
 
 SEND = {"results": "Results only", "rows": "Results and rows"}
 USUAL = "results"
@@ -45,13 +45,20 @@ def settings(store: Store) -> dict:
         "never": list(found.get("never") or []),
         "keep_days": found.get("keep_days", KEEP),
         "smallest": holds.settings_of(report.words(store))["smallest"],
+        "allowed": [t for t in counted.unsure(store) if not counted.is_unsure(store, t)],
     }
 
 
 def choose(
-    store: Store, send: str | None = None, never: list[str] | None = None, keep_days: int | None = None
+    store: Store,
+    send: str | None = None,
+    never: list[str] | None = None,
+    keep_days: int | None = None,
+    allow: list[str] | None = None,
 ) -> dict:
-    """Save what assistants may receive. Only a person can call this: no tool of the MCP server leads here."""
+    """Save what assistants may receive. Only a person can call this: no tool of the MCP server leads here. `allow`
+    names the tables whose numbers may be sent although nobody can tell how many people are behind them. It holds for
+    their rows as they are now."""
     if send is not None and send not in SEND:
         raise PipelineError(f"send must be one of: {', '.join(SEND)}.", "usage")
     if keep_days is not None and (
@@ -66,8 +73,17 @@ def choose(
         if wrong := [c for c in never if c not in known and c not in before["never"]]:
             raise PipelineError(f"No table has a column '{wrong[0]}'.", "column_missing")
 
+    if allow is not None:
+        for table in allow:
+            store.table_entry(table)
+        if wrong := [t for t in allow if t not in counted.unsure(store)]:
+            raise PipelineError(f"The numbers of {listed(wrong)} are sent already.", "usage")
+
     def change(manifest: dict) -> None:
         new = {
+            "tables": None
+            if allow is None
+            else [manifest["tables"][t]["snapshot"] for t in dict.fromkeys(allow)],
             "send": send,
             "never": None if never is None else list(dict.fromkeys(never)),
             "keep_days": keep_days,
@@ -81,7 +97,11 @@ def choose(
     after = settings(store)
     if before != after:
         store.audit(
-            "choice for assistants changed", send=after["send"], never=after["never"], keep=after["keep_days"]
+            "choice for assistants changed",
+            send=after["send"],
+            never=after["never"],
+            keep=after["keep_days"],
+            allowed=after["allowed"],
         )
     return after
 
@@ -167,6 +187,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
     return {
         **settings(store),
         "columns": sorted({c for t in store.manifest()["tables"] for c in data.table_types(store, t)}),
+        "unsure": counted.unsure(store),
         "total": len(calls),
         "calls": calls[-last:][::-1],
         "seen": {k: calls[-1][k] for k in ("app", "time")} if calls else None,
@@ -248,6 +269,11 @@ def in_words(found: dict) -> str:
     lines = [f"An assistant receives: {SEND[found['send']]}. {GOES_TO}"]
     if found["never"]:
         lines.append(f"Never sent, not even the name: {', '.join(found['never'])}.")
+    if waiting := [t for t in found["unsure"] if t not in found["allowed"]]:
+        lines.append(
+            f"No numbers are sent about {listed(waiting)}: an assistant made it, and nobody can tell how many people are "
+            f"behind them. To allow it: ithax-ml assistants --allow {' '.join([*found['allowed'], *waiting])}"
+        )
     lines.append(f"Smallest group: {found['smallest']}, as in the report. {CANNOT}")
     seen = found["seen"]
     lines.append(f"Last seen: {seen['app']}, {seen['time']}" if seen else "Last seen: none yet")

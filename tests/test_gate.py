@@ -85,8 +85,7 @@ RIGHT = [
         {**P, "sql": "SELECT a.city FROM staff a, staff b WHERE a.id IN (30, 31)", "table": "blown"},
     ),
     ("profile_table", {**P, "table": "blown"}),
-    ("summarize", {**P, "table": "blown", "by": ["city"]}),
-    ("try_combine", {**P, "recipe": {"base": "staff", "tables": ["most"], "on": [["id", "id"]]}}),
+    ("try_combine", {**P, "recipe": {"base": "staff", "tables": ["long"], "on": [["id", "id"]]}}),
     ("save_combine", {**P, "recipe": {"how": "rows", "tables": ["staff", "most"]}, "table": "both"}),
     ("disk_space", P),
     ("summarize", {**T, "by": ["city"], "value": "income", "how": "mean"}),
@@ -172,6 +171,7 @@ RIGHT = [
 WRONG = [
     ("describe_project", {"project": "dmeo"}),
     ("describe_project", {}),
+    ("practice_project", {"name": 1}),
     ("create_project", {"name": "new", "task": "guess"}),
     ("set_project_task", {**P, "task": "regresion"}),
     ("list_files", {"folder": "shard"}),
@@ -309,7 +309,7 @@ async def test_no_answer_holds_a_planted_text(answers):
     assert len(summary["rows"]) == 2  # the rare city, and one more so that it cannot be worked out
     assert "not_sent" in summary
     [rule, *_] = json.loads(next(x for t, _, x in right if t == "check_rules"))["rules"]
-    assert (rule["broken"], rule["rows"]) == (True, "fewer than 5")
+    assert "broken" not in rule and rule["rows"] == "fewer than 5"
 
 
 async def test_errors_say_what_would_be_right(answers):
@@ -367,9 +367,214 @@ async def test_one_person_gives_no_number(p, tmp_path):
     for (tool, asked), (_, error, text) in zip(calls, found, strict=True):
         if tool != "save_query":
             assert error, (tool, asked)
-            assert "fewer than 5" in text
+            assert "fewer than 5" in text or "was made by an assistant" in text
         assert not PLANTED.search(text.replace("pt7k", ""))
     assert json.loads(found[7][2])["rows"] == "fewer than 5"
+
+
+LETTERS = " ".join("abcdefghijklmnopqrstuvwxyz")
+SPELLED = (
+    "SELECT error(string_agg(array_to_string(string_split(email, ''), ' '), ' 0 ')) FROM staff WHERE id < 6"
+)
+CODES = "SELECT error(string_agg(array_to_string([ascii(x) FOR x IN string_split(email, '')], ' '), ' 0 ')) FROM staff"
+
+
+async def test_an_error_of_sql_carries_no_value(p, tmp_path):
+    """Neither as letters that the assistant named before, nor as numbers."""
+    queries = [
+        SPELLED,
+        CODES,
+        "SELECT error('income is ' || income) FROM staff WHERE id = 3",
+        "SELECT CAST('x' || CAST(income AS INTEGER) AS INTEGER) FROM staff WHERE id = 3",
+        "SELECT strptime(CAST(income AS VARCHAR), '%Y') FROM staff WHERE id = 3",
+    ]
+    calls = [("query", {**P, "sql": f"SELECT '{LETTERS}' AS a"})]
+    for i, sql in enumerate(queries):
+        calls += [("query", {**P, "sql": sql}), ("save_query", {**P, "sql": sql, "table": f"t{i}"})]
+    found = await ask(server(tmp_path), [*calls, ("query", {**P, "sql": "SELECT incom FROM staff"})])
+    for tool, error, text in found[1:-1]:
+        assert error, tool
+        assert "error() is not available here" in text or "met a value that it cannot work with" in text, text
+        assert not re.search(r"q x|113 120|\d{4}", text), text
+    assert 'Did you mean \\"income\\"' in json.dumps(
+        found[-1][2]
+    )  # a mistake in the query itself is still helped
+
+
+MADE = {
+    "one": "SELECT income, age FROM staff WHERE patient = 'pt7k'",
+    "ten": "SELECT income v FROM staff, range(10) WHERE id = 3",
+    "spelled": "SELECT array_to_string(string_split(email, ''), ' ') lab FROM staff, range(10) WHERE id < 3",
+}
+
+
+async def test_a_table_made_with_sql_shows_only_its_shape(p, tmp_path):
+    """Until a person allows it. Tables made from it are no way around."""
+    saved = [("save_query", {**P, "sql": sql, "table": name}) for name, sql in MADE.items()]
+    looks = [("profile_table", {**P, "table": name}) for name in MADE]
+    twice = {**P, "recipe": {"how": "rows", "tables": ["one", "staff"]}, "table": "twice"}
+    calls = [("query", {**P, "sql": f"SELECT '{LETTERS}' AS a"}), *saved, *looks]
+    refused = [
+        ("summarize", {**P, "table": "one", "value": "income"}),
+        ("averages", {**P, "table": "one", "value": "income", "by": "age"}),
+        ("chart", {**P, "table": "ten", "across": "v"}),
+        (
+            "add_to_report",
+            {**P, "title": "x", "tool": "value_spread", "arguments": {"table": "ten", "column": "v"}},
+        ),
+        ("add_to_dashboard", {**P, "name": "d", "table": "ten", "settings": {"kind": "number", "up": "v"}}),
+        ("overview", {**P, "table": "one"}),
+        ("find_groups", {**P, "table": "one"}),
+    ]
+    app = server(tmp_path)
+    found = await ask(app, [*calls, ("save_combine", twice), ("profile_table", {**P, "table": "twice"})])
+    assert [t for t, error, _ in found if error] == []
+    for _, _, text in found[4:7] + found[8:]:
+        said = json.loads(text)
+        assert set(said) <= {"table", "name", "rows", "columns", "types", "roles", "not_sent"}, said
+        assert all(set(c) <= {"name", "type", "role"} for c in said["columns"])
+        assert not re.search(r"q x|\d{4}|quantiles", text)
+    for tool, error, text in await ask(app, refused):
+        assert error, tool
+        assert "ithax-ml assistants --allow" in text, text
+    # A person allows it, for these rows.
+    p.assistants(allow=["one"])
+    [(_, error, text), (_, still, _)] = await ask(app, [looks[0], refused[2]])
+    assert not error and still and "quantiles" in text
+    assert p.assistants()["allowed"] == ["one"]
+    [_, (_, error, _)] = await ask(
+        app,
+        [("save_query", {**saved[0][1], "sql": MADE["one"] + " AND age > 0", "replace": True}), refused[0]],
+    )
+    assert error, "other rows need a new yes"
+    with pytest.raises(PipelineError, match="sent already"):
+        p.assistants(allow=["staff"])
+
+
+async def test_people_are_counted_in_tables_made_without_sql(p, tmp_path):
+    """Joined on who they are, one person beside all rows is still one person."""
+    staff().select("id", other=pl.col("income")).write_csv(tmp_path / "more.csv")
+    p.add(tmp_path / "more.csv", "more")
+    p.roles("more", id="id")
+    p.steps("staff", [{"op": "derive", "name": "three", "formula": "3"}])
+    joined = {"base": "staff", "tables": ["more"], "on": [["three", "id"]]}
+    loose = {"base": "staff", "tables": ["more"], "on": [["age", "other"]]}
+    long = {"table": "staff", "families": {"score": ["age", "days"]}, "counter": "visit", "keep": ["left"]}
+    calls = [
+        ("save_combine", {**P, "recipe": joined, "table": "joined"}),
+        ("profile_table", {**P, "table": "joined"}),
+        ("save_combine", {**P, "recipe": {**loose, "keep": "all"}, "table": "loose"}),
+        ("summarize", {**P, "table": "loose", "value": "income"}),
+        ("save_combine", {**P, "recipe": {**joined, "on": [["id", "id"]]}, "table": "right"}),
+        ("summarize", {**P, "table": "right", "value": "other", "by": ["left"], "how": "mean"}),
+        ("save_reshape", {**P, "shape": long, "table": "long"}),
+        ("profile_table", {**P, "table": "long"}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert found[1][1] and "fewer than 5" in found[1][2], found[1]
+    assert found[3][1], found[3]
+    assert not found[5][1], found[5]
+
+
+async def test_the_columns_that_count_people_need_a_yes(p, tmp_path):
+    asks = [
+        {"roles": {"patient": "feature"}},
+        {"roles": {"patient": None}},
+        {"roles": {"age": "group"}},
+        {"types": {"note": "category"}},
+    ]
+    before = p.store.table_entry("staff")
+    for asked in asks:
+        client, forms = connect(server(tmp_path).mcp, NO)
+        async with client:
+            assert (await client.call_tool("set_columns", {**T, **asked})).is_error
+        assert len(forms) == 1, asked
+        assert not PLANTED.search(forms[0])
+    assert p.store.table_entry("staff") == before
+    steps = [{"op": "derive", "name": "patient", "formula": "id"}]
+    [(_, error, text), (_, fine, _)] = await ask(
+        server(tmp_path),
+        [
+            ("set_table_steps", {**T, "steps": steps}),
+            ("set_table_steps", {**T, "steps": [{"op": "filter", "formula": "age > 20"}]}),
+        ],
+    )
+    assert error and "People are counted by patient" in text and not fine
+
+
+async def test_a_new_target_after_test_rows_needs_a_yes(p, tmp_path):
+    calls = [("set_columns", {**T, "roles": {"left": None, "age": "target"}})]
+    [(_, error, _)] = await ask(server(tmp_path), [("set_columns", {**T, "roles": {"left": "target"}})], NO)
+    assert not error  # nothing changes, so nothing is asked
+    p.split("staff")
+    [(_, error, _)] = await ask(server(tmp_path), calls, NO)
+    assert error and p.store.table_entry("staff")["roles"]["left"] == "target"
+    [(_, error, text)] = await ask(server(tmp_path), calls)
+    assert not error, text
+
+
+async def test_training_on_a_table_that_does_not_show_its_people_is_refused(p, tmp_path):
+    sql = "SELECT max(income) AS income, min(age) AS age, id % 2 AS odd FROM staff GROUP BY id"
+    calls = [
+        ("save_query", {**P, "sql": sql, "name": "made"}),
+        ("set_columns", {**P, "table": "made", "roles": {"odd": "target"}}),
+        ("split_data", {**P, "table": "made"}),
+        ("train_model", {**P, "model": "logistic"}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert found[-1][1] and not PLANTED.search(found[-1][2]), found[-1]
+
+
+async def test_a_new_type_with_another_role_works(p, tmp_path):
+    [(_, error, text)] = await ask(
+        server(tmp_path), [("set_columns", {**T, "types": {"days": "number"}, "roles": {"days": "ignore"}})]
+    )
+    assert not error, text
+    entry = p.store.table_entry("staff")
+    assert entry["roles"]["days"] == "ignore" and json.loads(text)["types"]["days"] == "number"
+
+
+async def test_sentences_do_not_tell_what_the_lines_hide(p, tmp_path):
+    calls = [
+        ("averages", {**T, "value": "income", "by": "days"}),
+        ("averages", {**T, "value": "income", "by": "city"}),
+        (
+            "add_to_dashboard",
+            {**T, "name": "d", "settings": {**CITY, "kind": "bars", "up": "income", "summary": "max"}},
+        ),
+        (
+            "add_to_dashboard",
+            {**T, "name": "d", "settings": {"kind": "number", "up": "income", "summary": "max"}},
+        ),
+        (
+            "add_to_dashboard",
+            {**T, "name": "d", "settings": {**CITY, "kind": "bars", "up": "income", "summary": "mean"}},
+        ),
+        (
+            "add_to_dashboard",
+            {**T, "name": "d", "settings": {"kind": "averages", "across": "start:day", "up": "income"}},
+        ),
+        ("read_dashboard", {**P, "name": "d"}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert [t for t, error, _ in found if error] == [], found
+    days, _, *_, board = (json.loads(text) for _, _, text in found)
+    assert days["groups"] == [] and "sentence" not in days
+    top, number, by_city, by_day = board["charts"]
+    assert "highest value belong to single rows" in top["problem"] and "single rows" in number["problem"]
+    assert by_city["numbers"] and not by_day.get("sentence") and not by_day.get("numbers")
+    assert not any(PLANTED.search(text) for _, _, text in found)
+
+
+async def test_none_and_a_few_are_the_same_answer(p, tmp_path):
+    """Otherwise a number could be found by halving."""
+    calls = [("query", {**P, "sql": f"SELECT * FROM staff WHERE id = 3 AND income > {n}"}) for n in (0, 9e9)]
+    rules = [
+        ("check_rules", {**T, "rules": [{"formula": f"not (id == 3 and income > {n})"}]}) for n in (0, 9e9)
+    ]
+    a, b, c, d = await ask(server(tmp_path), [*calls, *rules])
+    assert json.loads(a[2])["rows"] == json.loads(b[2])["rows"] == "fewer than 5"
+    assert c[2].replace("> 0", "") == d[2].replace("> 9000000000.0", "")
 
 
 async def test_closed_columns_do_not_exist(p, tmp_path):

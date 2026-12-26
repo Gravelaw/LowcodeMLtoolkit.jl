@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from .writer import Report
 
 __version__ = version("lowcodeml")
-__all__ = ["PipelineError", "Project", "create", "open"]
+__all__ = ["PipelineError", "Project", "create", "open", "practice"]
 
 
 class Project:
@@ -278,14 +278,19 @@ class Project:
         return scoped_scan(self.store, table, scope)[0].collect()
 
     def assistants(
-        self, send: str | None = None, never: list[str] | None = None, keep_days: int | None = None
+        self,
+        send: str | None = None,
+        never: list[str] | None = None,
+        keep_days: int | None = None,
+        allow: list[str] | None = None,
     ) -> dict:
         """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
-        "results" or "rows"; columns in `never` do not exist for them."""
+        "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that an
+        assistant made with SQL and whose numbers it may receive."""
         from . import assistants
 
-        if any(v is not None for v in (send, never, keep_days)):
-            assistants.choose(self.store, send, never, keep_days)
+        if any(v is not None for v in (send, never, keep_days, allow)):
+            assistants.choose(self.store, send, never, keep_days, allow)
         return assistants.overview(self.store, self.store.path)
 
     def log(self, by: str | None = None) -> list[dict]:
@@ -1000,6 +1005,13 @@ def create(path: str | Path, task: str = "analysis", name: str | None = None) ->
     """Start a project in a new folder. Task: analysis, classification, regression or forecasting."""
     Store.create(path, task, name)
     return Project(path)
+
+
+def practice(path: str | Path = "practice") -> Project:
+    """A project with made-up customers and orders, to try things with. If it is there already, it is opened."""
+    from .made_up import start
+
+    return Project(start(path)[0].path)
 
 
 def open(path: str | Path = ".") -> Project:

@@ -241,8 +241,12 @@ def keep_result(
         return result, meta
 
     options, names = dict(options or {}), {}
-    kind = next((k for k in ("combine", "reshape") if k in options), None)
+    kind, unsure = next((k for k in ("combine", "reshape") if k in options), None), []
     if kind and made:
+        if name in store.manifest()["tables"]:
+            meta = tables.table_meta(store, name)
+            if was := meta["options"].get(kind):
+                unsure = renames.unsure(store, was, meta["source"].get("made") or {})
         stored, names = renames.pass_on(store, name, kind, made, options)
         if stored:
             chosen = ", ".join(f"{quoted(c)} AS {quoted(stored[c])}" for c in made)
@@ -261,10 +265,18 @@ def keep_result(
     result = tables.add_table(
         store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
     )
+    if kind and "named" in options[kind]:
+        tables.keep_named(store, name, kind, options[kind]["named"])
     if names:
         tables.set_steps(store, name, [*store.table_entry(name)["steps"], {"op": "rename", "names": names}])
         said = ", ".join(f"{a} is now {b}" for a, b in names.items())
         result["notes"] = [*result.get("notes", []), f"New names from the tables behind it: {said}."]
+    if unsure:
+        result["notes"] = [
+            *result.get("notes", []),
+            f"{', '.join(unsure)}: this name belonged to another column before, and this table was saved when the app did "
+            "not note which one was meant. The column that has the name today was used. Check that it is the right one.",
+        ]
     return result
 
 
@@ -376,7 +388,7 @@ def _run(
     `watched` is around the work, with the connection that does it.
     """
     known = store.manifest()["tables"]
-    wanted = _check(sql)
+    wanted = _check(sql, _careful(store))
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
     with session(store, names, folder, sql) as (connection, notes, scope), watched(connection):
@@ -422,7 +434,15 @@ def session(
                 "forbidden",
             ) from error
         except duckdb.Error as error:
-            raise explained(error, sql, _all_columns(store) if sql else None) from error
+            careful = _careful(store)
+            raise explained(error, sql, _all_columns(store) if sql else None, careful) from error
+
+
+def _careful(store: Store) -> bool:
+    """Whether an AI assistant asks, in a project that sends it no values."""
+    from .assistants import settings
+
+    return bool(ACTOR.get()) and settings(store)["send"] != "rows"
 
 
 def _closed(store: Store) -> set[str]:
@@ -541,8 +561,9 @@ def syntax(sql: str) -> dict:
         return json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
 
 
-def _check(sql: str) -> set[str]:
-    """Refuse everything but one reading query. Returns the table names in it, also names it defines itself."""
+def _check(sql: str, careful: bool = False) -> set[str]:
+    """Refuse everything but one reading query. Returns the table names in it, also names it defines itself. With
+    `careful` it may not write values into the text of an error either."""
     if not sql.strip():
         raise PipelineError("Write a query first, such as SELECT * FROM my_table.")
     parsed = syntax(sql)
@@ -572,6 +593,8 @@ def _check(sql: str) -> set[str]:
                         "import a file first, then query it.",
                         "forbidden",
                     )
+            if careful and str(node.get("function_name")).lower() == "error":
+                raise PipelineError("error() is not available here.", "forbidden")
             if kind == "BASE_TABLE":
                 names.add(node["table_name"])
             for item in node.values():

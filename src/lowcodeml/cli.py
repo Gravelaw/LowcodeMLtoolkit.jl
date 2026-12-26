@@ -218,6 +218,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="columns to keep from assistants, even their names. The list replaces the one before; none ends it",
     )
     p.add_argument(
+        "--allow",
+        nargs="*",
+        metavar="TABLE",
+        help="tables that an assistant made with SQL and whose numbers it may receive. The list replaces the one before",
+    )
+    p.add_argument(
         "--keep-days", type=int, metavar="DAYS", help="how long to keep what assistants did (default: 90)"
     )
 
@@ -227,6 +233,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("create", "Start a project in a new folder", project=False)
     p.add_argument("path")
     p.add_argument("--task", choices=TASKS, default="analysis")
+
+    p = command("practice", "Start or open a project with made-up customers and orders", project=False)
+    p.add_argument("path", nargs="?", default="practice")
 
     p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
     p.add_argument("files", nargs="+", metavar="file")
@@ -1149,6 +1158,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "create":
         store = Store.create(args.path, args.task)
         return {"project": str(store.path), "task": args.task}, 0
+    if name == "practice":
+        from .made_up import start
+
+        store, made = start(args.path)
+        return {"project": str(store.path), "made": made, "tables": list(store.manifest()["tables"])}, 0
     if name == "check":
         from .check import check_file
 
@@ -1549,7 +1563,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             raise PipelineError("--comment only works together with --add.", "usage")
         return project.summary(args.run, add=args.add, parts=args.parts, comment=args.comment), 0
     if name == "assistants":
-        chosen = {"send": args.send, "never": args.never, "keep_days": args.keep_days}
+        chosen = {"send": args.send, "never": args.never, "keep_days": args.keep_days, "allow": args.allow}
         found = project.assistants(**chosen)
         return (found if args.json else _assistant_words(found)), 0
     if name == "log":

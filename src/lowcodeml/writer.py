@@ -15,11 +15,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import blocks, editions, figures, holds, methods, renewal, report, several
+from . import blocks, counted, editions, figures, holds, methods, renewal, report, several
 from .report_page import usual_title
 
 if TYPE_CHECKING:
     from .project import Store
+
+
+# What is left of a result whose numbers may not be sent.
+_OUTSIDE = ("id", "title", "changed", "about", "why_not", "updated", "made", "created")
 
 
 def contents(store: Store, numbers: bool = False, careful: bool = False) -> dict:
@@ -29,7 +33,15 @@ def contents(store: Store, numbers: bool = False, careful: bool = False) -> dict
     if careful:
         least = holds.settings_of(words)["smallest"]
         hide = {"rows": "hide", "groups": "hide"}
-        results = [holds.without(f, hide, least) for f in blocks.results(shown)]
+        results = [
+            {
+                **{k: v for k, v in f.items() if k in _OUTSIDE},
+                "text": "Not sent: nobody counted the people behind it.",
+            }
+            if counted.of_finding(store, f)
+            else holds.without(f, hide, least)
+            for f in blocks.results(shown)
+        ]
         by_id = {f["id"]: f for f in results}
         shown = [by_id.get(e["id"]) or {**e, "plain": _reads(e, results)} for e in shown]
     results, all_of_them = [], []

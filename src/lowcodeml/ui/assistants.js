@@ -46,15 +46,16 @@ function connect({ connect: whole, seen, groups }, home) {
 function receives(app, found, home) {
   const send = picks("What may be sent", "send", SEND, found.send);
   const never = columnPicker("Columns that are never sent", [...new Set([...found.columns, ...found.never])], found.never, { hint: "For an assistant they do not exist, not even their names." });
+  const allow = found.unsure.length > 0 && checks("Tables whose numbers may be sent", found.unsure.map((t) => [t, t]), found.allowed, "An assistant made these with SQL. Nobody can tell how many people are behind their numbers, so it only gets the columns and the number of rows until you allow more. A new version of the table asks again.");
   const days = input(String(found.keep_days), { type: "number", min: 30, max: 3650, required: true });
   return section("What an assistant may receive", null,
     // Said once, where nobody has chosen yet and an assistant already asked for more.
     !found.chosen && found.refused && notice("info", "New: assistants now receive results only. One asked for rows and was refused. To allow rows, choose \"Results and rows\" and save."),
     form("Save the choice", async () => {
-      await put(home, { send: send.value, never: never.chosen, keep_days: Number(days.value) });
+      await put(home, { send: send.value, never: never.chosen, keep_days: Number(days.value), ...(allow && { allow: allow.chosen }) });
       toast("Saved. It holds from the next question on.");
       app.reload();
-    }, send.node, h("p", null, found.goes_to),
+    }, send.node, h("p", null, found.goes_to), allow,
     fold(found.never.length ? `More choices: ${plural(found.never.length, "column")} never sent` : "More choices", never, field("Keep what assistants did for this many days", days, "From 30 to 3,650.")),
     h("small", null, `Smallest group: ${num(found.smallest)}, as in the report. ${found.cannot}`)));
 }

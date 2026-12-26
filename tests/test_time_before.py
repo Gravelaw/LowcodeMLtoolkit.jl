@@ -220,5 +220,36 @@ def test_the_answer_of_the_same_moment_is_never_known(tmp_path, numbers):
     p.combine("v", "w", same_day=True, save="x", **ways | {"measures": {"x": ["last"]}})
     assert read(p, "x")["last_x"].to_list() == log["x"]
     p.combine("v", "w", save="then", **ways | {"repeats": "latest", "measures": None, "columns": ["y"]})
-    copied = next(o for c, o in p.origin("then").items() if c.startswith("y_"))
-    assert (copied["reads_target"] is None, copied["only_earlier"]) == (False, False)
+    name, copied = next((c, o) for c, o in p.origin("then").items() if c.startswith("y_"))
+    assert read(p, "then")[name].to_list() == before  # the last one known by then is no way around it
+    assert (copied["reads_target"] is None, copied["only_earlier"]) == (False, True)
+
+
+@pytest.mark.parametrize("twice", [False, True], ids=["one row at once", "two rows at once"])
+@pytest.mark.parametrize("way", ["fix", "new name", "query", "label"])
+def test_the_answer_is_known_under_any_name(tmp_path, way, twice):
+    """Only the first table has the target. The other one is the same log, with the answer under another name."""
+    if twice and way == "label":
+        pytest.skip("labels are compared as they are")
+    rng = random.Random(2)
+    at = [START + (i // 4 if twice else i // 2) * HOUR for i in range(400)]
+    log = {"who": [f"p{i % 2}" for i in range(400)], "at": at, "x": [rng.random() for _ in range(400)]}
+    log["y"] = [rng.choice(["yes", "no"]) if way == "label" else rng.random() for _ in range(400)]
+    p = project(tmp_path, v=log, w=log)
+    p.roles("v", y="target")
+    other = "w"
+    if way == "fix":
+        p.steps("w", [{"op": "derive", "name": "z", "formula": "y * 2 + 1"}])
+    elif way == "new name":
+        p.rename("w", {"y": "z"})
+    else:
+        z = "CASE y WHEN 'yes' THEN 'A' ELSE 'B' END" if way == "label" else "y * 2 + 1"
+        p.save_query(f'SELECT who, "at", x, {z} AS z FROM v', "q")
+        other = "q"
+    how = "most_common" if way == "label" else "average"
+    ways = {"on": "who", "repeats": "summary", "known_by": "at", "dated": "at", "same_day": True}
+    found = p.combine("v", other, **ways, measures={"z": [how], "x": ["average"]})
+    assert found["recipe"]["same_day"] is False
+    assert any("z is what the project wants to find out" in w for w in found["warnings"])
+    # Without it, the tick stays.
+    assert p.combine("v", other, **ways, measures={"x": ["average"]})["recipe"]["same_day"] is True

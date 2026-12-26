@@ -14,6 +14,7 @@ from lowcodeml import actions, blocks, editions, figures, methods, pack, renewal
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.stats import test_log as tests_of
+from lowcodeml.training import get_run
 
 
 @pytest.fixture
@@ -381,3 +382,70 @@ def test_an_update_of_a_run_trains_it_again(split, csv):
     r.take()
     [now] = report.findings(split.store)
     assert now["run"] != run["id"] and renewal.why_not(split.store, now) is None
+
+
+def test_a_forecast_is_described_updated_and_repeated(tmp_path):
+    def file(months):
+        rows = [
+            {"month": f"{2019 + m // 12}-{m % 12 + 1:02d}-01", "sales": 100.0 + 2 * m + 10 * (m % 12)}
+            for m in range(months)
+        ]
+        pl.DataFrame(rows).write_csv(tmp_path / "sales.csv")
+        return tmp_path / "sales.csv"
+
+    p = lc.create(tmp_path / "p", task="forecasting")
+    p.add(file(60))
+    p.roles("sales", month="time", sales="target")
+    p.split("sales", horizon=4, folds=3)
+    run = p.train("ridge", log_target=True)
+    p.add_to_report("Sales", "summary", run=run["id"])
+    r = p.report()
+    said = r.methods("paper")
+    model = lines(said, "model")
+    assert "forecasts sales from its own past values and the calendar" in model
+    assert "learned the logarithm of sales" in model and "0 columns" not in methods.in_words(said)
+    assert "The last 4 periods of sales, 4 of 60 rows of sales, were locked away on" in lines(said, "aside")
+    assert "blanks in numbers" not in lines(said, "blanks") and "seed 42)" not in lines(said, "aside")
+
+    r.pack(tmp_path / "pack")
+    found = pack.repeat(tmp_path / "pack", tmp_path)
+    assert found["ok"] and found["same"] == found["numbers"] > 3
+
+    p.add(file(72), name="sales")
+    p.split("sales", horizon=4, folds=3)
+    done = r.update()
+    assert len(done["updated"]) == 1 and not done["stayed"], done
+    r.take()
+    [now] = report.findings(p.store)
+    again = p.runs()[-1]
+    assert now["run"] == again["id"] != run["id"]
+    before = len(p.runs())
+    renewal.training_again(p.store, get_run(p.store, run["id"]))
+    assert len(p.runs()) == before  # it is there already
+
+
+def test_two_columns_tested_together_are_updated_and_repeated(project, csv, tmp_path):
+    project.add_to_report("Income and age", "relate_columns", table="people", first="income", second="age")
+    project.add_to_report("City and left", "relate_columns", table="people", first="city", second="left")
+    r = project.report()
+    said = lines(r.methods("paper"), "tests")
+    assert (
+        "Pearson chi-squared test" in said.split("no direction")[1]
+        and "The other p-values are two-sided" in said
+    )
+    r.pack(tmp_path / "pack")
+    assert pack.repeat(tmp_path / "pack", csv.parent)["ok"]
+    done = r.update([1, 2])
+    assert [u["changed"] for u in done["updated"]] == [0, 0]
+
+
+def test_the_methods_name_weights_made_up_rows_and_corrected_chances(split):
+    one = split.train("lightgbm", smote=True, calibrate="yes")
+    two = split.train("logistic", params={"class_weight": "balanced"})
+    for run in (one, two):
+        split.add_to_report("Run", "summary", run=run["id"])
+    found = split.report().methods()
+    model = lines(found, "model")
+    assert "(SMOTE)" in model and "Rarer outcomes counted more" in model
+    assert model.count("Its chances were corrected afterwards") == 2
+    assert f"For runs {one['id']} and {two['id']}, blanks" in lines(found, "blanks")

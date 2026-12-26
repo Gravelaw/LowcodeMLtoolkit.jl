@@ -154,6 +154,19 @@ def test_neither_single_rows_nor_a_small_group_leave_by_any_door(staff, tmp_path
     assert len(planted(out.read_text("utf-8"))) == 15, "only the new one is kept"
 
 
+def test_the_line_about_a_filter_hides_that_only_a_few_rows_are_left(tmp_path):
+    lines = [f"{'island' if i < 3 else 'town'},{'yes' if i % 2 else 'no'},{i}" for i in range(600)]
+    (tmp_path / "staff.csv").write_text("branch,left,pay\n" + "\n".join(lines))
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "staff.csv")
+    few, more = ({"where": f'branch == "{b}"', "by": ["left"], "table": "staff"} for b in ("island", "town"))
+    for asked in (few, more):
+        p.add_to_report("By left", "summarize", value="pay", how="mean", **asked)
+    first, second = (holds.without(f, {}, 5) for f in report.findings(p.store))
+    assert first["scope"].startswith("fewer than 5 of 600 rows") and "3 of" not in str(first)
+    assert second["scope"].startswith("597 of 600 rows")
+
+
 def test_a_file_can_keep_everything(staff, tmp_path):
     staff.add_to_report("By branch", "summarize", table="staff", by=["branch"], value="income", how="mean")
     staff.report(tmp_path / "all.html", small_groups="keep")

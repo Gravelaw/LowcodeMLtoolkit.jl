@@ -20,6 +20,7 @@ GROUPS = {
 TOOLS: dict[str, tuple[str, str]] = {
     "list_projects": ("projects", "Listed the projects"),
     "create_project": ("projects", "Made the project"),
+    "practice_project": ("projects", "Opened the practice project"),
     "set_project_task": ("projects", "Changed what the project predicts"),
     "describe_project": ("projects", "Read what is in the project"),
     "disk_space": ("projects", "Read how much space is used"),
@@ -127,6 +128,7 @@ CHANGES = {
     "save_reshape",
     "compare_visits",
     "create_project",
+    "practice_project",
     "set_project_task",
     "import_file",
     "set_columns",
@@ -348,6 +350,7 @@ COMMANDS: dict[str, str] = {
     "log": PERSON,
     "code": CODE,
     "create": "create_project",
+    "practice": "practice_project",
     "add": "import_file",
     "query": "query",
     "chart": "chart",

@@ -49,10 +49,12 @@ from . import (
     assistants,
     check,
     combine,
+    counted,
     data,
     doors,
     formulas,
     holds,
+    made_up,
     notes,
     origin,
     registry,
@@ -138,6 +140,35 @@ def prune(value: Any, *paths: str) -> Any:
     for path in paths:
         value = without(value, path.split("."))
     return value
+
+
+def lineage(tables: dict, split: dict | None, runs: list[dict], models: list[dict]) -> dict[str, dict]:
+    """For each table what it was made from and what uses it, as the menu of the workbench says it."""
+    sources = {name: table["source"] for name, table in tables.items()}
+    made_from = {
+        name: [source["copied"]["table"]]
+        if source.get("copied")
+        else list({**source.get("inputs", {}), **source.get("made_from", {})})
+        for name, source in sources.items()
+    }
+    out = {}
+    for name in tables:
+        mine = {r["id"] for r in runs if r["table"] == name}
+        live = [m["name"] for m in models if any(v["production"] and v["run"] in mine for v in m["versions"])]
+        rows = split and split["table"] == name and ("old test rows" if split["stale"] else "test rows")
+        used = {
+            "split": rows and f"new models learn from it, and {rows} are set aside",
+            "runs": len(mine),
+            "live_models": live,
+            "tables": [other for other, names in made_from.items() if name in names],
+        }
+        out[name] = {
+            "made_from": made_from[name],
+            "removed_sources": [n for n in made_from[name] if n not in tables],
+            "used_by": {k: v for k, v in used.items() if v},
+        }
+        out[name] = {k: v for k, v in out[name].items() if v}
+    return out
 
 
 def brief(value: Any, items: int) -> Any:
@@ -972,6 +1003,46 @@ def _against(store: Store, table: str) -> dict[str, str]:
     return {}
 
 
+def _new_target(store: Store, table: str, roles: dict) -> list[str]:
+    """What to ask before the target changes after test rows were set aside for the old one."""
+    aim = next((c for c, r in store.table_entry(table)["roles"].items() if r == "target"), None)
+    other = next((c for c, r in roles.items() if r == "target" and c != aim), None)
+    if aim is None or not (other or roles.get(aim, "target") != "target") or not data.lock_of(store, table):
+        return []
+    return [
+        f"Test rows of {table} are set aside for predicting {aim}. Predict {other or 'nothing'} instead? The table "
+        "then needs new test rows."
+    ]
+
+
+def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[str], list[str]]:
+    """What to ask before the columns by which people are counted change, or notes become labels, and the commands."""
+    entry, now_, asked, ways = store.table_entry(table), data.table_types(store, table), [], []
+    who = counted.who(store, table)
+    old = {c: r for c, r in entry["roles"].items() if r in counted.WHO}
+    new = {c: r for c, r in roles.items() if r in counted.WHO and old.get(c) != r}
+    lost = [
+        c for c, r in old.items() if (c in roles and roles[c] != r) or (c not in roles and r in new.values())
+    ]
+    if lost:
+        asked.append(
+            f"Take the use of {listed(lost)} away? People are counted by it, so that an assistant gets no number about "
+            "one person."
+        )
+    elif new and who - {*new}:
+        asked.append(f"Count people by {listed(list(new))} as well as by {listed(sorted(who - {*new}))}?")
+    if asked:
+        ways.append(f"ithax-ml roles {table} " + " ".join(f"{c}={r or 'feature'}" for c, r in roles.items()))
+    shown = [c for c, t in types.items() if now_.get(c) == "text" and t in ("category", "boolean")]
+    if shown:
+        asked.append(
+            f"Treat {listed(shown)} as labels? An assistant then sees those values that several rows share. Texts are "
+            "not sent."
+        )
+        ways.append(f"ithax-ml types {table} " + " ".join(f"{c}={types[c]}" for c in shown))
+    return asked, ways
+
+
 def _words(error: PipelineError) -> str:
     details = [
         ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items())
@@ -1007,6 +1078,14 @@ def _projects_and_data(app: Server) -> None:
         Store.create(workspace.folder / name, task)
         return {"project": name, "task": task}
 
+    @app.tool("Open the practice project")
+    def practice_project() -> dict:
+        """A project with made-up customers, some of whom leave, and their orders, for a user without data of their
+        own or to show how something works. It is made on the first call and opened after that. Say that the data
+        is made up."""
+        store, made = made_up.start(workspace.folder / made_up.NAME)
+        return {"project": store.path.name, "made": made, "tables": list(store.manifest()["tables"])}
+
     def may_change_task(project: str, task: str, ctx: Context) -> Approval | Elicit[Approval]:
         split = app.locked(project)
         if split is None or app.store(project).manifest()["task"] == task:
@@ -1030,7 +1109,8 @@ def _projects_and_data(app: Server) -> None:
 
     @app.tool("Describe a project", reads=True)
     def describe_project(project: Project) -> dict:
-        """Tables with types and roles, the active split, the latest runs and the registered models."""
+        """Tables with types and roles, what each was made from and what uses it, the active split, the latest runs
+        and the registered models."""
         store = app.store(project)
         manifest = store.manifest()
         cut = ("id", "options", "imported", "source.sha256", "source.inputs", "source.origins")
@@ -1043,19 +1123,22 @@ def _projects_and_data(app: Server) -> None:
             for r in every
             if not r["about"]["hidden"]
         ]
+        registered = registry.list_models(store)
         models = [
             {
                 "name": m["name"],
                 "production": m["production"],
                 "versions": [{k: v[k] for k in ("version", "run", "label")} for v in m["versions"]],
             }
-            for m in registry.list_models(store)
+            for m in registered
         ]
+        tables = {name: _table(store, name) for name in manifest["tables"]}
+        ties = lineage(tables, split, runs, registered)
         return {
             "project": project,
             "task": manifest["task"],
             "folder": str(store.path),
-            "tables": {name: prune(_table(store, name), *cut) for name in manifest["tables"]},
+            "tables": {name: prune(table, *cut) | ties[name] for name, table in tables.items()},
             "split": split and view("split", split) | {"stale": split["stale"]},
             "runs": sorted(runs, key=lambda r: r["id"], reverse=True),
             "hidden_runs": len(every) - len(runs),
@@ -1158,13 +1241,20 @@ def _projects_and_data(app: Server) -> None:
         project: str,
         table: str,
         types: dict[str, str] | None,
+        roles: dict[str, str | None] | None,
         accept_blanks: bool,
         known_before: list[str] | None,
         ctx: Context,
     ) -> Approval | Elicit[Approval]:
-        """Both answers belong to the user: one lets a model through a check, the other gives values up."""
+        """These belong to the user: one answer lets a model through a check, one gives values up, and the others decide
+        what an assistant may see."""
         try:
             store, asked, ways = app.store(project), [], []
+            if assistants.settings(store)["send"] != "rows":
+                asked, ways = _may_see(store, table, types or {}, roles or {})
+            if goal_changes := _new_target(store, table, roles or {}):
+                asked += goal_changes
+                ways.append(f"ithax-ml roles {table} " + " ".join(f"{c}={r}" for c, r in roles.items() if r))
             if known_before:
                 entry = store.table_entry(table)
                 goal = next((c for c, r in {**entry["roles"]}.items() if r == "target"), "the target")
@@ -1256,7 +1346,7 @@ def _projects_and_data(app: Server) -> None:
         if types:
             lost = app.act(project, "types", table=table, types=types, accept_blanks=accept_blanks)
             if lost:
-                counts = {c: f["count"] for c, f in lost.items()}
+                counts = {c: f["count"] for c, f in lost.items() if isinstance(f, dict) and "count" in f}
                 store.audit("values turned into blanks", table=table, columns=counts, by=by)
             out |= lost
         if roles:
@@ -1619,7 +1709,7 @@ def _questions(app: Server) -> None:
         """The sentence and the first numbers of every chart on a dashboard, from the tables as they are now."""
         from .dashboards import in_words
 
-        return in_words(app.act(project, "dashboard", name=name, filters=filters))
+        return in_words(app.act(project, "dashboard", name=name, filters=filters), how=CALL.get().gate.on)
 
     @app.tool("Add a chart to a dashboard")
     def add_to_dashboard(
@@ -2164,6 +2254,9 @@ def _questions(app: Server) -> None:
             store = app.store(project)
             least = holds.settings_of(report.words(store))["smallest"]
             kept = {f["id"]: f for f in report.findings(store)}
+            hidden = [one for one in updated if counted.of_finding(store, kept[one["id"]])]
+            updated = [one for one in updated if one not in hidden]
+            found["stayed"] += [{**one, "why": "Its numbers may not be sent."} for one in hidden]
             updated = [{**one, **renewal.beside(kept[one["id"]], least)} for one in updated]
         return {
             "prepared": [
