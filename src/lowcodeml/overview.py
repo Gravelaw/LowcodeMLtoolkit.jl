@@ -900,6 +900,10 @@ def _put_together(
     store: Store, table: str, understand: str | None, scope: dict, found: dict, findings: list[dict]
 ) -> dict:
     target, _ = _target(store, table)
+    roles = store.table_entry(table)["roles"].items()
+    unused = [
+        f"The column {c} is not used: here each row counts once." for c, role in roles if role == "weight"
+    ]
     result = {
         "table": table,
         "made": now(),
@@ -933,7 +937,7 @@ def _put_together(
                 "with_found",
             )
         },
-        "notes": found["notes"] + found.get("with_notes", []),
+        "notes": found["notes"] + found.get("with_notes", []) + unused,
     }
     return _plain(result)
 

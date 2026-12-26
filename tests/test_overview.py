@@ -57,7 +57,9 @@ def test_the_weight_of_a_row_is_no_finding(tmp_path):
     p = project(tmp_path, frame)
     assert any("counts_for" in f["columns"] for f in p.overview("t")["findings"])
     p.roles("t", counts_for="weight")
-    assert not any("counts_for" in f["columns"] for f in p.overview("t")["findings"])
+    seen = p.overview("t")
+    assert not any("counts_for" in f["columns"] for f in seen["findings"])
+    assert "The column counts_for is not used: here each row counts once." in seen["notes"]
 
 
 def test_what_stands_out_in_a_churn_table(tmp_path):
