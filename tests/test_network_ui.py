@@ -357,8 +357,8 @@ def test_the_run_shows_where_numbers_were_cut(builder, page):  # noqa: F811
     builder.train("custom_network", params={"network": "cut", "max_epochs": 2})
     page.reload()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    page.get_by_role("link", name="0001", exact=True).click()
-    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()  # the page is complete
+    # The page shows the only run by itself. Choosing it once more would draw the page anew, and close what is open.
+    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()
     page.get_by_text(re.compile("^Ranges of the numbers")).click()
     found = page.get_by_role("region", name="Ranges of the numbers")
     expect(found.get_by_role("row", name=re.compile("^age"))).to_contain_text("5")
