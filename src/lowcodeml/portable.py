@@ -12,6 +12,7 @@ Two kinds of step, never mixed:
 from __future__ import annotations
 
 import ast
+import base64
 import contextlib
 import difflib
 import hashlib
@@ -904,6 +905,10 @@ MORE_PREP = {
     "separator": "",  # what stands between several answers in one cell; empty: found in the training rows
     "fewest": 2,  # an answer gets a column when at least this many training rows have it
     "max_answers": 50,  # and it is among the most common ones
+    "piece_columns": 30,  # text=pieces: into how many columns the pieces of a text are reduced
+    "piece_from": 3,  # letters of the shortest piece
+    "piece_to": 4,  # and of the longest
+    "max_pieces": 5000,  # the most common pieces to know
     "copies": "keep",  # keep | drop: of columns that say the same, such as a country and its code, keep one
     "alike": 0.98,  # columns say the same from this correlation on, or when so many rows agree
 }
@@ -926,7 +931,7 @@ PREP_CHOICES = {
     "scale": ("standard", "robust", "minmax", "off"),
     "categories": ("labels", "target", "auto"),
     # auto_answers: as auto, and answers when many cells clearly hold several of them
-    "text": ("auto", "words", "labels", "answers", "auto_answers"),
+    "text": ("auto", "words", "labels", "answers", "auto_answers", "pieces"),
     "dates": ("number", "parts"),
     "copies": ("keep", "drop"),
 }
@@ -936,6 +941,10 @@ PREP_LIMITS = {
     "interactions": (0, 50),
     "fewest": (1, 1000),
     "max_answers": (1, 1000),
+    "piece_columns": (1, 100),
+    "piece_from": (1, 8),
+    "piece_to": (1, 8),
+    "max_pieces": (10, 20_000),
 }
 COLUMN_PREP = (
     "numeric_missing",
@@ -967,6 +976,7 @@ TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes an
 MANY_LABELS = 20
 SMOOTHING = 10  # a label needs this many rows before its own average counts as much as the overall one
 SEEN_ROWS = 200_000  # values that tell whether 32 bits are enough; LightGBM makes its steps from as many
+MANY_TEXTS = 100  # different texts, before pieces of letters can tell more than the labels themselves
 MANY_COLUMNS = 300  # columns with labels that are compared with each other, at most
 LEARN_ROWS = 20_000  # rows used to choose columns, products and components
 FILL_ROWS = 5_000  # rows from which one column learns to be estimated from the others
@@ -1014,6 +1024,12 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 right, words = isinstance(value, bool), "true or false"
             if not right:
                 raise PipelineError(f"Preparation setting {name}{where} must be {words}. Got: {value!r}.")
+        shortest, longest = (settings.get(k, MORE_PREP[k]) for k in ("piece_from", "piece_to"))
+        if shortest > longest:
+            raise PipelineError(
+                f"The shortest piece{where} has {shortest} letters and the longest {longest}. Swap piece_from and "
+                "piece_to."
+            )
         if settings.get("text") == "answers" and settings.get("categories") == "target":
             raise PipelineError(
                 f"A cell with several answers{where} cannot also be replaced by one average. Use either text=answers or "
@@ -1323,6 +1339,105 @@ def _fit_words(column: pl.Series, limit: int) -> dict | None:
     }
 
 
+def _piece_counter(s: dict, **options: Any):
+    from sklearn.feature_extraction.text import CountVectorizer
+
+    return CountVectorizer(lowercase=True, analyzer="char_wb", ngram_range=tuple(s["letters"]), **options)
+
+
+def check_pieces(df: pl.DataFrame, features: list[str], prep: dict) -> None:
+    """Refuse pieces of letters for a column where they cannot tell more than its labels."""
+    for name, own in (prep.get("columns") or {}).items():
+        if own.get("text") != "pieces" or name not in features:
+            continue
+        if df[name].dtype != pl.String:
+            raise PipelineError(f"'{name}' holds no text, so it has no pieces of letters.")
+        if (count := df[name].drop_nulls().n_unique()) < MANY_TEXTS:
+            raise PipelineError(
+                f"'{name}' has only {count} different texts, and pieces of letters help from {MANY_TEXTS} on. Use "
+                "text=labels. If some are typing errors of others, join the spellings on the Clean page first."
+            )
+
+
+def _fit_pieces(column: pl.Series, own: dict) -> dict | None:
+    """Pieces of words, such as "ber" and "berl" in "Berlin", so that texts written almost alike get almost the same
+    numbers. TF-IDF of the most common pieces, reduced to few columns by a truncated SVD.
+
+    A piece that only one row has says nothing about others and could give away a name, so it is not kept."""
+    from sklearn.decomposition import TruncatedSVD
+
+    known = {**MORE_PREP, **own}
+    s = {"kind": "pieces", "letters": [int(known["piece_from"]), int(known["piece_to"])]}
+    texts = column.drop_nulls().cast(pl.String)
+    texts = texts.gather(some_rows(texts.len(), LEARN_ROWS, 0))
+    counter = _piece_counter(s)
+    try:
+        counts = counter.fit_transform(texts.to_list())
+    except ValueError:  # only signs that are no letters
+        return None
+    often, rows = (
+        np.asarray(counts.sum(axis=0)).ravel(),
+        np.bincount(counts.indices, minlength=counts.shape[1]),
+    )
+    order = sorted((-int(often[i]), piece, i) for piece, i in counter.vocabulary_.items() if rows[i] > 1)
+    order = order[: int(known["max_pieces"])]
+    if len(order) < 3:
+        return None
+    s["pieces"] = [piece for _, piece, _ in order]
+    s["idf"] = [math.log((1 + len(texts)) / (1 + rows[i])) + 1 for _, _, i in order]
+    s["share"] = [float(rows[i]) / len(texts) for _, _, i in order[:50]]  # to show the most common ones
+    weighed = _weigh_pieces(texts, s)
+    width = min(int(known["piece_columns"]), min(weighed.shape) - 1)
+    if width < 1:
+        return None
+    reduced = TruncatedSVD(width, algorithm="arpack", random_state=0).fit(weighed)
+    s["matrix"] = _pack(reduced.components_.T.astype(np.float32))
+    s["columns"], s["told"] = width, float(reduced.explained_variance_ratio_.sum())
+    # One unit for all, that of the strongest: the later ones hold less, and must not be blown up.
+    spread = _piece_matrix(texts, {**s, "unit": 1.0, "missing": False})[0].std(axis=0).max()
+    return {**s, "unit": float(spread) or 1.0, "missing": column.null_count() > 0}
+
+
+def _weigh_pieces(texts: pl.Series, s: dict):
+    """How often each piece is in a text, more for rare pieces, scaled to the length of the text."""
+    counts = _piece_counter(s, vocabulary={w: i for i, w in enumerate(s["pieces"])}).transform(
+        texts.to_list()
+    )
+    counts = counts.tocsr().astype(np.float64)
+    counts.data *= np.array(s["idf"])[counts.indices]
+    rows = np.repeat(np.arange(counts.shape[0]), np.diff(counts.indptr))
+    length = np.sqrt(np.bincount(rows, counts.data**2, minlength=counts.shape[0]))
+    counts.data /= length[rows]
+    return counts
+
+
+def _piece_matrix(column: pl.Series, s: dict) -> tuple[np.ndarray, int]:
+    """The columns, and how many rows hold a text without any known piece. Each different text is worked out once."""
+    written = column.cast(pl.String).fill_null("")
+    different = written.unique()
+    weighed = _weigh_pieces(different, s)
+    found = np.asarray(weighed @ _unpack(s["matrix"])) / s["unit"]
+    at = written.replace_strict(different, np.arange(different.len()), return_dtype=pl.Int64).to_numpy()
+    out = np.zeros((column.len(), s["columns"] + s["missing"]))
+    out[:, : s["columns"]] = found[at]
+    blank = column.is_null().to_numpy()
+    if s["missing"]:
+        out[:, -1] = blank
+    strange = np.diff(weighed.indptr)[at] == 0
+    return out, int((strange & ~blank).sum())
+
+
+def _pack(value: np.ndarray) -> dict:
+    """Numbers of 32 bits as text without any loss. A list of digits would be three times as long."""
+    data = base64.b64encode(np.ascontiguousarray(value, dtype="<f4").tobytes()).decode()
+    return {"shape": list(value.shape), "data": data}
+
+
+def _unpack(packed: dict) -> np.ndarray:
+    data = base64.b64decode(packed["data"], validate=True)
+    return np.frombuffer(data, dtype="<f4").reshape(packed["shape"]).astype(np.float64)
+
+
 def _cells(column: pl.Series, separator: str) -> pl.Series:
     """The different answers in each cell, in the order of the alphabet. None for a blank."""
     one = pl.element().str.strip_chars()
@@ -1597,8 +1712,13 @@ def fit_prep(
             if separator and (found := _fit_answers(column, own, separator)):
                 state.append({"name": name, **found})
                 continue
+            single = prep["columns"].get(name, {}).get("text") == "pieces"
+            wanted = own["text"] == "pieces" and (single or column.n_unique() >= MANY_TEXTS)
+            if wanted and (found := _fit_pieces(column, own)):
+                state.append({"name": name, **found})
+                continue
             words = own["text"] == "words" or (
-                own["text"] in ("auto", "auto_answers") and _is_prose(column, own["max_categories"])
+                own["text"] in ("auto", "auto_answers", "pieces") and _is_prose(column, own["max_categories"])
             )
             found = _fit_words(column, int(own["max_words"])) if words else None
             if found:
@@ -1710,7 +1830,10 @@ def fit_prep(
 def _give_back(state: list[dict], before: list[dict], needed: dict) -> None:
     """Take back columns that a drawn network cannot do without: those that a block names, and at least one with
     labels or numbers where a block reads only these. Else the training would stop with nothing to read."""
-    kinds = {"labels": {"codes"}, "numbers": {"number", "bins", "target", "words", "answers", "date"}}
+    kinds = {
+        "labels": {"codes"},
+        "numbers": {"number", "bins", "target", "words", "answers", "pieces", "date"},
+    }
     wanted = {s["name"] for s in state if s["name"] in needed.get("columns", ())}
     for family, own in kinds.items():
         if needed.get(family) and not any(s["kind"] in own for s in state):
@@ -1732,7 +1855,7 @@ def _fit_whole_rows(sample: pl.DataFrame, state: list[dict], prep: dict, model: 
 
     Both are learned from the training rows alone and never see the target. They have a preparation of their
     own, in which every column counts alike, so they mean the same for every kind of model."""
-    used = [s["name"] for s in state if s["kind"] not in ("empty", "dropped", "words", "answers")]
+    used = [s["name"] for s in state if s["kind"] not in ("empty", "dropped", "words", "answers", "pieces")]
     own = {"text": "labels", "max_categories": 20}
     inner, width = [], 0
     for entry in fit_prep(sample, used, own, "kmeans"):
@@ -1877,7 +2000,7 @@ def _drop(s: dict, why: str) -> None:
 
 def _drop_constants(sample: pl.DataFrame, state: list[dict]) -> None:
     for s in state:
-        if s["kind"] not in ("empty", "words", "answers") and sample[s["name"]].n_unique() < 2:
+        if s["kind"] not in ("empty", "words", "answers", "pieces") and sample[s["name"]].n_unique() < 2:
             _drop(s, "every value is the same")
 
 
@@ -1982,7 +2105,7 @@ def _select(
     owner: list[int] = []  # which item each column belongs to
     labels: list[int] = []  # columns that hold label numbers instead of amounts
     for s in state:
-        if s["kind"] in ("empty", "words", "answers", "dropped"):
+        if s["kind"] in ("empty", "words", "answers", "pieces", "dropped"):
             continue
         column = sample[s["name"]]
         if s["kind"] in ("number", "bins"):
@@ -2160,6 +2283,9 @@ def prep_names(state: list[dict]) -> list[str]:
             )
         elif kind == "words":
             names += [f"{name} has {w}" for w in s["words"]]
+        elif kind == "pieces":
+            names += [f"{name} (pieces {i + 1})" for i in range(s["columns"])]
+            names += [f"{name} is missing"] if s["missing"] else []
         elif kind == "answers":
             names += [f"{name} has {w}" for w in [*s["answers"], *([OTHER] if s["other"] else [])]]
             names += [f"{name} is missing"] if s["missing"] else []
@@ -2236,8 +2362,8 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
             x[:, j : j + size] = _word_matrix(column, s)
             j += size
             continue
-        if kind == "answers":
-            found, new = _answer_matrix(column, s)
+        if kind in ("answers", "pieces"):
+            found, new = (_answer_matrix if kind == "answers" else _piece_matrix)(column, s)
             x[:, j : j + found.shape[1]] = found
             j += found.shape[1]
             if new:
@@ -5486,7 +5612,7 @@ def fit_pipeline(
 def format_of(fitted: dict) -> int:
     """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
     parts = members_of(fitted) or [fitted]
-    fresh = any(s["kind"] in ("answers", "date") for p in parts for s in p.get("prep") or [])
+    fresh = any(s["kind"] in ("answers", "date", "pieces") for p in parts for s in p.get("prep") or [])
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
 
 

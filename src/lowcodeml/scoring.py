@@ -192,6 +192,9 @@ def check_fitted(fitted: dict) -> None:
             for entry in part.get("prep") or []:
                 if entry["kind"] in ("group", "unusual"):  # they hold a small model of their own
                     _check_model(entry["model"], len(core.prep_names(entry["inner"])))
+                if entry["kind"] == "pieces":
+                    _finite(core._unpack(entry["matrix"]), (len(entry["pieces"]), entry["columns"]))
+                    _finite(entry["idf"], (len(entry["pieces"]),))
             _check_model(part["model"], width)
             if spec["task"] == "survival":
                 _check_curve(part["model"]["curve"])

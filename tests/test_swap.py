@@ -64,6 +64,7 @@ SETUPS = {
         {"smote": {"neighbours": 3, "share": 0.8}, "calibrate": "yes"},
         "random",
     ),
+    "names in pieces of letters": ("numbers", {"prep": {"text": "pieces"}}, "names"),
     "columns that say the same": ("two", {"prep": {"copies": "drop"}}, "copies"),
     "each client counts once": ("numbers", {}, "once"),
     "weights of the rows": ("two", {"params": {"class_weight": "balanced"}}, "weight"),
@@ -118,11 +119,15 @@ def orders(seed, rows=360):
 def project(folder, kind, strategy):
     task, target = TARGETS[kind]
     others = [t for _, t in TARGETS.values() if t != target]
-    known = orders(0)
+    known, fresh = orders(0), orders(1, 80)
     if strategy == "copies":  # new rows come without them
         known = known.with_columns(place="p" + pl.col("city"), cents=pl.col("income") * 100)
+    if strategy == "names":
+        known, fresh = (
+            f.with_columns(city="town " + pl.col("city") + pl.col("client")) for f in (known, fresh)
+        )
     known.drop(others).write_csv(folder / "orders.csv")
-    fresh = orders(1, 80).drop(others)
+    fresh = fresh.drop(others)
     fresh.write_csv(folder / "happened.csv")
     fresh.drop(target).write_csv(folder / "new.csv")
     shop = lc.create(folder / "shop", task=task)
@@ -136,7 +141,9 @@ def project(folder, kind, strategy):
     shop.roles("orders", **{target: "target", "id": "id"}, **role)
     if strategy == "once":
         shop.roles("orders", each_id_once=True)
-    shop.split("orders", None if strategy in ("random", "weight", "once", "copies") else strategy, folds=3)
+    shop.split(
+        "orders", None if strategy in ("random", "weight", "once", "copies", "names") else strategy, folds=3
+    )
     if "custom_network" in SWAPS:
         shop.save_network("own", networks.template("simple"))
     return shop

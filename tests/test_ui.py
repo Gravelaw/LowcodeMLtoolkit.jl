@@ -24,6 +24,7 @@ from test_outcomes import cities
 from test_parts import flights
 from test_parts import patients as ward
 from test_patterns import shoppers
+from test_pieces import makers
 from test_prep import shop
 from test_scores import amounts
 from test_survival import patients
@@ -3645,6 +3646,35 @@ def test_outcomes_are_joined_in_the_target_dialog(page, workbench, tmp_path):
     expect(box.get_by_role("button", name=re.compile("Set .*aside"))).to_be_visible()
     assert p.outcomes("t")["names"] == {"OSLO": "Oslo", "Trondhiem": "Trondheim", "bergen": ""}
     assert p.split("t")["classes"] == ["Bergen", "Oslo", "Trondheim"]
+    assert not problems, problems
+
+
+def test_names_with_typing_errors_are_compared_by_their_pieces(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "makers", task="classification")
+    makers(1200, 0).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=3)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/makers/model'")
+    form = page.locator("#main form").first
+    expect(form.get_by_text("most used once. Compare them by their pieces?")).to_be_visible()
+    form.get_by_role("button", name="Use pieces of letters: name").click()
+    form.get_by_label("Columns made of the pieces").fill("20")
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/pieces-form.png", full_page=True)
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    assert p.runs()[-1]["spec"]["prep"]["columns"] == {"name": {"text": "pieces", "piece_columns": 20}}
+    page.get_by_text("How the columns were prepared", exact=True).click()
+    page.get_by_label("Show", exact=True).last.select_option(label="name: pieces of letters")
+    expect(page.get_by_role("figure", name="Pieces of letters in name")).to_be_visible()
+    expect(page.get_by_text("Written differently, nearly the same to the model")).to_be_visible()
+    if folder:
+        page.screenshot(path=f"{folder}/pieces-run.png", full_page=True)
     assert not problems, problems
 
 

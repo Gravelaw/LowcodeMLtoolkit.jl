@@ -385,7 +385,8 @@ def _most_columns(spec: dict, types: pl.Schema) -> int:
             total += 8 if prep.get("dates") == "parts" else 1
         else:
             labels = 1 if prep["categories"] == "target" else int(prep["max_categories"])
-            total += labels if prep["text"] == "labels" else max(labels, int(prep["max_words"]))
+            words = int(prep.get("piece_columns", 30) if prep["text"] == "pieces" else prep["max_words"])
+            total += labels if prep["text"] == "labels" else max(labels, words)
     return total + int(prep["interactions"]) + int(prep["groups"]) + int(prep["unusual"])
 
 

@@ -507,7 +507,7 @@ def feature_choice(
                 "labels, such as kinds or places, give it the type category."
             )
         if role is None and split["types"].get(column) == "text":
-            if how.get("columns", {}).get(column, {}).get("text") in ("answers", "words"):
+            if how.get("columns", {}).get(column, {}).get("text") in ("answers", "words", "pieces"):
                 chosen.append(column)
                 continue
             if how.get("text") == "auto_answers" and features_of_cells(store, split, column):
@@ -953,6 +953,8 @@ def train(
     wanted = dict.fromkeys([ROW, FOLD, *core.answer_columns(spec), *_weight_column(spec)])
     wanted |= dict.fromkeys([*_group_column(split), *moment, *chosen])
     df = pl.read_parquet(rows, columns=list(wanted), glob=False)
+    for one, _ in preps:
+        core.check_pieces(df, chosen, one)
     if task == "regression":
         scores.check_target(metric, df[target].to_numpy())
         for one in scales:
@@ -1090,6 +1092,7 @@ def train(
     if said := target_words(spec, fitted["model"].get("target")):
         notes.append(said)
     notes += _about_copies(spec, fitted)
+    notes += _about_pieces(fitted)
     made_up = _made_up(df, spec) if smote and model != "baseline" else None
     if made_up:
         notes.append(_made_up_words(made_up))
@@ -1271,6 +1274,18 @@ def _not_read(split: dict, spec: dict, fitted: dict) -> list[str]:
     wanted = {*(c for c in spec["features"] if c not in twins), *filter(None, [spec["id"]])}
     needed, _ = scoring_plan(split["steps"], wanted, split["types"], *answers)
     return [c for c in spec["inputs"] if c not in needed]
+
+
+def _about_pieces(fitted: dict) -> list[str]:
+    """The model file holds parts of the texts, which whoever gives it away has to know."""
+    entries = [s for part in core.members_of(fitted) or [fitted] for s in part.get("prep") or []]
+    names = dict.fromkeys(s["name"] for s in entries if s["kind"] == "pieces")
+    if not names:
+        return []
+    return [
+        f"The model holds pieces of the texts in {', '.join(names)}, a few letters long. They can be parts of real "
+        "names, so give the model only to people who may see these texts."
+    ]
 
 
 def _about_copies(spec: dict, fitted: dict) -> list[str]:
@@ -2394,7 +2409,12 @@ def explain(
         top = [p["feature"] for p in permutation[: cluster.MAX_COLUMNS]]
         groups = [{"features": names, **shuffle(names)} for names in cluster.linked(sample.select(top))]
         out["groups"] = sorted(groups, key=lambda g: -g["importance"])
-    names = core.prep_names(fitted["prep"])
+    names = [
+        n
+        for s in fitted["prep"]
+        for n in ([f"{s['name']} (pieces)"] * s["columns"] if s["kind"] == "pieces" else [])
+        + core.prep_names([s])[s["columns"] if s["kind"] == "pieces" else 0 :]
+    ]  # one of the columns made of pieces means nothing by itself
     if "gain" in model:
         total = sum(model["gain"]) or 1.0
         gain = {}
@@ -2410,11 +2430,13 @@ def explain(
             {"term": name, "class": spec["classes"][c], "coefficient": float(weights[i, j])}
             for i, c in enumerate(model["seen"])
             for j, name in enumerate(names)
+            if not name.endswith(" (pieces)")
         ]
         out["coefficients"] = sorted(found, key=lambda r: -abs(r["coefficient"]))[:200]
         out["scaled"] = _scaled(spec)
     else:
-        pairs = sorted(zip(names, model["coef"], strict=True), key=lambda i: -abs(i[1]))
+        pairs = [p for p in zip(names, model["coef"], strict=True) if not p[0].endswith(" (pieces)")]
+        pairs.sort(key=lambda i: -abs(i[1]))
         out["coefficients"] = [{"term": n, "coefficient": c} for n, c in pairs[:200]]
         out["intercept"] = model["intercept"]
         out["scaled"] = _scaled(spec)

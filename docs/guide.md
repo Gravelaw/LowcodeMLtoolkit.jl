@@ -304,6 +304,14 @@ On the command line: `ithax-ml outcomes cities --name OSLO=Oslo --unknown "not s
 
 **Several answers in one cell.** A cell such as "asthma; diabetes" counts as one label, and every combination as another. With `text="answers"` for that column, each answer gets a column of its own, whatever the order in the cell. What stands between the answers is found: a semicolon, a vertical bar, a line break or a comma. The model form asks when a column looks like this. "Automatic" splits by itself, but never at a comma, because "Oslo, Norway" is one answer.
 
+**Pieces of letters.** In a column of names or product codes, nearly every spelling is a label of its own, and "Jonson" has nothing to do with "Johnson". With `text="pieces"` the model compares pieces of three and four letters instead, so texts written almost alike get almost the same numbers. The pieces are reduced to 30 columns. The model form asks when most spellings occur only once. Results are better for some models and worse for others, so compare with a run without; "Automatic" never chooses it. Reasons and importance speak of the text as a whole. The model file holds the pieces, which can be parts of real names, and the model card says so. If the wrong spellings are few, joining them on the Clean page is better.
+
+```python
+p.train("lightgbm", prep={"columns": {"name": {"text": "pieces", "piece_columns": 50}}})
+```
+
+`piece_from` and `piece_to` set the letters of a piece, `max_pieces` how many are known (5,000). On the command line: `--prep name:text=pieces`.
+
 **Parts of a date.** A model sees a date as one long number and cannot tell morning from evening. With `dates="parts"` it also gets the hour and the weekday, and the month when the rows to learn from cover twelve months or more. With a split by time the date itself is left out, since every later date is one the model has never seen. Times with a zone are turned into UTC when a file is read, so hours are UTC then, not local time.
 
 ```python
@@ -329,7 +337,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `transform` | `none`, `auto`, `power` | pulls in a long tail (Yeo-Johnson); `auto` only for skewed columns; trees ignore it |
 | `bins` | 0, or 2 to 20 | puts a number in groups of about equal size |
 | `categories` | `labels`, `target`, `auto` | one column per label, or the average target per label; `auto` averages above 20 labels |
-| `text` | `auto`, `words`, `labels` | counts words (TF-IDF); `auto` for columns that hold sentences |
+| `text` | `auto`, `words`, `labels`, `answers`, `pieces` | counts words (TF-IDF); `auto` for columns that hold sentences; `answers` and `pieces` are explained above |
 | `interactions` | 0 to 50 | adds up to this many products of two numbers, if they add something |
 | `select` | `all`, `auto`, a number | drops constants, near copies and columns that do no better than a shuffled copy; or keeps the best few |
 | `copies`, `alike` | `keep`, `drop`; 0.8 to 1 | of columns that say the same, such as a country and its code, `drop` keeps the one with fewer blanks. They say the same when, in 98% of the rows, each label of one goes with one label of the other, in both directions; for numbers it is the correlation. The target is not looked at |

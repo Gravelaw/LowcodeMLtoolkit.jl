@@ -60,6 +60,7 @@ def preview(
         columns=[ROW, FOLD, *core.answer_columns(spec), *chosen],
         glob=False,
     )
+    core.check_pieces(df, chosen, spec["prep"])
     y, learned = core.real_values(df, spec), None
     if wanted := core.check_target_scale(target_scale) if task == "regression" else None:
         learned = core.learn_scale(y, wanted["scale"])
@@ -102,6 +103,7 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
         "labels": [],
         "dates": [],
         "answers": [],
+        "pieces": [],
         "words": [],
         "products": [],
         "components": [],
@@ -151,6 +153,8 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
             out["dates"].append(_date_parts(df[name], s, truth))
         elif kind == "answers":
             out["answers"].append(_answers(df[name], s, truth))
+        elif kind == "pieces":
+            out["pieces"].append(_pieces(df[name], s))
         elif kind == "words":
             pairs = list(zip(s["words"], s["share"], strict=True))[:MAX_SHOWN]
             out["words"].append(
@@ -200,6 +204,18 @@ def suggestions(df: pl.DataFrame, prep: dict) -> list[dict]:
                 out.append(
                     {"column": name, "text": text, "words": "Split the answers", "prep": {"text": "answers"}}
                 )
+            elif many := _mostly_once(df[name]):
+                text = (
+                    f"{name} has {many:,} different spellings, most used once. Compare them by their pieces?"
+                )
+                out.append(
+                    {
+                        "column": name,
+                        "text": text,
+                        "words": "Use pieces of letters",
+                        "prep": {"text": "pieces"},
+                    }
+                )
         elif (
             isinstance(column.dtype, pl.Datetime)
             and own.get("dates") != "parts"
@@ -209,6 +225,14 @@ def suggestions(df: pl.DataFrame, prep: dict) -> list[dict]:
             words = "Use hour, weekday and month"
             out.append({"column": name, "text": text, "words": words, "prep": {"dates": "parts"}})
     return out
+
+
+def _mostly_once(column: pl.Series) -> int:
+    """How many different texts there are, when more than half of them occur once and they are no sentences."""
+    counts = column.drop_nulls().value_counts(name="__rows")["__rows"]
+    if len(counts) < core.MANY_TEXTS or (counts == 1).sum() <= len(counts) / 2:
+        return 0
+    return 0 if core._is_prose(column, core.MANY_LABELS) else len(counts)
 
 
 def _date_parts(column: pl.Series, s: dict, truth: np.ndarray | None) -> dict:
@@ -225,6 +249,35 @@ def _date_parts(column: pl.Series, s: dict, truth: np.ndarray | None) -> dict:
                 groups.append({"group": label, "rows": rows, "average": average})
         parts.append({"part": part, "groups": groups})
     return {"column": column.name, "parts": parts}
+
+
+def _pieces(column: pl.Series, s: dict) -> dict:
+    """The most common pieces, and texts that look nearly the same to the model though they are written differently."""
+    texts = column.drop_nulls().cast(pl.String).value_counts(name="rows")
+    texts = texts.sort(["rows", column.name], descending=[True, False]).head(500)
+    x = core._piece_matrix(texts[column.name], {**s, "missing": False})[0]
+    x /= np.maximum(np.linalg.norm(x, axis=1), 1e-12)[:, None]
+    alike = np.triu(x @ x.T, 1)
+    pairs = []
+    for at in np.argsort(-alike, axis=None, kind="stable")[: 20 * MAX_SHOWN]:
+        a, b = divmod(int(at), len(x))
+        if alike[a, b] < 0.5 or len(pairs) == 10:
+            break
+        if not any({a, b} & set(p["at"]) for p in pairs):
+            pairs.append({"at": (a, b), "alike": float(alike[a, b])})
+    names, rows = texts[column.name], texts["rows"]
+    return {
+        "column": column.name,
+        "count": len(s["pieces"]),
+        "columns": s["columns"],
+        "told": s["told"],
+        "words": [{"word": w, "share": v} for w, v in zip(s["pieces"], s["share"], strict=False)][:MAX_SHOWN],
+        "alike": [
+            {"one": names[a], "other": names[b], "alike": p["alike"], "rows": int(rows[a] + rows[b])}
+            for p in pairs
+            for a, b in [p["at"]]
+        ],
+    }
 
 
 def _answers(column: pl.Series, s: dict, truth: np.ndarray | None) -> dict:
@@ -317,6 +370,10 @@ def _words_for(s: dict, spec: dict) -> str:
         return "each label replaced by its average target"
     if kind == "words":
         return f"{len(s['words'])} words counted"
+    if kind == "pieces":
+        shortest, longest = s["letters"]
+        size = f"{shortest}" if shortest == longest else f"{shortest} to {longest}"
+        return f"{len(s['pieces']):,} pieces of {size} letters, reduced to {s['columns']} columns"
     if kind == "answers":
         between = {"\n": "a line break", ",": "a comma", ";": "a semicolon", "|": "a vertical bar"}
         said = f"{len(s['answers'])} answers, each in a column of its own, split at {between.get(s['separator'], s['separator'])}"

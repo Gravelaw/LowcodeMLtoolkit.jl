@@ -704,7 +704,7 @@ def _look(
         "target": target,
         "target_tail": tail if task == "regression" and float(np.min(y)) >= 0 else 0.0,
         "table": split["table"],
-        "text": [s["name"] for s in state if s["kind"] == "words"],
+        "text": [s["name"] for s in state if s["kind"] in ("words", "pieces")],
         "averaged": [s["name"] for s in state if s["kind"] == "target"],
     }
 

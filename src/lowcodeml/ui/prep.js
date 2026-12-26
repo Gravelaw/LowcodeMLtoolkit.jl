@@ -10,7 +10,7 @@ const SCALE = [["standard", "Average and spread"], ["robust", "Middle and quarti
 /** Runs from before there was a choice hold true or false. */
 const scaleOf = (value) => (value === true ? "standard" : value === false ? "off" : value);
 const CATEGORIES = [["labels", "One column per label"], ["target", "Average target per label"], ["auto", "Average target if over 20 labels"]];
-const TEXT = [["auto", "Count words in sentences"], ["words", "Always count words"], ["labels", "Treat as labels"], ["answers", "Several answers per cell: one column each"], ["auto_answers", "What suits each column"]];
+const TEXT = [["auto", "Count words in sentences"], ["words", "Always count words"], ["labels", "Treat as labels"], ["answers", "Several answers per cell: one column each"], ["pieces", "Pieces of letters, for typing errors and codes"], ["auto_answers", "What suits each column"]];
 const DATES = [["number", "One number"], ["parts", "Also hour, weekday and month"]];
 const BINS = [["0", "No"], ...[3, 4, 5, 8, 10].map((n) => [String(n), `${n} groups`])];
 const KEEP = [["all", "All"], ["auto", "Only columns that help"], ...[5, 10, 20, 50].map((n) => [String(n), `The best ${n}`])];
@@ -42,7 +42,8 @@ export function prepForm(info, old, columns, preview) {
   const read = () => ({ ...Object.fromEntries(Object.entries(boxes).map(([key, box]) => [key, key === "copies" ? (box.checked ? "drop" : "keep") : box.type === "checkbox" ? box.checked : plain(box.value)])), columns: own });
   const rows = h("div", { class: "form" }), hint = h("div", { class: "form" });
   /** How the cells of one column are split. An empty field leaves it to the app. */
-  const splitting = (settings) => [["separator", "What stands between the answers", "Found by itself when empty.", ""], ["max_answers", "Answers kept", "The most common ones.", 50], ["fewest", "Rows an answer needs", "", 2]].map(([key, label, help, usual]) => {
+  const splitting = (settings) => (settings.text === "pieces" ? [["piece_columns", "Columns made of the pieces", "More tell more names apart, above all for linear models.", 30], ["piece_from", "Letters of the shortest piece", "", 3], ["piece_to", "Letters of the longest piece", "", 4], ["max_pieces", "Pieces known", "The most common ones.", 5000]]
+    : [["separator", "What stands between the answers", "Found by itself when empty.", ""], ["max_answers", "Answers kept", "The most common ones.", 50], ["fewest", "Rows an answer needs", "", 2]]).map(([key, label, help, usual]) => {
     const box = input(settings[key] ?? "", { ...(usual ? { type: "number", min: 1, placeholder: String(usual) } : { maxlength: 10 }) });
     box.addEventListener("change", () => {
       if (box.value.trim() === "") delete settings[key];
@@ -55,7 +56,7 @@ export function prepForm(info, old, columns, preview) {
       if (value === "") delete settings[key];
       else settings[key] = plain(value);
       if (key === "text") draw();
-    }))), settings.text === "answers" && splitting(settings),
+    }))), ["answers", "pieces"].includes(settings.text) && splitting(settings),
     button("Remove", () => {
       delete own[name];
       draw();
@@ -87,7 +88,7 @@ export function prepForm(info, old, columns, preview) {
   };
   /** Questions about single columns, each with a button that says yes. */
   const ask = (found, use) => {
-    const open = found.filter((f) => Object.keys(f.prep).every((k) => own[f.column]?.[k] == null && String(boxes[k].value) !== String(f.prep[k]) && !(k === "text" && boxes.text.value === "auto_answers")));
+    const open = found.filter((f) => Object.keys(f.prep).every((k) => own[f.column]?.[k] == null && String(boxes[k].value) !== String(f.prep[k]) && !(f.prep[k] === "answers" && boxes.text.value === "auto_answers")));
     hint.replaceChildren(...open.slice(0, 3).map((f) => {
       const line = h("div", { class: "form" }, h("small", null, f.text), button(f.words, () => {
         use(f.column); // free text is no input until somebody says how to read it
@@ -96,7 +97,7 @@ export function prepForm(info, old, columns, preview) {
         line.remove();
       }, "", { "aria-label": `${f.words}: ${f.column}` }));
       return line;
-    }), ...(open.length > 3 ? [h("small", null, `${plural(open.length - 3, "more column")} like this. Automatic takes care of them.`)] : []));
+    }), ...(open.length > 3 ? [h("small", null, `${plural(open.length - 3, "more column")} like this.`)] : []));
   };
   return { node, read, apply, hint, ask };
 }
@@ -163,6 +164,12 @@ export function prepResult(prep, target, keep) {
   };
   for (const a of prep.answers ?? []) views.push([`${a.column}: answers`, () => byGroup(a.column, `One cell can hold several answers. ${plural(a.count, "answer")} became a column each.`, a.groups)]);
   for (const d of prep.dates ?? []) for (const p of d.parts) views.push([`${d.column}: ${p.part}`, () => byGroup(`${d.column}, ${p.part}`, "In the time that the table is in. Times with a zone were turned into UTC when the file was read.", p.groups)]);
+  for (const p of prep.pieces ?? []) views.push([`${p.column}: pieces of letters`, () => {
+    const title = `Pieces of letters in ${p.column}`, twins = `Written differently, nearly the same to the model: ${p.column}`;
+    return [chart({ title, keep: keep(title, "Share of texts that hold the piece."), svg: bars(title, p.words.map((r) => ({ label: r.word.replaceAll(" ", "␣"), value: r.share })), { format: (v) => pct(v) }), data: { columns: [{ key: "word", label: "Piece" }, { key: "share", num: true }], rows: p.words },
+      note: `Share of texts that hold the piece; ␣ is the edge of a word. ${plural(p.count, "piece")} became ${plural(p.columns, "column")}, which keep ${pct(p.told)} of the differences between the texts.` }),
+    p.alike.length > 0 && h("div", { class: "form" }, h("h4", null, twins), table([{ key: "one", label: "Text" }, { key: "other", label: "Nearly the same" }, { key: "alike", label: "How alike", num: true, render: (r) => pct(r.alike) }, { key: "rows", num: true }], p.alike))];
+  }]);
   for (const w of prep.words) views.push([`${w.column}: words`, () => {
     const title = `Words in ${w.column}`;
     return chart({ title, keep: keep(title, "Share of texts that use the word."), svg: bars(title, w.words.map((r) => ({ label: r.word, value: r.share })), { format: (v) => pct(v) }), data: { columns: [{ key: "word" }, { key: "share", num: true }], rows: w.words },
