@@ -95,7 +95,7 @@ def _done(table: str, made: dict, before: str, name: str, more: str = "") -> dic
     rows, was = made["rows"], made["replaced"]
     return made | {
         "fresh": True,
-        "said": f"Updated {table} from {name}: {rows:,} row{'s' * (rows != 1)}, before {was:,}.{more}",
+        "said": f"Updated {table} from {name}: {rows:,} row{'s' * (rows != 1)} now, {was:,} before.{more}",
     }
 
 

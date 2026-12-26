@@ -49,6 +49,7 @@ def test_what_a_workbook_holds_and_all_of_it(p, book):
     assert [a["table"] for a in added] == MONTHS  # the empty sheet is no table
     one = p.add(book, "year", parts=MONTHS, as_one=True)
     assert (one["rows"], one["columns"]) == (9, ["id", "w", "from_file"])
+    assert p.store.table_entry(one["table"])["roles"] == {"from_file": "ignore"}  # new rows come without it
     frame = p.frame("year")
     assert frame["from_file"].to_list() == [m for m in MONTHS for _ in range(3)]
     assert frame["w"].to_list() == [0.5, 1.5, 2.5, 1.5, 2.5, 3.5, 2.5, 3.5, 4.5]

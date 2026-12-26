@@ -124,7 +124,7 @@ p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
 | Several lists in one JSON file | `sheet="items"` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps, and compares the file with that table |
 
-**Several parts in one go.** A workbook, a SQLite or DuckDB file and a zip can hold many tables. "Add data…" lists them to tick, and "Make one table" puts them under each other, with a column `from_file` that says where each row came from. For a folder that the app may read, there is "Use this folder as one table". Parts with other columns are named first, with those that are perhaps the same under another name, and so is a file that is there twice.
+**Several parts in one go.** A workbook, a SQLite or DuckDB file and a zip can hold many tables. "Add data…" lists them to tick, and "Make one table" puts them under each other, with a column `from_file` that says where each row came from. Models leave that column out until you give it a use, because new rows come from other files. For a folder that the app may read, there is "Use this folder as one table". Parts with other columns are named first, with those that are perhaps the same under another name, and so is a file that is there twice.
 
 ```python
 p.add("year.xlsx", parts=True)                       # each sheet a table
@@ -1268,6 +1268,26 @@ p.origin("ready", "average_lab")
 Lines that are left out are kept beside the import, in `left_out.csv`.
 
 **Files from SAS, SPSS and Stata.** `.sas7bdat`, `.xpt`, `.sav`, `.zsav`, `.por` and `.dta` are added like any other file. The text of a column, such as "How satisfied are you?", stands under its name, and names for codes ("1 = low") come along: charts show the names, and every calculation keeps the codes. Codes that an SPSS file marks as missing become blanks, and so do the letters that SAS and Stata write in place of a number. The notes count them: "q1: 1 answer marked as missing (99 = refused)". SAS keeps names for codes in a `.sas7bcat` file. Choose it together with the SAS files; one that lies in the same folder as `formats.sas7bcat`, or under the name of the data file, is found without that. An SPSS portable file (`.por`) can also hold names, and an `.xpt` file never does. When next month's file comes, names that you gave yourself stay.
+
+**Update a table from its file.** A table remembers where its file lay. When the file has grown, press "Update" under "File", and the app reads it again with the same settings:
+
+```
+ithax-ml refresh orders            # several names are fine
+```
+```python
+p.refresh("orders")
+```
+
+- *Nothing new?* Then nothing changes, and the table keeps its version.
+- *A folder that became one table* is read again as a whole, and the answer names the files that are new.
+- *Compared as always.* The new rows are held against the old ones. A type that no longer fits stops the update, unless you say `--accept-blanks` or `--own-type`.
+- *Locked test rows stay locked.* The same rows are found again in the new file. If some cannot be found, the update stops and says so.
+- *Tables, runs and queries made from it* are named as out of date. They are not made again by themselves.
+- *A file that was sent through the browser* has no place on the computer. "Update from a newer file…" asks for one. The page only reads files in folders the app was started with; add one with `--root`.
+
+For a job that runs every night, the exit codes are 0 when all went well, also when nothing was new, 3 when the new file does not fit, 8 when the test rows are in the way, and 9 when the file could not be reached or was still being written, so that the job can try again later.
+
+The place of the file is kept in the project's `project.toml` only, never in a report or an exported model.
 
 **Rows from your own Python.** For a source that the app does not read, such as a web service, fetch the rows in your script and hand them over: a Polars, pandas or Arrow table.
 

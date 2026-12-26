@@ -117,12 +117,12 @@ function made(app, name, info, things, inShort) {
   const asked = mine?.related?.questions[0];
   const steps = [
     { title: shape ? "Reshaped table" : said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : differs.length ? `${plural(differs.length, "difference")} from ${info.compared.with}` : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
-      h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
+      !info.place && h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
       differs.length > 0 && h("div", { class: "form", style: { flex: "1 0 100%" } }, h("h3", null, `Compared with ${info.compared.with}`), list(differs.slice(0, 3)), differs.length > 3 && fold(`${differs.length - 3} more`, list(differs.slice(3))),
         lost.length > 0 && h("small", null, `Changing the type of ${lost.length === 1 ? lost[0] : "these columns"} shows the values again.`)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
-      from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), ...fromWhere(app, name, info), button("Details…", where, "text")] },
+      from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), ...fromWhere(app, name, info, button("Details…", where, "text"))] },
     { title: "Clean", now: inShort, body: [things, any && beforeAfter(info), any && changes,
       h("a", { href: app.address("data", { table: name, view: "clean", show: "found" }) }, "See what to clean"),
       count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),

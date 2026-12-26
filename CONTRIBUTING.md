@@ -55,12 +55,14 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `statfiles.py` | files from SAS, SPSS and Stata: rows, texts of columns, names for codes, marked blanks |
 | `alone.py` | rows that find no match when tables are combined, and partners under nearly the same name |
 | `parts.py` | sheets, tables of a database, packed files and folders: each part a table, or all of them one |
+| `refresh.py`, `places.py` | reading the file or folder of a table again, and where it lay |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
 | `sql.py` | SQL over the project's tables, and what a query may do |
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
+| `matches.py` | the columns two tables were last matched on, and whether that still holds |
 | `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `overview.py` | what stands out in a table: findings, their next steps, one open question, and the quick first look |

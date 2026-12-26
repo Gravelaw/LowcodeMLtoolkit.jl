@@ -54,11 +54,17 @@ def test_new_rows_come_in_with_the_fixes_and_a_comparison(shop, tmp_path):
     shop.save_query("SELECT city, sum(amount) AS total FROM sales GROUP BY city", "by_city")
     write(tmp_path / "files" / "sales.csv", JUNE)
     done = shop.refresh("sales")
-    assert done["fresh"] and done["said"] == "Updated sales from sales.csv: 5 rows, before 3."
+    assert done["fresh"] and done["said"] == "Updated sales from sales.csv: 5 rows now, 3 before."
     assert done["now_outdated"] == ["by_city"]
     assert done["compared"]["says"] == ["'city' has a value that 'sales' did not have: \"Oslo\", in 1 row."]
     assert shop.frame("sales")["sale"].to_list() == [2, 4, 5]
     assert not shop.refresh("sales")["fresh"]
+
+
+def test_a_column_can_take_the_type_of_the_new_file(shop, tmp_path):
+    write(tmp_path / "files" / "sales.csv", MAY + "4,Rome,free\n")
+    done = shop.refresh("sales", own_types=["amount"])
+    assert done["compared"]["says"] == ["'amount' has the type category here. In 'sales' it is number."]
 
 
 def test_values_that_do_not_fit_are_a_question_and_change_nothing(shop, tmp_path, monkeypatch, capsys):
@@ -69,7 +75,7 @@ def test_values_that_do_not_fit_are_a_question_and_change_nothing(shop, tmp_path
     assert "--accept-blanks" in capsys.readouterr().err
     assert shop.store.manifest()["tables"]["sales"] == before
     assert main(["refresh", "sales", "--accept-blanks", "amount"]) == 0
-    assert "Updated sales from sales.csv: 6 rows, before 3." in capsys.readouterr().out
+    assert "Updated sales from sales.csv: 6 rows now, 3 before." in capsys.readouterr().out
     assert main(["refresh", "sales"]) == 0
     assert "Nothing new" in capsys.readouterr().out
 
@@ -116,7 +122,7 @@ def test_a_folder_names_its_new_file(shop, tmp_path):
     write(folder / "june.csv", "id,what\n4,d\n5,e\n")
     done = shop.refresh("months")
     assert done["new_files"] == ["june.csv"] and done["changed_files"] == done["gone_files"] == []
-    assert done["said"] == "Updated months from months: 5 rows, before 3. New: june.csv."
+    assert done["said"] == "Updated months from months: 5 rows now, 3 before. New: june.csv."
     assert sorted(set(shop.frame("months")["month"])) == ["april.csv", "june.csv", "may.csv"]
     write(folder / "may.csv", "id,what\n3,changed\n")
     (folder / "april.csv").unlink()
@@ -222,7 +228,6 @@ def test_update_on_the_page(page, workbench, shop, tmp_path):  # noqa: F811
     write(folder / "sales.csv", JUNE + "6,Oslo,free\n")
     step.get_by_role("button", name="Update near from its file").click()
     ask = page.get_by_role("dialog", name="The new rows do not fit near")
-    ask.get_by_label("Make").first.check() if ask.get_by_label("Make").count() else None
     ask.get_by_role("button", name="Go on").click()
     expect(page.locator("main")).to_contain_text("Compared with near")
     # A table from a folder that is not approved stays as it is.

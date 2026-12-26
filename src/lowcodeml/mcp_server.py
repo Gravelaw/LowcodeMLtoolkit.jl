@@ -895,7 +895,7 @@ def _projects_and_data(app: Server) -> None:
             "task": manifest["task"],
             "folder": str(store.path),
             "tables": {
-                name: prune(_table(store, name), *cut) | {"can_refresh": True} * ("place" in entry)
+                name: prune(_table(store, name), *cut) | ({"can_refresh": True} if "place" in entry else {})
                 for name, entry in manifest["tables"].items()
             },
             "split": split and view("split", split) | {"stale": split["stale"]},

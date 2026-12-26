@@ -339,6 +339,12 @@ def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:
     for names in (spec["classes"], spec.get("labels") or []):
         for i, name in enumerate(names):
             numbers.setdefault(_as_read(name), float(i))
+    if (
+        spec["target_type"] == "boolean"
+    ):  # a table made from another holds true and false, and new files yes and no
+        for i, words in enumerate((core.NO, core.YES)):
+            for word in words:
+                numbers.setdefault(word, float(i))
     # The names in new files are often the old ones. An old name goes first, as it did in training.
     old = {
         _as_read(k): numbers[_as_read(v)]

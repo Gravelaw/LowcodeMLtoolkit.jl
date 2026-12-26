@@ -62,6 +62,7 @@ TYPES = {
     "text": "free text or codes, kept exactly as written",
 }
 NUMERIC_TYPES = {"integer", "number", "amount", "amount_comma"}
+YES, NO = ("true", "t", "yes", "y", "1"), ("false", "f", "no", "n", "0")  # how files write a boolean column
 DATE_TYPES = {"date", "date_dmy", "date_mdy", "datetime"}
 
 
@@ -209,13 +210,7 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
         out = pl.when(out.is_finite()).then(out).otherwise(None)
     elif kind == "boolean":
         lower = value.str.to_lowercase()
-        out = (
-            pl.when(lower.is_in(["true", "t", "yes", "y", "1"]))
-            .then(True)
-            .when(lower.is_in(["false", "f", "no", "n", "0"]))
-            .then(False)
-            .otherwise(None)
-        )
+        out = pl.when(lower.is_in(YES)).then(True).when(lower.is_in(NO)).then(False).otherwise(None)
     elif kind == "date":
         out = _parse_dates(value, ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"])
     elif kind == "date_dmy":

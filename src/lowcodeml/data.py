@@ -596,8 +596,9 @@ class _Before:
         self.typed = typed
         said: dict = {"with": self.table}
         try:
-            before = self.rows()
-            known = self.known(types, before)
+            before, was = self.rows(), file_types(self.store, self.table)
+            # Values of a column that has another type now cannot be compared with those of before.
+            known = self.known({c: t for c, t in types.items() if c not in own or was.get(c) == t}, before)
         except PipelineError as error:  # its rows were deleted, or its own code may not run
             before, known = None, {}
             said["not_compared"] = str(error)
@@ -776,6 +777,8 @@ def _name_table(
         entry |= _measures_kept(defaults.get("measures", {}), meta["types"])
     entry["types"] |= {c: t for c, t in (chosen or {}).items() if c not in own}
     now = core.names_after(entry["steps"], meta["types"])
+    if not old and (column := meta["source"].get("part_column")):
+        entry["roles"][column] = "ignore"  # the name of a file says nothing about rows that come later
     entry["roles"] = {**entry["roles"], **{now[c]: "ignore" for c in unused or ()}}
     if titles := meta["source"].get("titles"):
         entry["titles"] = {**entry.get("titles", {}), **{now[c]: t for c, t in titles.items()}}

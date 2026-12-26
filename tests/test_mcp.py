@@ -786,3 +786,21 @@ async def test_a_file_is_looked_at_and_its_parts_become_one_table(home):
         one = await call("import_together", **many, same={"Quantity": "Qty"})
         assert one["rows"] == 3
     assert not list((home / "work" / "demo" / ".tmp").glob("*"))
+
+
+async def test_a_table_is_read_again_from_its_file(home):
+    """An unchanged file changes nothing; a longer one replaces the rows, and only after the user agreed."""
+    path = home / "shared" / "towns.csv"
+    path.write_text("id,town\n1,Quito\n2,Lima\n")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await call("create_project", name="demo")
+        await call("import_file", project="demo", folder="shared", table="towns", file="towns.csv")
+        said = await call("describe_project", project="demo")
+        assert said["tables"]["towns"]["can_refresh"] and str(home / "shared") not in json.dumps(said)
+        same = await call("refresh_table", project="demo", table="towns")
+        assert not same["fresh"]
+        path.write_text("id,town\n1,Quito\n2,Lima\n3,Cusco\n")
+        more = await call("refresh_table", project="demo", table="towns")
+        assert more["fresh"] and "3 rows now, 2 before" in more["said"]

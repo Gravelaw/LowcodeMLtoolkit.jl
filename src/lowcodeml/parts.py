@@ -482,6 +482,7 @@ def _under_each_other(
     column, copy = source_column, 2
     while column in names:
         column, copy = f"{source_column} ({copy})", copy + 1
+    part_column = column
     frames = [
         r.rows.rename(lambda c: same.get(c, c)).with_columns(pl.lit(r.part.label).alias(column)) for r in read
     ]
@@ -496,7 +497,10 @@ def _under_each_other(
     progress("Putting the parts under each other")
     # Decimal marks can differ between parts, but a column has one type.
     pl.concat(frames, how="diagonal_relaxed").select(*names, column).sink_parquet(work / "source.parquet")
-    notes = [f"One table from {len(read)} parts. The column {column} names the part of each row."]
+    notes = [
+        f"One table from {len(read)} parts. The column {column} names the part of each row. Models leave it out, because "
+        "new rows come from other files."
+    ]
     if found:
         notes += [
             f"{one['part']} has no {', '.join(one['lacks'])}. Blank there." for one in found if one["lacks"]
@@ -517,7 +521,7 @@ def _under_each_other(
     size = sum(p.stat().st_size for p in {r.part.path for r in read})
     sha = next(iter(shas)) if len(shas) == 1 else digest([[f["name"], f["sha256"]] for f in files], 64)
     meta = data.new_meta(source, sha, size, {}, notes)
-    meta["source"] |= {"files": files, "origins": {s: [] for s in sorted(shas)}}
+    meta["source"] |= {"files": files, "origins": {s: [] for s in sorted(shas)}, "part_column": part_column}
     for kind in ("titles", "codes"):  # what the files say about their columns, where they agree
         told: dict[str, list] = {}
         for r in read:

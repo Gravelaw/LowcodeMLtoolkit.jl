@@ -1,15 +1,16 @@
 // Read the file of a table once more: where it is, and what was new.
-import { ApiError, button, h, plural, problem, toast } from "./core.js";
+import { ApiError, button, h, plural, problem, size, toast } from "./core.js";
 import { addData } from "./pages-add.js";
 
 const day = (iso) => new Date(iso).toLocaleDateString([], { dateStyle: "medium" });
 
-/** Where the rows of a table came from, with a button that looks there again. A file that was sent has no place. */
-export function fromWhere(app, name, info) {
-  const { place, source } = info, said = h("div", { role: "status", class: "wide" });
-  if (source.inputs || source.copied) return [];
+/** Where the rows of a table came from, with a button that looks there again. A file that was sent has no place.
+ *  `details` is the button for all the rest. */
+export function fromWhere(app, name, info, details) {
+  const { place, source } = info, said = h("div", { role: "status", style: { flex: "1 0 100%" } });
+  if (source.inputs || source.copied) return [details];
   const byHand = (file, words) => button(words, () => addData(app, { as: name, file }), "text");
-  if (!place) return [byHand(null, "Update from a newer file…")];
+  if (!place) return [byHand(null, "Update from a newer file…"), details];
   const update = button("Update", async () => {
     update.disabled = true;
     said.replaceChildren();
@@ -28,5 +29,5 @@ export function fromWhere(app, name, info) {
       update.disabled = false;
     }
   }, "", { "aria-label": `Update ${name} from its ${place.kind === "folder" ? "folder" : "file"}` });
-  return [h("p", { class: "wide" }, "From ", h("code", null, place.path), place.more > 0 && ` and ${plural(place.more, "more part")}`, `, read ${day(info.imported)}`), update, byHand(null, "Take another file…"), said];
+  return [h("p", null, "From ", h("code", null, place.path), place.more > 0 && ` and ${plural(place.more, "more part")}`, `, read ${day(info.imported)} `, h("small", null, `${plural(info.original.rows, "row")}, ${size(source.bytes)}`)), update, byHand(null, "Take another file…"), details, said];
 }
