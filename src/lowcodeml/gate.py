@@ -928,6 +928,29 @@ def _few_counts(gate: Gate, asked: dict, result: Any) -> Any:
     return walk(result)
 
 
+def _verdicts(gate: Gate, asked: dict, result: Any) -> Any:
+    """What a person found on a list, unless it is about a few rows."""
+    least, sides = gate.judge.smallest, ("flagged", "others")
+
+    def one(node: Any) -> Any:
+        if isinstance(node, list | tuple):
+            return [one(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        node = {k: one(v) if k == "checked" else v for k, v in node.items()}
+        found = {k: v for k in sides if isinstance(v := node.get(k), dict)}
+        few = [k for k, v in found.items() if min(v["real"], v["checked"] - v["real"]) < least]
+        if not few:
+            return node
+        gate.held += len(few)
+        gone = {
+            k: {"listed": found[k]["listed"], "real": f"fewer than {least} real or not real"} for k in few
+        }
+        return {**{k: v for k, v in node.items() if k not in ("words", "share")}, **gone}
+
+    return one(result)
+
+
 def _tests_of(gate: Gate, asked: dict, result: list) -> list:
     """The tests of tables whose people can be counted."""
     kept = [one for one in result if one.get("table") not in gate.judge.unsure]
@@ -1021,6 +1044,8 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "save_reshape": _count,
     "rows_to_handle": _few_counts,
     "test_log": _tests_of,
+    "check_lists": _verdicts,
+    "read_check_list": _verdicts,
     "check_rules": _rules,
     "set_table_rules": _rules,
     "summarize": _summary,

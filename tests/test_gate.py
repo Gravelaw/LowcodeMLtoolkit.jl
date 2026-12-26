@@ -45,6 +45,7 @@ allowed = ["Oslo"]
 column = "age"
 max = 30
 """
+LIST = ("make_check_list", {**P, "run": "1", "rows": 30, "others": 0.5})
 RIGHT = [
     ("list_projects", {}),
     ("describe_project", P),
@@ -123,6 +124,9 @@ RIGHT = [
     ("name_groups", {**P, "run": "1", "names": {"1": "young"}}),
     ("save_result", {**P, "run": "1", "table": "grouped"}),
     ("find_unusual", T),
+    ("make_check_list", {**P, "run": "2", "rows": 1}),
+    ("check_lists", P),
+    ("read_check_list", {**P, "number": "0001", "folder": "shared", "file": "checked.csv"}),
     ("explain_prediction", {**P, "run": "2", "row": 3}),
     ("compare_unusual", {**P, "runs": ["2", "2"]}),
     ("split_data", T),
@@ -293,7 +297,15 @@ async def test_no_answer_holds_a_planted_text(answers):
     failed = {t for t, error, _ in right if error}
     # Refused because they are about single rows, or because this table is no use for them.
     assert failed <= {
-        *("explain_prediction", "largest_errors", "try_row", "score_by_group", "chart", "survival_factors"),
+        *(
+            "read_check_list",
+            "explain_prediction",
+            "largest_errors",
+            "try_row",
+            "score_by_group",
+            "chart",
+            "survival_factors",
+        ),
         *(
             "compare_unusual",
             "save_report",
@@ -500,6 +512,31 @@ async def test_the_columns_that_count_people_need_a_yes(p, tmp_path):
         ],
     )
     assert error and "People are counted by patient" in text and not fine
+
+
+async def test_a_checked_list_names_nobody(p, tmp_path):
+    p.roles("staff", email="id", id="ignore", patient="ignore", left="target")
+    made, *_ = await ask(server(tmp_path), [("find_unusual", {**T, "share": 0.1}), LIST])
+    assert not made[1], made[2]
+    [(path, _)] = [(f, f.name) for f in (p.store.path / "exports").glob("*.csv")]
+    rows = pl.read_csv(path)
+    read = ("read_check_list", {**P, "number": "1", "folder": "shared", "file": "checked.csv"})
+
+    async def with_verdicts(said, frame=rows):
+        done = frame.with_columns(pl.Series("verdict", said, dtype=pl.String))
+        done.write_csv(tmp_path / "shared" / "checked.csv")
+        return await ask(server(tmp_path), [read, ("check_lists", P)])
+
+    n = rows.height
+    twice = pl.concat([rows, rows.head(1)])
+    for said, frame in ((["yes"] * (n + 1), twice), (["perhaps qx5"] * n, rows), ([None] * n, rows)):
+        [(_, error, text), _] = await with_verdicts(said, frame)
+        assert error and not PLANTED.search(text), text
+    found = await with_verdicts(["yes"] + ["no"] * (n - 1))
+    for _, error, text in found:  # who the only real one is would be told by its number
+        assert not error and "fewer than 5" in text and '"words"' not in text, text
+    [(_, error, text), _] = await with_verdicts(["yes", "no"] * (n // 2) + ["yes"] * (n % 2))
+    assert not error and json.loads(text)["flagged"]["real"], text
 
 
 async def test_a_new_target_after_test_rows_needs_a_yes(p, tmp_path):

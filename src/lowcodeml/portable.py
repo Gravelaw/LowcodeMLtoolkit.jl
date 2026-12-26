@@ -1574,6 +1574,10 @@ MORE_PREP = {
     "max_pieces": 5000,  # the most common pieces to know
     "copies": "keep",  # keep | drop: of columns that say the same, such as a country and its code, keep one
     "alike": 0.98,  # columns say the same from this correlation on, or when so many rows agree
+    "squeeze": 0,  # up to 100: add this many columns, the narrow middle of a network that rebuilds each row
+    "squeeze_layers": "64, 32",  # its layers before the middle
+    "squeeze_noise": 0.2,  # share of the values hidden while it learns
+    "squeeze_rounds": 50,
 }
 # What "do it for me" means. Every part decides per column, from the training rows.
 AUTO_PREP = {
@@ -1608,6 +1612,8 @@ PREP_LIMITS = {
     "piece_from": (1, 8),
     "piece_to": (1, 8),
     "max_pieces": (10, 20_000),
+    "squeeze": (0, 100),
+    "squeeze_rounds": (1, 10_000),
 }
 COLUMN_PREP = (
     "numeric_missing",
@@ -1618,7 +1624,7 @@ COLUMN_PREP = (
     "bins",
     "categories",
     "text",
-    *(name for name in MORE_PREP if name not in ("copies", "alike")),
+    *(name for name in MORE_PREP if name not in ("copies", "alike") and not name.startswith("squeeze")),
 )
 SEPARATORS = (";", "|", "\n", ",")  # the first that fits is taken
 SEVERAL = (
@@ -1680,6 +1686,11 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 words = "a share below 1, such as 0.9, or a number of components up to 100"
             elif name == "alike":
                 right, words = number and 0.8 <= value <= 1, "a share from 0.8 to 1"
+            elif name == "squeeze_noise":
+                right, words = number and 0 <= value <= 0.9, "a share from 0 to 0.9"
+            elif name == "squeeze_layers":
+                settings = {**settings, name: ", ".join(str(n) for n in layer_sizes(value))}
+                continue
             elif name == "columns":
                 right, words = isinstance(value, dict), "settings per column"
             elif name == "separator":
@@ -2504,7 +2515,7 @@ def fit_prep(
     if (
         prep["select"] == "all"
         and not same
-        and not any(prep[k] for k in ("interactions", "pca", "groups", "unusual"))
+        and not any(prep.get(k) for k in ("interactions", "pca", "groups", "unusual", "squeeze"))
     ):
         return state
     # The rest looks at several columns at once. A sample of the training rows is enough for that.
@@ -2543,7 +2554,7 @@ def fit_prep(
             compete({name for s in extra for name in s["of"]})
         if prep["pca"]:
             extra += _fit_components(sample, [s for s in state if s["kind"] == "number"], prep["pca"])
-        if prep["groups"] or prep["unusual"]:
+        if prep["groups"] or prep["unusual"] or prep.get("squeeze"):
             extra += _fit_whole_rows(sample, state, prep, model, seed)
     return state + extra
 
@@ -2572,7 +2583,8 @@ def _give_back(state: list[dict], before: list[dict], needed: dict) -> None:
 
 
 def _fit_whole_rows(sample: pl.DataFrame, state: list[dict], prep: dict, model: str, seed: int) -> list[dict]:
-    """Two things that only a whole row can tell: which group of similar rows it is in, and how unusual it is.
+    """What only a whole row can tell: which group of similar rows it is in, how unusual it is, and a few numbers from
+    which a network can rebuild it.
 
     Both are learned from the training rows alone and never see the target. They have a preparation of their
     own, in which every column counts alike, so they mean the same for every kind of model."""
@@ -2613,7 +2625,62 @@ def _fit_whole_rows(sample: pl.DataFrame, state: list[dict], prep: dict, model: 
             | {"center": center, "spread": spread}
             | {"parts": _parts(alive.astype(float), places), "most": float(score.max())}
         )
+    if prep.get("squeeze"):
+        out.append(_fit_squeezed(x, inner, prep, "off" if model in TREES else scale_of(prep), seed) | base)
     return out
+
+
+def _fit_squeezed(x: np.ndarray, inner: list[dict], prep: dict, scale: str, seed: int) -> dict:
+    """A network learns to give each row back through a few numbers. These numbers become columns."""
+    engine, whole = network_engine(), {**MORE_PREP, **prep}
+    count = min(int(whole["squeeze"]), max(1, x.shape[1] // 2))  # with as many as came in, it could copy
+    params = {
+        **PATTERNS["autoencoder"]["params"],
+        "noise": whole["squeeze_noise"],
+        "max_epochs": int(whole["squeeze_rounds"]),
+    }
+    graph = engine.squeezed(count, layer_sizes(whole["squeeze_layers"]))
+    learned = engine.rebuild({"seed": seed, "threads": 1, "params": params}, x, inner, graph)
+    wrong, spread = np.square(engine.predict(learned, x) - x).mean(axis=0), x.var(axis=0)
+    entry = {"name": "(squeezed)", "kind": "squeezed", "layers": engine.front(learned, "middle")}
+    found = _squeezed(entry, x)
+    center, size = _unit(found, scale)
+    # What each input adds: how far the numbers move when it is always at its average.
+    moves = []
+    for j in range(x.shape[1]):
+        still = x.copy()
+        still[:, j] = x[:, j].mean()
+        moves.append(float((np.square(_squeezed(entry, still) - found) / size**2).mean()))
+    told = np.where(spread > 0, 1 - wrong / np.where(spread > 0, spread, 1.0), 1.0)
+    return {
+        **entry,
+        "columns": count,
+        "center": center.tolist(),
+        "spread": size.tolist(),
+        "told": told.tolist(),
+        "parts": _parts(np.array(moves), matrix_columns(inner)),
+    }
+
+
+def _squeezed(entry: dict, x: np.ndarray) -> np.ndarray:
+    """The narrow middle for each row. Every row is multiplied on its own, so it gets the same numbers alone or in a
+    batch."""
+    x, last = np.asarray(x, dtype=np.float64), len(entry["layers"]) - 1
+    layers = [(np.array(one["weights"]), np.array(one["shift"])) for one in entry["layers"]]
+
+    def through(v: np.ndarray) -> np.ndarray:
+        for i, (weights, shift) in enumerate(layers):
+            v = (v[:, None, :] @ weights)[:, 0] + shift
+            v = v if i == last else np.maximum(v, 0.0)
+        return v
+
+    return np.concatenate([through(x[i : i + BLOCK]) for i in range(0, max(len(x), 1), BLOCK)])
+
+
+def needs_torch(spec: dict) -> bool:
+    """Whether learning this again takes PyTorch and the file that knows networks. Answering never does."""
+    squeezes = (spec.get("prep") or {}).get("squeeze", 0)
+    return bool(squeezes) or spec.get("model") in ("custom_network", "autoencoder")
 
 
 def _parts(weights: np.ndarray, places: list[range]) -> list[float]:
@@ -3023,6 +3090,8 @@ def prep_names(state: list[dict]) -> list[str]:
             names += [f"in group {i + 1}" for i in range(s["skip"], len(s["model"]["centers"]))]
         elif kind == "unusual":
             names.append("how unusual the row is")
+        elif kind == "squeezed":
+            names += [f"squeezed {i + 1}" for i in range(s["columns"])]
     return names
 
 
@@ -3059,8 +3128,13 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
             x[:, j] = total
             j += 1
             continue
-        if kind in ("group", "unusual"):
+        if kind in ("group", "unusual", "squeezed"):
             rows = df.select(s["of"]) if keep_rows is None else df.select(s["of"]).filter(keep_rows)
+            if kind == "squeezed":
+                found = _squeezed(s, apply_prep(rows, s["inner"])[0])
+                x[:, j : j + s["columns"]] = (found - np.array(s["center"])) / np.array(s["spread"])
+                j += s["columns"]
+                continue
             found = predict_patterns(s["model"], apply_prep(rows, s["inner"])[0])
             if kind == "unusual":
                 if "most" in s:  # beyond what training has seen, more unusual means nothing to the model
@@ -3329,6 +3403,9 @@ MODELS: dict[str, dict] = {
             "schedule": "careful",
             "refit": "auto",
             "device": "cpu",
+            "rebuild_first": 0,  # rounds of learning to give the rows back, before the target is looked at
+            "noise": 0.2,  # share of the values hidden meanwhile
+            "noise_kind": "swap",
         },
         # "drawn": the loss in the Answer block of the drawing. Another one stands above it, for this run alone.
         "also": {
@@ -3342,6 +3419,7 @@ MODELS: dict[str, dict] = {
             "schedule": ["careful", "steady", "falling"],
             "refit": ["auto", "yes", "no"],
             "device": ["cpu", "auto", "cuda"],
+            "noise_kind": ["swap", "blank"],
             "objective": ["drawn", "squared", "huber", *OBJECTIVES[1:]],
             "class_weight": CLASS_WEIGHTS,
         },
@@ -3460,6 +3538,8 @@ _LIMITS = {  # lowest and highest value for each setting
         "patience": (1, 10_000),
         "momentum": (0, 0.99),
         "gradient_limit": (0, 100),
+        "rebuild_first": (0, 10_000),
+        "noise": (0, 0.9),
         "extreme_from": (0.1, 10),
         "quantile": (0.001, 0.999),
     },
@@ -3761,7 +3841,7 @@ def _ways(spec: dict, state: list[dict]) -> list[int] | None:
         inside = [
             n
             for n in s.get("of") or []
-            if n in asked and s["kind"] in ("product", "component", "group", "unusual")
+            if n in asked and s["kind"] in ("product", "component", "group", "unusual", "squeezed")
         ]
         if inside or (name in asked and width and s["kind"] != "number"):
             how = {
@@ -3770,6 +3850,7 @@ def _ways(spec: dict, state: list[dict]) -> list[int] | None:
                 "component": "is mixed into components",
                 "group": "helps to find the group of a row",
                 "unusual": "helps to say how unusual a row is",
+                "squeezed": "is squeezed into a few numbers",
             }.get(s["kind"], "holds labels")
             raise PipelineError(
                 f"{(inside or [name])[0]} {how}, so it cannot keep one direction. Change the preparation, or leave its "
@@ -7585,9 +7666,29 @@ PATTERNS: dict[str, dict] = {
         "params": {"neighbours": 50},
         "measure": "score",
     },
+    "autoencoder": {
+        "label": "Hard to rebuild from a few numbers (autoencoder)",
+        "task": "anomaly",
+        "params": {
+            "network": "",  # a drawing of one's own, in place of the two settings below
+            "middle": 8,
+            "layers": "64, 32",
+            "over_time": "auto",  # numbered columns are readings in order; auto: those that combining tables made
+            "noise": 0.2,
+            "noise_kind": "swap",
+            "learning_rate": 0.001,
+            "weight_decay": 0.0,
+            "batch_size": 0,  # 0: from the number of rows
+            "max_epochs": 100,
+            "patience": 10,
+        },
+        "choices": {"noise_kind": ["swap", "blank"], "over_time": ["auto", "yes", "no"]},
+        "measure": "score",
+    },
 }
 MAX_GROUPS = 50
 FIT_ROWS = 200_000  # groups and distances are learned from at most this many rows; every row gets an answer
+REBUILD_ROWS = 50_000  # and an autoencoder from at most these
 CHECK_ROWS = 5_000  # the silhouette compares every pair of rows
 CHECK_ROWS_ANOMALY = 50_000
 SMALL = 20_000  # up to this many rows, groups are learned again 20 times instead of 5
@@ -7613,14 +7714,40 @@ def check_pattern(name: str, task: str, params: dict) -> dict:
         )
     params = {**defaults, **params}
     limits = {"groups": (2, MAX_GROUPS), "trees": (10, 2000), "rows_per_tree": (16, 65_536)}
-    limits["neighbours"] = (10, 200)
+    limits |= {"neighbours": (10, 200), "middle": (1, 512), "batch_size": (0, 1_000_000)}
+    limits |= {"max_epochs": (1, 10_000), "patience": (1, 10_000)}
+    shares = {"noise": (0, 0.9), "learning_rate": (1e-7, 1), "weight_decay": (0, 100)}
     for key, value in params.items():
+        if key == "layers":
+            params[key] = ", ".join(str(n) for n in layer_sizes(value))
+            continue
+        if key == "network":
+            if not isinstance(value, str):
+                raise PipelineError("network must be the name of a drawn network, or empty.")
+            continue
+        if allowed := PATTERNS[name].get("choices", {}).get(key):
+            if value not in allowed:
+                raise PipelineError(f"{key} must be one of: {', '.join(allowed)}.")
+            continue
+        if key in shares:
+            low, high = shares[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or not low <= value <= high:
+                raise PipelineError(f"{key} must be a number from {low} to {high}.")
+            continue
         low, high = limits[key]
         if key == "groups" and value is None:  # chosen from the data before the fit
             continue
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise PipelineError(f"{key} must be a whole number from {low:,} to {high:,}.")
     return params
+
+
+def layer_sizes(value: Any) -> list[int]:
+    """The layers before the narrow middle: "64, 32" or 64 becomes [64, 32] or [64]."""
+    parts = str(value).replace(",", " ").split()
+    if not 1 <= len(parts) <= 6 or not all(p.isdecimal() and 1 <= int(p) <= 4096 for p in parts):
+        raise PipelineError("layers must be one to six whole numbers from 1 to 4,096, such as 64, 32.")
+    return [int(p) for p in parts]
 
 
 def some_rows(n: int, limit: int, seed: int) -> np.ndarray:
@@ -7647,7 +7774,15 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
             f"These inputs become {x.shape[1]:,} columns after encoding; this method takes at most {WIDE}. "
             "Leave out columns with many labels, or use k-means or an isolation forest."
         )
-    model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"])
+    weight = row_weights(df, spec, mask)
+    if weight is not None and spec["model"] != "kmeans":
+        raise PipelineError(
+            f"{PATTERNS[spec['model']]['label']} cannot use weights. Groups with k-means can."
+        )
+    if spec["model"] == "autoencoder":
+        model = _fit_rebuilder({**spec, "params": params}, x, state)
+    else:
+        model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"], weight)
     if spec["task"] == "clustering":
         return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
     if spec["share"] is None:  # only the order of the rows is asked for
@@ -7662,7 +7797,10 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
     return {"format": FORMAT, "spec": spec, "prep": state, "model": model}
 
 
-def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int) -> dict:
+def _fit_pattern(
+    name: str, params: dict, x: np.ndarray, seed: int, threads: int, weight: np.ndarray | None = None
+) -> dict:
+    """`weight` says how many cases each row stands for. Only k-means can use it."""
     import sklearn.cluster  # noqa: F401  a library loaded later would not follow the limit on threads
     from threadpoolctl import threadpool_limits
 
@@ -7670,7 +7808,8 @@ def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int
         warnings.simplefilter("always")
         if name == "isolation_forest":
             return _fit_forest(params, x, seed)
-        rows = x[some_rows(len(x), FIT_ROWS, seed)].astype(np.float64)
+        some = some_rows(len(x), FIT_ROWS, seed)
+        rows, weight = x[some].astype(np.float64), None if weight is None else weight[some]
         if name == "distance":
             from sklearn.covariance import LedoitWolf
 
@@ -7693,9 +7832,9 @@ def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int
         if name == "kmeans":
             from sklearn.cluster import KMeans
 
-            found = KMeans(k, n_init=10, random_state=seed).fit(rows)
+            found = KMeans(k, n_init=10, random_state=seed).fit(rows, sample_weight=weight)
             order = np.argsort(
-                -np.bincount(found.labels_, minlength=k), kind="stable"
+                -np.bincount(found.labels_, weight, minlength=k), kind="stable"
             )  # group 1 is the largest
             return {"kind": "centers", "centers": found.cluster_centers_[order].tolist(), "notes": []}
         from sklearn.mixture import GaussianMixture
@@ -7712,6 +7851,49 @@ def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int
             "bic": float(found.bic(rows)),
             "notes": ["The groups did not fully settle. Try fewer groups."] if late else [],
         }
+
+
+def _fit_rebuilder(spec: dict, x: np.ndarray, state: list[dict]) -> dict:
+    """A network that squeezes each row through a few numbers and gives it back. What usual rows have in common gets
+    through; a row that does not follow it comes back wrong."""
+    engine, params, notes = network_engine(), spec["params"], []
+    rows = x[some_rows(len(x), REBUILD_ROWS, spec["seed"])]
+    if graph := (spec.get("networks") or {}).get(params["network"]):
+        narrow = engine.narrowest(graph, state)
+        if narrow is not None and narrow >= x.shape[1]:
+            notes.append(
+                f"The narrowest place of this network lets {narrow} numbers through, and a row has {x.shape[1]}. It "
+                "can copy rows and may miss unusual ones. Add a smaller layer in the middle."
+            )
+    else:
+        middle = min(params["middle"], max(1, x.shape[1] // 2))
+        if middle < params["middle"]:
+            notes.append(
+                f"The middle lets {middle} numbers through instead of {params['middle']}, because a row has only "
+                f"{x.shape[1]} after the preparation. A wider one could copy each row."
+            )
+        names, way = [s["name"] for s in state if s["kind"] == "number"], params.get("over_time", "auto")
+        # Names such as V1, V2 and V3 say nothing about time.
+        if way == "auto":
+            names = [n for n in names if re.search(r"_back_\d+$", n)]
+        series = {} if way == "no" else engine.series_in(names)
+        if way == "yes" and not series:
+            raise PipelineError(
+                "No columns are readings in order. Their names have to end in a number, such as speed_1 and speed_2."
+            )
+        graph = engine.squeezed(middle, layer_sizes(params["layers"]), bool(series))
+    learned = engine.rebuild(spec, rows, state, graph)
+    wrong = np.square(engine.predict(learned, rows) - rows)
+    usual, spread = wrong.mean(axis=0, dtype=np.float64), rows.var(axis=0, dtype=np.float64)
+    told = np.where(spread > 0, 1 - usual / np.where(spread > 0, spread, 1.0), 1.0)
+    usual = np.where(spread > 0, np.maximum(usual, 1e-4 * spread), 1.0)
+    return {
+        "kind": "rebuilt",
+        "network": learned,
+        "usual": usual.tolist(),
+        "told": told.tolist(),  # share of the differences between rows that comes back, for each column
+        "notes": notes,
+    }
 
 
 def _path_length(rows: np.ndarray) -> np.ndarray:
@@ -7822,6 +8004,12 @@ def predict_patterns(model: dict, x: np.ndarray) -> np.ndarray:
 def _predict_block(model: dict, x: np.ndarray) -> np.ndarray:
     if model["kind"] == "forest":
         return _forest_scores(model, x)
+    if model["kind"] == "rebuilt":  # each column counts by how well it is usually rebuilt
+        wrong = np.square(network_engine().predict(model["network"], x) - x) / np.array(model["usual"])
+        total = np.zeros(len(x))
+        for column in wrong.T:
+            total += column
+        return np.sqrt(total / x.shape[1])
     x = x.astype(np.float64)
     if model["kind"] == "neighbours":
         return _neighbour_scores(model, x)

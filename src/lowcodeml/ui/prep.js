@@ -17,7 +17,7 @@ const KEEP = [["all", "All"], ["auto", "Only columns that help"], ...[5, 10, 20,
 const PCA = [["0", "No"], ["0.8", "Keep 80% of the variation"], ["0.9", "Keep 90%"], ["0.95", "Keep 95%"], ["2", "2 components"], ["3", "3 components"], ["5", "5 components"]];
 const GROUPS = [["0", "No"], ...[2, 3, 4, 5, 6, 8, 10, 15].map((n) => [String(n), `${n} groups`])];
 /** What can be tried next to the chosen setting: [setting, value, words]. */
-const TRIES = [["outliers", "far", "Limit far outliers"], ["transform", "auto", "Pull in long tails"], ["scale", "robust", "Scale by middle and quartiles"], ["scale", "minmax", "Scale from lowest to highest"], ["bins", 5, "Numbers in 5 groups"], ["categories", "target", "Average target per label"], ["interactions", 5, "Up to 5 products of two numbers"], ["select", "auto", "Only columns that help"], ["pca", 0.9, "Mix numbers into fewer (PCA)"], ["groups", 4, "4 groups of similar rows"], ["groups", 8, "8 groups of similar rows"], ["unusual", true, "How unusual each row is"]];
+const TRIES = [["outliers", "far", "Limit far outliers"], ["transform", "auto", "Pull in long tails"], ["scale", "robust", "Scale by middle and quartiles"], ["scale", "minmax", "Scale from lowest to highest"], ["bins", 5, "Numbers in 5 groups"], ["categories", "target", "Average target per label"], ["interactions", 5, "Up to 5 products of two numbers"], ["select", "auto", "Only columns that help"], ["pca", 0.9, "Mix numbers into fewer (PCA)"], ["groups", 4, "4 groups of similar rows"], ["groups", 8, "8 groups of similar rows"], ["unusual", true, "How unusual each row is"], ["squeeze", 8, "8 columns that sum up the row (autoencoder)"]];
 const OWN = { numeric_missing: ["Fill missing numbers with", NUMBER_FILLS], label_missing: ["Missing labels", LABEL_FILLS], outliers: ["Extreme numbers", OUTLIERS], transform: ["Pull in long tails", TRANSFORM], scale: ["Scale numbers by", SCALE], bins: ["Put numbers in groups", BINS], categories: ["Labels", CATEGORIES], text: ["Text", TEXT], dates: ["Dates", DATES] };
 const known = (options, value) => (options.some(([k]) => k === String(value)) ? options : [...options, [String(value), String(value)]]);
 const plain = (value) => (value !== "" && !Number.isNaN(Number(value)) ? Number(value) : value);
@@ -31,8 +31,14 @@ export function prepForm(info, old, columns, preview) {
     outliers: choice(OUTLIERS, "outliers"), transform: choice(TRANSFORM, "transform"), bins: choice(BINS, "bins"), categories: choice(CATEGORIES, "categories"), text: choice(TEXT, "text"), max_words: input(prep.max_words, { type: "number", min: 1 }), dates: choice(DATES, "dates"),
     interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"), groups: choice(GROUPS, "groups"), unusual: checkbox(prep.unusual), copies: checkbox(prep.copies === "drop"),
     alike: input(prep.alike, { type: "number", min: 0.8, max: 1, step: 0.01 }),
+    squeeze: input(prep.squeeze, { type: "number", min: 0, max: 100 }), squeeze_layers: input(prep.squeeze_layers), squeeze_noise: input(prep.squeeze_noise, { type: "number", min: 0, max: 0.9, step: 0.05 }), squeeze_rounds: input(prep.squeeze_rounds, { type: "number", min: 1 }),
   };
-  const howAlike = field("Say the same from this share of rows on", boxes.alike, "0.98: at most 2 of 100 rows differ. For numbers it is the correlation."), more = () => (howAlike.hidden = !boxes.copies.checked);
+  const squeezing = h("div", { class: "form" }, field("Layers before the middle", boxes.squeeze_layers), field("Share of values hidden meanwhile, for these columns", boxes.squeeze_noise), field("Rounds to learn the rows, at most", boxes.squeeze_rounds));
+  const howAlike = field("Say the same from this share of rows on", boxes.alike, "0.98: at most 2 of 100 rows differ. For numbers it is the correlation."), more = () => {
+    howAlike.hidden = !boxes.copies.checked;
+    squeezing.hidden = !Number(boxes.squeeze.value);
+  };
+  boxes.squeeze.addEventListener("input", more);
   boxes.copies.addEventListener("change", more);
   more();
   const set = (values) => {
@@ -77,6 +83,7 @@ export function prepForm(info, old, columns, preview) {
     field("Text", boxes.text), field("Dates", boxes.dates, "With only one long number, a model cannot tell morning from evening. The month is used when the rows cover a year."), field("Words kept per column", boxes.max_words),
     field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), tick("Of columns that say the same, keep one", boxes.copies), h("small", null, "Such as a country and its code. Together they share one effect, so each looks unimportant. The one with fewer blanks stays."), howAlike, field("Mix numbers into components (PCA)", boxes.pca),
     field("Tell the model which group of similar rows a row is in", boxes.groups, "The groups are learned from the training rows of each fold, without the target."), tick("Tell the model how unusual each row is", boxes.unusual),
+    field("Columns to add that sum up the row (autoencoder)", boxes.squeeze, "A network learns to rebuild each row from so few numbers, and these become columns. 0 for none. It needs PyTorch and takes longer. Try components (PCA) first."), squeezing,
     single,
     preview && [button("Show what this does", preview), h("small", null, "Learned from the training folds only.")]);
   /** Take over a few settings, as an advice names them. */
@@ -193,6 +200,10 @@ export function prepResult(prep, target, keep) {
     const u = prep.unusual, title = "How unusual the rows are", along = `${typical[0].toUpperCase()}${typical.slice(1)}, from ordinary to unusual rows`, known = u.tenths.some((t) => t.average != null), part = (_, i) => (i === 0 ? "most ordinary tenth" : i === u.tenths.length - 1 ? "most unusual tenth" : `tenth ${i + 1}`);
     return [h("h3", null, title), chart({ title, keep: keep(title, "Distance from the average row."), svg: histogram(title, u.histogram, "distance from the average row"), data: { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }], rows: u.histogram.counts.map((rows, i) => ({ from: u.histogram.edges[i], to: u.histogram.edges[i + 1], rows })) }, note: "The distance takes into account how the columns usually go together." }),
       known && h("h3", null, along), known && chart({ title: along, keep: keep(along, "Ten parts with the same number of rows."), svg: bars(along, u.tenths.map((t, i) => ({ label: part(t, i), value: t.average, tip: `score ${num(t.from)} to ${num(t.to)}\n${typical} ${value(t.average)}` })), { format: value }), data: { columns: [{ key: "part", label: "Rows" }, { key: "from", num: true }, { key: "to", num: true }, { key: "average", label: typical, num: true }], rows: u.tenths.map((t, i) => ({ part: part(t, i), ...t })) }, note: "If the bars are about the same, the score tells the model little on its own." })];
+  }]);
+  if (prep.squeezed) views.push(["Columns that sum up the row", () => {
+    const { columns, inputs } = prep.squeezed, title = "How well each column comes back", about = `A network gives each row back from ${plural(columns, "number")}. Near 0%, a column hangs on no other one and is not in them.`;
+    return [chart({ title, keep: keep(title, about), svg: bars(title, inputs.slice(0, 20).map((c) => ({ label: c.column, value: c.back, tip: `makes up ${pct(c.share)} of the new columns` })), { format: (v) => pct(v, 0) }), data: { columns: [{ key: "column", label: "Column" }, { key: "back", label: "Share that comes back", num: true }, { key: "share", label: "Part of the new columns", num: true }], rows: inputs }, note: about })];
   }]);
   const show = (at) => place.replaceChildren(...[views[Number(at)][1]()].flat().filter(Boolean));
   show(0);
